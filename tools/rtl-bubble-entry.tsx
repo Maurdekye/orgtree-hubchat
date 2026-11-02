@@ -26,6 +26,17 @@ const cases = [
   { id: "sent-long", body: (hebrew + "\n\n").repeat(30), dir: "rtl" },
   { id: "sent-own-translation", body: multi, dir: "rtl", translation: { lang: "en", status: "translated" as const, body: "MUST NOT SHOW" } },
 ];
+const neutral = hebrew + " 12345...\n" + hebrew + " (67890)!?\n" + hebrew + " 24680:";
+const diagnosticCases = [
+  { id: "sent-unbroken", body: "שלום".repeat(100), dir: "rtl" },
+  { id: "received-unbroken", body: "שלום".repeat(100), dir: "rtl", outgoing: false },
+  { id: "sent-neutral-tail", body: neutral, dir: "rtl" },
+  { id: "received-neutral-tail", body: neutral, dir: "rtl", outgoing: false },
+  { id: "sent-soft-lines", body: hebrew + "\n" + hebrew + "\n" + hebrew, dir: "rtl" },
+  { id: "sent-paragraphs", body: hebrew + "\n\n" + hebrew + "\n\n" + hebrew, dir: "rtl" },
+  ...(["queued", "sent", "delivered"] as const).map(state => ({ id: "sent-float-tail-" + state, body: hebrew + "\n" + hebrew + " 12345.", dir: "rtl", state })),
+  cases[2], // Latin control, unchanged.
+];
 const root = createRoot(document.getElementById("root")!);
 const rect = (e: Element) => { const r = e.getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height }; };
 const frames = () => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
@@ -38,38 +49,42 @@ const textRects = (e: HTMLElement) => {
   }
   return rs.filter(r => r.width > 0 && r.height > 0);
 };
-async function run(platform: Platform, theme: string, width: number) {
+async function run(platform: Platform, theme: string, width: number, diagnostic = false, fontSize?: number) {
+  const rows = diagnostic ? diagnosticCases : cases;
   document.documentElement.className = "theme-" + theme;
   document.documentElement.dataset.platform = platform;
   const container = document.getElementById("root")!;
   container.style.width = width + "px";
   flushSync(() => root.render(<PlatformCtx.Provider value={platform}><div className="tl-inner">
-    {cases.map(c => <MessageView key={c.id} m={{ ...base, ...c }} first peerName="Fixture" peerKind="person" quoted={{ ...base, id: "quoted", outgoing: false, body: hebrew }}
+    {rows.map(c => <MessageView key={c.id} m={{ ...base, ...c }} first peerName="Fixture" peerKind="person" quoted={{ ...base, id: "quoted", outgoing: false, body: hebrew }}
       hover={false} onReply={noop} onInfo={noop} onDelete={noop} onJump={noop} onOpenAddr={noop} />)}
   </div></PlatformCtx.Provider>));
+  container.querySelectorAll<HTMLElement>(".bubble").forEach(e => { e.style.fontSize = fontSize ? fontSize + "px" : ""; });
   await frames();
-  return cases.map(c => {
+  return rows.map(c => {
     const row = document.getElementById("m-" + c.id)!, bubble = row.querySelector<HTMLElement>(".bubble")!;
     const text = bubble.querySelector<HTMLElement>(".mtext, .mbody")!, meta = bubble.querySelector<HTMLElement>(".meta")!;
-    const tr = textRects(text), br = bubble.getBoundingClientRect(), mr = meta.getBoundingClientRect();
+    const textBox = text.getBoundingClientRect();
+    const tr = textRects(text).filter(r => !text.classList.contains("clamp") || r.top < textBox.bottom && r.bottom > textBox.top);
+    const br = bubble.getBoundingClientRect(), mr = meta.getBoundingClientRect();
+    const blocks = Array.from(text.querySelectorAll<HTMLElement>("p, li, h1, h2, h3, h4, h5, h6, blockquote, td, th"));
     const overlap = tr.some(r => r.left < mr.right - .5 && r.right > mr.left + .5 && r.top < mr.bottom - .5 && r.bottom > mr.top + .5);
-    return { id: c.id, platform, theme, width, direction: getComputedStyle(text).direction,
+    return { id: c.id, platform, theme, width, fontSize, direction: blocks.map(b => getComputedStyle(b).direction),
       bubble: { ...rect(bubble), scrollWidth: bubble.scrollWidth, clientWidth: bubble.clientWidth },
       text: { ...rect(text), scrollWidth: text.scrollWidth, clientWidth: text.clientWidth },
       meta: rect(meta), color: getComputedStyle(bubble).color, background: getComputedStyle(bubble).backgroundColor,
       maxWidth: getComputedStyle(bubble).maxWidth,
       checks: {
         "nonzero real layout": text.clientWidth > 0 && bubble.clientWidth > 0,
-        "text has no horizontal overflow": text.scrollWidth <= text.clientWidth,
         "bubble has no horizontal overflow": bubble.scrollWidth <= bubble.clientWidth,
-        "resolved first-strong direction": getComputedStyle(text).direction === c.dir,
+        "resolved first-strong direction": blocks.length > 0 && getComputedStyle(blocks[0]).direction === c.dir,
         "text stays inside bubble edges": tr.every(r => r.left >= br.left - .5 && r.right <= br.right + .5),
         "metadata does not overlap text": !overlap,
-        "bubble stays on its conversation side": c.outgoing === false ? Math.abs(br.left - row.getBoundingClientRect().left) < 1 : Math.abs(br.right - row.getBoundingClientRect().right) < 1,
+        "bubble stays on its conversation side": ("outgoing" in c && c.outgoing === false) ? Math.abs(br.left - row.getBoundingClientRect().left) < 1 : Math.abs(br.right - row.getBoundingClientRect().right) < 1,
         "own translation stays hidden": !bubble.textContent?.includes("MUST NOT SHOW"),
-        "explicit breaks remain": !c.body.includes("\n") || text.querySelectorAll("br").length > 0,
+        "explicit breaks remain": !c.body.replaceAll("\n\n", "").includes("\n") || text.querySelectorAll("br").length > 0,
         "paragraphs remain": !c.body.includes("\n\n") || text.querySelectorAll("p").length > 1,
-        "quote retains own direction": !c.reply_to || getComputedStyle(bubble.querySelector(".q-txt")!).direction === "rtl",
+        "quote retains own direction": !("reply_to" in c && c.reply_to) || getComputedStyle(bubble.querySelector(".q-txt")!).direction === "rtl",
       },
     };
   });

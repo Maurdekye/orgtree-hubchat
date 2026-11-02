@@ -12,6 +12,7 @@ import { once } from 'node:events';
 const arg = name => { const i = process.argv.indexOf(name); return i < 0 ? null : process.argv[i + 1]; };
 const repo = process.cwd(), out = path.resolve(arg('--out') || '');
 const ref = arg('--source-ref');
+const diagnostic = process.argv.includes('--diagnostic');
 if (process.env.HUBCHAT_JOB_CONTAINED !== '1' || !/^C:[\\/]orgtree-build[\\/]/i.test(out)) throw Error('Kernel Job and assigned C output required');
 const sessionOf = pid => Number(execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', `(Get-Process -Id ${pid}).SessionId`], { encoding: 'utf8', windowsHide: true }).trim());
 if (sessionOf(process.pid) !== 0) throw Error('Test must run in Session 0');
@@ -82,17 +83,21 @@ try {
     await call('Page.navigate', { url: pathToFileURL(path.join(out, platform + '.html')).href });
     await Promise.race([loaded, timeout(10000, 'Fixture navigation timeout')]);
     await evaluate(`new Promise((resolve,reject)=>{let n=0;const t=setInterval(()=>{if(window.rtlError){clearInterval(t);reject(Error(window.rtlError));}else if(window.rtlFixture){clearInterval(t);resolve(true);}else if(++n>200){clearInterval(t);reject(Error('fixture missing'));}},25)})`);
-    for (const theme of ['dark', 'light']) for (const width of platform === 'desktop' ? [568, 880] : [320, 390]) {
-      result.rows.push(...await evaluate(`window.rtlFixture.run(${JSON.stringify(platform)},${JSON.stringify(theme)},${width})`));
-      if (width === (platform === 'desktop' ? 568 : 320)) {
+    const contexts = diagnostic
+      ? [{ theme: 'dark', width: platform === 'desktop' ? 568 : 320 }, { theme: 'light', width: platform === 'desktop' ? 880 : 390, fontSize: 22 }]
+      : ['dark', 'light'].flatMap(theme => (platform === 'desktop' ? [568, 880] : [320, 390]).map(width => ({ theme, width })));
+    for (const { theme, width, fontSize } of contexts) {
+      result.rows.push(...await evaluate(`window.rtlFixture.run(${JSON.stringify(platform)},${JSON.stringify(theme)},${width},${diagnostic},${fontSize || 'undefined'})`));
+      if (diagnostic || width === (platform === 'desktop' ? 568 : 320)) {
         const shot = await call('Page.captureScreenshot', { format: 'png' });
         fs.writeFileSync(path.join(out, platform + '-' + theme + '.png'), Buffer.from(shot.data, 'base64'));
       }
     }
   }
   result.failed = result.rows.flatMap(r => Object.entries(r.checks).filter(([, ok]) => !ok).map(([check]) => ({ id: r.id, platform: r.platform, theme: r.theme, width: r.width, check })));
-  result.verdict = result.rows.length === 80 && result.failed.length === 0 ? 'PASS' : 'FAIL';
+  result.verdict = result.rows.length === (diagnostic ? 40 : 80) && result.failed.length === 0 ? 'PASS' : 'FAIL';
   await send('Browser.close');
+  await Promise.race([closed, timeout(10000, 'Browser close timed out')]);
 } catch (e) { result.error = String(e.stack || e); }
 finally {
   ws?.close();
@@ -100,5 +105,5 @@ finally {
   result.exit = await Promise.race([closed, timeout(10000, 'Browser did not exit')]);
   fs.writeFileSync(path.join(out, 'browser.log'), logs); save();
 }
-console.log(JSON.stringify({ verdict: result.verdict, rows: result.rows.length, failed: result.failed, error: result.error, exit: result.exit }, null, 2));
+console.log(JSON.stringify({ verdict: result.verdict, rows: result.rows.length, failed: result.failed?.slice(0, 12), failures: result.failed?.length, error: result.error, exit: result.exit }, null, 2));
 process.exitCode = result.verdict === 'PASS' ? 0 : result.verdict === 'FAIL' ? 1 : 2;
