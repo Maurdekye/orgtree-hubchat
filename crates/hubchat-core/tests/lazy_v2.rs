@@ -68,14 +68,8 @@ fn lazy_hubs() -> Option<(String, String)> {
 /// A new device of `me` on `hubs`, once every hub has answered its first
 /// sync to the end.
 async fn new_device(me: &Identity, hubs: &[&str], dir: &std::path::Path) -> Arc<Engine> {
-    let id = uid("dev-");
-    let host = Arc::new(TestHost {
-        downloads: dir.join(&id),
-    });
     let store = Arc::new(Store::open_in_memory().unwrap());
-    let d = Engine::new(store, me.clone(), profile(me.id()), host);
-    d.set_device(&id, &id);
-    d.start().unwrap();
+    let d = device_on(store, me, &uid("dev-"), dir);
     for h in hubs {
         d.add_hub(h).unwrap();
     }
@@ -84,6 +78,18 @@ async fn new_device(me: &Identity, hubs: &[&str], dir: &std::path::Path) -> Arc<
         s.len() == hubs.len() && s.iter().all(|s| s.answered_ms.is_some())
     })
     .await;
+    d
+}
+
+/// A device of `me` with id `id` on `store`, started (the hubs saved in
+/// the store start syncing).
+fn device_on(store: Arc<Store>, me: &Identity, id: &str, dir: &std::path::Path) -> Arc<Engine> {
+    let host = Arc::new(TestHost {
+        downloads: dir.join(id),
+    });
+    let d = Engine::new(store, me.clone(), profile(me.id()), host);
+    d.set_device(id, id);
+    d.start().unwrap();
     d
 }
 
@@ -475,6 +481,67 @@ async fn a_hub_connected_later_fills_in_a_chat_the_device_already_has() {
     let on_screen = shown(&d, &peer);
     let at = |id: &str| on_screen.iter().position(|x| x == id).unwrap();
     assert!(late.iter().all(|id| at(id) > at(&live)), "out of order: {on_screen:?}");
+    d.shutdown();
+}
+
+/// The user's phone after the 1.4.2 update (docket hubchat-after-connecting-
+/// a-second-hub-a-contact-s, reopened 2026-11-28): it had connected hub B
+/// under 1.4.1, which took B's chat list and filled in nothing. The store
+/// is put back to that state (B's older messages not here, nothing paged
+/// back from B) and the engine starts again, as after the update: hub B's
+/// messages from the range the chat covers must still fill in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hub_connected_before_the_update_still_fills_in_after_it() {
+    let Some((hub_a, hub_b)) = lazy_hubs() else {
+        eprintln!("SKIPPED: set HUBCHAT_LAZY_HUB and HUBCHAT_LAZY_HUB2 to two scratch mail hubs");
+        return;
+    };
+    assert_ne!(url(&hub_a), url(&hub_b), "needs two hubs with separate databases");
+    let dir = tempfile::tempdir().unwrap();
+    let alex = Identity::generate("alex").unwrap();
+    let pat = Identity::generate("pat").unwrap();
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    let ca = on_hub(&hub_a, &alex, &pat).await;
+    let cb = on_hub(&hub_b, &alex, &pat).await;
+    let peer = pat.address();
+    let early = send_many(&cb, &pat, &alex, &uid("b-early-"), 5).await;
+    let id = uid("dev-");
+    let d = device_on(store.clone(), &alex, &id, dir.path());
+    d.add_hub(&hub_a).unwrap();
+    until("hub A's first sync", 120, || d.hub_statuses().iter().all(|s| s.answered_ms.is_some()) && d.hub_statuses().len() == 1).await;
+    let mut live = Outgoing::new(&alex.address(), "through A, live");
+    live.id = uid("a-live-");
+    ca.send(&pat, &live).await.unwrap();
+    until("the live message through A", 30, || d.store().message(&live.id).unwrap().is_some()).await;
+    assert_eq!(shown(&d, &peer), vec![live.id.clone()]);
+    let late: BTreeSet<String> = send_many(&cb, &pat, &alex, &uid("b-late-"), 5).await.into_iter().collect();
+    d.add_hub(&hub_b).unwrap();
+    until("hub B's first sync", 120, || {
+        let s = d.hub_statuses();
+        s.len() == 2 && s.iter().all(|s| s.answered_ms.is_some())
+    })
+    .await;
+    // let this build's own fill-in finish, then put back what 1.4.1 left
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    d.shutdown();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    for m in late.iter().chain(early.iter()) {
+        store.delete_message(m).unwrap();
+    }
+    store.clear_history_marks(&url(&hub_b)).unwrap();
+    assert_eq!(shown(&d, &peer), vec![live.id.clone()], "the 1.4.1 state: only A's live message");
+    // the update: the same device starts again on the same store
+    let d = device_on(store.clone(), &alex, &id, dir.path());
+    until("both hubs answer after the restart", 120, || {
+        let s = d.hub_statuses();
+        s.len() == 2 && s.iter().all(|s| s.answered_ms.is_some())
+    })
+    .await;
+    until("hub B's messages in the range the chat covers, after the update", 30, || {
+        let s: BTreeSet<_> = shown(&d, &peer).into_iter().collect();
+        late.is_subset(&s) && s.contains(&live.id)
+    })
+    .await;
     d.shutdown();
 }
 
