@@ -353,8 +353,13 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onContactInfo, 
   const toggleSel = useCallback((m: Message) => setSel((s) => (s.includes(m.id) ? s.filter((x) => x !== m.id) : [...s, m.id])), []);
   const replySel = () => { const ids = msgs.filter((m) => sel.includes(m.id)).map((m) => m.id); if (ids.length && collectReplies(ids)) { setSel([]); comp.current?.focus(); } };
   const info = useCallback((m: Message) => { setSel([]); onInfo(m); }, [onInfo]);
-  // Forward: one message from its menu or hover button, or every selected one in timeline order
-  const forwardOne = useCallback((m: Message) => onForward?.([m.id], () => setSel([])), [onForward]);
+  // Forward: one message from its menu or hover button, or every selected one in timeline order. The rows get one
+  // callback for the life of the chat, whatever the layout passes on each of its renders: a callback that changed
+  // would re-render every row.
+  const forwardRef = useRef(onForward);
+  forwardRef.current = onForward;
+  const canForwardHere = !!onForward;
+  const forwardOne = useCallback((m: Message) => forwardRef.current?.([m.id], () => setSel([])), []);
   const forwardSel = () => {
     const ids = msgs.filter((m) => sel.includes(m.id) && !isLocalId(m.id)).map((m) => m.id);
     if (!ids.length) { toast("These messages are not sent yet."); return; }
@@ -506,13 +511,13 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onContactInfo, 
       const first = !prev || prev.outgoing !== m.outgoing || t - msgTime(prev) > GROUP_GAP || (!m.outgoing && m.kind === "question");
       out.push(
         <MessageView key={m.id} m={m} first={first} peerName={name} peerKind={kind} quoted={quotedOf(m.reply_to)} quotes={quoteLists.get(m.id)} card={cards.get(m.id)} picks={pending.picks[m.id]} notes={notes.get(m.id)} hover={platform === "desktop"} selected={sel.includes(m.id)} highlighted={hl === m.id}
-          onReply={reply} onForward={onForward ? forwardOne : undefined} onSelect={toggleSel} onPick={closed ? undefined : onPick} closed={closed} onInfo={info} onDelete={del} onJump={jump} onOpenAddr={onOpenAddr} onContactInfo={onContactInfo} />,
+          onReply={reply} onForward={canForwardHere ? forwardOne : undefined} onSelect={toggleSel} onPick={closed ? undefined : onPick} closed={closed} onInfo={info} onDelete={del} onJump={jump} onOpenAddr={onOpenAddr} onContactInfo={onContactInfo} />,
       );
       prev = m;
       if (setup?.reply_id === m.id) out.push(setupNote(setup, platform, isWin));
     }
     return out;
-  }, [msgs, newId, name, kind, byId, extra, quoteLists, cards, pending.picks, notes, platform, sel, hl, reply, onForward, forwardOne, toggleSel, onPick, info, del, jump, onOpenAddr, onContactInfo, setup, isWin, closed]);
+  }, [msgs, newId, name, kind, byId, extra, quoteLists, cards, pending.picks, notes, platform, sel, hl, reply, canForwardHere, forwardOne, toggleSel, onPick, info, del, jump, onOpenAddr, onContactInfo, setup, isWin, closed]);
   rows.push(...msgRows);
   if (setup && (!setup.outcome || !msgs.some((m) => m.id === setup.reply_id))) rows.push(setupNote(setup, platform, isWin));
   const p = dmPresence(c, hubs);

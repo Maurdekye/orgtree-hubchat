@@ -10,7 +10,7 @@ const sessionOf = (pid) => { try { return Number(execFileSync('powershell', ['-N
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const script = (p) => [
   ['step', 'header'], ['shot', p + '-01-forwarded-lines'], ['theme', 'light'], ['shot', p + '-01b-light-forwarded-lines'], ['theme', 'dark'],
-  ['step', 'menu'], ['step', 'menu-open'], ['shot', p + '-02-forward-in-the-message-menu'], ['step', 'menu-close'],
+  ['step', 'layout'], ['step', 'menu'], ['step', 'menu-open'], ['shot', p + '-02-forward-in-the-message-menu'], ['step', 'menu-close'],
   ['step', 'select'], ['shot', p + '-03-two-selected-the-bar-offers-forward'],
   ['step', 'picker'], ['shot', p + '-04-forward-to'],
   ['step', 'pick'], ['shot', p + '-05-two-chats-picked-with-a-note'],
@@ -87,7 +87,7 @@ const expectedRed = {
     "what is forwarded is named",
   ],
 };
-const counts = { desktop: 38, android: 35 };
+const counts = { desktop: 40, android: 37 };
 app.whenReady().then(async () => {
   const s = session.defaultSession;
   s.setPermissionRequestHandler((_w, _p, cb) => cb(false)); s.setPermissionCheckHandler(() => false);

@@ -166,6 +166,23 @@ async function run() {
       check("the text shows without any plain first line", shown.startsWith("Lee wrote this last week."), { shown });
       return { lee: text(lee), anon: text(anon), own: text(own) };
     },
+    // The layout around the chat re-renders (its menu opens and closes, the info panel toggles): no message row may
+    // re-render for it. The rows are memoized, and a Forward callback that changed with the layout would redraw
+    // every one of them (a long chat lags: docket hubchat-on-the-steam-frame-lag-when-the-open-cha).
+    "layout": async () => {
+      const w = window as unknown as { __memoMiss?: Record<string, number>; __memoLog?: string[] };
+      w.__memoMiss = {}; w.__memoLog = [];
+      const btn = () => document.querySelector<HTMLElement>(platform === "desktop" ? '.conv-head [aria-label="Contact info"]' : '.appbar [aria-label="More"]');
+      const shown = () => !!document.querySelector(platform === "desktop" ? "aside.info" : ".sheet");
+      btn()?.click(); const opened = await until(shown, 2000); await settle();
+      const whileOpen = { ...(w.__memoMiss ?? {}) }, selOpen = document.querySelectorAll(".msg.sel").length;
+      if (platform === "desktop") btn()?.click(); else document.querySelector<HTMLElement>(".sheet-scrim")?.click();
+      const closed = await until(() => !shown(), 2000); await settle();
+      const miss = { ...(w.__memoMiss ?? {}) }, values = [...(w.__memoLog ?? [])];
+      check("POSITIVE CONTROL: the layout around the chat changed and changed back", opened && closed, { opened, closed });
+      check("a layout change re-renders no message row", Object.keys(miss).length === 0, { miss, whileOpen, selOpen, selAfter: document.querySelectorAll(".msg.sel").length, values });
+      return { miss };
+    },
     // Forward where Reply is: the menu and (desktop) the buttons beside the bubble
     "menu": async () => {
       if (platform === "desktop") {
