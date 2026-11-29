@@ -545,6 +545,125 @@ async fn a_hub_connected_before_the_update_still_fills_in_after_it() {
     d.shutdown();
 }
 
+/// Put the store back to a fill-in that never happened (1.4.1) or failed:
+/// `ids` not here and nothing paged back from `hub`.
+fn lose_fill(d: &Engine, hub: &str, ids: &BTreeSet<String>) {
+    for m in ids {
+        d.store().delete_message(m).unwrap();
+    }
+    d.store().clear_history_marks(&url(hub)).unwrap();
+}
+
+/// Take hub B (behind `fwd`) down and bring it back: a reconnect.
+async fn reconnect(d: &Engine, fwd: &Forwarder) {
+    fwd.down();
+    until("hub B seen down", 60, || {
+        d.hub_statuses().iter().any(|s| s.url == url(&fwd.addr()) && s.state == hubchat_core::engine::HubState::Disconnected)
+    })
+    .await;
+    fwd.up();
+    d.retry_now();
+    until("hub B back", 60, || d.hub_statuses().iter().all(|s| s.state == hubchat_core::engine::HubState::Connected)).await;
+}
+
+/// Docket hubchat-reliably-fetch-dm-history-from-every-con (user 2026-11-29
+/// "improve the robustness of fetching messages from secondary hubs"): a
+/// fill-in that failed (or never ran) is tried again on the hub's next
+/// connect, not only on the first sync after the hub was added.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fill_in_that_failed_runs_again_when_the_hub_reconnects() {
+    let Some((hub_a, hub_b)) = lazy_hubs() else {
+        eprintln!("SKIPPED: set HUBCHAT_LAZY_HUB and HUBCHAT_LAZY_HUB2 to two scratch mail hubs");
+        return;
+    };
+    assert_ne!(url(&hub_a), url(&hub_b), "needs two hubs with separate databases");
+    let dir = tempfile::tempdir().unwrap();
+    let alex = Identity::generate("alex").unwrap();
+    let pat = Identity::generate("pat").unwrap();
+    let fwd = Forwarder::start(&hub_b);
+    let (d, only_b, live) = phone_adds_second_hub(&hub_a, &fwd.addr(), &alex, &pat, dir.path()).await;
+    let peer = pat.address();
+    let late: BTreeSet<_> = only_b.iter().filter(|id| id.starts_with("b-late-")).cloned().collect();
+    until("the first fill-in", 30, || late.is_subset(&shown(&d, &peer).into_iter().collect())).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    lose_fill(&d, &fwd.addr(), &late);
+    assert_eq!(shown(&d, &peer), vec![live.clone()], "the failed fill-in: only A's live message");
+    reconnect(&d, &fwd).await;
+    until("hub B's messages in the range the chat covers, after the reconnect", 30, || {
+        let s: BTreeSet<_> = shown(&d, &peer).into_iter().collect();
+        late.is_subset(&s) && s.contains(&live)
+    })
+    .await;
+    d.shutdown();
+}
+
+/// A gap in the middle of a chat: the device paged hub A back to its start,
+/// so the chat shows A's old messages and its live one; hub B carried
+/// messages between them. Once B's fill-in is lost, B's next connect puts
+/// them back between A's, in time order, without scrolling.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_gap_in_the_middle_of_a_chat_fills_in_when_the_hub_reconnects() {
+    let Some((hub_a, hub_b)) = lazy_hubs() else {
+        eprintln!("SKIPPED: set HUBCHAT_LAZY_HUB and HUBCHAT_LAZY_HUB2 to two scratch mail hubs");
+        return;
+    };
+    assert_ne!(url(&hub_a), url(&hub_b), "needs two hubs with separate databases");
+    let dir = tempfile::tempdir().unwrap();
+    let alex = Identity::generate("alex").unwrap();
+    let pat = Identity::generate("pat").unwrap();
+    let fwd = Forwarder::start(&hub_b);
+    let ca = on_hub(&hub_a, &alex, &pat).await;
+    let cb = on_hub(&hub_b, &alex, &pat).await;
+    let peer = pat.address();
+    let old: Vec<String> = send_many(&ca, &pat, &alex, &uid("a-old-"), 3).await;
+    let mid: BTreeSet<String> = send_many(&cb, &pat, &alex, &uid("b-mid-"), 5).await.into_iter().collect();
+    let d = new_device(&alex, &[&hub_a], dir.path()).await;
+    page_to_start(&d, &peer).await;
+    let mut live = Outgoing::new(&alex.address(), "through A, live");
+    live.id = uid("a-live-");
+    ca.send(&pat, &live).await.unwrap();
+    until("the live message through A", 30, || d.store().message(&live.id).unwrap().is_some()).await;
+    d.add_hub(&fwd.addr()).unwrap();
+    until("the first fill-in", 120, || mid.is_subset(&shown(&d, &peer).into_iter().collect())).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    lose_fill(&d, &fwd.addr(), &mid);
+    let lost: BTreeSet<_> = shown(&d, &peer).into_iter().collect();
+    assert!(mid.is_disjoint(&lost) && old.iter().all(|id| lost.contains(id)), "the lost fill-in: {lost:?}");
+    reconnect(&d, &fwd).await;
+    until("hub B's messages in the middle of the chat, after the reconnect", 30, || mid.is_subset(&shown(&d, &peer).into_iter().collect())).await;
+    let on_screen = shown(&d, &peer);
+    let at = |id: &str| on_screen.iter().position(|x| x == id).unwrap();
+    assert!(mid.iter().all(|id| at(id) > at(&old[old.len() - 1]) && at(id) < at(&live.id)), "out of order: {on_screen:?}");
+    d.shutdown();
+}
+
+/// Without any connect: a wake (the app coming back, retry_now) also looks
+/// for what this device lacks from the hubs that are up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_wake_fills_in_what_the_device_lacks_without_a_reconnect() {
+    let Some((hub_a, hub_b)) = lazy_hubs() else {
+        eprintln!("SKIPPED: set HUBCHAT_LAZY_HUB and HUBCHAT_LAZY_HUB2 to two scratch mail hubs");
+        return;
+    };
+    assert_ne!(url(&hub_a), url(&hub_b), "needs two hubs with separate databases");
+    let dir = tempfile::tempdir().unwrap();
+    let alex = Identity::generate("alex").unwrap();
+    let pat = Identity::generate("pat").unwrap();
+    let (d, only_b, live) = phone_adds_second_hub(&hub_a, &hub_b, &alex, &pat, dir.path()).await;
+    let peer = pat.address();
+    let late: BTreeSet<_> = only_b.iter().filter(|id| id.starts_with("b-late-")).cloned().collect();
+    until("the first fill-in", 30, || late.is_subset(&shown(&d, &peer).into_iter().collect())).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    lose_fill(&d, &hub_b, &late);
+    assert_eq!(shown(&d, &peer), vec![live.clone()]);
+    let answered: Vec<_> = d.hub_statuses().iter().map(|s| (s.url.clone(), s.state.clone())).collect();
+    d.retry_now();
+    // within the passes' spacing (20 s) plus the pages
+    until("hub B's messages after a wake", 60, || late.is_subset(&shown(&d, &peer).into_iter().collect())).await;
+    assert!(d.hub_statuses().iter().all(|s| s.state == hubchat_core::engine::HubState::Connected), "a hub went down meanwhile: {answered:?}");
+    d.shutdown();
+}
+
 /// A hub that is down: scrolling back names it and doesn't wait for it
 /// (the other hub's messages all show); once it is back its messages fill
 /// in, and none of those already on screen go away.
