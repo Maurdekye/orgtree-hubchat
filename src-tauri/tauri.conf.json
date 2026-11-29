@@ -42,6 +42,14 @@
     "android": {
       "versionCode": 1004005
     },
+    "linux": {
+      "appimage": {
+        "bundleMediaFramework": true,
+        "files": {
+          "/usr/share/doc/hubchat/APPIMAGE-THIRD-PARTY.md": "../docs/linux-appimage-third-party.md"
+        }
+      }
+    },
     "windows": {
       "nsis": {
         "installerIcon": "icons/icon.ico",

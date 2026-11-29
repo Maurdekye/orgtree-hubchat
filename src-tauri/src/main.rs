@@ -4,5 +4,8 @@
 fn main() {
     #[cfg(target_os = "linux")]
     hubchat_lib::linux_gamescope::reexec_if_needed();
+    // the AppImage's bundled GStreamer loads only its own plugins
+    #[cfg(target_os = "linux")]
+    hubchat_lib::linux_gstreamer::apply();
     hubchat_lib::run()
 }

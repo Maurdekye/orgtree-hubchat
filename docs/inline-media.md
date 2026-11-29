@@ -47,6 +47,47 @@ at a time (206), as Tauri's own asset protocol answers video:
 `preload="metadata"` reads only the start of the file (and its index at the
 end if it isn't faststart) before Play.
 
+## Linux AppImage: its own GStreamer
+
+WebKitGTK plays video and audio through GStreamer. The AppImage bundles
+GStreamer's core libraries from the Ubuntu 22.04 build machine. Up to 1.4.5
+it bundled no plugins, so the core searched Debian's plugin folder
+(`/usr/lib/x86_64-linux-gnu/gstreamer-1.0`). On Fedora, Arch, openSUSE and
+other distros that use `/usr/lib64` it found nothing, and every video showed
+"This format is not supported here". The .deb uses the system's GStreamer and
+was never affected.
+
+Since 1.4.6 (docket hubchat-linux-appimage-inline-video-audio-doesn-t, user
+2026-11-29 "A"):
+
+- `bundle.linux.appimage.bundleMediaFramework` copies every plugin installed
+  on the build machine into `usr/lib/gstreamer-1.0`, plus the scanner. The
+  build installs base, good, gl and libav (FFmpeg: H.264, AAC).
+  linuxdeploy's AppRun hook points GStreamer at them.
+- `src-tauri/src/linux_gstreamer.rs` (start of `main`) makes that hold even
+  without the hook or after a user's own `GST_PLUGIN_PATH`. When this process
+  runs from its own AppImage and the plugins folder is there, it sets
+  `GST_PLUGIN_SYSTEM_PATH_1_0`, `GST_PLUGIN_PATH_1_0`, the scanner, and
+  `GST_REGISTRY_REUSE_PLUGIN_SCANNER=no`. It also gives the bundled GStreamer
+  its own registry,
+  `$XDG_CACHE_HOME/dev.orgtree.hubchat/gstreamer-1.0/registry-<arch>.bin`:
+  the default one is shared with the system's GStreamer, which may be another
+  version. A plugin built for another GStreamer version is never loaded.
+- External programs Hubchat opens (Open, browsers) get those variables
+  removed again (`strip_external`, called from
+  `linux_gamescope::restore_external_env_from`), so a system video player
+  uses the system's GStreamer.
+- Formats the bundled plugins can't play still get the "not supported here"
+  note. The AppImage grows by the plugins and FFmpeg's libraries; each build
+  log prints the size. Licences: `docs/linux-appimage-third-party.md`,
+  shipped in the AppImage.
+- Check: `.github/ci/linux/appimage-media.sh` runs in every Linux build. It
+  prepares on the build host and checks there and in a `fedora:latest`
+  container that has its own GStreamer installed. The bundled plugins must be
+  present, the registry must list only bundled plugins, and silent synthetic
+  H.264+AAC (.mp4) and VP9+Opus (.webm) clips must decode, by explicit
+  decoders and by `playbin`, into `fakesink`. It fails on the 1.4.5 AppImage.
+
 ## Fullscreen
 
 - **Desktop**: WebView2 asks no permission for fullscreen (Orgtree's maximize

@@ -22,7 +22,7 @@
 //! system's GStreamer, which must not be pointed at the bundled plugins.
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 /// Set by `apply` when the bundled plugins are in use, so `strip_external`
@@ -62,20 +62,50 @@ pub struct Inputs<'a> {
 /// The variables to set before GTK/WebKit start: empty unless this process
 /// runs from its own AppImage and that AppImage has bundled plugins.
 pub fn plan(inp: &Inputs, exists: impl Fn(&Path) -> bool) -> Vec<(&'static str, String)> {
-    let _ = (inp, exists, registry);
-    Vec::new() // red: not yet
+    let Some(_) = inp.appimage.filter(|s| !s.is_empty()) else {
+        return Vec::new();
+    };
+    let Some(root) = inp.appdir.filter(|s| s.starts_with('/')).map(|s| s.trim_end_matches('/')).filter(|s| !s.is_empty()) else {
+        return Vec::new();
+    };
+    // APPDIR inherited from another AppImage that started a native install
+    // of Hubchat: not ours
+    if !inp.exe.is_some_and(|e| e.starts_with(root) && e != Path::new(root)) {
+        return Vec::new();
+    }
+    // paths as text: they are Linux paths whatever the test host
+    let plugins = format!("{root}/{PLUGINS}");
+    if !exists(Path::new(&plugins)) {
+        return Vec::new();
+    }
+    let mut set = vec![
+        ("GST_PLUGIN_SYSTEM_PATH_1_0", plugins.clone()),
+        ("GST_PLUGIN_PATH_1_0", plugins),
+        ("GST_REGISTRY_REUSE_PLUGIN_SCANNER", "no".to_string()),
+    ];
+    for (var, name) in [("GST_PLUGIN_SCANNER_1_0", "gst-plugin-scanner"), ("GST_PTP_HELPER_1_0", "gst-ptp-helper")] {
+        let p = format!("{root}/{HELPERS}/{name}");
+        if exists(Path::new(&p)) {
+            set.push((var, p));
+        }
+    }
+    if let Some(reg) = registry(inp) {
+        set.push(("GST_REGISTRY_1_0", reg));
+    }
+    set.push((MARKER, "1".to_string()));
+    set
 }
 
 /// The bundled GStreamer's own registry cache:
 /// `$XDG_CACHE_HOME/dev.orgtree.hubchat/gstreamer-1.0/registry-<arch>.bin`
 /// (`~/.cache` when `XDG_CACHE_HOME` is unset or relative). None without a
 /// home: GStreamer then keeps its default.
-fn registry(inp: &Inputs) -> Option<PathBuf> {
+fn registry(inp: &Inputs) -> Option<String> {
     let cache = match inp.xdg_cache_home.filter(|s| s.starts_with('/')) {
-        Some(c) => PathBuf::from(c),
-        None => PathBuf::from(inp.home.filter(|s| s.starts_with('/'))?).join(".cache"),
+        Some(c) => c.trim_end_matches('/').to_string(),
+        None => format!("{}/.cache", inp.home.filter(|s| s.starts_with('/'))?.trim_end_matches('/')),
     };
-    Some(cache.join("dev.orgtree.hubchat").join("gstreamer-1.0").join(format!("registry-{}.bin", inp.arch)))
+    Some(format!("{cache}/dev.orgtree.hubchat/gstreamer-1.0/registry-{}.bin", inp.arch))
 }
 
 /// Apply `plan` to this process.
@@ -109,8 +139,12 @@ pub fn apply() {
 /// The variables to remove from an external program's environment: ours,
 /// when `apply` set them (`env` reads this process's environment).
 pub fn external_removals(env: impl Fn(&str) -> Option<String>) -> Vec<&'static str> {
-    let _ = env;
-    Vec::new() // red: not yet
+    if env(MARKER).is_none() {
+        return Vec::new();
+    }
+    let mut out: Vec<&'static str> = MANAGED_VARS.to_vec();
+    out.push(MARKER);
+    out
 }
 
 /// Remove ours from `cmd` (an external program Hubchat opens).
@@ -124,6 +158,7 @@ pub fn strip_external(cmd: &mut Command) {
 mod tests {
     use super::*;
     use std::collections::{BTreeMap, HashSet};
+    use std::path::PathBuf;
 
     const ROOT: &str = "/tmp/.mount_HubchaX1";
 

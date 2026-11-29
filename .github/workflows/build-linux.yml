@@ -59,6 +59,11 @@ jobs:
             libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
             libxdo-dev libdbus-1-dev libgtk-3-dev \
             xvfb dbus-x11 libfuse2
+          # the GStreamer plugins the AppImage bundles (bundleMediaFramework copies every plugin
+          # installed here), libav for H.264/AAC; tools + ffmpeg only for the media check
+          sudo apt-get install -y --no-install-recommends \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-gl gstreamer1.0-libav \
+            gstreamer1.0-tools ffmpeg binutils
 
       - name: Rust ${{ env.RUST_TOOLCHAIN }}
         run: |
@@ -139,6 +144,24 @@ jobs:
           echo "dir=$out" >> "$GITHUB_OUTPUT"
           echo "app=$app" >> "$GITHUB_OUTPUT"
           echo "deb=$deb" >> "$GITHUB_OUTPUT"
+
+      # docket hubchat-linux-appimage-inline-video-audio-doesn-t: the bundled plugins load alone and
+      # decode H.264+AAC and VP9+Opus, here and on Fedora (another GStreamer version in /usr/lib64)
+      - name: AppImage media (Ubuntu host)
+        run: |
+          dpkg-query -W libgstreamer1.0-0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+            gstreamer1.0-gl gstreamer1.0-libav 'libavcodec[0-9]*' 'libavformat[0-9]*' 'libavutil[0-9]*'
+          ls -l "${{ steps.assets.outputs.dir }}/${{ steps.assets.outputs.app }}"
+          .github/ci/linux/appimage-media.sh prepare "${{ steps.assets.outputs.dir }}/${{ steps.assets.outputs.app }}" "$RUNNER_TEMP/media"
+          .github/ci/linux/appimage-media.sh check "$RUNNER_TEMP/media" ubuntu
+
+      - name: AppImage media (Fedora container)
+        run: |
+          docker run --rm -v "$RUNNER_TEMP/media:/media" -v "$PWD/.github/ci/linux:/ci:ro" fedora:latest bash -c '
+            set -e
+            . /etc/os-release; echo "container: $PRETTY_NAME"
+            dnf -y -q install binutils gstreamer1 gstreamer1-plugins-base gstreamer1-plugins-good >/dev/null
+            /ci/appimage-media.sh check /media fedora'
 
       - name: .deb contents and declared dependencies
         run: |

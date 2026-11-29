@@ -185,6 +185,8 @@ pub fn apply_plan(cmd: &mut Command, plan: &ReexecPlan) {
 pub fn restore_external_env_from(cmd: &mut Command, orig_env: Option<&str>) {
     cmd.env_remove(REEXEC_MARKER);
     cmd.env_remove(ORIG_ENV_VAR);
+    // the AppImage's bundled GStreamer paths are not for the system's programs
+    crate::linux_gstreamer::strip_external(cmd);
     if let Some(raw) = orig_env.filter(|s| !s.is_empty()) {
         for (k, val) in decode_orig_env(raw) {
             match val {
