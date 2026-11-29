@@ -2,7 +2,7 @@
 // spec: hubchat-design-opus/spec-copy-mention.md at 19f24b8). Real MessageView, Conversation, ChatRows, RailRows,
 // ContactRow and ConvMenu mounted in an isolated DOM with a synthetic API: nothing is opened, no window, no network.
 // The clipboard is a recording stub (navigator.clipboard.writeText); the real clipboard is never touched.
-// Run under the repository Job limiter (HUBCHAT_JOB_CONTAINED=1, an assigned C:\orgtree-build output).
+// Run under the repository Job limiter (HUBCHAT_JOB_CONTAINED=1, an assigned C:\orgtree-build or S:\orgtree\build output).
 // Phase green: every check passes. Phase red (HUBCHAT_PROOF_PHASE=red, the base before the change): exactly C1-C13
 // fail and the controls CT1-CT4 pass, so the controls really ran.
 // Blocking (Mail hub 2.6.0, docket blocking-contacts-on-the-hub-hubchat-1-4-0-orgtr) ends every contact menu with Block.

@@ -2,7 +2,7 @@
 // "Build it as listed": Open, Contact info, Copy mention, Close DM). The real Android Chats screen (and ChatRows)
 // mounted in an isolated DOM with a synthetic API: nothing is opened, no window, no network. A long-press is the WebView's
 // contextmenu event, the same one the in-text mention long-press already uses. The clipboard is a recording stub.
-// Run under the repository Job limiter (HUBCHAT_JOB_CONTAINED=1, an assigned C:\orgtree-build output).
+// Run under the repository Job limiter (HUBCHAT_JOB_CONTAINED=1, an assigned C:\orgtree-build or S:\orgtree\build output).
 // Phase green: every check passes. Phase red (HUBCHAT_PROOF_PHASE=red, the base before the change): exactly L1-L6
 // fail and the controls L7, L8, CT1-CT3 pass, so the controls really ran.
 // Blocking (Mail hub 2.6.0, docket blocking-contacts-on-the-hub-hubchat-1-4-0-orgtr) adds Block (Unblock when blocked)

@@ -1,6 +1,6 @@
 // Shared set-up for the symmetry S4 mounted proofs: bundle an entry with esbuild (dependencies read in place),
 // mount it in jsdom, hand back a check recorder. Synthetic API only, never a live hub. Run under the repository
-// Job limiter (HUBCHAT_JOB_CONTAINED=1, an assigned C:\orgtree-build output); no dependency copies.
+// Job limiter (HUBCHAT_JOB_CONTAINED=1, an assigned C:\orgtree-build or S:\orgtree\build output); no dependency copies.
 import fs from 'node:fs';
 import path from 'node:path';
 import {createRequire} from 'node:module';
@@ -8,7 +8,7 @@ import {pathToFileURL} from 'node:url';
 
 export async function boot(entryName) {
   const repo = process.cwd(), out = process.env.HUBCHAT_RENDERER_OUT;
-  if (process.env.HUBCHAT_JOB_CONTAINED !== '1' || !/^C:[\\/]orgtree-build[\\/]/i.test(out || '')) throw Error('Assigned C output and Job required');
+  if (process.env.HUBCHAT_JOB_CONTAINED !== '1' || !/^(C:[\\/]orgtree-build|S:[\\/]orgtree[\\/]build)[\\/]/i.test(out || '')) throw Error('Assigned build output (C:/orgtree-build or S:/orgtree/build) and Job required');
   const hub = createRequire(path.join(process.env.HUBCHAT_DEPENDENCY_ROOT, 'package.json'));
   const deps = createRequire(path.join(process.env.HUBCHAT_DOM_DEPENDENCY_ROOT, 'package.json'));
   fs.mkdirSync(out, {recursive: true});
