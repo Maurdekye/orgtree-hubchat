@@ -177,7 +177,24 @@ async fn a_cleared_about_line_reaches_every_device_online_and_from_offline() {
     until("the pc takes the clear made offline", 15, || pc.profile().blurb.is_empty()).await;
     assert_eq!(phone.profile().blurb, "", "the phone's clear stands");
 
-    for e in [&pc, &phone] {
+    // a device that never synced renames offline (its about line unknown,
+    // empty): the name reaches the hub, the about line set elsewhere stays
+    pc.set_profile("Ann", "climber").await.unwrap();
+    hub_has(&hub, &ann, "Ann", "climber").await;
+    let tablet_store = Arc::new(Store::open_in_memory().unwrap());
+    tablet_store.set_meta("profile.name", "Ann").unwrap();
+    // the hub is saved (the edit is owed to it), the tablet not yet synced
+    tablet_store.add_hub(HubAddress::parse(&hub).unwrap().as_str(), "2026-11-29T00:00:00Z").unwrap();
+    let tablet = reopened(&ann, "ann-tablet", dir.path(), tablet_store);
+    tablet.set_profile("Ann Smith", "").await.unwrap();
+    tablet.start().unwrap();
+    connected(&tablet).await;
+    hub_has(&hub, &ann, "Ann Smith", "climber").await;
+    until("the tablet takes the about line", 15, || tablet.profile().blurb == "climber").await;
+    until("the pc takes the name", 15, || pc.profile().org_name == "Ann Smith").await;
+    assert_eq!(pc.profile().blurb, "climber", "a name-only edit blanked the about line");
+
+    for e in [&pc, &phone, &tablet] {
         e.shutdown();
     }
 }

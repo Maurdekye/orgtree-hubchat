@@ -112,6 +112,24 @@ fn a_clear_made_on_another_device_reaches_this_one() {
 }
 
 #[test]
+fn an_edit_stamps_only_the_fields_it_changed() {
+    // @rig-sol-b's bounce mc97d93eba410: a name-only edit on a device that
+    // never knew the about line stamped its empty about line, a "clear" that
+    // then blanked the about line set on another device
+    let (e, _ev, s) = engine_with(&[A], "Ann");
+    e.stamp_profile("Ann Smith", "").unwrap();
+    let (name_at, about_at) = e.profile_times();
+    assert!(name_at.is_some(), "the name changed: stamped");
+    assert_eq!(about_at, None, "the about line did not change: no time, so it is no clear");
+    e.profile_registered(A).unwrap();
+    assert!(!owed(&s, A), "a register carries the name; nothing is a clear");
+    // nor an unchanged name an about-only edit leaves alone
+    let (e, _ev, _s) = engine_with(&[A], "Ann");
+    e.stamp_profile("Ann", "hiker").unwrap();
+    assert_eq!(e.profile_times().0, None, "the old name is not made new");
+}
+
+#[test]
 fn a_clear_made_offline_stays_owed_past_a_register() {
     // a register never blanks a field on the hub, so it cannot carry a clear:
     // the profile change after it (tell_profile) must
