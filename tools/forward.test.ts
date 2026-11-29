@@ -2,7 +2,7 @@
 //   node --test tools/forward.test.ts
 import test from "node:test";
 import assert from "node:assert/strict";
-import { canForward, forwardDoneText, forwardFileNotes, forwardHead, forwardLabel, forwardPlan, forwardPreview, forwardSendLabel, FORWARD_MAX_CHATS, FORWARD_MAX_MESSAGES } from "../src/lib/forward.ts";
+import { canForward, forwardDoneText, forwardFileNotes, forwardHead, forwardHubs, forwardLabel, forwardPlan, forwardPreview, forwardSendLabel, FORWARD_MAX_CHATS, FORWARD_MAX_MESSAGES } from "../src/lib/forward.ts";
 import type { ForwardCheck, Message } from "../src/api";
 
 const ME = "me.000000", BOB = "bob.222222", ALICE = "alice.1a2b3c";
@@ -70,6 +70,15 @@ test("the picker's plan: what goes, what is fetched first, what is left out", ()
   assert.equal(forwardFileNotes(forwardPlan(copied, [["https://hub-a"], ["https://hub-b", "https://hub-a"]])).download, null, "every picked chat is on the file's hub");
   assert.equal(forwardFileNotes(forwardPlan(copied, [["https://hub-a"], ["https://hub-b"]])).download, "1 file is not on this device yet and is downloaded first: raw.csv", "one picked chat is on another hub only");
   assert.equal(forwardFileNotes(forwardPlan(copied, [[]])).download, "1 file is not on this device yet and is downloaded first: raw.csv", "a chat no hub lists");
+  // which hubs can copy for a chat, as the core decides it: the hubs that list it, and for a pinned chat that hub alone
+  const both = [{ url: "https://hub-a", online: true }, { url: "https://hub-b", online: false }];
+  assert.deepEqual(forwardHubs({ pinned: null, hubs: both }), ["https://hub-a", "https://hub-b"]);
+  assert.deepEqual(forwardHubs({ pinned: "https://hub-b", hubs: both }), ["https://hub-b"]);
+  assert.deepEqual(forwardHubs({ pinned: "https://hub-c", hubs: both }), [], "pinned to a hub that does not list the chat");
+  assert.deepEqual(forwardHubs(undefined), [], "not known yet");
+  // a chat on both hubs but pinned to the other one: the file passes through this device, and the line says so
+  assert.equal(forwardFileNotes(forwardPlan(copied, [forwardHubs({ pinned: "https://hub-b", hubs: both })])).download, "1 file is not on this device yet and is downloaded first: raw.csv");
+  assert.equal(forwardFileNotes(forwardPlan(copied, [forwardHubs({ pinned: "https://hub-a", hubs: both })])).download, null);
   const many = forwardFileNotes(forwardPlan([check("a", { files: ["1", "2", "3", "4", "5"].map((n) => ({ name: n + ".bin", bytes: 1, state: "gone" as const })) })]));
   assert.equal(many.gone, "5 files are no longer available and will not be forwarded: 1.bin, 2.bin, 3.bin and 2 more");
 });

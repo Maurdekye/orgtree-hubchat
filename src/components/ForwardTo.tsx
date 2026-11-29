@@ -4,9 +4,9 @@
 // message of its own. The core is asked first what the forward takes (a file downloaded first, a file left out, a
 // message that cannot go), then builds each message itself: this view only names messages and chats.
 import { useEffect, useMemo, useState } from "react";
-import { api, newId, type Contact, type ForwardCheck, type Message } from "../api";
+import { api, newId, type Contact, type ForwardCheck, type Message, type SendRoute } from "../api";
 import { openDm } from "../lib/dm";
-import { FORWARD_MAX_CHATS, forwardDoneText, forwardFileNotes, forwardPlan, forwardSendLabel } from "../lib/forward";
+import { FORWARD_MAX_CHATS, forwardDoneText, forwardFileNotes, forwardHubs, forwardPlan, forwardSendLabel } from "../lib/forward";
 import { bytes } from "../lib/format";
 import { Icon } from "../lib/icons";
 import { canMessage, lockBarText } from "../lib/lockdown";
@@ -52,8 +52,15 @@ export function ForwardTo({ ids, from, onClose, onDone }: Props) {
     api.message(ids[0]).then((m) => { if (live) setFirst(m); }, () => {});
     return () => { live = false; };
   }, [ids]);
-  // the hubs each picked chat is on: a file its hub copies itself is downloaded only for a chat elsewhere
-  const pickedHubs = useMemo(() => picked.map((p) => snap.byAddr.get(p)?.hubs ?? []), [picked, snap.byAddr]);
+  // where each picked chat's messages can go, asked of the core (its hubs, its pin): a file its hub copies itself
+  // is downloaded only for a chat that hub cannot copy it for. Until the answer is here the line stays.
+  const [routes, setRoutes] = useState<Record<string, SendRoute>>({});
+  useEffect(() => {
+    let live = true;
+    for (const p of picked) if (!routes[p]) api.sendRoute(p).then((r) => { if (live) setRoutes((all) => ({ ...all, [p]: r })); }, () => {});
+    return () => { live = false; };
+  }, [picked, routes]);
+  const pickedHubs = useMemo(() => picked.map((p) => forwardHubs(routes[p])), [picked, routes]);
   const plan = useMemo(() => (checks ? forwardPlan(checks, pickedHubs) : null), [checks, pickedHubs]);
   const files = plan ? forwardFileNotes(plan) : { download: null, gone: null };
 

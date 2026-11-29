@@ -265,3 +265,97 @@ async fn a_file_the_hub_copied_is_queued_as_uploaded_and_goes_through_that_hub()
     f.incoming("in1", ALICE, json!({ "attachments": [{ "id": "h1", "name": "chart.png", "bytes": 5 }] }));
     assert_eq!(f.e.forward_check(&["in1".into()]).unwrap()[0].files[0].hub, None);
 }
+
+/// A hub at a real port that refuses every copy and would hand the file over
+/// to anyone who asked: what it was asked, in order.
+async fn refusing_hub() -> (String, Arc<Mutex<Vec<String>>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let seen = asked.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = listener.accept().await else { return };
+            let seen = seen.clone();
+            tokio::spawn(async move {
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    let mut b = [0];
+                    if s.read_exact(&mut b).await.is_err() {
+                        return;
+                    }
+                    head.push(b[0]);
+                }
+                let head = String::from_utf8_lossy(&head).to_lowercase();
+                let length: usize = head.lines().find_map(|l| l.strip_prefix("content-length:")).and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+                let mut body = vec![0; length];
+                let _ = s.read_exact(&mut body).await;
+                let line = head.lines().next().unwrap_or_default().to_string();
+                seen.lock().unwrap().push(line.clone());
+                let answer = if line.starts_with("get /api/attachments/") {
+                    "HTTP/1.1 200 OK\r\ncontent-length: 5\r\nconnection: close\r\n\r\n12345".to_string()
+                } else {
+                    let why = r#"{"detail":"the copy failed"}"#;
+                    format!("HTTP/1.1 500 Internal Server Error\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{why}", why.len())
+                };
+                let _ = s.write_all(answer.as_bytes()).await;
+                let _ = s.shutdown().await;
+            });
+        }
+    });
+    (url, asked)
+}
+
+/// The hub has the file, lists the chat and can copy, and the copy fails:
+/// the forward fails and says so. The file is NOT fetched to this device
+/// instead (USER 2026-11-29 17:44Z; integration review of d0753de).
+#[tokio::test]
+async fn a_copy_that_fails_does_not_bring_the_file_to_this_device() {
+    let f = fixture();
+    let (url, asked) = refusing_hub().await;
+    f.e.store.add_hub(&url, "t0").unwrap();
+    f.e.hubs.lock().unwrap().insert(
+        url.clone(),
+        HubRuntime {
+            client: HubClient::new(HubAddress::parse(&url).unwrap()),
+            status: HubStatus {
+                url: url.clone(),
+                name: "refusing".into(),
+                state: HubState::Connected,
+                error: None,
+                retry_at_ms: None,
+                max_attachment_bytes: 1_000_000,
+                features: vec!["attachment-copy".into()],
+                version: None,
+                answered_ms: None,
+                waiting_since_ms: None,
+                translation: None,
+                clock_offset_ms: None,
+            },
+            retry_now: Arc::new(Notify::new()),
+            kick: Arc::new(Notify::new()),
+            fill: Arc::new(Notify::new()),
+            stop: CancelFlag::default(),
+        },
+    );
+    let bob: crate::hub::RosterEntry = serde_json::from_value(json!({ "slug": BOB, "org_name": "Bob", "online": true })).unwrap();
+    f.e.store.set_roster(&url, &[bob]).unwrap();
+    assert!(f.e.store.hubs_reaching(BOB).unwrap().iter().any(|(u, _)| u == &url), "POSITIVE CONTROL: this hub lists the chat");
+    let env: crate::hub::Envelope = serde_json::from_value(json!({ "id": "in1", "from": ALICE, "to": f.me(), "body": "Hello",
+        "sent_at": "2026-11-29T14:02:11.523Z", "received_at": "2026-11-29T14:02:12.000Z",
+        "attachments": [{ "id": "h1", "name": "chart.png", "bytes": 5 }] }))
+    .unwrap();
+    assert!(f.e.store.insert_incoming(&url, &env, "2026-11-29T14:02:12.100Z").unwrap());
+    assert_eq!(f.e.forward_check(&["in1".into()]).unwrap()[0].files[0].hub.as_deref(), Some(url.as_str()), "POSITIVE CONTROL: asked first, this hub would copy the file");
+
+    let err = f.e.forward("f1", BOB, "in1").await.unwrap_err().to_string();
+    let asked = asked.lock().unwrap().clone();
+    assert!(asked.iter().any(|l| l.starts_with("post /api/attachments/copy ")), "POSITIVE CONTROL: the hub was asked for the copy: {asked:?}");
+    assert!(!asked.iter().any(|l| l.starts_with("get /api/attachments/")), "the file was fetched to this device instead: {asked:?}");
+    assert!(err.contains("chart.png could not be copied"), "{err}");
+    assert!(f.e.store.message("f1").unwrap().is_none(), "nothing is queued");
+    assert_eq!(f.get("in1").attachments[0].local_path, None);
+    let left: Vec<_> = std::fs::read_dir(f.e.host.staging_dir()).into_iter().flatten().flatten().map(|e| e.path()).collect();
+    assert!(left.is_empty(), "nothing of the file is on this device: {left:?}");
+}

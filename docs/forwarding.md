@@ -73,8 +73,9 @@ Message info says "as stated by the sender".
     away (`Engine::route_of`): the copy exists nowhere else. A copy never sent is swept by the hub after a week.
   - otherwise it passes through this device: `Engine::pass_through` downloads it into a folder of the forward's own
     under the core's private storage (`Host::staging_dir`), the queue takes its usual private copy, and the folder is
-    removed. The original message still says the file is on the hub; nothing is written to the download folder. A
-    hub that refuses the copy is handled the same way.
+    removed. The original message still says the file is on the hub; nothing is written to the download folder.
+  - a hub that should copy and fails (the file expired there, the hub answers an error) fails the forward, which
+    says so; the file does not pass through this device instead.
   So a forward works on every hub and across hubs.
 - A forward of a forward passes the first `salt`, `who` and `at` on unchanged: the first author stays, and whoever
   forwarded it in between is not named.
@@ -89,7 +90,8 @@ Message info says "as stated by the sender".
   message's `meta` column (`Meta.forward`); `Store::messages_where` finds the author on every read.
 - `engine_forward.rs`: `Engine::forward(id, peer, source)` builds the new message from the stored row (the UI passes
   no text and no path) and `Engine::forward_check(ids)` tells the picker what it takes: a file's `hub` names the hub
-  that would copy it, and the picker says "downloaded first" only for a picked chat that hub does not list. Commands
+  that would copy it, and the picker says "downloaded first" only for a picked chat that hub cannot copy it for
+  (`forwardHubs`, from the chat's send route: its hubs, or its pinned hub alone). Commands
   `hc_forward` and `hc_forward_check`.
 - `Engine::stamp` gives messages queued in one burst strictly increasing times, so several forwards and their note
   keep their order (the queue and the chat sort by that time, to the millisecond).

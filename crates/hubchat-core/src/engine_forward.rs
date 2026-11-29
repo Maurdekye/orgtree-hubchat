@@ -173,11 +173,14 @@ impl Engine {
             // one message goes through one hub: a second hub's file passes through this device
             if ready.iter().all(|r| &r.hub == hub) {
                 if let Some(client) = self.copies_for(peer, hub)? {
-                    // a hub that refuses the copy still has the file: it passes through instead
-                    if let Ok(made) = client.copy_attachment(&self.me, hub_id).await {
-                        ready.push(ReadyFile { position: place, name: a.name.clone(), bytes: a.bytes, hub_id: made.id, hub: hub.clone() });
-                        continue;
-                    }
+                    // this hub lists the chat and can copy: the file does not come to this device, also
+                    // when the copy fails. The forward fails then, and says so.
+                    let made = client
+                        .copy_attachment(&self.me, hub_id)
+                        .await
+                        .map_err(|e| Error::Invalid(format!("{} could not be copied on its hub to forward it: {e}", a.name)))?;
+                    ready.push(ReadyFile { position: place, name: a.name.clone(), bytes: a.bytes, hub_id: made.id, hub: hub.clone() });
+                    continue;
                 }
             }
             let dir = passing.0.get_or_insert_with(|| self.host.staging_dir().join(uuid::Uuid::new_v4().simple().to_string())).clone();

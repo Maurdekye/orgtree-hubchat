@@ -1,7 +1,7 @@
 // Forwarding messages to other chats (docs/question-cards.md, "A forwarded message"): what the bubble's header,
 // the chat list and the Forward-to picker say. Pure: the core builds and checks the messages themselves
 // (crates/hubchat-core/src/forward.rs), the UI names a message and a chat.
-import type { ForwardCheck, Message } from "../api";
+import type { ForwardCheck, Message, SendRoute } from "../api";
 
 /** The most chats one forward goes to, and the most messages it takes (Orgtree's chats panel has the same two). */
 export const FORWARD_MAX_CHATS = 10;
@@ -52,8 +52,16 @@ export interface ForwardPlan {
   largest: number;
 }
 
-/** What the picker says before Send, from the core's answer about each message. `picked`: the hubs each picked
- *  chat is on. A file its hub copies itself is downloaded only for a picked chat that hub does not list. */
+/** The hubs whose own copy of a file a forward to this chat can use, as the core decides it (`copies_for`): the hubs
+ *  that list the chat, and for a chat pinned to one hub that hub alone. Not known yet: none. */
+export function forwardHubs(route: Pick<SendRoute, "pinned" | "hubs"> | undefined): string[] {
+  if (!route) return [];
+  const urls = route.hubs.map((h) => h.url);
+  return route.pinned ? urls.filter((u) => u === route.pinned) : urls;
+}
+
+/** What the picker says before Send, from the core's answer about each message. `picked`: `forwardHubs` of each
+ *  picked chat. A file its hub copies itself is downloaded only for a picked chat that hub cannot copy it for. */
 export function forwardPlan(checks: ForwardCheck[], picked: string[][] = []): ForwardPlan {
   const ok = checks.filter((c) => !c.refused);
   const files = ok.flatMap((c) => c.files);
