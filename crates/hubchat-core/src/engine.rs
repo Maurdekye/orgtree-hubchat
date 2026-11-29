@@ -2003,15 +2003,21 @@ impl Engine {
     /// Take a message into the outgoing queue with what it keeps as `meta`:
     /// its files copied first, then one transaction.
     async fn admit(&self, msg: NewOutgoing, meta: Option<String>) -> Result<()> {
+        self.admit_with(msg, meta, &[]).await
+    }
+
+    /// `admit`, with files that are on a hub already (`ReadyFile`).
+    async fn admit_with(&self, msg: NewOutgoing, meta: Option<String>, ready: &[crate::store::ReadyFile]) -> Result<()> {
         // Copy/hash on the blocking pool; no network and no SQLite lock during I/O.
         // Admission and ownership of the snapshot then commit without an await.
         let prepared = crate::staging::prepare_task(self.host.clone(), msg).await?;
-        self.store.queue_prepared(
+        self.store.queue_prepared_with(
             &prepared.message,
             &self.stamp(),
             &prepared.digests,
             &prepared.paths,
             meta.as_deref(),
+            ready,
         )?;
         let msg = prepared.commit();
         if !msg.attachments.is_empty() || msg.body.len() as u64 > BODY_INLINE_MAX {
@@ -2134,8 +2140,23 @@ impl Engine {
     #[cfg(test)]
     async fn send_one(&self, id: &str) -> Result<bool> {
         let Some(m) = self.store.message(id)? else { return Ok(false) };
-        let Some(route) = self.route(&m.peer, &self.connected_hubs())?.next else { return Ok(false) };
+        let Some(route) = self.route_of(&m, &self.connected_hubs())? else { return Ok(false) };
         self.send_one_on(id, route).await
+    }
+
+    /// The hub a queued message goes through next. One with a file that is
+    /// only a copy on a hub (a forward made there, engine_forward.rs) goes
+    /// through that hub and waits while it is away: the file exists nowhere
+    /// else, not even on this device. Every other message: the chat's route.
+    pub(super) fn route_of(&self, m: &Message, connected: &[(String, HubClient, u64)]) -> Result<Option<(String, HubClient, u64)>> {
+        let only = m.attachments.iter().find(|a| a.state == "uploaded" && a.staged_path.is_none() && a.source.is_none()).and_then(|a| a.hub.as_deref());
+        if let Some(hub) = only {
+            // a hub that was removed since: the usual route, which says the file is missing
+            if self.hubs.lock().unwrap().contains_key(hub) {
+                return Ok(connected.iter().find(|(u, _, _)| u == hub).cloned());
+            }
+        }
+        Ok(self.route(&m.peer, connected)?.next)
     }
 
     /// The scheduler has reserved a file slot when this message needs one.

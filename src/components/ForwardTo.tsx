@@ -52,7 +52,9 @@ export function ForwardTo({ ids, from, onClose, onDone }: Props) {
     api.message(ids[0]).then((m) => { if (live) setFirst(m); }, () => {});
     return () => { live = false; };
   }, [ids]);
-  const plan = useMemo(() => (checks ? forwardPlan(checks) : null), [checks]);
+  // the hubs each picked chat is on: a file its hub copies itself is downloaded only for a chat elsewhere
+  const pickedHubs = useMemo(() => picked.map((p) => snap.byAddr.get(p)?.hubs ?? []), [picked, snap.byAddr]);
+  const plan = useMemo(() => (checks ? forwardPlan(checks, pickedHubs) : null), [checks, pickedHubs]);
   const files = plan ? forwardFileNotes(plan) : { download: null, gone: null };
 
   // the rows: open chats, then everyone else on your hubs, each once

@@ -52,14 +52,15 @@ export interface ForwardPlan {
   largest: number;
 }
 
-/** What the picker says before Send, from the core's answer about each message. */
-export function forwardPlan(checks: ForwardCheck[]): ForwardPlan {
+/** What the picker says before Send, from the core's answer about each message. `picked`: the hubs each picked
+ *  chat is on. A file its hub copies itself is downloaded only for a picked chat that hub does not list. */
+export function forwardPlan(checks: ForwardCheck[], picked: string[][] = []): ForwardPlan {
   const ok = checks.filter((c) => !c.refused);
   const files = ok.flatMap((c) => c.files);
   return {
     ids: ok.map((c) => c.id),
     refused: checks.filter((c) => c.refused).map((c) => ({ id: c.id, why: c.refused! })),
-    download: files.filter((f) => f.state === "hub").map((f) => f.name),
+    download: files.filter((f) => f.state === "hub" && (!f.hub || picked.some((hubs) => !hubs.includes(f.hub!)))).map((f) => f.name),
     gone: files.filter((f) => f.state === "gone").map((f) => f.name),
     largest: ok.reduce((n, c) => Math.max(n, c.bytes), 0),
   };

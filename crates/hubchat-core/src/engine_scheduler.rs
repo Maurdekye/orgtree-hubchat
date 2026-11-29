@@ -57,10 +57,7 @@ impl Engine {
                             if active.values().any(|value| value == &key) {
                                 continue;
                             }
-                            let route = match self.route(&m.peer, &self.connected_hubs()) {
-                                Ok(r) => r.next,
-                                Err(_) => None,
-                            };
+                            let route = self.route_of(m, &self.connected_hubs()).unwrap_or(None);
                             let Some(route) = route else {
                                 continue;
                             };

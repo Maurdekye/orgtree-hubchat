@@ -245,3 +245,23 @@ async fn several_forwards_and_their_note_keep_their_order() {
     let queued = f.e.store.queued().unwrap();
     assert_eq!(queued.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), vec!["f-a", "f-b", "f-c", "f-d", "f-e", "f-g", "note"]);
 }
+
+#[tokio::test]
+async fn a_file_the_hub_copied_is_queued_as_uploaded_and_goes_through_that_hub() {
+    let f = fixture();
+    let picked = f.file("notes.txt", b"my notes");
+    let msg = NewOutgoing { id: "q1".into(), peer: BOB.into(), body: "both".into(), kind: None, reply_to: None, attachments: vec![NewAttachment { name: "notes.txt".into(), bytes: 8, source: picked }] };
+    let ready = [crate::store::ReadyFile { position: 0, name: "chart.png".into(), bytes: 5, hub_id: "copy-1".into(), hub: HUB.into() }];
+    f.e.admit_with(msg, None, &ready).await.unwrap();
+    let m = f.get("q1");
+    assert_eq!(m.attachments.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), vec!["chart.png", "notes.txt"], "each file at its place");
+    let copy = &m.attachments[0];
+    assert_eq!((copy.state.as_str(), copy.hub_id.as_deref(), copy.hub.as_deref(), copy.upload_confirmed), ("uploaded", Some("copy-1"), Some(HUB), 5));
+    assert_eq!((copy.source.clone(), copy.staged_path.clone()), (None, None), "nothing of it is on this device");
+    assert!(m.attachments[1].staged_path.is_some(), "POSITIVE CONTROL: a picked file has its private copy, as for any send");
+    // the copy exists on that hub only, so the message waits for it rather than go another way
+    assert!(f.e.route_of(&m, &[]).unwrap().is_none());
+    // no hub that could copy is connected here: asked first, the file would pass through this device
+    f.incoming("in1", ALICE, json!({ "attachments": [{ "id": "h1", "name": "chart.png", "bytes": 5 }] }));
+    assert_eq!(f.e.forward_check(&["in1".into()]).unwrap()[0].files[0].hub, None);
+}

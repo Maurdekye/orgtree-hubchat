@@ -190,9 +190,15 @@ pub fn notice(preview: &str) -> String {
 pub struct ForwardFile {
     pub name: String,
     pub bytes: u64,
-    /// `here`: this device holds it. `hub`: it is downloaded first. `gone`:
+    /// `here`: this device holds it. `hub`: it is on a hub only. `gone`:
     /// it is neither here nor on a hub any more, so the forward goes without it.
     pub state: &'static str,
+    /// For `hub`: the hub that can copy the file itself (`attachment-copy`),
+    /// so a forward to a chat on that hub brings no bytes to this device.
+    /// Without it, or to a chat elsewhere, the file passes through this
+    /// device (a hidden folder, never Downloads).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hub: Option<String>,
 }
 
 /// What forwarding one message would take (`Engine::forward_check`).

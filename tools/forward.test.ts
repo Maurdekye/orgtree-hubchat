@@ -64,6 +64,12 @@ test("the picker's plan: what goes, what is fetched first, what is left out", ()
   assert.equal(notes.download, "1 file is not on this device yet and is downloaded first: raw.csv");
   assert.equal(notes.gone, "1 file is no longer available and will not be forwarded: old.zip");
   assert.deepEqual(forwardFileNotes(forwardPlan([check("a")])), { download: null, gone: null });
+  // a file its hub copies itself (the core names the hub) is not downloaded for a chat on that hub
+  const copied = [check("a", { files: [{ name: "raw.csv", bytes: 9, state: "hub" as const, hub: "https://hub-a" }] })];
+  assert.equal(forwardFileNotes(forwardPlan(copied)).download, null, "nothing is picked yet");
+  assert.equal(forwardFileNotes(forwardPlan(copied, [["https://hub-a"], ["https://hub-b", "https://hub-a"]])).download, null, "every picked chat is on the file's hub");
+  assert.equal(forwardFileNotes(forwardPlan(copied, [["https://hub-a"], ["https://hub-b"]])).download, "1 file is not on this device yet and is downloaded first: raw.csv", "one picked chat is on another hub only");
+  assert.equal(forwardFileNotes(forwardPlan(copied, [[]])).download, "1 file is not on this device yet and is downloaded first: raw.csv", "a chat no hub lists");
   const many = forwardFileNotes(forwardPlan([check("a", { files: ["1", "2", "3", "4", "5"].map((n) => ({ name: n + ".bin", bytes: 1, state: "gone" as const })) })]));
   assert.equal(many.gone, "5 files are no longer available and will not be forwarded: 1.bin, 2.bin, 3.bin and 2 more");
 });

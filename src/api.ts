@@ -255,12 +255,15 @@ export interface ForwardMark {
   from?: string;
 }
 
-/** One file of a message asked about before it is forwarded: here on this device, downloaded from a hub first,
- *  or gone (the forward goes without it). */
+/** One file of a message asked about before it is forwarded: here on this device, on a hub only, or gone (the
+ *  forward goes without it). */
 export interface ForwardFile {
   name: string;
   bytes: number;
   state: "here" | "hub" | "gone";
+  /** For "hub": the hub that copies the file itself for a chat it lists, so nothing is downloaded. Without it, or
+   *  for a chat on another hub, the file is downloaded first (to a hidden folder, never Downloads). */
+  hub?: string;
 }
 
 /** What forwarding one message would take, as the core tells it before Send. */

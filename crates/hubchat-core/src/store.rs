@@ -874,6 +874,15 @@ impl Store {
 
     /// `meta`: a multi-reply's replies and the options it picks, kept with it.
     pub(crate) fn queue_prepared(&self, msg: &NewOutgoing, now: &str, digests: &[String], paths: &[String], meta: Option<&str>) -> Result<()> {
+        self.queue_prepared_with(msg, now, digests, paths, meta, &[])
+    }
+
+    /// `queue_prepared`, with files that are on a hub already (`ready`, each
+    /// at its place among the message's files): stored as uploaded, with no
+    /// copy on this device. The message's own files take the other places
+    /// in their order.
+    pub(crate) fn queue_prepared_with(&self, msg: &NewOutgoing, now: &str, digests: &[String], paths: &[String], meta: Option<&str>, ready: &[ReadyFile]) -> Result<()> {
+        let mut free = (0..msg.attachments.len() + ready.len()).filter(|p| !ready.iter().any(|r| r.position == *p));
         self.with(|c| {
             let tx = c.transaction()?;
             tx.execute(
@@ -883,10 +892,18 @@ impl Store {
             )?;
             link_replies(&tx, &msg.id, &crate::questions::Meta::load(meta).replies)?;
             for (i, a) in msg.attachments.iter().enumerate() {
+                let position = free.next().unwrap_or(i);
                 tx.execute(
                     "INSERT INTO attachments(local_id, message_id, position, name, bytes, source, source_sha256, staged_path, state)
                      VALUES(?,?,?,?,?,?,?,?,'pending')",
-                    params![uuid::Uuid::new_v4().simple().to_string(), msg.id, i as i64, a.name, a.bytes, a.source, digests.get(i), paths.get(i)],
+                    params![uuid::Uuid::new_v4().simple().to_string(), msg.id, position as i64, a.name, a.bytes, a.source, digests.get(i), paths.get(i)],
+                )?;
+            }
+            for r in ready {
+                tx.execute(
+                    "INSERT INTO attachments(local_id, message_id, position, name, bytes, hub_id, hub, upload_confirmed, state)
+                     VALUES(?,?,?,?,?,?,?,?,'uploaded')",
+                    params![uuid::Uuid::new_v4().simple().to_string(), msg.id, r.position as i64, r.name, r.bytes, r.hub_id, r.hub, r.bytes],
                 )?;
             }
             show_local_outgoing(&tx, &msg.peer, now)?;
@@ -2131,6 +2148,17 @@ pub struct NewOutgoing {
     pub reply_to: Option<String>,
     #[serde(default)]
     pub attachments: Vec<NewAttachment>,
+}
+
+/// A file of a new outgoing message that is on a hub already (a copy the hub
+/// made for a forward): its place among the message's files, and where it is.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReadyFile {
+    pub position: usize,
+    pub name: String,
+    pub bytes: u64,
+    pub hub_id: String,
+    pub hub: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]

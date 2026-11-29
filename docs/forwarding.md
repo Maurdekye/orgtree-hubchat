@@ -13,8 +13,12 @@ original author, who wrote it. The mail hub is unchanged.
   address, as New chat does. Up to 10 chats can be picked, and up to 20 messages forwarded at once. A row that cannot
   be picked says why, in the words its chat shows in place of the message box: the chat the messages are in, a
   contact you blocked or who blocked you, a contact in lockdown, a contact no hub of yours lists.
-- Before Send it says what the forward takes: a file that is not on this device yet **is downloaded first** (it lands
-  where downloads land); a file that is neither on the device nor on a hub any more **is left out**; a message that
+- A file that is not on this device is never downloaded for you by a forward, and nothing is put in Downloads. When
+  the chat you forward to is on the hub that has the file, and that hub can copy (Mail hub 2.6.1), the hub makes the
+  forward's file itself and none of it comes to this device. Otherwise (a chat on another hub, an older hub) the file
+  passes through a hidden folder of the app's and is removed from it again.
+- Before Send it says what the forward takes: a file that has to pass through this device **is downloaded first**; a
+  file that is neither on the device nor on a hub any more **is left out**; a message that
   cannot go is named; a message too large for a picked chat's hub blocks Send, as in the composer.
 - A note is optional. It is sent after the forwarded messages, as an ordinary message of its own.
 - A forwarded bubble starts with a line: **Forwarded from Lee** when this device knows the original author, else
@@ -61,7 +65,17 @@ Message info says "as stated by the sender".
 - The first line (`Forwarded message:`) is for hubs without `meta` and clients without the mark (Hubchat 1.4.5 and
   earlier, Orgtree before 4.8.0). It never names the author.
 - No `reply_to`, no `kind`.
-- Files are uploaded again from the device's copy, so a forward works on every hub and across hubs.
+- A file this device holds is uploaded again from its copy. One that is only on a hub (USER 2026-11-29 17:44Z: "it
+  should not have to download the file to your own pc"):
+  - the hub copies it when it lists `attachment-copy` (`POST /api/attachments/copy`, Mail hub 2.6.1), lists the chat,
+    and the chat is not pinned to another hub. The forward is queued with the new id as a file already uploaded
+    (`ReadyFile`: no `source`, no `staged_path`). Such a message goes through that hub only and waits while it is
+    away (`Engine::route_of`): the copy exists nowhere else. A copy never sent is swept by the hub after a week.
+  - otherwise it passes through this device: `Engine::pass_through` downloads it into a folder of the forward's own
+    under the core's private storage (`Host::staging_dir`), the queue takes its usual private copy, and the folder is
+    removed. The original message still says the file is on the hub; nothing is written to the download folder. A
+    hub that refuses the copy is handled the same way.
+  So a forward works on every hub and across hubs.
 - A forward of a forward passes the first `salt`, `who` and `at` on unchanged: the first author stays, and whoever
   forwarded it in between is not named.
 - Every part is checked on receipt, each on its own; a part that fails is dropped and the rest stands. A mark with
@@ -74,8 +88,9 @@ Message info says "as stated by the sender".
 - `crates/hubchat-core/src/forward.rs`: the mark, its checks, the hash, the wire form. `questions.rs` keeps it in a
   message's `meta` column (`Meta.forward`); `Store::messages_where` finds the author on every read.
 - `engine_forward.rs`: `Engine::forward(id, peer, source)` builds the new message from the stored row (the UI passes
-  no text and no path) and `Engine::forward_check(ids)` tells the picker what it takes. Commands `hc_forward` and
-  `hc_forward_check`.
+  no text and no path) and `Engine::forward_check(ids)` tells the picker what it takes: a file's `hub` names the hub
+  that would copy it, and the picker says "downloaded first" only for a picked chat that hub does not list. Commands
+  `hc_forward` and `hc_forward_check`.
 - `Engine::stamp` gives messages queued in one burst strictly increasing times, so several forwards and their note
   keep their order (the queue and the chat sort by that time, to the millisecond).
 - UI: `src/lib/forward.ts` (the words), `src/components/ForwardTo.tsx` (the picker), `ContactRow`'s pick mode,
@@ -86,8 +101,9 @@ Message info says "as stated by the sender".
 - `cargo test -p hubchat-core --lib forward` (21 tests: the mark's checks, the first line, the hash vector, the store's
   author lookup, the engine's admission, files, order).
 - `HUBCHAT_V2_HUB=<host:port> cargo test -p hubchat-core --test forward_v2` against a scratch hub with `meta`: a file
-  downloaded first, the author named to someone who knows him, no address on the hub, the second device, a forward of
-  a forward.
+  that never comes to the forwarder's device (the hub's copy with `attachment-copy`, a hidden folder on an older hub),
+  the author named to someone who knows him, no address on the hub, the second device, a forward of a forward. With
+  `HUBCHAT_V2_HUB2` (a second hub) its other test forwards from one hub to the other.
 - `node --test tools/forward.test.ts` (the words) and `node tools/proof-forward.mjs` (the mounted App on both layouts;
   `HUBCHAT_PROOF_PHASE=red` matches the source before the feature).
 

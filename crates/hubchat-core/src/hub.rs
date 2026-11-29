@@ -745,6 +745,27 @@ impl HubClient {
         }).await
     }
 
+    /// Ask the hub for a copy of a file it stores, as this identity's own
+    /// (feature `attachment-copy`, Mail hub 2.6.1): a new attachment to list
+    /// in a send, with no bytes passing through this device. Allowed to
+    /// whoever may download `attachment_id`.
+    pub async fn copy_attachment(&self, me: &Identity, attachment_id: &str) -> Result<AttachmentMeta> {
+        #[derive(Deserialize)]
+        struct R {
+            id: String,
+            bytes: u64,
+            #[serde(default)]
+            name: String,
+        }
+        let r: R = self
+            .post_json(me, "/api/attachments/copy", &serde_json::json!({ "from": attachment_id }), Duration::from_secs(30))
+            .await?;
+        if r.id.is_empty() {
+            return Err(Error::Invalid("hub returned no id for the copy".into()));
+        }
+        Ok(AttachmentMeta { id: r.id, name: r.name, bytes: r.bytes })
+    }
+
     /// Download an attachment to `dest` (written to `dest.part`, renamed when
     /// complete). 410 = the hub no longer has the file.
     pub async fn download_file(
