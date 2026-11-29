@@ -452,3 +452,28 @@ input:focus-visible, textarea:focus-visible { outline: none; }
 .msg.out .bubble a.oref.on { color: inherit; }
 .bubble a.oref .omark { width: 1.05em; height: 1.05em; vertical-align: -.17em; margin-right: .2em; fill: currentColor; }
 .bubble a.oref .otok { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* A forwarded message (docs/question-cards.md): its first line says so and, when this device knows them, who wrote
+   the original. The picker's rows are the Directory's (`.nc-row.pick`). */
+.fwd-head { display: flex; align-items: center; gap: 5px; margin: 0 0 3px; font-size: 12px; font-weight: 600; color: var(--dim); }
+.msg.out .fwd-head { color: var(--out-dim); }
+.fwd-head .ic { width: 14px; height: 14px; flex: none; fill: currentColor; }
+.fwd-head a.addr { font-weight: 700; }
+.nc-row.pick.on { background: var(--accent-soft); --ring: var(--accent-soft); }
+.nc-row.pick.off { opacity: .55; cursor: default; }
+.nc-row.pick.off:hover { background: transparent; }
+.nc-row.pick .pick-mark { display: inline-flex; width: 22px; height: 22px; }
+.nc-row.pick .pick-mark .ic { width: 22px; height: 22px; fill: var(--accent); }
+.nc-row.pick .pick-why { font-style: italic; white-space: normal; }
+.fwd-foot { display: flex; flex-direction: column; gap: 6px; border-top: 1px solid var(--line-soft); }
+.fwd-what { font-size: 12.5px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fwd-line { display: flex; align-items: flex-start; gap: 6px; font-size: 12.5px; color: var(--dim); }
+.fwd-line .ic { width: 15px; height: 15px; flex: none; margin-top: 1px; fill: currentColor; }
+.fwd-line.warn { color: var(--warn); }
+.fwd-line.bad { color: var(--bad); }
+.fwd-note { width: 100%; resize: none; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--input); color: var(--ink-strong); padding: 8px 10px; font: inherit; line-height: 1.35; }
+.fwd-note:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.fwd-acts { display: flex; align-items: center; gap: 10px; }
+.fwd-busy { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fwd-busy .spin { width: 14px; height: 14px; border-width: 2px; }
+.fwd-send .ic { width: 16px; height: 16px; fill: currentColor; }

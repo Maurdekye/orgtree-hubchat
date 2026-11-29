@@ -1,0 +1,89 @@
+// Forwarding messages to other chats (docs/question-cards.md, "A forwarded message"): what the bubble's header,
+// the chat list and the Forward-to picker say. Pure: the core builds and checks the messages themselves
+// (crates/hubchat-core/src/forward.rs), the UI names a message and a chat.
+import type { ForwardCheck, Message } from "../api";
+
+/** The most chats one forward goes to, and the most messages it takes (Orgtree's chats panel has the same two). */
+export const FORWARD_MAX_CHATS = 10;
+export const FORWARD_MAX_MESSAGES = 20;
+
+/** Forward is offered on a message the hub has: not on one that is still going out or failed. */
+export const canForward = (m: Message): boolean => !m.outgoing || ["sent", "fetched", "delivered", "read"].includes(m.state);
+
+/** Who a forwarded bubble's header names. The core tells the original author only when this device's address book
+ *  holds them (USER 2026-11-29 m350d24bf7543, point 5: otherwise hidden), and the header then names them, except
+ *  for the plain case: the one who forwarded it wrote it themselves. */
+export type ForwardHead = null | { who: "nobody" } | { who: "you" } | { who: "contact"; address: string };
+export function forwardHead(m: Message, me: string | undefined): ForwardHead {
+  const f = m.forward;
+  if (!f) return null;
+  const from = f.from || "";
+  // whoever sent this message: me when it is mine, else the chat's other party
+  const forwarder = m.outgoing ? me ?? "" : m.peer;
+  if (!from || from === forwarder) return { who: "nobody" };
+  if (from === me) return { who: "you" };
+  return { who: "contact", address: from };
+}
+
+/** The header's words; `name` is the contact's display name. */
+export function forwardLabel(h: ForwardHead, name: (address: string) => string): string {
+  if (!h) return "";
+  if (h.who === "you") return "Forwarded from you";
+  if (h.who === "contact") return "Forwarded from " + name(h.address);
+  return "Forwarded";
+}
+
+/** One line for the chat list, a reply's quote and a screen reader: a forward says so first. */
+export function forwardPreview(m: Message | null | undefined, text: string): string {
+  if (!m?.forward) return text;
+  return text ? "Forwarded: " + text : "Forwarded message";
+}
+
+export interface ForwardPlan {
+  /** the messages that go, in the order given */
+  ids: string[];
+  /** messages that cannot go at all, with the core's reason */
+  refused: { id: string; why: string }[];
+  /** files downloaded to this device first */
+  download: string[];
+  /** files that are nowhere any more: the forward goes without them */
+  gone: string[];
+  /** the largest message's size on a hub (its text and the files that go) */
+  largest: number;
+}
+
+/** What the picker says before Send, from the core's answer about each message. */
+export function forwardPlan(checks: ForwardCheck[]): ForwardPlan {
+  const ok = checks.filter((c) => !c.refused);
+  const files = ok.flatMap((c) => c.files);
+  return {
+    ids: ok.map((c) => c.id),
+    refused: checks.filter((c) => c.refused).map((c) => ({ id: c.id, why: c.refused! })),
+    download: files.filter((f) => f.state === "hub").map((f) => f.name),
+    gone: files.filter((f) => f.state === "gone").map((f) => f.name),
+    largest: ok.reduce((n, c) => Math.max(n, c.bytes), 0),
+  };
+}
+
+const plural = (n: number, one: string, many = one + "s") => n + " " + (n === 1 ? one : many);
+
+/** The Send button: how many messages go to how many chats. */
+export function forwardSendLabel(messages: number, chats: number): string {
+  if (!chats) return "Forward";
+  return (messages > 1 ? "Forward " + messages + " messages to " : "Forward to ") + plural(chats, "chat");
+}
+
+/** The lines under the list about files, as Orgtree's picker words them. */
+export function forwardFileNotes(p: ForwardPlan): { download: string | null; gone: string | null } {
+  const list = (names: string[]) => names.slice(0, 3).join(", ") + (names.length > 3 ? " and " + (names.length - 3) + " more" : "");
+  return {
+    download: p.download.length ? (p.download.length === 1 ? "1 file is not on this device yet and is downloaded first: " : p.download.length + " files are not on this device yet and are downloaded first: ") + list(p.download) : null,
+    gone: p.gone.length ? (p.gone.length === 1 ? "1 file is no longer available and will not be forwarded: " : p.gone.length + " files are no longer available and will not be forwarded: ") + list(p.gone) : null,
+  };
+}
+
+/** What the toast says when it is done: how much went where, or the first thing that did not go. */
+export function forwardDoneText(messages: number, chats: number, failed: string[]): string {
+  if (!failed.length) return (messages > 1 ? messages + " messages forwarded to " : "Forwarded to ") + plural(chats, "chat");
+  return "Not forwarded: " + failed[0] + (failed.length > 1 ? " (and " + (failed.length - 1) + " more)" : "");
+}

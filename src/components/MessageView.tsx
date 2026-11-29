@@ -5,10 +5,10 @@ import { answerOptionsShown } from "../lib/lockdown";
 import { memo, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { api, isWeb, type Attachment, type Message } from "../api";
 import { Icon, iconHTML } from "../lib/icons";
-import { fullWhen, isLong, num, time } from "../lib/format";
+import { fullWhen, isLong, ms, num, time } from "../lib/format";
 import { esc, md } from "../lib/md";
 import { copyText, errText, openAttachment, openFile, openLink } from "../lib/native";
-import { attView, msgTime, preview, tickInfo, type Kind } from "../lib/peers";
+import { attView, displayName, msgTime, preview, tickInfo, type Kind } from "../lib/peers";
 import { contactEntries, copyMentionEntry } from "./ChatList";
 import { foldAt, replyIds } from "../lib/replies";
 import { cardOf, type AnswerNote, type CardState } from "../lib/questions";
@@ -19,7 +19,8 @@ import { mentionReach, mentionWireToken } from "../lib/mentions";
 import { useLocalOrgtree } from "../lib/localOrgtree";
 import { chipMention, chipOpen, chipOpenLabel, orefContext, orgMenuEntry } from "../lib/orgtreeRefs";
 import { attachmentMenu } from "../lib/attachmentActions";
-import { discardLocal, isLocalId, retryLocal, useTransfer } from "../lib/store";
+import { discardLocal, isLocalId, retryLocal, useSnap, useTransfer } from "../lib/store";
+import { canForward, forwardHead, forwardLabel } from "../lib/forward";
 import { toast } from "../lib/toast";
 import { languageInEnglish, toggleOriginal, translatedText, untranslatedReason, useShowingOriginal } from "../lib/translation";
 import { AttImage } from "./AttImage";
@@ -72,8 +73,29 @@ function FileCard({ a, m }: { a: Attachment; m: Message }) {
   );
 }
 
+/** A forwarded message's first line: the forward mark and, when this device's address book holds them, who wrote the
+ *  original (docs/question-cards.md). The name is the usual address link: the bubble's own click and menu handling
+ *  open the chat or offer the contact's entries. It reads the store itself, so only forwarded bubbles follow it. */
+function ForwardHeader({ m }: { m: Message }) {
+  const snap = useSnap();
+  const h = forwardHead(m, snap.state?.me?.address);
+  if (!h) return null;
+  const at = ms(m.forward?.at ?? null);
+  const name = (a: string) => displayName(snap.byAddr.get(a), a);
+  return (
+    <div className="fwd-head" data-forward={h.who} title={at ? "Written " + fullWhen(at) + ", as its sender states" : undefined}>
+      <Icon name="forward" />
+      {h.who === "contact"
+        ? <span>Forwarded from <a className="addr" data-slug={h.address} role="link" tabIndex={0} title={"@net:" + h.address}>{name(h.address)}</a></span>
+        : <span>{forwardLabel(h, name)}</span>}
+    </div>
+  );
+}
+
 export interface MsgHandlers {
   onReply: (m: Message) => void;
+  /** Forward the message to other chats (absent where nothing can be forwarded, as in a Message info preview). */
+  onForward?: (m: Message) => void;
   /** Add the message to the selection, or take it out. */
   onSelect?: (m: Message) => void;
   /** Pick (or unpick) an option of a question card. */
@@ -110,7 +132,7 @@ interface Props extends MsgHandlers {
   mentionOpen?: boolean;
 }
 
-export const MessageView = memo(function MessageView({ m, first, peerName, peerKind, quoted, quotes, card, picks, notes, hover, selected, highlighted, mentionOpen = true, onReply, onSelect, onPick, onInfo, onDelete, onJump, onOpenAddr, onContactInfo, closed = false }: Props) {
+export const MessageView = memo(function MessageView({ m, first, peerName, peerKind, quoted, quotes, card, picks, notes, hover, selected, highlighted, mentionOpen = true, onReply, onForward, onSelect, onPick, onInfo, onDelete, onJump, onOpenAddr, onContactInfo, closed = false }: Props) {
   const platform = usePlatform();
   const [open, setOpen] = useState(false);
   const [allQuotes, setAllQuotes] = useState(false);
@@ -265,6 +287,8 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
   const failed = m.state === "failed";
   // a just-sent message the core has not stored yet: its Retry and Discard are the store's, not the core's
   const local = isLocalId(m.id);
+  // Forward: only a message the hub has (not one going out, failed, or not stored yet)
+  const forward = onForward && !local && canForward(m) ? () => onForward(m) : null;
   // desktop right-click (user 2026-10-09 05:54Z): what was clicked first (a
   // link, an address, a picture or a file), then the message's own actions,
   // as its hover bar and failed line offer them
@@ -303,6 +327,7 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
       e.preventDefault(); e.stopPropagation();
       if (a) {
         openMenu(e.clientX, e.clientY, [...attachmentMenu(m, a, platform), "sep", { label: "Reply", icon: "reply", run: () => onReply(m) },
+          ...(forward ? [{ label: "Forward", icon: "forward" as const, run: forward }] : []),
           ...(onSelect ? [{ label: selected ? "Unselect" : "Select", icon: "check_circle" as const, run: () => onSelect(m) }] : [])]);
         return;
       }
@@ -330,6 +355,7 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
     }
     const sel = selectionIn(e.currentTarget);
     items.push({ label: "Reply", icon: "reply", run: () => onReply(m) });
+    if (forward) items.push({ label: "Forward", icon: "forward", run: forward });
     if (onSelect) items.push({ label: selected ? "Unselect" : "Select", icon: "check_circle", run: () => onSelect(m) });
     if (sel) items.push({ label: "Copy selection", icon: "copy", run: () => void copyText(sel, "Copied") });
     else if (text) items.push({ label: "Copy text", icon: "copy", run: () => void copyText(text, "Copied") });
@@ -344,6 +370,7 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
       <div className="row">
         <div ref={bubble} className={"bubble" + (m.attachments.length && !m.body ? " only-att" : "") + (m.reply_to ? " has-quote" : "") + (qc ? " qcard" : "")} onClick={delegate} onKeyDown={keyOpen} onContextMenu={menu}>
           <span className="sr">{(m.outgoing ? "You" : peerName) + (qc ? ", Question" : "") + ": "}</span>
+          {m.forward ? <ForwardHeader m={m} /> : null}
           {qhead}
           {quote}
           {m.attachments.length ? <div className="atts">{m.attachments.map((a) => <AttCard key={a.local_id} a={a} m={m} />)}</div> : null}
@@ -358,6 +385,7 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
         {hover ? (
           <div className="msg-actions">
             <button className="icon-btn" title="Reply" onClick={() => onReply(m)}><Icon name="reply" /></button>
+            {forward ? <button className="icon-btn" title="Forward" onClick={forward}><Icon name="forward" /></button> : null}
             <button className="icon-btn" title="Copy text" onClick={() => copyText(text, "Copied")}><Icon name="copy" /></button>
             <button className="icon-btn" title="Message info" onClick={() => onInfo(m)}><Icon name="info" /></button>
           </div>

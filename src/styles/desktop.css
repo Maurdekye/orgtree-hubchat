@@ -501,3 +501,10 @@
 .anschip .aq { color: var(--dim); }
 .anschip .icon-btn { width: 24px; height: 24px; flex: none; }
 .anschip .icon-btn .ic { width: 15px; height: 15px; color: var(--dim); }
+
+/* Forward to: New chat's modal with the Directory's list and a foot (the note and Send) that stays in view. */
+.modal.fwd1 { width: 560px; height: min(640px, calc(100vh - 80px)); display: flex; flex-direction: column; }
+.modal.fwd1 .dir-tools { padding: 0 20px 8px; }
+.modal.fwd1 .fwd-list { flex: 1; min-height: 0; overflow-y: auto; padding: 0 12px 8px; }
+.modal.fwd1 .fwd-foot { padding: 10px 20px 16px; }
+.selbar .btn .ic { width: 16px; height: 16px; }

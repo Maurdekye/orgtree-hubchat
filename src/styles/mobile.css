@@ -392,3 +392,10 @@
 .anschip .ic { width: 16px; height: 16px; color: var(--accent-text); flex: none; }
 .anschip .aq { color: var(--dim); }
 .anschip .icon-btn { flex: none; }
+
+/* Forward to: a screen of the stack; its foot (the note and Send) stays above the keyboard. */
+.fwd-list.scr-body { padding-bottom: 8px; }
+.scr > .fwd-foot { padding: 10px 16px calc(12px + env(safe-area-inset-bottom, 0px)); background: var(--bg); }
+.scr > .fwd-foot .fwd-note { font-size: 16px; }
+.scr > .fwd-foot .btn { height: 44px; }
+.nc-row.pick .pick-why { font-size: 12.5px; }

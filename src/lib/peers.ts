@@ -8,6 +8,7 @@ import { plain } from "./md";
 import type { IconName } from "./icons";
 import { translatedText } from "./translation";
 import { lastSeenWords, withSeen } from "./lastseen";
+import { forwardPreview } from "./forward";
 
 export type Kind = "org" | "chat" | "person";
 export const kindOf = (c: Contact | undefined): Kind => (c?.kind === "org" || c?.kind === "chat" ? c.kind : "person");
@@ -140,8 +141,8 @@ export function preview(m: Message | undefined | null): string {
   const t = plain(translatedText(m) ?? m.body);
   // an image goes by "Photo" (design)
   const names = m.attachments.map((a) => (isImage(a.name) ? "Photo" : a.name)).join(", ");
-  if (!t) return names;
-  return names ? names + " · " + t : t;
+  // a forward says so first (docs/question-cards.md): the chat list, a reply's quote and the spoken line read the same
+  return forwardPreview(m, !t ? names : names ? names + " · " + t : t);
 }
 
 export type TickCls = "t-queued" | "t-sent" | "t-delivered" | "t-read" | "t-failed" | "";

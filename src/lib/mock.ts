@@ -851,6 +851,30 @@ export const mockApi: Api = {
     });
     void pipeline(m);
   },
+  // as the core does it: built from the stored message, refused when that was not sent or nothing of it is left
+  forwardCheck: async (ids) => ids.map((id) => {
+    const m = find(id);
+    if (!m) return { id, refused: "This message is no longer here.", bytes: 0, files: [] };
+    const files = m.attachments.map((a) => ({ name: a.name, bytes: a.bytes,
+      state: (a.state === "expired" ? "gone" : (m.outgoing ? a.source ?? a.local_path : a.local_path) ? "here" : "hub") as "here" | "hub" | "gone" }));
+    const going = files.filter((f) => f.state !== "gone");
+    const refused = m.outgoing && !["sent", "fetched", "delivered", "read"].includes(m.state) ? "A message that was not sent cannot be forwarded."
+      : !m.body && !going.length ? "Nothing of this message can be forwarded: it has no text and its files are no longer available." : null;
+    return { id, refused, bytes: 19 + new TextEncoder().encode(m.body).length + going.reduce((n, f) => n + f.bytes, 0), files };
+  }),
+  forward: async (id, peer, source) => {
+    const m = find(source);
+    if (!m) throw "This message is no longer here.";
+    if (m.outgoing && !["sent", "fetched", "delivered", "read"].includes(m.state)) throw "A message that was not sent cannot be forwarded.";
+    const q = m.kind === "question" && m.question?.options.length ? "\n\n" + (m.question.multiple ? "Pick one or more:" : "Pick one:") + m.question.options.map((o, i) => "\n" + (i + 1) + ". " + o).join("") : "";
+    const author = m.forward ? m.forward.from : m.outgoing ? st.me?.address : m.peer;
+    const sent = add(peer, true, now(), m.body + q, {
+      id, state: "queued", hub: null, sent_at: null, received_at: null, fetched_at: null, delivered_at: null, read_at: null,
+      forward: { at: m.forward ? m.forward.at : m.sent_at ?? m.created_at, ...(author ? { from: author } : {}) },
+      attachments: m.attachments.filter((a) => a.state !== "expired").map((a) => att(a.name, a.bytes, "pending", { source: a.source ?? a.local_path ?? "forwarded", hub_id: null })),
+    });
+    void pipeline(sent);
+  },
   retry: async (id) => {
     const m = find(id); if (!m) throw "no such message";
     m.attachments.forEach((a) => { if (a.state !== "uploaded") a.state = "pending"; });

@@ -13,7 +13,8 @@ import { openMenu } from "../lib/ctxmenu";
 import { mentionWireToken } from "../lib/mentions";
 import { displayName, hubByUrl, hubName, hubStatusText, kindInfo, kindOf, lastSeen, limitFor, msgTime, notOnYourHubs, offlineNote, peerHubs, dmPresence, preview, viaHub } from "../lib/peers";
 import { scanSetup } from "../lib/setup";
-import { getSnap, refreshChats, useMessages, useSendRoute, useSnap, useTyping } from "../lib/store";
+import { getSnap, isLocalId, refreshChats, useMessages, useSendRoute, useSnap, useTyping } from "../lib/store";
+import { FORWARD_MAX_MESSAGES } from "../lib/forward";
 import { replyIds } from "../lib/replies";
 import { cardOf, answerNotes, cardKnown, isOpen, isSettled, settlement, type CardState } from "../lib/questions";
 import { addReplies, loadDraftAnswers, pick, removeReply, sentDraftAnswers, setReplies, unpick, useDraftAnswers } from "../lib/answers";
@@ -50,12 +51,15 @@ interface Props {
   onMenu?: () => void;
   /** Close this DM while retaining its history. */
   onCloseDm?: () => void;
+  /** Forward these messages (timeline order) to other chats: the layout opens Forward to. `done` runs once they
+   *  were sent, so the selection they came from goes. */
+  onForward?: (ids: string[], done: () => void) => void;
   /** Contact info requests a scroll/highlight, including an older page. A new
    *  object permits repeating the same target after reopening the panel. */
   showMessage?: { id: string } | null;
 }
 
-export function Conversation({ peer, onBack, onInfo, onOpenAddr, onContactInfo, onContact, infoOn, onMenu, onCloseDm, showMessage }: Props) {
+export function Conversation({ peer, onBack, onInfo, onOpenAddr, onContactInfo, onContact, infoOn, onMenu, onCloseDm, onForward, showMessage }: Props) {
   const platform = usePlatform();
   const isWin = useIsWindowsDesktop();
   const snap = useSnap();
@@ -349,6 +353,14 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onContactInfo, 
   const toggleSel = useCallback((m: Message) => setSel((s) => (s.includes(m.id) ? s.filter((x) => x !== m.id) : [...s, m.id])), []);
   const replySel = () => { const ids = msgs.filter((m) => sel.includes(m.id)).map((m) => m.id); if (ids.length && collectReplies(ids)) { setSel([]); comp.current?.focus(); } };
   const info = useCallback((m: Message) => { setSel([]); onInfo(m); }, [onInfo]);
+  // Forward: one message from its menu or hover button, or every selected one in timeline order
+  const forwardOne = useCallback((m: Message) => onForward?.([m.id], () => setSel([])), [onForward]);
+  const forwardSel = () => {
+    const ids = msgs.filter((m) => sel.includes(m.id) && !isLocalId(m.id)).map((m) => m.id);
+    if (!ids.length) { toast("These messages are not sent yet."); return; }
+    if (ids.length > FORWARD_MAX_MESSAGES) { toast("Forward at most " + FORWARD_MAX_MESSAGES + " messages at once."); return; }
+    onForward?.(ids, () => setSel([]));
+  };
 
   // ------------------------------------- desktop: Shift+Tab walks the bubbles
   // (user 2026-10-09 08:38Z). From the message box the first Shift+Tab
@@ -494,13 +506,13 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onContactInfo, 
       const first = !prev || prev.outgoing !== m.outgoing || t - msgTime(prev) > GROUP_GAP || (!m.outgoing && m.kind === "question");
       out.push(
         <MessageView key={m.id} m={m} first={first} peerName={name} peerKind={kind} quoted={quotedOf(m.reply_to)} quotes={quoteLists.get(m.id)} card={cards.get(m.id)} picks={pending.picks[m.id]} notes={notes.get(m.id)} hover={platform === "desktop"} selected={sel.includes(m.id)} highlighted={hl === m.id}
-          onReply={reply} onSelect={toggleSel} onPick={closed ? undefined : onPick} closed={closed} onInfo={info} onDelete={del} onJump={jump} onOpenAddr={onOpenAddr} onContactInfo={onContactInfo} />,
+          onReply={reply} onForward={onForward ? forwardOne : undefined} onSelect={toggleSel} onPick={closed ? undefined : onPick} closed={closed} onInfo={info} onDelete={del} onJump={jump} onOpenAddr={onOpenAddr} onContactInfo={onContactInfo} />,
       );
       prev = m;
       if (setup?.reply_id === m.id) out.push(setupNote(setup, platform, isWin));
     }
     return out;
-  }, [msgs, newId, name, kind, byId, extra, quoteLists, cards, pending.picks, notes, platform, sel, hl, reply, toggleSel, onPick, info, del, jump, onOpenAddr, onContactInfo, setup, isWin, closed]);
+  }, [msgs, newId, name, kind, byId, extra, quoteLists, cards, pending.picks, notes, platform, sel, hl, reply, onForward, forwardOne, toggleSel, onPick, info, del, jump, onOpenAddr, onContactInfo, setup, isWin, closed]);
   rows.push(...msgRows);
   if (setup && (!setup.outcome || !msgs.some((m) => m.id === setup.reply_id))) rows.push(setupNote(setup, platform, isWin));
   const p = dmPresence(c, hubs);
@@ -603,6 +615,7 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onContactInfo, 
             <button className="icon-btn" onClick={() => setSel([])} aria-label="Cancel"><Icon name="close" /></button>
             <div className="title">{sel.length} selected</div>
             <button className="icon-btn" onClick={replySel} aria-label="Reply"><Icon name="reply" /></button>
+            {onForward ? <button className="icon-btn" onClick={forwardSel} aria-label="Forward"><Icon name="forward" /></button> : null}
             {selMsg ? <>
               <button className="icon-btn" onClick={() => { void copyText(shownText(selMsg), "Copied"); setSel([]); }} aria-label="Copy"><Icon name="copy" /></button>
               <button className="icon-btn" onClick={() => info(selMsg)} aria-label="Message info"><Icon name="info" /></button>
@@ -669,6 +682,7 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onContactInfo, 
           <span className="sb-n">{sel.length} selected</span>
           <span className="sb-hint">Ctrl+click adds or removes a message</span>
           <button className="btn sm" onClick={replySel}><Icon name="reply" />Reply</button>
+          {onForward ? <button className="btn sm" onClick={forwardSel}><Icon name="forward" />Forward</button> : null}
           <button className="icon-btn" onClick={() => setSel([])} title="Clear selection (Esc)" aria-label="Clear selection"><Icon name="close" /></button>
         </div>
       ) : null}

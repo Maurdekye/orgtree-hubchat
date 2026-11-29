@@ -1,0 +1,164 @@
+// Forward to: the chats one message, or several, are forwarded to (docs/question-cards.md, "A forwarded message").
+// The list is the chat list's own rows: open chats first, then the contacts on your hubs, and whatever the New chat
+// field's resolver finds for what is typed. Up to ten chats are picked; a note, if any, follows as an ordinary
+// message of its own. The core is asked first what the forward takes (a file downloaded first, a file left out, a
+// message that cannot go), then builds each message itself: this view only names messages and chats.
+import { useEffect, useMemo, useState } from "react";
+import { api, newId, type Contact, type ForwardCheck, type Message } from "../api";
+import { openDm } from "../lib/dm";
+import { FORWARD_MAX_CHATS, forwardDoneText, forwardFileNotes, forwardPlan, forwardSendLabel } from "../lib/forward";
+import { bytes } from "../lib/format";
+import { Icon } from "../lib/icons";
+import { canMessage, lockBarText } from "../lib/lockdown";
+import { errText } from "../lib/native";
+import { displayName, limitFor, notOnYourHubs, preview } from "../lib/peers";
+import { refreshChats, useSnap } from "../lib/store";
+import { toast } from "../lib/toast";
+import { ContactRow, isLinkWaiting, listed } from "./Directory";
+import { useResolve } from "./NewChat";
+import { Modal, ModalHead, usePlatform } from "./ui";
+
+interface Props {
+  /** The messages, in timeline order. */
+  ids: string[];
+  /** The chat they are in: it is no destination. */
+  from: string;
+  onClose: () => void;
+  /** They went to at least one chat. */
+  onDone: () => void;
+}
+
+/** A chat whose other side no hub lists any more still shows in the list, as its address. */
+const unlisted = (address: string): Contact => ({ address, kind: "", org_name: "", username: "", blurb: "", online: false, last_seen: null, hubs: [] });
+
+export function ForwardTo({ ids, from, onClose, onDone }: Props) {
+  const snap = useSnap();
+  const platform = usePlatform();
+  const hubs = snap.state?.hubs || [];
+  const me = snap.state?.me?.address;
+  const [q, setQ] = useState("");
+  const found = useResolve(q);
+  const [picked, setPicked] = useState<string[]>([]);
+  const [note, setNote] = useState("");
+  const [checks, setChecks] = useState<ForwardCheck[] | null>(null);
+  const [first, setFirst] = useState<Message | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+
+  // what the forward takes, asked before anything is sent
+  useEffect(() => {
+    let live = true;
+    api.forwardCheck(ids).then((c) => { if (live) setChecks(c); }, (e) => { if (live) setErr(errText(e)); });
+    api.message(ids[0]).then((m) => { if (live) setFirst(m); }, () => {});
+    return () => { live = false; };
+  }, [ids]);
+  const plan = useMemo(() => (checks ? forwardPlan(checks) : null), [checks]);
+  const files = plan ? forwardFileNotes(plan) : { download: null, gone: null };
+
+  // the rows: open chats, then everyone else on your hubs, each once
+  const qq = q.trim().toLowerCase();
+  const { chats, contacts } = useMemo(() => {
+    const match = (c: Contact) => !qq || displayName(c, c.address).toLowerCase().includes(qq) || c.address.includes(qq);
+    const open = snap.chats.map((c) => snap.byAddr.get(c.peer) ?? unlisted(c.peer));
+    const seen = new Set(open.map((c) => c.address));
+    // what the New chat field would find for the typed text (an id, an address), beside the names that match
+    const resolved = found ? [...(found.exact ? [found.exact] : []), ...found.matches] : [];
+    const rest = [...resolved, ...listed(snap.directory, me)].filter((c) => !isLinkWaiting(c) && c.address !== me && !seen.has(c.address) && (seen.add(c.address), true));
+    return { chats: open.filter(match), contacts: rest.filter((c) => match(c) || resolved.includes(c)) };
+  }, [snap.chats, snap.byAddr, snap.directory, me, qq, found]);
+
+  /** Why a row cannot be picked: the words the chat itself shows in place of its message box. */
+  const off = (c: Contact): string | undefined => {
+    const name = displayName(c, c.address);
+    if (c.address === from) return "These messages are already in this chat";
+    if (c.blocked) return "You blocked " + name;
+    if (c.blocked_by) return "You have been blocked by @" + name + " and cannot message them";
+    if (!canMessage(c)) return lockBarText(name);
+    if (!snap.byAddr.get(c.address) && snap.directory.length > 0) return notOnYourHubs(name);
+    return undefined;
+  };
+  const toggle = (address: string) => {
+    if (busy) return;
+    if (!picked.includes(address) && picked.length >= FORWARD_MAX_CHATS) { toast("Forward to at most " + FORWARD_MAX_CHATS + " chats at once."); return; }
+    setPicked((p) => (p.includes(address) ? p.filter((x) => x !== address) : [...p, address]));
+  };
+  const nameOf = (a: string) => displayName(snap.byAddr.get(a), a);
+
+  // the composer's size check, against the hub each picked chat goes through
+  const tooBig = plan ? picked.flatMap((a) => { const lim = limitFor(snap.byAddr.get(a), hubs); return lim && plan.largest > lim.bytes ? [nameOf(a) + " (hub " + lim.hub.name + " takes up to " + bytes(lim.bytes) + " per message)"] : []; }) : [];
+  const can = !!plan && plan.ids.length > 0 && picked.length > 0 && !tooBig.length && !busy;
+
+  const send = async () => {
+    if (!can || !plan) return;
+    setErr(null);
+    const text = note.trim();
+    const total = plan.ids.length * picked.length;
+    const failed: string[] = [];
+    let step = 0, went = 0;
+    for (const peer of picked) {
+      try {
+        await openDm(peer);
+        // one after the other: the chat shows them in the order they were written
+        for (const source of plan.ids) {
+          setBusy("Forwarding " + ++step + " of " + total + "…");
+          await api.forward(newId(), peer, source);
+        }
+        if (text) await api.send({ id: newId(), peer, body: text, kind: null, reply_to: null, attachments: [] });
+        went++;
+      } catch (e) {
+        failed.push(nameOf(peer) + ": " + errText(e));
+      }
+    }
+    setBusy(null);
+    void refreshChats();
+    if (!went) { setErr(forwardDoneText(plan.ids.length, picked.length, failed)); return; }
+    toast(failed.length ? "Forwarded to " + went + " of " + picked.length + " chats. " + forwardDoneText(plan.ids.length, picked.length, failed) : forwardDoneText(plan.ids.length, picked.length, []));
+    onDone();
+  };
+
+  const row = (c: Contact) => <ContactRow key={c.address} c={c} hubs={hubs} onOpen={toggle} pick={{ on: picked.includes(c.address), off: off(c) }} />;
+  const search = <input autoFocus={platform === "desktop"} value={q} onChange={(e) => setQ(e.target.value)} placeholder={platform === "android" ? "Search or type an address" : "Search chats and contacts, or type an address"} autoComplete="off" autoCapitalize="off" spellCheck={false} aria-label="Search chats and contacts" />;
+  const list = (
+    <>
+      {chats.length ? <><div className="nc-sec">Chats</div>{chats.map(row)}</> : null}
+      {contacts.length ? <><div className="nc-sec">On your hubs</div>{contacts.map(row)}</> : null}
+      {!chats.length && !contacts.length ? <div className={platform === "android" ? "empty" : "list-empty"}><b>No one matches</b>Forward to a chat you have, or to someone on your hubs.</div> : null}
+    </>
+  );
+  const n = plan ? plan.ids.length : ids.length;
+  const what = (n === 1 ? "1 message" : n + " messages") + (first ? " · " + (first.outgoing ? "You" : nameOf(first.peer)) + ": " + (preview(first) || "…").slice(0, 80) : "");
+  const foot = (
+    <div className="fwd-foot">
+      <div className="fwd-what" title={what}>{what}</div>
+      {plan?.refused.length ? <div className="fwd-line warn" role="status"><Icon name="warning" /><span>{plan.refused.length === 1 ? "1 message cannot be forwarded: " : plan.refused.length + " messages cannot be forwarded: "}{plan.refused[0].why}</span></div> : null}
+      {files.download ? <div className="fwd-line" role="status"><Icon name="download" /><span>{files.download}</span></div> : null}
+      {files.gone ? <div className="fwd-line warn" role="status"><Icon name="warning" /><span>{files.gone}</span></div> : null}
+      {tooBig.length ? <div className="fwd-line warn" role="status"><Icon name="warning" /><span>Too large for {tooBig.join(", ")}</span></div> : null}
+      {err ? <div className="fwd-line bad" role="alert"><Icon name="error" /><span>{err}</span></div> : null}
+      <textarea className="fwd-note" value={note} onChange={(e) => setNote(e.target.value)} placeholder="Add a note (optional). It is sent after the forwarded messages." rows={2} disabled={!!busy} aria-label="Note" />
+      <div className="fwd-acts">
+        <span className="fwd-busy" role="status" aria-live="polite">{busy ? <><span className="spin" />{busy}</> : picked.length ? picked.map(nameOf).join(", ") : "Pick one or more chats"}</span>
+        <button className="btn primary fwd-send" disabled={!can} onClick={() => void send()}><Icon name="forward" />{forwardSendLabel(n, picked.length)}</button>
+      </div>
+    </div>
+  );
+
+  if (platform === "android") {
+    return (
+      <>
+        <div className="appbar flat"><button className="icon-btn" onClick={onClose} aria-label="Back"><Icon name="back" /></button><div className="title">Forward to{picked.length ? <span className="sub">{picked.length} picked</span> : null}</div></div>
+        <label className="to-field"><span className="pre"><Icon name="search" /></span>{search}</label>
+        <div className="scr-body fwd-list">{list}</div>
+        {foot}
+      </>
+    );
+  }
+  return (
+    <Modal onClose={() => { if (!busy) onClose(); }} className="fwd1">
+      <ModalHead title={<>Forward to{picked.length ? <span className="dim" style={{ fontSize: 13, fontWeight: 400 }}> · {picked.length} picked</span> : null}</>} onClose={busy ? undefined : onClose} />
+      <div className="dir-tools"><label className="input"><Icon name="search" />{search}</label></div>
+      <div className="fwd-list dir-list scroll">{list}</div>
+      {foot}
+    </Modal>
+  );
+}

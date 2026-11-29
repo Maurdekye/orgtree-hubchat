@@ -242,6 +242,35 @@ export interface Message {
   attachments: Attachment[];
   /** Its translation for us, the reader (Mail hub 2.4.0): absent when none was needed. */
   translation?: Translation | null;
+  /** A forwarded message's mark (docs/question-cards.md): when the original was written and, only when this
+   *  device's address book holds them, who wrote it. Absent on a message that is no forward. */
+  forward?: ForwardMark | null;
+}
+
+/** What a forward says about its original, as its sender states it (the hub does not check it). */
+export interface ForwardMark {
+  /** When the original was written (RFC 3339). */
+  at?: string;
+  /** The original author's address: present only when this device already knows that address. */
+  from?: string;
+}
+
+/** One file of a message asked about before it is forwarded: here on this device, downloaded from a hub first,
+ *  or gone (the forward goes without it). */
+export interface ForwardFile {
+  name: string;
+  bytes: number;
+  state: "here" | "hub" | "gone";
+}
+
+/** What forwarding one message would take, as the core tells it before Send. */
+export interface ForwardCheck {
+  id: string;
+  /** Why it cannot be forwarded at all. */
+  refused: string | null;
+  /** What goes to the hub: its text and the files that go. */
+  bytes: number;
+  files: ForwardFile[];
 }
 
 /** A message's translation for its reader, as the hub tells it: pending, translated (with its text and source
@@ -577,6 +606,11 @@ export const makeApi = ({ invoke, listen, mediaUrl }: Transport) => ({
   refetchChat: (peer: string) => invoke<Refetched>("hc_refetch_chat", { peer }),
   message: (id: string) => invoke<Message | null>("hc_message", { id }),
   send: (msg: NewOutgoing) => invoke<void>("hc_send", { msg }),
+  /** What forwarding these messages would take (asked before the picker's Send). */
+  forwardCheck: (ids: string[]) => invoke<ForwardCheck[]>("hc_forward_check", { ids }),
+  /** Forward the stored message `source` to `peer` as the new message `id`. The core builds it from its own
+   *  copy (text, files, who wrote it): nothing but the three names comes from here. */
+  forward: (id: string, peer: string, source: string) => invoke<void>("hc_forward", { id, peer, source }),
   draftAnswers: (peer: string) => invoke<DraftAnswers | null>("hc_draft_answers", { peer }),
   setDraftAnswers: (peer: string, answers: DraftAnswers) => invoke<void>("hc_set_draft_answers", { peer, answers }),
   /** Which of `ids` are question cards in this chat, each with the first

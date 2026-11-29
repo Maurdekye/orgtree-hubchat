@@ -2,7 +2,8 @@
 import type { Message } from "../api";
 import { Icon } from "../lib/icons";
 import { dayLabel, ms, timeSec } from "../lib/format";
-import { hubName, isAgent } from "../lib/peers";
+import { displayName, hubName, isAgent } from "../lib/peers";
+import { forwardHead } from "../lib/forward";
 import { useSnap } from "../lib/store";
 import { usePlatform } from "./ui";
 import type { ReactNode } from "react";
@@ -27,6 +28,27 @@ function Translation({ m, kv, H }: { m: Message; kv: (k: string, v: string) => R
   );
 }
 
+/** A forwarded message: who wrote the original and when, as far as this device can tell. Whoever forwarded it
+ *  states both; the hub does not check them, and a received one says so. */
+function Forwarded({ m, H }: { m: Message; H: (p: { t: string }) => ReactNode }) {
+  const snap = useSnap();
+  const h = forwardHead(m, snap.state?.me?.address);
+  if (!h) return null;
+  const t = ms(m.forward?.at ?? null);
+  const who = h.who === "contact" ? displayName(snap.byAddr.get(h.address), h.address) + " (@net:" + h.address + ")"
+    : h.who === "you" ? "You"
+    : m.forward?.from ? (m.outgoing ? "You" : displayName(snap.byAddr.get(m.peer), m.peer) + ", who forwarded it")
+    : "Not someone on your hubs, or not said";
+  return (
+    <div data-forward-info={h.who}>
+      <H t="Forwarded" />
+      <div className="kv"><span className="k">Written by</span><span className="v">{who}</span></div>
+      <div className="kv"><span className="k">Written</span><span className="v">{t ? timeSec(t) + " · " + dayLabel(t) : "—"}</span></div>
+      {m.outgoing ? null : <div className="kv"><span className="k">Checked</span><span className="v">No: as stated by the sender</span></div>}
+    </div>
+  );
+}
+
 export function MessageInfoBody({ m }: { m: Message }) {
   const snap = useSnap();
   const platform = usePlatform();
@@ -46,6 +68,7 @@ export function MessageInfoBody({ m }: { m: Message }) {
         {kv("Hub has it", when(m.received_at) || "—")}
         {kv("Read", when(m.read_at) || (m.seen ? "Yes (the time wasn't kept)" : "Not read yet"))}
         {kv("Hub", hub || "—")}
+        <Forwarded m={m} H={H} />
         {m.translation ? <Translation m={m} kv={kv} H={H} /> : null}
       </div>
     );
@@ -79,6 +102,7 @@ export function MessageInfoBody({ m }: { m: Message }) {
       <div className={"help" + (platform === "android" ? " pad" : "")} style={{ fontSize: 12 }}>
         Ticks: <Icon name="schedule" style={{ display: "inline", width: 13, height: 13, verticalAlign: -2 }} /> waiting · <Icon name="check" style={{ display: "inline", width: 14, height: 14, verticalAlign: -3 }} /> sent · <Icon name="done_all" style={{ display: "inline", width: 14, height: 14, verticalAlign: -3 }} /> delivered · <span style={{ color: "var(--ok)" }}><Icon name="done_all" style={{ display: "inline", width: 14, height: 14, verticalAlign: -3 }} /> read</span>. Delivered covers both “fetched” and “delivered”.
       </div>
+      <Forwarded m={m} H={H} />
     </div>
   );
 }

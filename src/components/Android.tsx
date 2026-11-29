@@ -23,6 +23,7 @@ import { MARK_READ_LABEL, markChatRead } from "../lib/markread";
 import { REFETCH_LABEL, refetchChat } from "../lib/refetch";
 import { Conversation } from "./Conversation";
 import { Directory } from "./Directory";
+import { ForwardTo } from "./ForwardTo";
 import { hasChoice, HubSheet, routeLabel } from "./HubPicker";
 import { MessageInfoBody } from "./MessageInfo";
 import { MessageView } from "./MessageView";
@@ -42,7 +43,9 @@ import { StatusButton } from "./StatusPicker";
 
 type Scr =
   | { s: "chats" } | { s: "conv"; p: string } | { s: "msginfo"; id: string; p: string } | { s: "info"; p: string }
-  | { s: "newchat" } | { s: "directory" } | { s: "settings" } | { s: "set"; tab: SetTab } | { s: "link"; tab?: LinkTab; input?: string };
+  | { s: "newchat" } | { s: "directory" } | { s: "settings" } | { s: "set"; tab: SetTab } | { s: "link"; tab?: LinkTab; input?: string }
+  /** Forward to: these messages of the chat `p`. */
+  | { s: "forward"; ids: string[]; p: string };
 
 // MainActivity asks the page first: its visible route can still have a parent
 // when WebView history is missing or skips an entry opened before a user tap.
@@ -349,7 +352,8 @@ export function Android() {
       const contact = () => go({ s: "info", p });
       return (
         <Shell dir={dir} k={"conv:" + p}>
-          <Conversation key={p} peer={p} showMessage={fileJump?.peer === p ? fileJump : null} onBack={back} onInfo={onInfo} onOpenAddr={openChat} onContact={contact} onMenu={() => openMenu(p)} />
+          <Conversation key={p} peer={p} showMessage={fileJump?.peer === p ? fileJump : null} onBack={back} onInfo={onInfo} onOpenAddr={openChat} onContact={contact} onMenu={() => openMenu(p)}
+            onForward={(ids) => go({ s: "forward", ids, p })} />
           {menu === p ? <ConvMenu peer={p} onContact={contact} onClose={closeMenu} onCloseDm={() => close(p)} /> : null}
         </Shell>
       );
@@ -357,6 +361,8 @@ export function Android() {
     case "msginfo": screen = <MsgInfoScreen id={top.id} peer={top.p} back={back} />; break;
     case "info": screen = <ContactInfo peer={top.p} onClose={back} onShowMessage={id => { back(); setFileJump({peer:top.p,id}); }} />; break;
     case "newchat": screen = <NewChatScreen back={back} open={openChat} dir={() => go({ s: "directory" })} />; break;
+    // back to the chat either way: sent, or given up
+    case "forward": screen = <ForwardTo ids={top.ids} from={top.p} onClose={back} onDone={back} />; break;
     case "directory": return <Shell dir={dir} k="directory"><Directory onOpen={openChat} onBack={back} /></Shell>;
     case "settings": return <Shell dir={dir} k="settings"><SettingsList onOpen={(tab) => go({ s: "set", tab })} onBack={back} /></Shell>;
     case "set": screen = (

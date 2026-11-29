@@ -23,6 +23,7 @@ import { ChatRows, EmptyChats, RailRows, useFilteredChats, type ChatFilter } fro
 import { ContactInfo } from "./ContactInfo";
 import { Conversation } from "./Conversation";
 import { Directory } from "./Directory";
+import { ForwardTo } from "./ForwardTo";
 import { JoinFlow } from "./JoinLink";
 import { LinkDeviceModal, type LinkTab } from "./LinkDevice";
 import { MessageInfoBody } from "./MessageInfo";
@@ -33,7 +34,9 @@ import { ImageViewer } from "./AttImage";
 import { Addr, Modal, ModalHead, Toasts } from "./ui";
 import { StatusButton } from "./StatusPicker";
 
-type Overlay = null | { k: "newchat"; q: string } | { k: "directory" } | { k: "settings"; tab: SetTab } | { k: "link"; tab: LinkTab; input?: string };
+type Overlay = null | { k: "newchat"; q: string } | { k: "directory" } | { k: "settings"; tab: SetTab } | { k: "link"; tab: LinkTab; input?: string }
+  /** Forward to: these messages of the chat `from`; `done` clears the selection they came from. */
+  | { k: "forward"; ids: string[]; from: string; done: () => void };
 /** The right-hand panel: the open chat's Contact info, or one message's info. */
 type Info = null | { k: "contact" } | { k: "msg"; id: string; peer: string };
 
@@ -120,6 +123,9 @@ export function Desktop() {
     void closeDm(peer, () => { setChat((p) => p === peer ? null : p); setPanel((i) => i?.k === "msg" && i.peer === peer ? null : i); }, current);
   }, [intent]);
   const onInfo = useCallback((m: Message) => setInfo({ k: "msg", id: m.id, peer: m.peer }), [setInfo]);
+  const chatRef = useRef(chat);
+  chatRef.current = chat;
+  const onForward = useCallback((ids: string[], done: () => void) => { const from = chatRef.current; if (from) setOv({ k: "forward", ids, from, done }); }, [setOv]);
   const toggleContact = useCallback(() => setInfo((i) => (i?.k === "contact" ? null : { k: "contact" })), [setInfo]);
   // the right-click menus' "Contact info": that chat, with its panel
   const contactInfo = useCallback((peer: string) => open(peer, true), [open]);
@@ -272,7 +278,7 @@ export function Desktop() {
           </div>
         </aside>
         )}
-        {chat ? <Conversation key={chat} peer={chat} showMessage={fileJump?.peer === chat ? fileJump : null} onInfo={onInfo} onOpenAddr={open} onContactInfo={contactInfo} onContact={toggleContact} infoOn={!!info && (info.k === "contact" || info.peer === chat)} onCloseDm={() => close(chat)} /> : (
+        {chat ? <Conversation key={chat} peer={chat} showMessage={fileJump?.peer === chat ? fileJump : null} onInfo={onInfo} onForward={onForward} onOpenAddr={open} onContactInfo={contactInfo} onContact={toggleContact} infoOn={!!info && (info.k === "contact" || info.peer === chat)} onCloseDm={() => close(chat)} /> : (
           <section className="conv" role="main">
             <div className="conv-empty">
               <Logo size={64} />
@@ -288,6 +294,7 @@ export function Desktop() {
       </div>
       {ov?.k === "newchat" ? <NewChatModal initial={ov.q} onOpen={open} onInfo={contactInfo} onClose={() => setOv(null)} onDirectory={() => setOv({ k: "directory" })} /> : null}
       {ov?.k === "directory" ? <Directory onOpen={open} onInfo={contactInfo} onClose={() => setOv(null)} /> : null}
+      {ov?.k === "forward" ? <ForwardTo ids={ov.ids} from={ov.from} onClose={() => setOv(null)} onDone={() => { ov.done(); setOv(null); }} /> : null}
       {ov?.k === "link" ? <LinkDeviceModal initial={ov.tab} input={ov.input} onClose={() => setOv(null)} onRecovery={() => settings("recovery")} /> : null}
       {ov?.k === "settings" ? <SettingsModal tab={ov.tab} setTab={(t) => setOv({ k: "settings", tab: t })} onClose={() => setOv(null)} onOpenChat={open} /> : null}
       {join ? <JoinFlow key={join.n} req={join} /> : null}

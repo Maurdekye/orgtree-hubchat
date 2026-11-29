@@ -24,24 +24,28 @@ export const listed = (dir: Contact[], me: string | undefined) => dir.filter((c)
 /** One contact as the Directory lists it: avatar, name, address, about line, one chip per hub that lists it (a hub
  *  that is not connected is dashed) and presence. New chat lists its contacts with this same row (symmetry audit
  *  ux05 S3/S4), so a contact reads the same wherever it is listed. Click, tap or Enter/Space opens its chat; a
- *  desktop right-click offers the chat menu. */
-export function ContactRow({ c, hubs, onOpen, onInfo }: { c: Contact; hubs: HubStatus[]; onOpen: (address: string) => void; onInfo?: (address: string) => void }) {
+ *  desktop right-click offers the chat menu. In Forward to the same row is picked instead (`pick`): it shows a check
+ *  when it is on, says why when it cannot be (`off`, the words its chat shows in place of the message box), and has
+ *  no menu. */
+export function ContactRow({ c, hubs, onOpen, onInfo, pick }: { c: Contact; hubs: HubStatus[]; onOpen: (address: string) => void; onInfo?: (address: string) => void; pick?: { on: boolean; off?: string } }) {
   const platform = usePlatform();
   const p = presence(c, hubs);
   const via = c.hubs.map((u) => { const h = hubs.find((x) => x.url === u); return h ? <span key={u} className={"chip hubchip" + (h.state === "connected" ? "" : " stale")} title={"Reachable through " + h.name + (h.state === "connected" ? "" : " (not connected)")}>{h.name}</span> : null; });
   return (
-    <div className="nc-row dir-row" onClick={() => onOpen(c.address)} role="button" tabIndex={0} onKeyDown={pressKeys(() => onOpen(c.address))}
-      onContextMenu={platform === "desktop" ? (e) => chatMenu(e, c.address, onOpen, onInfo, "Message") : undefined}>
+    <div className={"nc-row dir-row" + (pick ? " pick" + (pick.on ? " on" : "") + (pick.off ? " off" : "") : "")} data-pick={pick ? c.address : undefined}
+      onClick={() => { if (!pick?.off) onOpen(c.address); }} role={pick ? "checkbox" : "button"} aria-checked={pick ? pick.on : undefined} aria-disabled={pick?.off ? true : undefined}
+      title={pick?.off} tabIndex={0} onKeyDown={pressKeys(() => { if (!pick?.off) onOpen(c.address); })}
+      onContextMenu={platform === "desktop" && !pick ? (e) => chatMenu(e, c.address, onOpen, onInfo, "Message") : undefined}>
       <PeerAvatar address={c.address} c={c} hubs={hubs} size={platform === "android" ? 44 : 40} />
       <div className="t">
         <div className="t1">{displayName(c, c.address)} <KindGlyph kind={kindOf(c)} /></div>
         <div className="t2" title={c.address}><Addr a={c.address} /></div>
-        {c.blurb ? <div className="t3" title={c.blurb}>{c.blurb}</div> : null}
-        {platform === "android" ? <div className="via">{via}</div> : null}
+        {pick?.off ? <div className="t3 pick-why">{pick.off}</div> : c.blurb ? <div className="t3" title={c.blurb}>{c.blurb}</div> : null}
+        {platform === "android" && !pick ? <div className="via">{via}</div> : null}
       </div>
-      {platform === "desktop" ? <div className="via">{via}</div> : null}
+      {platform === "desktop" && !pick ? <div className="via">{via}</div> : null}
       <div className="r">
-        <span>{p.short}</span>
+        {pick ? <span className="pick-mark" aria-hidden="true">{pick.on ? <Icon name="check_circle" /> : null}</span> : <span>{p.short}</span>}
       </div>
     </div>
   );
