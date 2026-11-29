@@ -1,5 +1,20 @@
 # Hubchat development invariants
 
+- 2026-11-29: Our profile is the person's, on every device
+  (`engine_profile.rs`; Mail hub 2.6.1 feature `profile_at`). Every hub
+  session registers again, so a device must never send an old profile as
+  new: each field keeps its set time (`profile.name_at`, `profile.about_at`,
+  `language.at`), stamped only by an edit made here and carried on register
+  and profile changes; our own roster entry with a newer time becomes ours
+  (`heard_own_entry`, from `admit_roster_batch`; `Event::Profile`); a change
+  here is owed to every saved hub (`profile.owed.<url>`, told by
+  `tell_profile` in each sync). On a hub without times our own directory
+  entry is read before registering (`read_own_entry`). An empty value is
+  never taken. Picture revisions are at least the current unix ms
+  (`pictures::next_revision`). [decided: user 2026-11-29 16:05Z, 16:08Z
+  "the most recently set name ... propogates to all other devices", 16:10Z
+  "same for all profile changes"; verified: engine_profile.rs,
+  engine_profile_tests.rs, tests/profile_v2.rs]
 - 2026-11-25: Lockdown (Mail hub 2.6.0 feature `lockdown`). An address in
   lockdown takes mail only from its list; the HUB enforces it. Each sync's
   `locked` ({address: open|closed}, with the presence sets) and our own
