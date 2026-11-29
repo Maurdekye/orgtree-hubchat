@@ -116,6 +116,19 @@ async fn send_many(c: &HubClient, from: &Identity, to: &Identity, prefix: &str, 
     ids
 }
 
+/// `n` messages from `from` to `to` through `c`, one at a time (the hub
+/// orders them as sent), ids `<prefix><i>`.
+async fn send_one_by_one(c: &HubClient, from: &Identity, to: &Identity, prefix: &str, n: usize) -> Vec<String> {
+    let mut ids = Vec::new();
+    for i in 0..n {
+        let mut out = Outgoing::new(&to.address(), &format!("old {i}"));
+        out.id = format!("{prefix}{i:05}");
+        c.send(from, &out).await.unwrap();
+        ids.push(out.id);
+    }
+    ids
+}
+
 /// What the chat shows (the engine's view, below the history floor left out).
 fn shown(d: &Engine, peer: &str) -> Vec<String> {
     d.chat(peer, None, None, 100_000)
@@ -540,6 +553,100 @@ async fn a_hub_connected_before_the_update_still_fills_in_after_it() {
     until("hub B's messages in the range the chat covers, after the update", 30, || {
         let s: BTreeSet<_> = shown(&d, &peer).into_iter().collect();
         late.is_subset(&s) && s.contains(&live.id)
+    })
+    .await;
+    d.shutdown();
+}
+
+/// The user's report (docket hubchat-reliably-fetch-dm-history-from-every-
+/// con, coordinator ruling 2026-11-29): a device already in use (on hub A,
+/// a chat open) connects hub B, and `sam` had written only through B. That
+/// chat's history on this device starts at B's start-from-now point (B's
+/// chat list brought only its newest message), so it fills back to its
+/// start without scrolling. A brand-new device still starts from now
+/// (`a_new_device_starts_from_now_and_pages_back_to_the_start`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_chat_only_on_a_hub_connected_later_fills_back_to_its_start() {
+    let Some((hub_a, hub_b)) = lazy_hubs() else {
+        eprintln!("SKIPPED: set HUBCHAT_LAZY_HUB and HUBCHAT_LAZY_HUB2 to two scratch mail hubs");
+        return;
+    };
+    assert_ne!(url(&hub_a), url(&hub_b), "needs two hubs with separate databases");
+    let dir = tempfile::tempdir().unwrap();
+    let alex = Identity::generate("alex").unwrap();
+    let pat = Identity::generate("pat").unwrap();
+    let sam = Identity::generate("sam").unwrap();
+    let cb = on_hub(&hub_b, &alex, &sam).await;
+    let only_b: BTreeSet<String> = send_one_by_one(&cb, &sam, &alex, &uid("sam-"), 15).await.into_iter().collect();
+    let (d, _, _) = phone_adds_second_hub(&hub_a, &hub_b, &alex, &pat, dir.path()).await;
+    let peer = sam.address();
+    until("every message of the chat only hub B carried, without scrolling", 30, || {
+        only_b.is_subset(&shown(&d, &peer).into_iter().collect())
+    })
+    .await;
+    let on_screen = shown(&d, &peer);
+    assert_eq!(on_screen.len(), only_b.len(), "duplicates or strays: {on_screen:?}");
+    d.shutdown();
+}
+
+/// The same chat when hub B was connected before this update (no record of
+/// when it was connected): it still fills back to its start after the
+/// update.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_chat_only_on_a_hub_connected_before_the_update_fills_back_after_it() {
+    let Some((hub_a, hub_b)) = lazy_hubs() else {
+        eprintln!("SKIPPED: set HUBCHAT_LAZY_HUB and HUBCHAT_LAZY_HUB2 to two scratch mail hubs");
+        return;
+    };
+    assert_ne!(url(&hub_a), url(&hub_b), "needs two hubs with separate databases");
+    let dir = tempfile::tempdir().unwrap();
+    let alex = Identity::generate("alex").unwrap();
+    let pat = Identity::generate("pat").unwrap();
+    let sam = Identity::generate("sam").unwrap();
+    let ca = on_hub(&hub_a, &alex, &pat).await;
+    let cb = on_hub(&hub_b, &alex, &sam).await;
+    let only_b: Vec<String> = send_one_by_one(&cb, &sam, &alex, &uid("sam-"), 15).await;
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    let id = uid("dev-");
+    let d = device_on(store.clone(), &alex, &id, dir.path());
+    d.add_hub(&hub_a).unwrap();
+    until("hub A's first sync", 120, || d.hub_statuses().len() == 1 && d.hub_statuses().iter().all(|s| s.answered_ms.is_some())).await;
+    let mut live = Outgoing::new(&alex.address(), "through A, live");
+    live.id = uid("a-live-");
+    ca.send(&pat, &live).await.unwrap();
+    until("the live message through A", 30, || d.store().message(&live.id).unwrap().is_some()).await;
+    assert_eq!(shown(&d, &pat.address()), vec![live.id.clone()], "the chat with pat is open");
+    d.add_hub(&hub_b).unwrap();
+    until("hub B's first sync", 120, || {
+        let s = d.hub_statuses();
+        s.len() == 2 && s.iter().all(|s| s.answered_ms.is_some())
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    d.shutdown();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    // what 1.4.4 left: only the newest message, from B's chat list; no
+    // record of when B was connected
+    let peer = sam.address();
+    for m in &only_b[..only_b.len() - 1] {
+        store.delete_message(m).unwrap();
+    }
+    store.clear_history_marks(&url(&hub_b)).unwrap();
+    store.clear_history_marks(&url(&hub_a)).unwrap();
+    store.delete_meta(&format!("sync.added_later.{}", url(&hub_b))).unwrap();
+    store.delete_meta(&format!("sync.added_later.{}", url(&hub_a))).unwrap();
+    store.delete_meta(&format!("history.whole.{peer}")).unwrap();
+    store.delete_meta(&format!("history.floor.{peer}")).unwrap();
+    assert_eq!(chat_ids(&d, &peer), vec![only_b.last().unwrap().clone()], "the 1.4.4 state");
+    let d = device_on(store.clone(), &alex, &id, dir.path());
+    until("both hubs answer after the restart", 120, || {
+        let s = d.hub_statuses();
+        s.len() == 2 && s.iter().all(|s| s.answered_ms.is_some())
+    })
+    .await;
+    let want: BTreeSet<String> = only_b.iter().cloned().collect();
+    until("the chat only hub B carried, back to its start, after the update", 30, || {
+        want.is_subset(&shown(&d, &peer).into_iter().collect())
     })
     .await;
     d.shutdown();
