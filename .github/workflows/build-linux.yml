@@ -150,7 +150,8 @@ jobs:
       - name: AppImage media (Ubuntu host)
         run: |
           dpkg-query -W libgstreamer1.0-0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
-            gstreamer1.0-gl gstreamer1.0-libav 'libavcodec[0-9]*' 'libavformat[0-9]*' 'libavutil[0-9]*'
+            gstreamer1.0-gl gstreamer1.0-libav 'libavcodec[0-9]*' 'libavformat[0-9]*' 'libavutil[0-9]*' \
+            'libavfilter[0-9]*' 'libswresample[0-9]*' 'libswscale[0-9]*' 'libpostproc[0-9]*'
           ls -l "${{ steps.assets.outputs.dir }}/${{ steps.assets.outputs.app }}"
           .github/ci/linux/appimage-media.sh prepare "${{ steps.assets.outputs.dir }}/${{ steps.assets.outputs.app }}" "$RUNNER_TEMP/media"
           .github/ci/linux/appimage-media.sh check "$RUNNER_TEMP/media" ubuntu
