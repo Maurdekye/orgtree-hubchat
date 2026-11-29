@@ -10,6 +10,7 @@ import { openMenu, type MenuEntry, type MenuItem } from "../lib/ctxmenu";
 import { copyText } from "../lib/native";
 import { mentionWireToken } from "../lib/mentions";
 import { needsAnswerLabel, rowClick } from "../lib/asks";
+import { markReadEntry } from "../lib/markread";
 import { REFETCH_LABEL, refetchChat } from "../lib/refetch";
 import { Addr, KindGlyph, PeerAvatar, Tick, pressKeys, usePlatform } from "./ui";
 
@@ -51,13 +52,18 @@ export function contactEntries(peer: string, onOpen: (peer: string) => void, onI
 
 /** Desktop right-click on a chat (user 2026-10-09 05:54Z): what the chat's
  *  header and Android's chat menu offer. */
-export function chatMenu(e: ReactMouseEvent, peer: string, onOpen: (peer: string) => void, onInfo?: (peer: string) => void, open = "Open", onCloseDm?: (peer: string) => void) {
+export function chatMenu(e: ReactMouseEvent, peer: string, onOpen: (peer: string) => void, onInfo?: (peer: string) => void, open = "Open", onCloseDm?: (peer: string) => void, unread?: number) {
   e.preventDefault();
   const snap = getSnap();
+  const unreadCount = unread ?? (snap.chats.find((x) => x.peer === peer)?.unread ?? 0);
   openMenu(e.clientX, e.clientY, [
     ...contactEntries(peer, onOpen, onInfo, open),
-    // a chat (not a Directory or New chat contact): Re-fetch, then Close DM
-    ...(onCloseDm ? [{ label: REFETCH_LABEL, icon: "history" as const, run: () => void refetchChat(peer) }, { label: "Close DM", icon: "close" as const, run: () => onCloseDm(peer) }] : []),
+    // a chat (not a Directory or New chat contact): Mark read (when unread), Re-fetch, then Close DM
+    ...(onCloseDm ? [
+      ...(unreadCount > 0 ? [markReadEntry(peer)] : []),
+      { label: REFETCH_LABEL, icon: "history" as const, run: () => void refetchChat(peer) },
+      { label: "Close DM", icon: "close" as const, run: () => onCloseDm(peer) },
+    ] : []),
     "sep",
     // Block / Unblock (Mail hub 2.6.0), as the chat's header menu offers it
     blockEntry(peer, snap.byAddr.get(peer), snap.state?.hubs || []),
@@ -92,7 +98,7 @@ export function ChatRows({ rows, selected, onOpen, onInfo, onCloseDm, onShowQues
         else prev = <>{m.kind === "question" ? <span className="q">Question ·</span> : null}{m.kind === "question" ? " " : null}<span className="t" dir="auto">{preview(m)}</span></>;
         return (
           <div key={c.peer} className={"crow" + (selected === c.peer ? " sel" : "") + (c.unread ? " unread" : "") + (c.needs_answer ? " asks" : "")} onClick={() => { if (Date.now() - pressedAt.current <= PRESS_CLICK_MS) return; const go = rowClick(c, !!onShowQuestion); if (go.to === "question") onShowQuestion?.(c.peer, go.id); else onOpen(c.peer); }} role="button" tabIndex={0}
-            onContextMenu={(e) => { if (platform === "android") pressedAt.current = Date.now(); chatMenu(e, c.peer, onOpen, onInfo, "Open", onCloseDm); }}
+            onContextMenu={(e) => { if (platform === "android") pressedAt.current = Date.now(); chatMenu(e, c.peer, onOpen, onInfo, "Open", onCloseDm, c.unread); }}
             onKeyDown={pressKeys(() => onOpen(c.peer))}>
             <PeerAvatar address={c.peer} c={ct} hubs={hubs} size={platform === "android" ? 52 : 44} dm />
             <div className="crow-main">
@@ -119,7 +125,7 @@ export function RailRows({ rows, selected, onOpen, onInfo, onCloseDm }: { rows: 
         return (
           <button key={c.peer} className={"rrow" + (selected === c.peer ? " sel" : "") + (c.unread ? " unread" : "") + (c.needs_answer ? " asks" : "")} onClick={() => onOpen(c.peer)}
             title={name} aria-label={name + (c.unread ? ", " + unreadLabel(c.unread) : "") + (c.needs_answer ? ", " + needsAnswerLabel(c.needs_answer) : "")}
-            onContextMenu={(e) => chatMenu(e, c.peer, onOpen, onInfo, "Open", onCloseDm)}>
+            onContextMenu={(e) => chatMenu(e, c.peer, onOpen, onInfo, "Open", onCloseDm, c.unread)}>
             <PeerAvatar address={c.peer} c={ct} hubs={hubs} size={40} />
             {c.unread ? <span className="badge">{c.unread}</span> : null}
           </button>

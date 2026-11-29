@@ -19,6 +19,7 @@ import { isSetupLink, startSetup, useSetupChat } from "../lib/setup";
 import { ChatRows, EmptyChats, useFilteredChats, type ChatFilter } from "./ChatList";
 import { ContactInfo } from "./ContactInfo";
 import { blockEntry } from "./Block";
+import { MARK_READ_LABEL, markChatRead } from "../lib/markread";
 import { REFETCH_LABEL, refetchChat } from "../lib/refetch";
 import { Conversation } from "./Conversation";
 import { Directory } from "./Directory";
@@ -130,6 +131,7 @@ function MsgInfoScreen({ id, peer, back }: { id: string; peer: string; back: () 
 export function ConvMenu({ peer, onContact, onClose, onCloseDm }: { peer: string; onContact: () => void; onClose: () => void; onCloseDm: () => void }) {
   const snap = useSnap();
   const route = useSendRoute(peer);
+  const unread = snap.chats.find((x) => x.peer === peer)?.unread ?? 0;
   const [hubSheet, setHubSheet] = useState(false);
   if (hubSheet && route) return <HubSheet peer={peer} route={route} who={displayName(snap.byAddr.get(peer), peer)} onClose={onClose} />;
   return (
@@ -140,6 +142,7 @@ export function ConvMenu({ peer, onContact, onClose, onCloseDm }: { peer: string
         <button className="mi" role="menuitem" onClick={onContact}><Icon name="info" />Contact info</button>
         {hasChoice(route) ? <button className="mi" role="menuitem" onClick={() => setHubSheet(true)}><Icon name="dns" />Send through…<span className="s">{routeLabel(route, snap.state?.hubs || []).replace(/^via /, "")}</span></button> : null}
         <button className="mi" role="menuitem" onClick={() => { onClose(); void copyText(mentionWireToken(peer), "Mention copied"); }}><Icon name="copy" />Copy mention</button>
+        {unread > 0 ? <button className="mi" role="menuitem" onClick={() => { onClose(); void markChatRead(peer); }}><Icon name="done_all" />{MARK_READ_LABEL}</button> : null}
         <button className="mi" role="menuitem" onClick={() => { onClose(); void refetchChat(peer); }}><Icon name="history" />{REFETCH_LABEL}</button>
         <button className="mi" role="menuitem" onClick={onCloseDm}><Icon name="close" />Close DM</button>
         {(() => { const b = blockEntry(peer, snap.byAddr.get(peer), snap.state?.hubs || []); return <button className={"mi" + (b.bad ? " bad" : "")} role="menuitem" disabled={b.disabled} title={b.title} onClick={() => { onClose(); b.run(); }}><Icon name="block" />{b.label}</button>; })()}

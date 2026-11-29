@@ -13,11 +13,12 @@ import { openMenu } from "../lib/ctxmenu";
 import { mentionWireToken } from "../lib/mentions";
 import { displayName, hubByUrl, hubName, hubStatusText, kindInfo, kindOf, lastSeen, limitFor, msgTime, notOnYourHubs, offlineNote, peerHubs, dmPresence, preview, viaHub } from "../lib/peers";
 import { scanSetup } from "../lib/setup";
-import { refreshChats, useMessages, useSendRoute, useSnap, useTyping } from "../lib/store";
+import { getSnap, refreshChats, useMessages, useSendRoute, useSnap, useTyping } from "../lib/store";
 import { replyIds } from "../lib/replies";
 import { cardOf, answerNotes, cardKnown, isOpen, isSettled, settlement, type CardState } from "../lib/questions";
 import { addReplies, loadDraftAnswers, pick, removeReply, sentDraftAnswers, setReplies, unpick, useDraftAnswers } from "../lib/answers";
 import { toast } from "../lib/toast";
+import { markReadEntry, onMarkedRead } from "../lib/markread";
 import { REFETCH_LABEL, refetchChat } from "../lib/refetch";
 import { Composer, type ComposerApi } from "./Composer";
 import { BlockBar, LockBar, blockEntry } from "./Block";
@@ -90,6 +91,11 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onContactInfo, 
   useRefreshState(refreshId, () => ({count:msgs.length,top:tl.current?.scrollTop ?? 0,pinned:pinned.current}));
   const [far, setFar] = useState(false);
   const newMark = useRef<{ peer: string; id: string | null } | null>(null);
+  const [, setNewMarkCleared] = useState(0);
+  useEffect(() => onMarkedRead(peer, () => {
+    newMark.current = { peer, id: null };
+    setNewMarkCleared((n) => n + 1);
+  }), [peer]);
 
   useEffect(() => { setSel([]); setHl(null); pinned.current = true; }, [peer]);
 
@@ -573,12 +579,14 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onContactInfo, 
   const blockBar = c?.blocked || c?.blocked_by ? <BlockBar peer={peer} c={c} /> : !canMessage(c) ? <LockBar peer={peer} c={c} /> : null;
   const jumpBtn = <button className={"jump" + (far ? "" : " hide")} onClick={toBottom} title="Jump to the newest message" aria-label="Jump to the newest message"><Icon name="arrow_down" /></button>;
   const copyAddr = () => copyText("@net:" + peer, "Address copied");
-  // desktop right-click on the header's avatar or name (user 2026-11-10): what a click does, Copy mention, Close DM
+  // desktop right-click on the header's avatar or name (user 2026-11-10): what a click does, Copy mention, Mark read (when unread), Re-fetch, Close DM
   const headMenu = (e: { preventDefault(): void; clientX: number; clientY: number }) => {
     e.preventDefault();
+    const unread = getSnap().chats.find((x) => x.peer === peer)?.unread ?? 0;
     openMenu(e.clientX, e.clientY, [
       ...(onContact ? [{ label: "Contact info", icon: "info" as const, run: onContact }] : []),
       { label: "Copy mention", icon: "copy" as const, run: () => void copyText(mentionWireToken(peer), "Mention copied") },
+      ...(unread > 0 ? [markReadEntry(peer)] : []),
       { label: REFETCH_LABEL, icon: "history" as const, run: () => void refetchChat(peer) },
       ...(onCloseDm ? [{ label: "Close DM", icon: "close" as const, run: onCloseDm }] : []),
       "sep" as const,
