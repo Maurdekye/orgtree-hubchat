@@ -138,7 +138,7 @@ mod tests {
                     translation: None, clock_offset_ms: None,
                 },
                 retry_now: Arc::new(Notify::new()),
-                kick: Arc::new(Notify::new()),
+                kick: Arc::new(Notify::new()), fill: Arc::new(Notify::new()),
                 stop: CancelFlag::default(),
             },
         );

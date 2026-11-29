@@ -155,7 +155,7 @@ fn connect(engine: &Engine, start: u64) {
                 translation: None, clock_offset_ms: Some(0),
             },
             retry_now: Arc::new(Notify::new()),
-            kick: Arc::new(Notify::new()),
+            kick: Arc::new(Notify::new()), fill: Arc::new(Notify::new()),
             stop: CancelFlag::default(),
         },
     );

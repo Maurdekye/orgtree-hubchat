@@ -160,7 +160,7 @@ mod tests {
         let stop=CancelFlag::default();let client=base.bind_stop(stop.clone());let url=client.address().to_string();
         e.store.add_hub(&url,"picture-proof").unwrap();
         e.hubs.lock().unwrap().insert(url.clone(),HubRuntime {
-            client:client.clone(),stop,retry_now:Arc::new(Notify::new()),kick:Arc::new(Notify::new()),
+            client:client.clone(),stop,retry_now:Arc::new(Notify::new()),kick:Arc::new(Notify::new()),fill:Arc::new(Notify::new()),
             status:HubStatus {url,name:"picture-proof".into(),state:HubState::Connected,error:None,retry_at_ms:None,
                 max_attachment_bytes:1_000_000,features:vec!["profile_pictures".into()],version:None,
                 answered_ms:None,waiting_since_ms:None,translation: None,clock_offset_ms:None},

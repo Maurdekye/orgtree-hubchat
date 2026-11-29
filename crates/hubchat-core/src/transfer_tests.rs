@@ -216,7 +216,7 @@ async fn missing_source_holds_entire_message_without_network_send() {
                 translation: None, clock_offset_ms: None,
             },
             retry_now: Arc::new(Notify::new()),
-            kick: Arc::new(Notify::new()),
+            kick: Arc::new(Notify::new()), fill: Arc::new(Notify::new()),
             stop: CancelFlag::default(),
         },
     );
@@ -885,7 +885,7 @@ async fn legacy_sender_starts_new_session_and_uploads_snapshot_after_source_chan
                 translation: None, clock_offset_ms: None,
             },
             retry_now: Arc::new(Notify::new()),
-            kick: Arc::new(Notify::new()),
+            kick: Arc::new(Notify::new()), fill: Arc::new(Notify::new()),
             stop: CancelFlag::default(),
         },
     );
