@@ -47,7 +47,12 @@ fn the_rule_for_one_field() {
     assert_eq!(hear_field("Ann", None, "Ann Smith", Some(Some(6)), false), take("Ann Smith", Some(6)), "any time beats none");
     assert_eq!(hear_field("Ann Smith", Some(5), "Ann Smith", Some(Some(6)), false), Heard { time: Some(6), ..Heard::default() }, "same value: the time is kept");
     assert_eq!(hear_field("Ann Smith", Some(7), "Ann", Some(Some(6)), false), Heard { owe: true, ..Heard::default() }, "ours is newer: told");
-    assert_eq!(hear_field("Ann", Some(5), "", Some(Some(6)), false), Heard::default(), "an empty value never wins");
+    // a newer empty value with a time is a clearing made on another device
+    // (a register never stores one; @rig-sol-b's bounce m876cdd47112b)
+    assert_eq!(hear_field("climber", Some(6000), "", Some(Some(7000)), false), take("", Some(7000)), "a newer clear wins");
+    assert_eq!(hear_field("climber", None, "", Some(Some(7000)), false), take("", Some(7000)), "a clear beats no time");
+    assert_eq!(hear_field("climber", Some(8000), "", Some(Some(7000)), false), Heard { owe: true, ..Heard::default() }, "an older clear: ours is told");
+    assert_eq!(hear_field("climber", Some(6000), "", Some(None), false), Heard { owe: true, ..Heard::default() }, "an empty value without a time never wins");
     // a hub with times and none for the field
     assert_eq!(hear_field("Ann Smith", Some(5), "Ann", Some(None), false), Heard { owe: true, ..Heard::default() });
     assert_eq!(hear_field("", None, "Ann", Some(None), false), take("Ann", None));
@@ -92,6 +97,33 @@ fn a_change_here_stamps_only_what_changed_and_is_owed_to_every_hub() {
     assert_eq!(e.profile().blurb, "hiker");
     e.profile_registered(A).unwrap();
     assert!(!owed(&s, A) && owed(&s, B), "a register carried it to A");
+}
+
+#[test]
+fn a_clear_made_on_another_device_reaches_this_one() {
+    let (e, ev, s) = engine_with(&[A], "Ann");
+    e.heard_own_entry(A, &own(&e, "Ann", Some(Some(5)), "climber", Some(Some(6000)))).unwrap();
+    e.heard_own_entry(A, &own(&e, "Ann", Some(Some(5)), "", Some(Some(7000)))).unwrap();
+    assert_eq!(e.profile().blurb, "", "the newer clear is ours");
+    assert_eq!(s.meta("profile.about").unwrap().as_deref(), Some(""), "kept, so the next register does not bring it back here");
+    assert_eq!(e.profile_times().1, Some(7000));
+    assert_eq!(told_window(&ev), 2);
+    assert!(!owed(&s, A));
+}
+
+#[test]
+fn a_clear_made_offline_stays_owed_past_a_register() {
+    // a register never blanks a field on the hub, so it cannot carry a clear:
+    // the profile change after it (tell_profile) must
+    let (e, _ev, s) = engine_with(&[A, B], "Ann");
+    e.heard_own_entry(A, &own(&e, "Ann", Some(Some(5)), "climber", Some(Some(6000)))).unwrap();
+    e.stamp_profile("Ann", "").unwrap();
+    e.profile_registered(A).unwrap();
+    assert!(owed(&s, A), "the clear is still owed to A after registering");
+    // once nothing is a clear, a register carries it all
+    e.stamp_profile("Ann", "hiker").unwrap();
+    e.profile_registered(B).unwrap();
+    assert!(!owed(&s, B));
 }
 
 #[test]

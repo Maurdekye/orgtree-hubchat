@@ -126,3 +126,58 @@ async fn the_name_set_last_reaches_every_device_and_an_old_one_never_comes_back(
         e.shutdown();
     }
 }
+
+/// The same device again after a restart, on its own store.
+fn reopened(me: &Identity, device_id: &str, dir: &std::path::Path, store: Arc<Store>) -> Arc<Engine> {
+    let host = Arc::new(TestHost { events: Mutex::new(Vec::new()), downloads: dir.join(device_id) });
+    let name = store.meta("profile.name").unwrap().unwrap_or_default();
+    let about = store.meta("profile.about").unwrap().unwrap_or_default();
+    let profile = Profile { kind: "person".into(), org_name: name, username: me.id().into(), blurb: about };
+    let e = Engine::new(store, me.clone(), profile, host);
+    e.set_device(device_id, device_id);
+    e
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cleared_about_line_reaches_every_device_online_and_from_offline() {
+    let Ok(hub) = std::env::var("HUBCHAT_V2_HUB") else {
+        eprintln!("SKIPPED: set HUBCHAT_V2_HUB to a scratch mail hub 2.6.1");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let ann = Identity::generate("ann").unwrap();
+    let (pc, _) = device(&ann, "ann-pc", dir.path(), "Ann", "");
+    pc.start().unwrap();
+    pc.add_hub(&hub).unwrap();
+    connected(&pc).await;
+    pc.set_profile("Ann", "climber").await.unwrap();
+    let phone_store = Arc::new(Store::open_in_memory().unwrap());
+    phone_store.set_meta("profile.name", "Ann").unwrap();
+    let phone = reopened(&ann, "ann-phone", dir.path(), phone_store.clone());
+    phone.start().unwrap();
+    phone.add_hub(&hub).unwrap();
+    connected(&phone).await;
+    until("the phone takes the about line", 15, || phone.profile().blurb == "climber").await;
+
+    // online: the phone clears the about line, the pc hears the clear
+    phone.set_profile("Ann", "").await.unwrap();
+    hub_has(&hub, &ann, "Ann", "").await;
+    until("the pc takes the clear made on the phone", 15, || pc.profile().blurb.is_empty()).await;
+    assert_eq!(pc.store().meta("profile.about").unwrap().as_deref(), Some(""), "kept as the pc's own");
+
+    // offline: the pc sets one again; the phone, shut, clears it and comes back
+    pc.set_profile("Ann", "hiker").await.unwrap();
+    until("the phone takes the new about line", 15, || phone.profile().blurb == "hiker").await;
+    phone.shutdown();
+    let phone = reopened(&ann, "ann-phone", dir.path(), phone_store);
+    phone.set_profile("Ann", "").await.unwrap();
+    phone.start().unwrap();
+    connected(&phone).await;
+    hub_has(&hub, &ann, "Ann", "").await;
+    until("the pc takes the clear made offline", 15, || pc.profile().blurb.is_empty()).await;
+    assert_eq!(phone.profile().blurb, "", "the phone's clear stands");
+
+    for e in [&pc, &phone] {
+        e.shutdown();
+    }
+}
