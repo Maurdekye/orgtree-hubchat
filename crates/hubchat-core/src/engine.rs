@@ -12,7 +12,7 @@ use serde::Serialize;
 use tokio::sync::Notify;
 
 use crate::hub::{CancelFlag, Outgoing, Profile};
-use crate::store::{chats_key, clock_key, cursor_key, directory_refresh_key, start_key, Message, NewOutgoing, Store};
+use crate::store::{chats_key, clock_key, cursor_key, directory_refresh_key, later_key, start_key, Message, NewOutgoing, Store};
 use crate::{Error, HubAddress, HubClient, Identity, Result};
 
 /// First line of a reply's wire body (see `Engine::wire_body`).
@@ -1361,6 +1361,10 @@ impl Engine {
             unix_ms() as i64 + offset.unwrap_or(0)
         });
         self.store.clear_history_marks(url)?;
+        // a device already in use fills back a chat only this hub carried
+        // (`whole_chat`); a new device starts from now
+        let later = self.store.any_chat_shown()?;
+        self.store.set_meta(&later_key(url), if later { "1" } else { "0" })?;
         // its chat list is still to be taken in (take_chat_list)
         self.store.set_meta(&chats_key(url), "1")?;
         self.store.set_meta(&start_key(url), &t.to_string())
@@ -1456,7 +1460,24 @@ impl Engine {
         if self.store.meta(&start_key(url))?.is_none() {
             return Ok(());
         }
+        let later = self.added_later(url)?;
         for c in self.store.chats()? {
+            if later && self.whole_chat(url, &c.peer)? {
+                // the other hubs page it back too, so its floor can go
+                let others: Vec<(String, HubClient)> = self
+                    .hubs
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|(u, h)| u.as_str() != url && h.status.state == HubState::Connected)
+                    .map(|(u, h)| (u.clone(), h.client.clone()))
+                    .collect();
+                for (u, other) in others {
+                    if let Err(e) = self.fill_in(&other, &u, &c.peer, i64::MIN).await {
+                        crate::diag::failure(&format!("filling in a chat from {}", crate::diag::tag("hub", &u)), &e);
+                    }
+                }
+            }
             if let Some(target) = self.fill_target(&c.peer)? {
                 self.fill_in(client, url, &c.peer, target).await?;
             }
@@ -1469,11 +1490,59 @@ impl Engine {
     /// it shows everything. None: never shown here (a new device's chats,
     /// or one only on the chat list), so it keeps paging in lazily.
     fn fill_target(&self, peer: &str) -> Result<Option<i64>> {
+        if self.store.meta(&format!("history.whole.{peer}"))?.is_some() {
+            return Ok(Some(i64::MIN));
+        }
         match self.store.meta(&format!("history.floor.{peer}"))?.as_deref() {
             None => Ok(None),
             Some("all") => Ok(self.store.oldest_at(peer)?.as_deref().and_then(hub_ms)),
             Some(f) => Ok(f.parse::<i64>().ok()),
         }
+    }
+
+    /// Whether hub `url` started from now on a device already in use
+    /// (coordinator ruling 2026-11-29: "not everything on a new device is
+    /// fine; only the newest message after connecting a hub to a device you
+    /// already use isn't"). A hub started before 1.4.5 kept no record: it
+    /// counts when a chat has been shown here and another hub syncs from
+    /// the beginning or started from now earlier.
+    fn added_later(&self, url: &str) -> Result<bool> {
+        match self.store.meta(&later_key(url))?.as_deref() {
+            Some(v) => return Ok(v == "1"),
+            None => {}
+        }
+        let Some(start) = self.store.meta(&start_key(url))?.and_then(|v| v.parse::<i64>().ok()) else {
+            return Ok(false);
+        };
+        let mut later = false;
+        if self.store.any_chat_shown()? {
+            let others: Vec<String> = self.hubs.lock().unwrap().keys().filter(|u| u.as_str() != url).cloned().collect();
+            for u in others {
+                match self.store.meta(&start_key(&u))?.and_then(|v| v.parse::<i64>().ok()) {
+                    Some(s) => later |= s < start,
+                    None => later |= self.store.meta(&cursor_key(&u))?.is_some(),
+                }
+            }
+        }
+        self.store.set_meta(&later_key(url), if later { "1" } else { "0" })?;
+        Ok(later)
+    }
+
+    /// A chat whose history on this device starts at hub `url`'s start-
+    /// from-now point (every message here came only through it, e.g. the
+    /// newest one from its chat list) fills back to its start from every
+    /// hub, at most FILL_PAGES a pass, going on from the page marks. Once
+    /// marked, it stays marked (`history.whole.<peer>`).
+    fn whole_chat(&self, url: &str, peer: &str) -> Result<bool> {
+        let key = format!("history.whole.{peer}");
+        if self.store.meta(&key)?.is_some() {
+            return Ok(false);
+        }
+        if !self.store.chat_only_via(peer, url)? {
+            return Ok(false);
+        }
+        self.store.set_meta(&key, "1")?;
+        Ok(true)
     }
 
     /// A hub this device connected after it already had the chat with
@@ -1719,8 +1788,13 @@ impl Engine {
         // older than what this device had paged from the hub: those unread
         // ones were counted as not loaded (`old_unread`)
         let paged_to = mark.oldest_ms.or(start);
-        // from a day past the hub's now: nothing newer is left out
-        let mut before = crate::hub_v2::Before::Time(unix_ms() as i64 + offset + 86_400_000);
+        // from a day past the hub's now (nothing newer is left out), or on
+        // from where the last press stopped short of the start
+        let resume_key = format!("refetch.resume.{url} {peer}");
+        let mut before = match self.store.meta(&resume_key)? {
+            Some(c) => crate::hub_v2::Before::Cursor(c),
+            None => crate::hub_v2::Before::Time(unix_ms() as i64 + offset + 86_400_000),
+        };
         let (mut added, mut oldest, mut old_unread) = (0usize, None::<i64>, mark.old_unread);
         let mut cursor = None;
         let mut done = false;
@@ -1728,7 +1802,11 @@ impl Engine {
         for _ in 0..pages {
             let page = match client.history(&self.me, peer, &before, per_page).await {
                 Ok(p) => p,
-                Err(e) if e.status().is_some() => return Err(e),
+                Err(e) if e.status().is_some() => {
+                    // a stale place to go on from: the next press begins anew
+                    self.store.delete_meta(&resume_key)?;
+                    return Err(e);
+                }
                 Err(_) => return Ok(None),
             };
             for m in &page.messages {
@@ -1760,6 +1838,11 @@ impl Engine {
                     break;
                 }
             }
+        }
+        // the next press goes on from here; after the start, it begins anew
+        match (&cursor, done) {
+            (Some(c), false) => self.store.set_meta(&resume_key, c)?,
+            _ => self.store.delete_meta(&resume_key)?,
         }
         // a hub started from now: what this walk reached counts as paged
         if start.is_some() && !mark.done && (done || oldest.zip(paged_to).is_some_and(|(o, p)| o < p)) {

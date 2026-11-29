@@ -594,6 +594,8 @@ impl Store {
         self.with(|c| {
             let tx = c.transaction()?;
             tx.execute("DELETE FROM message_hubs WHERE hub=?", [url])?;
+            // Re-fetch's places to go on from (`refetch.resume.<url> <peer>`)
+            tx.execute("DELETE FROM meta WHERE substr(key, 1, length(?1)) = ?1", [format!("refetch.resume.{url} ")])?;
             relabel(&tx, url)?;
             forget_hub_sync(&tx, url)?;
             tx.execute("DELETE FROM hubs WHERE url=?", [url])?;
@@ -1099,6 +1101,30 @@ impl Store {
         })
     }
 
+    /// Whether this device has shown any chat yet (a history floor is
+    /// stored for it).
+    pub fn any_chat_shown(&self) -> Result<bool> {
+        self.with(|c| {
+            c.query_row("SELECT EXISTS(SELECT 1 FROM meta WHERE key LIKE 'history.floor.%')", [], |r| r.get(0))
+        })
+    }
+
+    /// Whether every message this device holds of the chat with `peer` came
+    /// through `hub` only (false for a chat with no messages).
+    pub fn chat_only_via(&self, peer: &str, hub: &str) -> Result<bool> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM messages WHERE peer=?1)
+                    AND NOT EXISTS(SELECT 1 FROM messages m WHERE m.peer=?1 AND NOT EXISTS(
+                        SELECT 1 FROM message_hubs h WHERE h.id=m.id AND h.hub=?2))
+                    AND NOT EXISTS(SELECT 1 FROM messages m JOIN message_hubs h ON h.id=m.id
+                        WHERE m.peer=?1 AND h.hub<>?2)",
+                params![peer, hub],
+                |r| r.get(0),
+            )
+        })
+    }
+
     pub fn delete_chat(&self, peer: &str) -> Result<()> {
         self.with(|c| {
             c.execute("DELETE FROM messages WHERE peer=?", [peer])
@@ -1311,6 +1337,11 @@ impl Store {
             };
             owe(&tx, hubs, "SELECT id FROM messages WHERE peer=?2", peer, now)?;
             tx.execute("DELETE FROM messages WHERE peer=?", [peer])?;
+            tx.execute("DELETE FROM meta WHERE key=?", [format!("history.whole.{peer}")])?;
+            tx.execute(
+                "DELETE FROM meta WHERE substr(key, 1, 15) = 'refetch.resume.' AND substr(key, length(key) - length(?1)) = ' ' || ?1",
+                [peer],
+            )?;
             tx.commit()?;
             Ok((ids, lids))
         })
@@ -1857,6 +1888,13 @@ pub(crate) fn start_key(url: &str) -> String {
     format!("sync.start_ms.{url}")
 }
 
+/// "1": the hub started from now on a device already in use (a chat had
+/// been shown), so a chat only it carried fills back to its start; "0": a
+/// new device. Absent: started before Hubchat 1.4.5 recorded it.
+pub(crate) fn later_key(url: &str) -> String {
+    format!("sync.added_later.{url}")
+}
+
 /// The hub's chat list is still to be taken in.
 pub(crate) fn chats_key(url: &str) -> String {
     format!("sync.chat_list_due.{url}")
@@ -1913,6 +1951,7 @@ fn forget_hub_sync(tx: &rusqlite::Transaction, url: &str) -> rusqlite::Result<()
     for key in [
         cursor_key(url),
         start_key(url),
+        later_key(url),
         chats_key(url),
         clock_key(url),
         picture_ack_key(url),

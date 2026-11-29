@@ -30,6 +30,18 @@ B's messages from the time range on screen never showed.
   scroll). The existing tests `paging_two_hubs_stores_a_shared_message_once` and
   `a_hub_that_is_down_is_named_and_fills_in_when_back` pin this: a first version that also filled such chats
   failed both.
+- A chat whose history on this device starts at the hub's start-from-now point fills back to its start
+  (coordinator ruling 2026-11-29, the user's own report: "only the newest message appeared" after connecting a hub
+  that had carried a chat this device didn't have). It applies when the hub is "connected later": its start-from-now
+  happened on a device that had already shown a chat (a stored history floor), recorded per hub at each start as
+  `sync.added_later.<url>` = 1/0, so a reset decides again. A hub started before 1.4.5 kept no record; it counts when
+  a chat has been shown here and another hub syncs from the beginning or started from now earlier. Then a chat where
+  every message this device holds came only through that hub (`Store::chat_only_via`; e.g. only the newest one from
+  its chat list) is marked `history.whole.<peer>`, and every connected lazy hub pages it back to its start
+  (`fill_target` = the beginning), at most `FILL_PAGES` a pass, going on from the page marks. Once every hub reaches
+  the start, the chat's floor becomes `all` and everything shows. A brand-new device (no chat shown when its hubs
+  started) keeps start-from-now: `a_new_device_starts_from_now_and_pages_back_to_the_start` and
+  `paging_two_hubs_stores_a_shared_message_once` are unchanged. Deleting the chat drops the mark.
 - A failure while filling in is logged (`diag::failure`); the sync goes on, and the next pass tries again.
 - When rows were added, the engine sends `Event::ChatFilled { peer }` (`type: "chat_filled"`); the open chat
   re-reads its whole loaded range (not only the newest `WINDOW` rows), since rows may join between rows on screen.
@@ -43,7 +55,10 @@ the chat's ⋮ sheet and the chat-list long-press; Hubchat Web uses the same lay
 chat header calls `refetch_chat(peer)`: every connected hub's whole history of that chat, from a day past the hub's
 now back to its start, at most `REFETCH_PAGES` (100) pages of 200 per hub per press, stored by id whatever the page
 marks say (so it also brings back what a device lost behind a mark that says done). For a hub started from now, the
-walk's reach becomes its page mark. The result shows in a toast (`src/lib/refetchtext.ts`): found N / none, hubs that
+walk's reach becomes its page mark. A press that stops short of the start keeps where it stopped
+(`refetch.resume.<url> <peer>`), and the next press goes on from there, so "Re-fetch again for the rest" reaches the
+start; once a walk reaches the start the next press begins anew from the top. A place the hub refuses is dropped
+(that press reports the hub as unreachable; the next begins anew). Removing the hub or deleting the chat drops it. The result shows in a toast (`src/lib/refetchtext.ts`): found N / none, hubs that
 couldn't be reached, hubs with more left. A second press while one runs only says so. Old messages raise no
 notification; an unread one counts as it did when paged (`old_unread`).
 
@@ -66,6 +81,11 @@ Hubchat 1.4.5 adds (all fail at 1.4.4 except the Re-fetch one, which needs the n
   live one come back on reconnect, in time order.
 - `a_wake_fills_in_what_the_device_lacks_without_a_reconnect`: the fill-in lost, then `retry_now`.
 - `refetch_brings_back_what_the_device_lacks_from_every_hub_and_names_a_down_one`.
+- `a_chat_only_on_a_hub_connected_later_fills_back_to_its_start` and
+  `a_chat_only_on_a_hub_connected_before_the_update_fills_back_after_it`: a chat only hub B carried (15 messages)
+  shows in full after connecting B, without scrolling; also with no record of when B was connected.
+- `refetch_again_goes_on_from_where_the_last_press_stopped`: the walk cut to 2 pages of 2
+  (`Engine::set_refetch_limits`, tests only); 7 messages take two presses, the second reaching the start.
 - `tools/refetch-text.test.ts` (the toast's words); the menu lists in `tools/proof-copy-mention.mjs` and
   `tools/proof-dm-long-press.mjs` include the entry.
 
