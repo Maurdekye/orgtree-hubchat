@@ -53,6 +53,26 @@ const HISTORY_PAGE: u32 = 50;
 /// rest pages in as the user scrolls back.
 const FILL_PAGES: usize = 10;
 const FILL_PAGE: u32 = 200;
+/// Fill-in passes (docket hubchat-reliably-fetch-dm-history-from-every-con,
+/// user 2026-11-29): one runs after each connect's catch-up, on a wake
+/// (`retry_now`) and every FILL_EVERY while connected; passes of one hub are
+/// at least FILL_SPACING apart (a trigger meanwhile waits, it isn't lost).
+const FILL_EVERY: Duration = Duration::from_secs(30 * 60);
+const FILL_SPACING: Duration = Duration::from_secs(20);
+/// Re-fetch walks a chat's whole history on each hub, at most this many
+/// pages of FILL_PAGE per hub per press.
+const REFETCH_PAGES: usize = 100;
+
+/// What one `refetch_chat` call did.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Refetched {
+    /// Messages new to this device.
+    pub added: usize,
+    /// Hubs that couldn't be asked (down, or the connection failed).
+    pub unreachable: Vec<String>,
+    /// Hubs whose history was longer than one press walks.
+    pub more: Vec<String>,
+}
 
 /// What one `load_older` call did.
 #[derive(Debug, Clone, Default, Serialize)]
@@ -216,6 +236,8 @@ struct HubRuntime {
     retry_now: Arc<Notify>,
     /// Start the session over at once (a check: Android's periodic mode).
     kick: Arc<Notify>,
+    /// Run a fill-in pass (`fill_loop`).
+    fill: Arc<Notify>,
     stop: CancelFlag,
 }
 
@@ -258,6 +280,9 @@ pub struct Engine {
     /// wakes the wait (engine_translation).
     held: Mutex<Vec<engine_translation::Held>>,
     translation_wake: Notify,
+    /// One history page at a time per hub and chat: scrolling back, a fill-in
+    /// pass and Re-fetch may ask at once (`history_page`).
+    paging: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 struct SendWriter<'a> { writers:&'a Mutex<std::collections::HashSet<String>>, id:String }
@@ -302,6 +327,7 @@ impl Engine {
             status_wake: Notify::new(),
             held: Mutex::new(Vec::new()),
             translation_wake: Notify::new(),
+            paging: Mutex::new(HashMap::new()),
             device: Mutex::new((
                 format!("hc-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]),
                 "Hubchat".into(),
@@ -596,11 +622,21 @@ impl Engine {
         self.queue_changed.notify_one();
     }
 
+    /// The app came forward: every hub looks for what this device lacks
+    /// (`fill_loop`; a pass ran less than FILL_SPACING ago waits for it).
+    pub fn fill_now(&self) {
+        for rt in self.hubs.lock().unwrap().values() {
+            rt.fill.notify_one();
+        }
+    }
+
     pub fn retry_now(&self) {
         let _ = self.store.wake_transfer_retries(None);
         self.body_changed.notify_one();
         for rt in self.hubs.lock().unwrap().values() {
             rt.retry_now.notify_one();
+            // a wake also looks for what this device lacks (`fill_loop`)
+            rt.fill.notify_one();
         }
         self.queue_changed.notify_one();
     }
@@ -815,18 +851,23 @@ impl Engine {
             },
             retry_now: Arc::new(Notify::new()),
             kick: Arc::new(Notify::new()),
+            fill: Arc::new(Notify::new()),
             stop,
         };
-        let (client, retry, kick, stop) = (
+        let (client, retry, kick, fill, stop) = (
             rt.client.clone(),
             rt.retry_now.clone(),
             rt.kick.clone(),
+            rt.fill.clone(),
             rt.stop.clone(),
         );
         hubs.insert(addr.to_string(), rt);
         drop(hubs);
         let me = self.clone();
+        let (fill_client, fill_stop) = (client.clone(), stop.clone());
         crate::diag::spawn_engine(async move { me.hub_loop(client, retry, kick, stop).await });
+        let me = self.clone();
+        crate::rt::spawn(async move { me.fill_loop(fill_client, fill, fill_stop).await });
     }
 
     fn connected_hubs(&self) -> Vec<(String, HubClient, u64)> {
@@ -1077,6 +1118,8 @@ impl Engine {
         // History (from the beginning, until a page without `more`) is not
         // news: it raises no notifications.
         let mut catching_up = cursor.is_none();
+        // this session's catch-up ended: a fill-in pass runs (`fill_loop`)
+        let mut caught_up = false;
         let mut registered_again = false;
         // typing heartbeats for us (hub feature `typing`, 2026-10-13): asked
         // on every sync, the last answer's mark sent back
@@ -1277,6 +1320,10 @@ impl Engine {
                 if self.store.meta(&chats_key(url))?.is_some() {
                     self.take_chat_list(client, url).await?;
                 }
+                if !caught_up {
+                    caught_up = true;
+                    self.wake_fill(url);
+                }
                 self.answered(url, stop);
             }
         }
@@ -1324,14 +1371,6 @@ impl Engine {
         let list = client.conversations(&self.me).await?;
         let me = self.me.address();
         let offset = self.offset(url);
-        // how far back each chat this device already has shows, before this
-        // hub's newest message joins it (fill_in)
-        let mut fill: Vec<(String, i64)> = Vec::new();
-        for c in &list {
-            if let Some(t) = self.fill_target(&c.with)? {
-                fill.push((c.with.clone(), t));
-            }
-        }
         for c in &list {
             let mut listed = None;
             if let Some(m) = &c.last {
@@ -1354,11 +1393,69 @@ impl Engine {
             )?;
             self.host.event(Event::Chat { peer: c.with.clone() });
         }
+        // the chats this device already has fill in after the catch-up
+        // (`fill_loop`), as on every connect
         self.store.delete_meta(&chats_key(url))?;
-        for (peer, target) in fill {
-            // the chat pages in on scrolling back as before if this fails
-            if let Err(e) = self.fill_in(client, url, &peer, target).await {
-                crate::diag::failure(&format!("filling in a chat from {}", crate::diag::tag("hub", url)), &e);
+        Ok(())
+    }
+
+    /// Ask hub `url`'s fill-in loop for a pass.
+    fn wake_fill(&self, url: &str) {
+        if let Some(h) = self.hubs.lock().unwrap().get(url) {
+            h.fill.notify_one();
+        }
+    }
+
+    /// One hub's fill-in passes (docket hubchat-reliably-fetch-dm-history-
+    /// from-every-con, user 2026-11-29 "improve the robustness of fetching
+    /// messages from secondary hubs"): after each connect's catch-up, on a
+    /// wake and every FILL_EVERY, at least FILL_SPACING apart. A pass that
+    /// fails or is cut short leaves its page marks, so the next one goes on
+    /// from there.
+    async fn fill_loop(self: Arc<Self>, client: HubClient, wake: Arc<Notify>, stop: CancelFlag) {
+        let url = client.address().to_string();
+        let mut last: Option<crate::rt::Instant> = None;
+        loop {
+            tokio::select! {
+                _ = stop.cancelled() => return,
+                _ = wake.notified() => {}
+                _ = crate::rt::time::sleep(FILL_EVERY) => {}
+            }
+            if let Some(wait) = last.map(|t| FILL_SPACING.saturating_sub(t.elapsed())).filter(|w| !w.is_zero()) {
+                tokio::select! {
+                    _ = stop.cancelled() => return,
+                    _ = crate::rt::time::sleep(wait) => {}
+                }
+            }
+            let connected = self
+                .hubs
+                .lock()
+                .unwrap()
+                .get(&url)
+                .is_some_and(|h| h.stop.same(&stop) && h.status.state == HubState::Connected);
+            if !connected || *self.suspended.borrow() || self.stopped.load(std::sync::atomic::Ordering::Relaxed) {
+                continue; // the next connect's catch-up wakes it again
+            }
+            last = Some(crate::rt::Instant::now());
+            if let Err(e) = stop.run(self.fill_pass(&client, &url)).await {
+                if stop.is_cancelled() {
+                    return;
+                }
+                crate::diag::failure(&format!("filling in chats from {}", crate::diag::tag("hub", &url)), &e);
+            }
+        }
+    }
+
+    /// Every chat this device has already shown gets hub `url`'s messages
+    /// from the range it shows (`fill_target`), most recent chats first. A
+    /// hub this device syncs from the beginning has them all already.
+    async fn fill_pass(&self, client: &HubClient, url: &str) -> Result<()> {
+        if self.store.meta(&start_key(url))?.is_none() {
+            return Ok(());
+        }
+        for c in self.store.chats()? {
+            if let Some(target) = self.fill_target(&c.peer)? {
+                self.fill_in(client, url, &c.peer, target).await?;
             }
         }
         Ok(())
@@ -1389,7 +1486,8 @@ impl Engine {
         let mut added = 0;
         for _ in 0..FILL_PAGES {
             let mark = self.store.history_mark(url, peer)?.unwrap_or_default();
-            if mark.done {
+            // done, or already back to the range the chat shows: no request
+            if mark.done || mark.oldest_ms.unwrap_or(start) - self.offset(url) <= target {
                 break;
             }
             let Some(step) = self.history_page(url, client, peer, start, &mark, FILL_PAGE).await? else {
@@ -1558,10 +1656,129 @@ impl Engine {
         Ok(out)
     }
 
+    /// Re-fetch (docket hubchat-reliably-fetch-dm-history-from-every-con,
+    /// user 2026-11-29 "add a re-fetch button in the dm to check all active
+    /// hubs for old messages"): every connected hub's whole history of the
+    /// chat with `peer`, from now back to its start (at most REFETCH_PAGES
+    /// pages per hub), stored by id whatever this device's page marks say.
+    /// A hub this device started from now then counts as paged that far.
+    pub async fn refetch_chat(&self, peer: &str) -> Result<Refetched> {
+        let hubs: Vec<(String, HubClient)> = self
+            .hubs
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(u, h)| (u.clone(), h.client.clone()))
+            .collect();
+        let mut out = Refetched::default();
+        for (url, client) in hubs {
+            if !self.connected_soon(&url).await {
+                out.unreachable.push(url);
+                continue;
+            }
+            match self.refetch_from(&url, &client, peer).await {
+                Ok(Some((added, done))) => {
+                    out.added += added;
+                    if !done {
+                        out.more.push(url);
+                    }
+                }
+                Ok(None) => out.unreachable.push(url),
+                Err(e) => {
+                    crate::diag::failure(&format!("re-fetching a chat from {}", crate::diag::tag("hub", &url)), &e);
+                    out.unreachable.push(url);
+                }
+            }
+        }
+        if out.added > 0 {
+            self.host.event(Event::ChatFilled { peer: peer.into() });
+        }
+        self.host.event(Event::Chat { peer: peer.into() });
+        Ok(out)
+    }
+
+    /// One hub's part of `refetch_chat`: (new messages, start reached).
+    /// None: the connection failed.
+    async fn refetch_from(&self, url: &str, client: &HubClient, peer: &str) -> Result<Option<(usize, bool)>> {
+        let lock = self.paging.lock().unwrap().entry(format!("{url} {peer}")).or_default().clone();
+        let _one = lock.lock().await;
+        let me = self.me.address();
+        let offset = self.offset(url);
+        let start: Option<i64> = self.store.meta(&start_key(url))?.and_then(|v| v.parse().ok());
+        let mark = self.store.history_mark(url, peer)?.unwrap_or_default();
+        // older than what this device had paged from the hub: those unread
+        // ones were counted as not loaded (`old_unread`)
+        let paged_to = mark.oldest_ms.or(start);
+        // from a day past the hub's now: nothing newer is left out
+        let mut before = crate::hub_v2::Before::Time(unix_ms() as i64 + offset + 86_400_000);
+        let (mut added, mut oldest, mut old_unread) = (0usize, None::<i64>, mark.old_unread);
+        let mut cursor = None;
+        let mut done = false;
+        for _ in 0..REFETCH_PAGES {
+            let page = match client.history(&self.me, peer, &before, FILL_PAGE).await {
+                Ok(p) => p,
+                Err(e) if e.status().is_some() => return Err(e),
+                Err(_) => return Ok(None),
+            };
+            for m in &page.messages {
+                let t = hub_ms(&m.env.received_at);
+                if let Some(t) = t {
+                    oldest = Some(oldest.map_or(t, |o: i64| o.min(t)));
+                }
+                if m.env.body.starts_with(crate::link::LINK_MESSAGE_PREFIX) {
+                    continue;
+                }
+                if self.store.message(&m.env.id)?.is_none() {
+                    added += 1;
+                    if m.env.from != me
+                        && m.read_at.is_none()
+                        && mark.listed_id.as_deref() != Some(m.env.id.as_str())
+                        && paged_to.zip(t).is_some_and(|(p, t)| t < p)
+                    {
+                        old_unread -= 1;
+                    }
+                }
+                self.store.upsert_synced_at(url, &me, m, offset)?;
+                self.body_changed.notify_one();
+            }
+            cursor = page.before.clone();
+            match page.before {
+                Some(c) => before = crate::hub_v2::Before::Cursor(c),
+                None => {
+                    done = true;
+                    break;
+                }
+            }
+        }
+        // a hub started from now: what this walk reached counts as paged
+        if start.is_some() && !mark.done && (done || oldest.zip(paged_to).is_some_and(|(o, p)| o < p)) {
+            self.store.set_history_mark(
+                url,
+                peer,
+                &crate::store::HistoryMark {
+                    before: if done { None } else { cursor },
+                    oldest_ms: oldest.or(mark.oldest_ms),
+                    done,
+                    old_unread: old_unread.max(0),
+                    listed_id: mark.listed_id.clone(),
+                },
+            )?;
+        }
+        Ok(Some((added, done)))
+    }
+
     /// The next older page of the chat with `peer` from hub `url`, after
     /// `mark` (this device's copy of that hub begins at `start`, hub clock):
     /// stored by id, the mark moved on. None: the connection failed.
     async fn history_page(&self, url: &str, client: &HubClient, peer: &str, start: i64, mark: &crate::store::HistoryMark, limit: u32) -> Result<Option<PageStep>> {
+        let lock = self.paging.lock().unwrap().entry(format!("{url} {peer}")).or_default().clone();
+        let _one = lock.lock().await;
+        // another caller may have moved the mark on while this one waited
+        let fresh = self.store.history_mark(url, peer)?.unwrap_or_default();
+        let mark = if fresh.before != mark.before || fresh.done != mark.done { &fresh } else { mark };
+        if mark.done {
+            return Ok(Some(PageStep { added: 0, done: true, oldest_ms: mark.oldest_ms }));
+        }
         let me = self.me.address();
         let before = match &mark.before {
             Some(c) => crate::hub_v2::Before::Cursor(c.clone()),

@@ -18,6 +18,7 @@ import { replyIds } from "../lib/replies";
 import { cardOf, answerNotes, cardKnown, isOpen, isSettled, settlement, type CardState } from "../lib/questions";
 import { addReplies, loadDraftAnswers, pick, removeReply, sentDraftAnswers, setReplies, unpick, useDraftAnswers } from "../lib/answers";
 import { toast } from "../lib/toast";
+import { REFETCH_LABEL, refetchChat } from "../lib/refetch";
 import { Composer, type ComposerApi } from "./Composer";
 import { BlockBar, LockBar, blockEntry } from "./Block";
 import { canMessage } from "../lib/lockdown";
@@ -578,6 +579,7 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onContactInfo, 
     openMenu(e.clientX, e.clientY, [
       ...(onContact ? [{ label: "Contact info", icon: "info" as const, run: onContact }] : []),
       { label: "Copy mention", icon: "copy" as const, run: () => void copyText(mentionWireToken(peer), "Mention copied") },
+      { label: REFETCH_LABEL, icon: "history" as const, run: () => void refetchChat(peer) },
       ...(onCloseDm ? [{ label: "Close DM", icon: "close" as const, run: onCloseDm }] : []),
       "sep" as const,
       blockEntry(peer, c, hubs),
@@ -641,6 +643,7 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onContactInfo, 
               : via ? <><span className={"sep" + gone(parts.hub)} /><span className="chip hubchip" title={"Messages go through hub " + via.name}>via {via.name}</span></> : null}
           </div>
         </div>
+        <button className="icon-btn" onClick={() => void refetchChat(peer)} title={REFETCH_LABEL} aria-label={REFETCH_LABEL}><Icon name="history" /></button>
         <button className="icon-btn" onClick={copyAddr} title="Copy address" aria-label="Copy address"><Icon name="copy" /></button>
         <button className={"icon-btn" + (infoOn ? " on" : "")} onClick={onContact} title="Contact info (Ctrl+I)" aria-label="Contact info" aria-pressed={!!infoOn}><Icon name="info" /></button>
         {onCloseDm ? <button className="icon-btn" onClick={onCloseDm} title="Close DM (keep history)" aria-label="Close DM"><Icon name="close" /></button> : null}

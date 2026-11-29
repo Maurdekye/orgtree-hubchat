@@ -664,6 +664,53 @@ async fn a_wake_fills_in_what_the_device_lacks_without_a_reconnect() {
     d.shutdown();
 }
 
+/// Re-fetch (user 2026-11-29 "add a re-fetch button in the dm to check all
+/// active hubs for old messages"): messages this device lost although its
+/// marks say it has paged them come back from every connected hub; a hub
+/// that is down is named.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn refetch_brings_back_what_the_device_lacks_from_every_hub_and_names_a_down_one() {
+    let Some((hub_a, hub_b)) = lazy_hubs() else {
+        eprintln!("SKIPPED: set HUBCHAT_LAZY_HUB and HUBCHAT_LAZY_HUB2 to two scratch mail hubs");
+        return;
+    };
+    assert_ne!(url(&hub_a), url(&hub_b), "needs two hubs with separate databases");
+    let dir = tempfile::tempdir().unwrap();
+    let alex = Identity::generate("alex").unwrap();
+    let pat = Identity::generate("pat").unwrap();
+    let ca = on_hub(&hub_a, &alex, &pat).await;
+    let cb = on_hub(&hub_b, &alex, &pat).await;
+    let peer = pat.address();
+    let on_a = send_many(&ca, &pat, &alex, &uid("a-"), 12).await;
+    let on_b = send_many(&cb, &pat, &alex, &uid("b-"), 8).await;
+    let fwd = Forwarder::start(&hub_b);
+    let d = new_device(&alex, &[&hub_a, &fwd.addr()], dir.path()).await;
+    page_to_start(&d, &peer).await;
+    let all: BTreeSet<String> = on_a.iter().chain(on_b.iter()).cloned().collect();
+    assert_eq!(shown(&d, &peer).into_iter().collect::<BTreeSet<_>>(), all);
+    // lost here, though both hubs' marks say the start was reached
+    let lost: BTreeSet<String> = on_a.iter().take(5).chain(on_b.iter().take(3)).cloned().collect();
+    for m in &lost {
+        d.store().delete_message(m).unwrap();
+    }
+    assert!(d.load_older(&peer).await.unwrap().added == 0, "scrolling back doesn't bring them: the marks are done");
+    let r = d.refetch_chat(&peer).await.unwrap();
+    assert_eq!(r.added, lost.len(), "{r:?}");
+    assert!(r.unreachable.is_empty() && r.more.is_empty(), "{r:?}");
+    let s: Vec<_> = shown(&d, &peer);
+    assert_eq!(s.iter().cloned().collect::<BTreeSet<_>>(), all, "every message once more");
+    assert_eq!(s.len(), all.len(), "no duplicates");
+    // again: nothing new, and a hub that is down is named
+    fwd.down();
+    until("hub B seen down", 60, || {
+        d.hub_statuses().iter().any(|s| s.url == url(&fwd.addr()) && s.state == hubchat_core::engine::HubState::Disconnected)
+    })
+    .await;
+    let r = d.refetch_chat(&peer).await.unwrap();
+    assert_eq!((r.added, r.unreachable.clone()), (0, vec![url(&fwd.addr())]), "{r:?}");
+    d.shutdown();
+}
+
 /// A hub that is down: scrolling back names it and doesn't wait for it
 /// (the other hub's messages all show); once it is back its messages fill
 /// in, and none of those already on screen go away.

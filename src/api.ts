@@ -40,6 +40,16 @@ export interface HubStatus {
 }
 
 /** What one step back through a chat's hub history did (lazy history). */
+/** What one Re-fetch did (`refetchChat`). */
+export interface Refetched {
+  /** Messages new to this device. */
+  added: number;
+  /** Hubs that couldn't be asked. */
+  unreachable: string[];
+  /** Hubs whose history was longer than one press walks. */
+  more: string[];
+}
+
 export interface OlderPage {
   /** Messages new to this device. */
   added: number;
@@ -563,6 +573,8 @@ export const makeApi = ({ invoke, listen, mediaUrl }: Transport) => ({
   /** Scrolling back past what this device holds: one older page of the
    *  chat from each hub this device started from now on. */
   loadOlder: (peer: string) => invoke<OlderPage>("hc_load_older", { peer }),
+  /** Every connected hub's whole history of the chat (the Re-fetch entry). */
+  refetchChat: (peer: string) => invoke<Refetched>("hc_refetch_chat", { peer }),
   message: (id: string) => invoke<Message | null>("hc_message", { id }),
   send: (msg: NewOutgoing) => invoke<void>("hc_send", { msg }),
   draftAnswers: (peer: string) => invoke<DraftAnswers | null>("hc_draft_answers", { peer }),

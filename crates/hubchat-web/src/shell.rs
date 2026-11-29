@@ -743,6 +743,7 @@ impl Shell {
                 .map_err(s)?)
             }
             "hc_load_older" => out(self.engine()?.load_older(&arg::<String>(args, "peer")?).await.map_err(s)?),
+            "hc_refetch_chat" => out(self.engine()?.refetch_chat(&arg::<String>(args, "peer")?).await.map_err(s)?),
             "hc_message" => out(self.store.message(&arg::<String>(args, "id")?).map_err(s)?),
             "hc_send" => {
                 let SendRequest { msg, replies, answers } = arg(args, "msg")?;

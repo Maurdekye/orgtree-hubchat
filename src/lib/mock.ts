@@ -29,7 +29,7 @@
 // maya.e71f2b, or with a code starting "SAME" this device's own); nothing is
 // adopted before linkConfirm. A key file opens with any passphrase but
 // "wrong". Hubs on 127.0.0.1 / localhost can't be reached from the "phone".
-import type { Api, LogInfo, SetupLink, SetupState, Attachment, ChatSummary, DraftAnswers, SendRoute, Contact, HcEvent, HubRow, HubStatus, LinkEvent, LinkLookup, LinkRole, Message, NewOutgoing, OlderPage, ParsedLink, Probe, PushState, Resolved, State } from "../api";
+import type { Api, LogInfo, SetupLink, SetupState, Attachment, ChatSummary, DraftAnswers, SendRoute, Contact, HcEvent, HubRow, HubStatus, LinkEvent, LinkLookup, LinkRole, Message, NewOutgoing, OlderPage, Refetched, ParsedLink, Probe, PushState, Resolved, State } from "../api";
 import { toast } from "./toast";
 import { cardStates } from "./questions";
 import { replyIds } from "./replies";
@@ -812,6 +812,10 @@ export const mockApi: Api = {
     if (o.from) all = all.filter((m) => !lt(m, o.from!));
     await sleep(o.before ? 350 : 0);
     return clone(all.slice(-(o.limit ?? 50)));
+  },
+  refetchChat: async (peer): Promise<Refetched> => {
+    const p = await mockApi.loadOlder(peer);
+    return { added: p.added, unreachable: p.unreachable, more: [] };
   },
   loadOlder: async (peer): Promise<OlderPage> => {
     const out: OlderPage = { added: 0, more: [], unreachable: [] };

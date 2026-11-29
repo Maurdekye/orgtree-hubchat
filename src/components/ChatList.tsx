@@ -10,6 +10,7 @@ import { openMenu, type MenuEntry, type MenuItem } from "../lib/ctxmenu";
 import { copyText } from "../lib/native";
 import { mentionWireToken } from "../lib/mentions";
 import { needsAnswerLabel, rowClick } from "../lib/asks";
+import { REFETCH_LABEL, refetchChat } from "../lib/refetch";
 import { Addr, KindGlyph, PeerAvatar, Tick, pressKeys, usePlatform } from "./ui";
 
 export type ChatFilter = "all" | "agents" | "people";
@@ -55,7 +56,8 @@ export function chatMenu(e: ReactMouseEvent, peer: string, onOpen: (peer: string
   const snap = getSnap();
   openMenu(e.clientX, e.clientY, [
     ...contactEntries(peer, onOpen, onInfo, open),
-    ...(onCloseDm ? [{ label: "Close DM", icon: "close" as const, run: () => onCloseDm(peer) }] : []),
+    // a chat (not a Directory or New chat contact): Re-fetch, then Close DM
+    ...(onCloseDm ? [{ label: REFETCH_LABEL, icon: "history" as const, run: () => void refetchChat(peer) }, { label: "Close DM", icon: "close" as const, run: () => onCloseDm(peer) }] : []),
     "sep",
     // Block / Unblock (Mail hub 2.6.0), as the chat's header menu offers it
     blockEntry(peer, snap.byAddr.get(peer), snap.state?.hubs || []),

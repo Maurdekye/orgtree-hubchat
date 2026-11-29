@@ -133,6 +133,13 @@ pub fn hc_state() -> R<State> {
 pub fn hc_ui_state(foreground: bool, chat: Option<String>) -> R<()> {
     let c = core::get()?;
     let came_forward = c.set_ui_state(foreground, chat);
+    // back on screen: look for messages this device lacks (docket
+    // hubchat-reliably-fetch-dm-history-from-every-con)
+    if came_forward {
+        if let Ok(e) = c.engine() {
+            e.fill_now();
+        }
+    }
     // Android checking every 15 minutes: the process may have been frozen
     // since it was last on screen, so connect afresh once it is back (D6)
     if came_forward && c.platform().stay_connected() == Some(false) {
@@ -735,6 +742,13 @@ pub fn hc_chat(
 pub async fn hc_load_older(peer: String) -> R<hubchat_core::engine::OlderPage> {
     let e = engine()?;
     on_core(async move { e.load_older(&peer).await.map_err(s) }).await
+}
+
+/// Re-fetch: every connected hub's whole history of the chat with `peer`.
+#[tauri::command]
+pub async fn hc_refetch_chat(peer: String) -> R<hubchat_core::engine::Refetched> {
+    let e = engine()?;
+    on_core(async move { e.refetch_chat(&peer).await.map_err(s) }).await
 }
 
 #[tauri::command]
