@@ -174,7 +174,9 @@ async fn a_new_device_starts_from_now_and_pages_back_to_the_start() {
     let pat = Identity::generate("pat").unwrap();
     let c = on_hub(&hub, &alex, &pat).await;
     let mut old = send_many(&c, &pat, &alex, &uid("in-"), 120).await;
-    old.extend(send_many(&c, &alex, &pat, &uid("out-"), 15).await);
+    // one at a time: the newest is the last one sent (sent 16 at once, the
+    // hub could order them otherwise and the chat list's newest differ)
+    old.extend(send_one_by_one(&c, &alex, &pat, &uid("out-"), 15).await);
 
     let d = new_device(&alex, &[&hub], dir.path()).await;
     let st = &d.hub_statuses()[0];
