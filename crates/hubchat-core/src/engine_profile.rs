@@ -133,8 +133,18 @@ impl Engine {
         }
     }
 
-    /// A register on this hub carried our profile: it owes us nothing more.
+    /// A register on this hub carried our profile: it owes us nothing more,
+    /// unless a field is a clearing (empty, with a time). A register never
+    /// blanks a field on the hub (Mail hub 2.6.1), so a clear made here
+    /// offline stays owed and the profile change after it (`tell_profile`)
+    /// carries it.
     pub(super) fn profile_registered(&self, url: &str) -> Result<()> {
+        let (name_at, about_at) = self.profile_times();
+        let p = self.profile();
+        let clears = (p.org_name.is_empty() && name_at.is_some()) || (p.blurb.is_empty() && about_at.is_some());
+        if clears {
+            return Ok(());
+        }
         self.store.delete_meta(&profile_owed_key(url))
     }
 
@@ -195,8 +205,10 @@ pub(crate) struct Heard {
 pub(crate) fn hear_field(mine: &str, mine_at: Option<i64>, theirs: &str, theirs_at: Option<Option<i64>>, owed: bool) -> Heard {
     let differs = mine != theirs;
     match theirs_at {
-        // the newer value wins; an empty one never (a register does not clear)
-        Some(Some(t)) if !theirs.is_empty() && mine_at.is_none_or(|m| t > m) => Heard {
+        // the newer value wins, an empty one too: a hub never stores an empty
+        // value with a time from a register, so it is a clearing made on
+        // another device (@rig-sol-b m876cdd47112b)
+        Some(Some(t)) if mine_at.is_none_or(|m| t > m) => Heard {
             take: differs.then(|| theirs.to_owned()),
             time: (mine_at != Some(t)).then_some(t),
             owe: false,

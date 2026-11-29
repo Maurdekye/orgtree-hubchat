@@ -10,7 +10,8 @@
   here is owed to every saved hub (`profile.owed.<url>`, told by
   `tell_profile` in each sync). On a hub without times our own directory
   entry is read before registering (`read_own_entry`). An empty value is
-  never taken. Picture revisions are at least the current unix ms
+  taken only with a newer time (a clearing: a register never stores one);
+  a register leaves a clear owed, for `tell_profile` to carry. Picture revisions are at least the current unix ms
   (`pictures::next_revision`). [decided: user 2026-11-29 16:05Z, 16:08Z
   "the most recently set name ... propogates to all other devices", 16:10Z
   "same for all profile changes"; verified: engine_profile.rs,
