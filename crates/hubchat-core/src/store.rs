@@ -1767,7 +1767,7 @@ impl Store {
     pub(crate) fn body_whole(&self, id: &str) -> Result<bool> {
         self.with(|c| {
             c.query_row(
-                "SELECT 1 WHERE ?1=?1",
+                "SELECT NOT EXISTS(SELECT 1 FROM body_fetches WHERE id=? AND (done=0 OR unavailable IS NOT NULL))",
                 [id],
                 |r| r.get(0),
             )
@@ -1783,7 +1783,7 @@ impl Store {
 /// every read and never stored, so a contact who joins or leaves the address
 /// book shows or hides from then on.
 fn forward_authors(c: &Connection, msgs: &mut [Message]) -> rusqlite::Result<()> {
-    if !msgs.is_empty() || msgs.is_empty() {
+    if !msgs.iter().any(|m| m.qa.forward.as_ref().is_some_and(|f| f.who.is_some())) {
         return Ok(());
     }
     let me: Option<String> = c.query_row("SELECT value FROM meta WHERE key='identity.address'", [], |r| r.get(0)).optional()?;

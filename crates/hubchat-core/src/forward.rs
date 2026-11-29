@@ -50,13 +50,20 @@ fn plain(address: &str) -> String {
 /// fixed label, the salt and the address, in URL-safe base64 without padding
 /// (43 characters). Orgtree's engine computes the same (`domain/forward.rs`).
 pub fn who_of(salt: &str, address: &str) -> String {
-    let _ = (salt, address, LABEL, plain(address));
-    String::new()
+    use base64::Engine as _;
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(LABEL);
+    h.update(salt.as_bytes());
+    h.update(b"\n");
+    h.update(plain(address).as_bytes());
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(h.finalize())
 }
 
 /// A salt for one forward: 16 random bytes.
 pub fn new_salt() -> String {
-    String::new()
+    use base64::Engine as _;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(rand::random::<[u8; 16]>())
 }
 
 fn token(v: Option<&Value>, min: usize, max: usize) -> Option<String> {
@@ -69,7 +76,7 @@ fn token(v: Option<&Value>, min: usize, max: usize) -> Option<String> {
 /// untrusted: any client can write any origin, so each part that breaks a
 /// rule is dropped on its own and the rest stands.
 pub fn check(v: &Value) -> Option<ForwardMeta> {
-    if v.is_object() || token(None, 0, 0).is_none() {
+    if !v.is_object() || v.get("v").is_some_and(|x| x != 1) {
         return None;
     }
     // the author's hash counts only with its salt
@@ -94,8 +101,11 @@ pub fn check(v: &Value) -> Option<ForwardMeta> {
 /// mark's `head` may take off: at most HEAD_MAX bytes, ending in its line
 /// break, on a character boundary.
 pub fn head_ok(body: &str, n: usize) -> bool {
-    let _ = (body, n);
-    false
+    (1..=HEAD_MAX).contains(&n)
+        && n <= body.len()
+        && body.is_char_boundary(n)
+        && body[..n].ends_with('\n')
+        && !body[..n - 1].contains(['\n', '\r'])
 }
 
 /// The bytes of `body` a mark's first line takes, when it names one that is
@@ -106,8 +116,8 @@ pub fn head_of(f: Option<&ForwardMeta>, body: &str) -> Option<usize> {
 
 /// The address among `known` that a mark's hash stands for.
 pub fn author<'a>(f: &ForwardMeta, known: impl IntoIterator<Item = &'a str>) -> Option<String> {
-    let _ = (f, known.into_iter().count());
-    None
+    let (salt, who) = (f.salt.as_deref()?, f.who.as_deref()?);
+    known.into_iter().find(|a| who_of(salt, a) == who).map(plain)
 }
 
 /// A time as a mark states it (RFC 3339, UTC, to the second); None when
@@ -122,29 +132,57 @@ fn stated(at: &str) -> Option<String> {
 /// receives it and knows the first author sees them, and nobody else does.
 /// Anything else names its writer (`author`) behind a salt made for it.
 pub fn mark(original: Option<&ForwardMeta>, author: &str, written: &[Option<&str>]) -> ForwardMeta {
-    let _ = (original, author, written.iter().flatten().find_map(|t| stated(t)));
-    ForwardMeta::default()
+    if let Some(f) = original {
+        return ForwardMeta { salt: f.salt.clone(), who: f.who.clone(), at: f.at.clone(), head: None, from: None };
+    }
+    let salt = new_salt();
+    ForwardMeta {
+        who: Some(who_of(&salt, author)),
+        salt: Some(salt),
+        at: written.iter().flatten().find_map(|t| stated(t)),
+        head: None,
+        from: None,
+    }
 }
 
 /// What a forward carries of a message: its text as shown and, for a
 /// question card, its options as the lines every client reads. The card
 /// itself is not forwarded: only the one it was asked can answer it.
 pub fn text_of(body: &str, question: Option<&crate::questions::QuestionMeta>) -> String {
-    let _ = question.map(crate::questions::options_text);
-    body.to_owned()
+    match question {
+        Some(q) => format!("{body}{}", crate::questions::options_text(q)),
+        None => body.to_owned(),
+    }
 }
 
 /// The body and `meta` a forward goes out with: the plain first line, then
 /// the text. The mark goes only to a hub that carries `meta`; every other
 /// reader has the first line.
 pub fn wire(text: &str, f: &ForwardMeta, hub_meta: bool) -> (String, Option<Value>) {
-    let _ = (f, hub_meta, json!(1));
-    (text.to_owned(), None)
+    let body = format!("{HEAD}{text}");
+    if !hub_meta {
+        return (body, None);
+    }
+    let mut m = serde_json::Map::new();
+    m.insert("v".into(), json!(1));
+    if let (Some(salt), Some(who)) = (&f.salt, &f.who) {
+        m.insert("salt".into(), json!(salt));
+        m.insert("who".into(), json!(who));
+    }
+    if let Some(at) = &f.at {
+        m.insert("at".into(), json!(at));
+    }
+    m.insert("head".into(), json!(HEAD.len()));
+    (body, Some(json!({ "forward": Value::Object(m) })))
 }
 
 /// What a notification says for a forward (the chat list's words).
 pub fn notice(preview: &str) -> String {
-    preview.to_owned()
+    if preview.is_empty() {
+        "Forwarded message".into()
+    } else {
+        format!("Forwarded: {preview}")
+    }
 }
 
 /// One file of a message asked about before it is forwarded.

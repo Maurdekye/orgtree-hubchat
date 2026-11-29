@@ -285,8 +285,8 @@ pub struct Engine {
     paging: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Re-fetch's walk per hub and press: (pages, rows per page).
     refetch_limits: Mutex<(usize, u32)>,
-    /// The time the last message queued here was stamped with (`stamp`).
-    last_stamp: Mutex<Option<SystemTime>>,
+    /// The time the last message queued here was stamped with, unix ms (`stamp`).
+    last_stamp: Mutex<u64>,
 }
 
 struct SendWriter<'a> { writers:&'a Mutex<std::collections::HashSet<String>>, id:String }
@@ -333,7 +333,7 @@ impl Engine {
             translation_wake: Notify::new(),
             paging: Mutex::new(HashMap::new()),
             refetch_limits: Mutex::new((REFETCH_PAGES, FILL_PAGE)),
-            last_stamp: Mutex::new(None),
+            last_stamp: Mutex::new(0),
             device: Mutex::new((
                 format!("hc-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]),
                 "Hubchat".into(),
@@ -1075,7 +1075,11 @@ impl Engine {
                 if self.store.insert_incoming(url, m, &t)? {
                     self.note_setup_reply(&m.from, &m.id, &m.body);
                     // markdown syntax is for the chat; a notification gets plain words
-                    let preview = crate::text::plain_preview(&m.body, 140);
+                    let (text, qa) = crate::questions::incoming(&m.body, m.kind.as_deref(), m.reply_to.as_deref(), m.meta.as_ref());
+                    let preview = match qa.forward {
+                        Some(_) => crate::forward::notice(&crate::text::plain_preview(&text, 140)),
+                        None => crate::text::plain_preview(&m.body, 140),
+                    };
                     self.host.event(self.incoming_event(m.from.clone(), m.id.clone(), preview, false));
                 }
                 self.host.event(Event::Chat {
@@ -1984,13 +1988,19 @@ impl Engine {
         self.admit(msg, meta).await
     }
 
-    /// `now()` for a message queued here, never at or before the one queued
-    /// last while the clock is within a second of it: the queue and the chat
-    /// go by this time, so messages queued in one burst (several forwarded at
+    /// `now()` for a message queued here, never the millisecond of the one
+    /// queued last (or an earlier one, while the clock is within a second of
+    /// it): the queue and the chat go by this time, which is kept to the
+    /// millisecond, so messages queued in one burst (several forwarded at
     /// once, then their note) keep the order they were asked in.
     fn stamp(&self) -> String {
-        let _ = self.last_stamp.lock().unwrap().take();
-        now()
+        let mut last = self.last_stamp.lock().unwrap();
+        let mut ms = unix_ms();
+        if ms <= *last && *last - ms < 1000 {
+            ms = *last + 1;
+        }
+        *last = ms;
+        humantime::format_rfc3339_millis(SystemTime::UNIX_EPOCH + Duration::from_millis(ms)).to_string()
     }
 
     /// Take a message into the outgoing queue with what it keeps as `meta`:
@@ -2395,6 +2405,9 @@ impl Engine {
     /// fallback range removes it again (docs/question-cards.md).
     fn wire_body(&self, m: &crate::store::Message, meta_field: bool) -> Result<(String, Option<serde_json::Value>)> {
         // a forward: its plain first line, then the text; it answers nothing
+        if let Some(f) = &m.qa.forward {
+            return Ok(crate::forward::wire(&m.body, f, meta_field));
+        }
         let ids: Vec<String> = if m.qa.replies.len() > 1 { m.qa.replies.clone() } else { m.reply_to.iter().cloned().collect() };
         let held = ids.iter().map(|id| self.store.message(id)).collect::<Result<Vec<_>>>()?;
         let quoted: Vec<crate::questions::Quoted> = ids

@@ -182,7 +182,16 @@ impl Engine {
                 return;
             }
         }
-        let preview = notice_text(&m.env.body, m.translation.as_ref());
+        let (text, qa) = crate::questions::incoming(&m.env.body, m.env.kind.as_deref(), m.env.reply_to.as_deref(), m.env.meta.as_ref());
+        let preview = match &qa.forward {
+            // a forward says so first, then its text without the plain first line
+            Some(f) => {
+                let head = crate::forward::head_of(Some(f), &m.env.body).is_some();
+                let shown = m.translation.as_ref().and_then(|t| t.as_shown(None, false, head));
+                crate::forward::notice(&notice_text(&text, shown.as_ref()))
+            }
+            None => notice_text(&m.env.body, m.translation.as_ref()),
+        };
         self.host.event(self.incoming_event(m.env.from.clone(), m.env.id.clone(), preview, quiet));
     }
 
@@ -212,7 +221,10 @@ impl Engine {
                 keep.push(h);
                 continue;
             }
-            let preview = notice_text(&msg.body, msg.translation.as_ref());
+            let mut preview = notice_text(&msg.body, msg.translation.as_ref());
+            if msg.qa.forward.is_some() {
+                preview = crate::forward::notice(&preview);
+            }
             self.host.event(self.incoming_event(h.peer, h.id, preview, h.quiet));
         }
         let next = keep.iter().map(|h| h.until_ms).min();

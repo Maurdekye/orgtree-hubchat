@@ -85,8 +85,13 @@ impl Translation {
         if card_text {
             return None;
         }
-        let _ = forward;
-        let body = if reply_to.is_some() {
+        let body = if forward {
+            let (first, rest) = body.split_once('\n')?;
+            if first.len() >= crate::forward::HEAD_MAX {
+                return None;
+            }
+            rest
+        } else if reply_to.is_some() {
             crate::engine::strip_quote(body)
         } else {
             body

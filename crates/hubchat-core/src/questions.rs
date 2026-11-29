@@ -221,6 +221,9 @@ fn fallback_ok(body: &str, (s, e): (usize, usize), reply_to: Option<&str>, meta:
 /// carries. A forward shows without its plain first line and nothing else
 /// goes: it answers nothing.
 pub fn shown(body: &str, reply_to: Option<&str>, meta: &Meta) -> String {
+    if let Some(n) = crate::forward::head_of(meta.forward.as_ref(), body) {
+        return body[n..].to_owned();
+    }
     if let Some((s, e)) = meta.fallback.filter(|&r| fallback_ok(body, r, reply_to, meta)) {
         return format!("{}{}", &body[..s], &body[e..]);
     }
@@ -246,7 +249,7 @@ pub fn incoming(body: &str, kind: Option<&str>, reply_to: Option<&str>, meta: Op
         answers: v.get("answers").map(|a| check_answers(a, &set)).unwrap_or_default(),
         replies,
         fallback: None,
-        forward: None,
+        forward: v.get("forward").and_then(crate::forward::check),
     };
     let later = |e: usize| e > body.len() && (m.question.is_some() || reply_to.is_some());
     m.fallback = v.get("fallback").and_then(check_fallback).filter(|&r| later(r.1) || fallback_ok(body, r, reply_to, &m));
