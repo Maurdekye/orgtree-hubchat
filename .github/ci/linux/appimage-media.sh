@@ -70,9 +70,10 @@ check)
   if [ -n "$outside" ]; then bad "plugins from outside the AppImage loaded: $(echo "$outside" | head -3 | tr '\n' ' ')"
   elif [ "${inside:-0}" -gt 0 ]; then ok "registry lists $inside bundled plugins, none from outside"
   else bad "registry lists no plugins"; fi
-  # explicit decoders, then playbin as WebKit autoplugs
+  # explicit decoders (qtdemux hands avdec_h264 its avc stream directly: h264parse is in plugins-bad,
+  # which the AppImage doesn't bundle), then playbin as WebKit autoplugs
   run "$work/tools/gst-launch-1.0" -q filesrc location="$work/h264-aac.mp4" ! qtdemux name=d \
-    d.video_0 ! queue ! h264parse ! avdec_h264 ! fakesink d.audio_0 ! queue ! aacparse ! avdec_aac ! fakesink \
+    d.video_0 ! queue ! avdec_h264 ! fakesink d.audio_0 ! queue ! aacparse ! avdec_aac ! fakesink \
     && ok "H.264 Main + AAC decoded (avdec_h264, avdec_aac)" || bad "H.264 + AAC decode"
   run "$work/tools/gst-launch-1.0" -q filesrc location="$work/vp9-opus.webm" ! matroskademux name=d \
     d.video_0 ! queue ! vp9dec ! fakesink d.audio_0 ! queue ! opusdec ! fakesink \
