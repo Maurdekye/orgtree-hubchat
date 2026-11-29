@@ -1029,6 +1029,12 @@ impl Store {
     /// it; a v2 hub's read time replaces it when it syncs). Returns the
     /// newly read ones, for the receipts.
     pub fn mark_seen(&self, peer: &str, now: &str) -> Result<Vec<(String, Option<String>)>> {
+        self.mark_seen_with_old(peer, now).map(|(ids, _)| ids)
+    }
+
+    /// Like `mark_seen`, also reporting whether any unloaded `history_marks.old_unread`
+    /// rows were cleared so callers still emit `Event::Chat` when only `old_unread` was non-zero.
+    pub fn mark_seen_with_old(&self, peer: &str, now: &str) -> Result<(Vec<(String, Option<String>)>, bool)> {
         self.with(|c| {
             let tx = c.transaction()?;
             let ids: Vec<(String, Option<String>)> = {
@@ -1043,9 +1049,12 @@ impl Store {
                 [now, peer],
             )?;
             // what the hubs' chat lists counted but isn't loaded: seen too
-            tx.execute("UPDATE history_marks SET old_unread=0 WHERE peer=? AND old_unread<>0", [peer])?;
+            let cleared_old = tx.execute(
+                "UPDATE history_marks SET old_unread=0 WHERE peer=? AND old_unread<>0",
+                [peer],
+            )? > 0;
             tx.commit()?;
-            Ok(ids)
+            Ok((ids, cleared_old))
         })
     }
 

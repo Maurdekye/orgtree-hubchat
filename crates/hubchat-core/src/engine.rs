@@ -2680,16 +2680,18 @@ impl Engine {
 
     // ---------------------------------------------------------- reading
 
-    /// The chat is on screen: mark it seen and send read receipts (if on).
+    /// The chat is on screen (or marked read from a chat menu): mark it seen
+    /// and send read receipts (if on).
     pub async fn mark_read(&self, peer: &str) -> Result<()> {
-        let ids = self.store.mark_seen(peer, &now())?;
-        if ids.is_empty() {
+        let (ids, cleared_old) = self.store.mark_seen_with_old(peer, &now())?;
+        if ids.is_empty() && !cleared_old {
             return Ok(());
         }
         self.host.event(Event::Chat { peer: peer.into() });
-        if !self
-            .read_receipts
-            .load(std::sync::atomic::Ordering::Relaxed)
+        if ids.is_empty()
+            || !self
+                .read_receipts
+                .load(std::sync::atomic::Ordering::Relaxed)
         {
             return Ok(());
         }
@@ -3101,3 +3103,7 @@ mod webpush_tests;
 #[cfg(test)]
 #[path = "engine_leave_tests.rs"]
 mod leave_tests;
+
+#[cfg(test)]
+#[path = "engine_mark_read_tests.rs"]
+mod mark_read_tests;
