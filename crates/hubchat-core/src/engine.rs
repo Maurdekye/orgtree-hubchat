@@ -133,6 +133,9 @@ pub enum Event {
     Hub { url: String },
     /// The merged directory changed.
     Directory,
+    /// Our name or about line changed on another of our devices and is ours
+    /// now (engine_profile).
+    Profile,
     /// A typing heartbeat from `peer` came (hub feature `typing`): it is
     /// writing to us. The window shows it while the last one came within a
     /// second, by its own clock. Shown in the chat only: never a
@@ -508,33 +511,20 @@ impl Engine {
     /// POST /api/profile on hubs that support it, by registering again on
     /// older hubs (which refresh the fields on re-registration).
     pub async fn set_profile(&self, name: &str, about: &str) -> Result<()> {
-        let profile = {
-            let mut p = self.profile.lock().unwrap();
-            p.org_name = name.to_owned();
-            p.blurb = about.to_owned();
-            p.clone()
-        };
-        let hubs: Vec<(HubClient, Vec<String>)> = self
+        // each changed field gets this moment as its time and is owed to
+        // every saved hub (engine_profile); connected hubs are told now
+        self.stamp_profile(name, about)?;
+        let hubs: Vec<(HubClient, String, Vec<String>)> = self
             .hubs
             .lock()
             .unwrap()
             .values()
             .filter(|h| h.status.state == HubState::Connected)
-            .map(|h| (h.client.clone(), h.status.features.clone()))
+            .map(|h| (h.client.clone(), h.client.address().as_str().to_owned(), h.status.features.clone()))
             .collect();
-        for (client, features) in hubs {
-            let has = |f: &str| features.iter().any(|x| x == f);
-            let r = if has("profile") {
-                client.set_profile(&self.me, name, about).await
-            } else {
-                let mut p = profile.clone();
-                if p.kind == "person" && !has("person") {
-                    p.kind = "chat".into();
-                }
-                client.register(&self.me, &p).await.map(|_| ())
-            };
-            if let Err(e) = r {
-                // Not fatal: the next (re)registration carries the new values.
+        for (client, url, features) in hubs {
+            if let Err(e) = self.tell_profile(&client, &url, &features).await {
+                // Not fatal: still owed, so the hub's next sync or register carries it.
                 let _ = e;
             }
         }
@@ -964,13 +954,18 @@ impl Engine {
         let health = client.healthz().await?;
         self.clock_reading(url, stop, health.now, asked, unix_ms())?;
         if stop.is_cancelled() { return Ok(()); }
+        // a hub without profile times is read first, so this register never
+        // puts an old name back (engine_profile)
+        self.read_own_entry(client, url, &health.features).await?;
         let mut profile = self.profile.lock().unwrap().clone();
         // Older hubs store any kind but org/chat as "org": a person registers
         // as "chat" there (coordinator ruling 2026-10-08).
         if profile.kind == "person" && !health.supports("person") {
             profile.kind = "chat".into();
         }
-        client.register(&self.me, &profile).await?;
+        let (name_at, about_at) = self.profile_times();
+        client.register_timed(&self.me, &profile, name_at, about_at).await?;
+        self.profile_registered(url)?;
         if stop.is_cancelled() { return Ok(()); }
         let max = health.max_attachment_bytes();
         self.store
@@ -1146,6 +1141,8 @@ impl Engine {
             self.tell_status(client, url, features).await?;
             // and the language we read in (engine_translation)
             self.tell_language(client, url, features).await?;
+            // and our name and about line (engine_profile)
+            self.tell_profile(client, url, features).await?;
             // and where a browser's notifications go (engine_webpush)
             self.tell_web_push(client, url, features).await?;
             // and the blocks picked here (engine_blocks)
@@ -1233,7 +1230,7 @@ impl Engine {
                 self.hub_said_status(url, s, r.reset)?;
             }
             if let Some(l) = &r.language {
-                self.hub_said_language(url, l.as_deref(), r.reset)?;
+                self.hub_said_language_at(url, l.as_deref(), r.language_at, r.reset)?;
             }
             // where this device's copy of the hub's mail begins: older mail
             // comes page by page (load_older)
@@ -3119,6 +3116,11 @@ mod engine_blocks;
 
 #[path = "engine_status.rs"]
 mod engine_status;
+#[path = "engine_profile.rs"]
+mod engine_profile;
+#[cfg(test)]
+#[path = "engine_profile_tests.rs"]
+mod profile_tests;
 /// A hub `leave_hubs` couldn't tell: its address, and the name to show for it (its address when it
 /// has none).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]

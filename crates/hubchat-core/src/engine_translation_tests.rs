@@ -237,7 +237,13 @@ async fn a_language_is_told_only_to_a_hub_that_translates() {
         assert_eq!((profile_posts().len(), owed(&s, &url)), (0, None), "a hub that doesn't translate is not asked");
         e.set_language("he").unwrap();
         e.tell_language(&client, &url, &["sync".to_string(), "translate".to_string()]).await.unwrap();
-        assert_eq!(profile_posts(), vec![r#"{"language":"he"}"#.to_string()], "told ({code}): the language alone");
+        // the language alone, with when it was picked (Mail hub 2.6.1 keeps the newest pick)
+        let posts = profile_posts();
+        assert_eq!(posts.len(), 1, "told ({code}) once: {posts:?}");
+        let body: serde_json::Value = serde_json::from_str(&posts[0]).unwrap();
+        assert_eq!(body["language"], "he", "told ({code}): {body}");
+        assert!(body["language_at"].as_i64().is_some_and(|t| t > 1_700_000_000_000), "told ({code}) with its time: {body}");
+        assert_eq!(body.as_object().unwrap().len(), 2, "nothing else: {body}");
         assert_eq!((owed(&s, &url), said(&s, &url)), (owed_after, said_after), "after a {code}");
         task.abort();
     }

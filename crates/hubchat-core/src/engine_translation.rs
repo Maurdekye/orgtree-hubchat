@@ -57,9 +57,55 @@ fn notice_text(body: &str, translation: Option<&crate::hub_v2::Translation>) -> 
     crate::text::plain_preview(text, 140)
 }
 
+/// When our language was picked (unix ms; Mail hub 2.6.1 keeps the newest
+/// pick, user 2026-11-29 16:10Z "same for all profile changes, incl. ...
+/// language").
+const PICKED_AT: &str = "language.at";
+
 impl Engine {
     pub fn language(&self) -> String {
         chosen_language(&self.store)
+    }
+
+    fn language_at(&self) -> Option<i64> {
+        self.store.meta(PICKED_AT).ok().flatten().and_then(|v| v.parse().ok())
+    }
+
+    /// A hub's word on our language with the time it was picked (Mail hub
+    /// 2.6.1, feature `profile_at`): the newer pick wins, whichever device
+    /// made it; one of ours that is newer is told to the hub. Without a time,
+    /// as before (`hub_said_language`).
+    pub(super) fn hub_said_language_at(&self, url: &str, said: Option<&str>, said_at: Option<i64>, reset: bool) -> Result<()> {
+        let Some(t) = said_at else {
+            return self.hub_said_language(url, said, reset);
+        };
+        let said = said.unwrap_or("");
+        if !said.is_empty() && !is_language_tag(said) {
+            return Ok(());
+        }
+        let mine_at = self.language_at();
+        let owed_key = language_owed_key(url);
+        let owed = self.store.meta(&owed_key)?;
+        self.store.set_meta(&language_said_key(url), said)?;
+        if owed.as_deref() == Some(said) {
+            return self.store.delete_meta(&owed_key);
+        }
+        let mine = self.language();
+        if mine_at.is_none_or(|m| t > m) {
+            // picked later on another of our devices: ours now, and nothing of ours owed here
+            if owed.is_some() {
+                self.store.delete_meta(&owed_key)?;
+            }
+            self.store.set_meta(PICKED_AT, &t.to_string())?;
+            if said != mine {
+                self.adopt_language(said)?;
+            }
+        } else if said != mine && owed.is_none() {
+            // ours is newer: the hub is told it
+            self.store.set_meta(&owed_key, &mine)?;
+            self.status_wake.notify_waiters();
+        }
+        Ok(())
     }
 
     /// The person picks the language they read in here ("" for none): kept,
@@ -70,6 +116,7 @@ impl Engine {
             return Err(Error::Invalid(format!("\"{language}\" is not a language tag")));
         }
         self.store.set_meta(MINE, language)?;
+        self.store.set_meta(PICKED_AT, &(super::unix_ms() as i64).to_string())?;
         for h in self.store.hubs()? {
             self.store.set_meta(&language_owed_key(&h.url), language)?;
         }
@@ -148,10 +195,15 @@ impl Engine {
         if !features.iter().any(|f| f == "translate") {
             return self.store.delete_meta(&owed_key);
         }
-        match client.set_language(&self.me, &owed).await {
-            Ok(()) => {
+        match client.set_language(&self.me, &owed, self.language_at()).await {
+            Ok((kept, kept_at)) => {
                 if self.store.meta(&owed_key)?.as_deref() == Some(owed.as_str()) {
                     self.store.delete_meta(&owed_key)?;
+                }
+                let kept = kept.unwrap_or_default();
+                if kept != owed && kept_at.is_some() {
+                    // a newer pick made on another of our devices won there: ours now
+                    return self.hub_said_language_at(url, Some(&kept), kept_at, false);
                 }
                 self.store.set_meta(&language_said_key(url), &owed)
             }

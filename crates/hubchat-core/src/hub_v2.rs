@@ -209,6 +209,9 @@ pub struct SyncResult {
     /// feature `translate`): null for none; absent from a hub before it.
     #[serde(default, deserialize_with = "present_text")]
     pub language: Option<Option<String>>,
+    /// When it was picked (Mail hub 2.6.1, feature `profile_at`, unix ms).
+    #[serde(default)]
+    pub language_at: Option<i64>,
     #[serde(default)]
     pub more: bool,
     #[serde(default)]
@@ -440,13 +443,45 @@ impl HubClient {
     }
 
     /// The language we read in (Mail hub 2.4.0, feature `translate`): the
-    /// profile call with the language alone, "" for none.
-    pub async fn set_language(&self, me: &Identity, language: &str) -> Result<()> {
+    /// profile call with the language alone, "" for none, and (2.6.1) when
+    /// it was picked. Answers the language the hub now keeps and its time:
+    /// a newer pick made on another device wins there.
+    pub async fn set_language(&self, me: &Identity, language: &str, at: Option<i64>) -> Result<(Option<String>, Option<i64>)> {
         self.session_work(async {
-        let _: serde_json::Value = self
-            .post_json(me, "/api/profile", &serde_json::json!({ "language": language }), Duration::from_secs(20))
+        #[derive(serde::Deserialize)]
+        struct R {
+            #[serde(default)]
+            language: Option<String>,
+            #[serde(default)]
+            language_at: Option<i64>,
+        }
+        let mut body = serde_json::json!({ "language": language });
+        if let Some(t) = at { body["language_at"] = t.into(); }
+        let r: R = self.post_json(me, "/api/profile", &body, Duration::from_secs(20)).await?;
+        Ok((r.language, r.language_at))
+        }).await
+    }
+
+    /// Our own directory entry (feature `directory`), read with our
+    /// credentials before registering again: `None` when the hub has none.
+    pub async fn own_entry(&self, me: &Identity) -> Result<Option<crate::hub::RosterEntry>> {
+        self.session_work(async {
+        #[derive(serde::Deserialize)]
+        struct R {
+            #[serde(default)]
+            entries: Vec<crate::hub::RosterEntry>,
+        }
+        let address = me.address();
+        let resp = self
+            .http
+            .get(self.address().join("/api/directory"))
+            .query(&[("q", address.as_str()), ("limit", "100")])
+            .header("X-Org-Auth", me.auth_header())
+            .timeout(Duration::from_secs(20))
+            .send()
             .await?;
-        Ok(())
+        let r = crate::hub::check(resp).await?.json::<R>().await?;
+        Ok(r.entries.into_iter().find(|e| e.slug == address))
         }).await
     }
 

@@ -434,6 +434,8 @@ export type HcEvent =
   | { type: "typing"; peer: string }
   /** Your status changed: picked here, or on another of your devices. */
   | { type: "status" }
+  /** Your name or about line changed on another of your devices. */
+  | { type: "profile" }
   | { type: "preparing"; message_id: string; peer: string; name: string; done: number; total: number }
   | { type: "transfer"; local_id: string; message_id: string; upload: boolean; done: number; total: number };
 

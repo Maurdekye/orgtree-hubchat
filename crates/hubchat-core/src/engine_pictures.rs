@@ -21,6 +21,8 @@ impl Engine {
         if !removed.is_empty() {self.store.remove_roster(url,removed)?;changed=true;}
         self.observe_pictures(entries)?;
         self.picture_changed.send_replace(());
+        // our own entry: a profile change made on another of our devices (engine_profile)
+        for e in entries.iter().filter(|e| e.slug==self.me.address()) {self.heard_own_entry(url,e)?;}
         if let Some(online)=online {self.store.set_online(url,online)?;changed=true;}
         if online.is_some()||busy.is_some() {self.store.set_busy(url,busy.unwrap_or(&[]))?;changed=true;}
         if online.is_some()||dnd.is_some() {self.store.set_dnd(url,dnd.unwrap_or(&[]))?;changed=true;}

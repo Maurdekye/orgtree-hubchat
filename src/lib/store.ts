@@ -477,6 +477,7 @@ function onEvent(e: HcEvent) {
     case "attached": schedule("state"); schedule("chats"); schedule("dir"); schedule("transfers"); break;
     case "typing": noteTyping(e.peer); break;
     case "status": schedule("state"); break;
+    case "profile": schedule("state"); break;
     case "transfer":
       transfers.set(e.local_id, { done: e.done, total: e.total, upload: e.upload, message_id: e.message_id });
       tsubs.forEach((f) => f());

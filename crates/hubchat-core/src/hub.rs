@@ -220,6 +220,23 @@ pub struct RosterEntry {
     /// known, or a hub before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_at: Option<String>,
+    /// When the name and the about line were set (Mail hub 2.6.1, feature
+    /// `profile_at`, unix ms): `None` from a hub before it, `Some(None)` when
+    /// it has no time for the field. Our own entry's are heard
+    /// (engine_profile).
+    #[serde(default, deserialize_with = "present_ms", skip_serializing_if = "Option::is_none")]
+    pub name_at: Option<Option<i64>>,
+    #[serde(default, deserialize_with = "present_ms", skip_serializing_if = "Option::is_none")]
+    pub about_at: Option<Option<i64>>,
+}
+
+/// A time a hub may send as a number, as null, or not at all.
+fn present_ms<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<Option<i64>>, D::Error> {
+    Ok(match serde_json::Value::deserialize(d)? {
+        serde_json::Value::Null => Some(None),
+        serde_json::Value::Number(n) => Some(n.as_i64()),
+        _ => None,
+    })
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -477,6 +494,13 @@ impl HubClient {
     /// secret, which cannot happen for a tag derived from our own secret
     /// unless the hash prefix collides with someone else's id.
     pub async fn register(&self, me: &Identity, profile: &Profile) -> Result<Registered> {
+        self.register_timed(me, profile, None, None).await
+    }
+
+    /// `register` with when the name and the about line were set (Mail hub
+    /// 2.6.1, feature `profile_at`: it keeps the newest of each; older hubs
+    /// ignore the times).
+    pub async fn register_timed(&self, me: &Identity, profile: &Profile, name_at: Option<i64>, about_at: Option<i64>) -> Result<Registered> {
         self.session_work(async {
         #[derive(Serialize)]
         struct Req<'a> {
@@ -485,6 +509,10 @@ impl HubClient {
             org_name: &'a str,
             username: &'a str,
             blurb: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            name_at: Option<i64>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            about_at: Option<i64>,
         }
         let req = Req {
             slug: me.address(),
@@ -492,6 +520,8 @@ impl HubClient {
             org_name: &profile.org_name,
             username: &profile.username,
             blurb: &profile.blurb,
+            name_at,
+            about_at,
         };
         self.post_json(me, "/api/register", &req, Duration::from_secs(20))
             .await
@@ -501,16 +531,24 @@ impl HubClient {
     /// v2 (G2): change our display name / about line. Only on hubs that
     /// list "profile" in their features.
     pub async fn set_profile(&self, me: &Identity, name: &str, about: &str) -> Result<()> {
+        self.set_profile_timed(me, name, about, None, None).await.map(|_| ())
+    }
+
+    /// `set_profile` with each field's set time (Mail hub 2.6.1, feature
+    /// `profile_at`). The hub keeps the newest of each field and answers with
+    /// our entry as it now stands: the winners, which may not be what we sent.
+    pub async fn set_profile_timed(&self, me: &Identity, name: &str, about: &str, name_at: Option<i64>, about_at: Option<i64>) -> Result<Option<RosterEntry>> {
         self.session_work(async {
-        let _: serde_json::Value = self
-            .post_json(
-                me,
-                "/api/profile",
-                &serde_json::json!({ "name": name, "about": about }),
-                Duration::from_secs(20),
-            )
-            .await?;
-        Ok(())
+        #[derive(Deserialize)]
+        struct R {
+            #[serde(default)]
+            profile: Option<RosterEntry>,
+        }
+        let mut body = serde_json::json!({ "name": name, "about": about });
+        if let Some(t) = name_at { body["name_at"] = t.into(); }
+        if let Some(t) = about_at { body["about_at"] = t.into(); }
+        let r: R = self.post_json(me, "/api/profile", &body, Duration::from_secs(20)).await?;
+        Ok(r.profile.filter(|p| !p.slug.is_empty()))
         }).await
     }
 

@@ -40,8 +40,13 @@ pub fn revision_counter(s: &str) -> Option<u64> {
     s[..20].parse::<u64>().ok().filter(|n|*n>0)
 }
 pub fn next_revision(observed: Option<&PictureMeta>) -> Result<String> {
+    // Above every revision seen, and at least this moment in unix ms: the
+    // picture set last wins on every device, even one set on a device that
+    // had not heard the one before (user 2026-11-29 16:10Z, "same for all
+    // profile changes, incl. picture"; hubs keep the greater revision).
+    let now=crate::rt::system_now().duration_since(std::time::SystemTime::UNIX_EPOCH).map(|d|d.as_millis() as u64).unwrap_or(0);
     let n=observed.map(|m|revision_counter(&m.revision).unwrap_or(0)).unwrap_or(0)
-        .checked_add(1).ok_or_else(||Error::Invalid("Picture revision is exhausted".into()))?;
+        .checked_add(1).ok_or_else(||Error::Invalid("Picture revision is exhausted".into()))?.max(now);
     Ok(format!("{n:020}-{}",uuid::Uuid::new_v4().simple()))
 }
 impl PictureMeta {

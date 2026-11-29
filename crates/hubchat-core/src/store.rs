@@ -2258,6 +2258,8 @@ mod tests {
             language: None,
             active: false,
             active_at: None,
+            name_at: None,
+            about_at: None,
         };
         s.set_roster("http://a:7370", &[e(false)]).unwrap();
         s.set_roster("http://b:7370", &[e(true)]).unwrap();
