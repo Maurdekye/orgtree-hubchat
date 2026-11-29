@@ -652,6 +652,36 @@ async fn a_chat_only_on_a_hub_connected_before_the_update_fills_back_after_it() 
     d.shutdown();
 }
 
+/// Re-fetch on a history longer than one press walks (integration bounce
+/// 2026-11-29): the next press goes on from where the last one stopped,
+/// so "Re-fetch again for the rest" reaches the start. The walk is cut to
+/// 2 pages of 2 so 7 messages are enough.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn refetch_again_goes_on_from_where_the_last_press_stopped() {
+    let Some((hub, _)) = lazy_hubs() else {
+        eprintln!("SKIPPED: set HUBCHAT_LAZY_HUB to a scratch mail hub");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let alex = Identity::generate("alex").unwrap();
+    let pat = Identity::generate("pat").unwrap();
+    let c = on_hub(&hub, &alex, &pat).await;
+    let all: Vec<String> = send_one_by_one(&c, &pat, &alex, &uid("long-"), 7).await;
+    let d = new_device(&alex, &[&hub], dir.path()).await;
+    let peer = pat.address();
+    assert_eq!(chat_ids(&d, &peer), vec![all[6].clone()], "the chat list's newest one only");
+    d.set_refetch_limits(2, 2);
+    let first = d.refetch_chat(&peer).await.unwrap();
+    assert_eq!((first.added, first.more.len()), (3, 1), "first press: the 4 newest, one already here: {first:?}");
+    let second = d.refetch_chat(&peer).await.unwrap();
+    assert!(second.unreachable.is_empty(), "{second:?}");
+    assert_eq!(second.added, 3, "the second press goes on from the first: {second:?}");
+    assert!(second.more.is_empty(), "the second press reaches the start: {second:?}");
+    let have: BTreeSet<String> = chat_ids(&d, &peer).into_iter().collect();
+    assert_eq!(have, all.iter().cloned().collect::<BTreeSet<_>>());
+    d.shutdown();
+}
+
 /// Put the store back to a fill-in that never happened (1.4.1) or failed:
 /// `ids` not here and nothing paged back from `hub`.
 fn lose_fill(d: &Engine, hub: &str, ids: &BTreeSet<String>) {

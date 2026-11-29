@@ -283,6 +283,8 @@ pub struct Engine {
     /// One history page at a time per hub and chat: scrolling back, a fill-in
     /// pass and Re-fetch may ask at once (`history_page`).
     paging: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Re-fetch's walk per hub and press: (pages, rows per page).
+    refetch_limits: Mutex<(usize, u32)>,
 }
 
 struct SendWriter<'a> { writers:&'a Mutex<std::collections::HashSet<String>>, id:String }
@@ -328,6 +330,7 @@ impl Engine {
             held: Mutex::new(Vec::new()),
             translation_wake: Notify::new(),
             paging: Mutex::new(HashMap::new()),
+            refetch_limits: Mutex::new((REFETCH_PAGES, FILL_PAGE)),
             device: Mutex::new((
                 format!("hc-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]),
                 "Hubchat".into(),
@@ -1697,6 +1700,13 @@ impl Engine {
         Ok(out)
     }
 
+    /// Tests: a shorter Re-fetch walk (pages per hub and press, rows per
+    /// page), so a long history needs few rows.
+    #[doc(hidden)]
+    pub fn set_refetch_limits(&self, pages: usize, page: u32) {
+        *self.refetch_limits.lock().unwrap() = (pages.max(1), page.max(1));
+    }
+
     /// One hub's part of `refetch_chat`: (new messages, start reached).
     /// None: the connection failed.
     async fn refetch_from(&self, url: &str, client: &HubClient, peer: &str) -> Result<Option<(usize, bool)>> {
@@ -1714,8 +1724,9 @@ impl Engine {
         let (mut added, mut oldest, mut old_unread) = (0usize, None::<i64>, mark.old_unread);
         let mut cursor = None;
         let mut done = false;
-        for _ in 0..REFETCH_PAGES {
-            let page = match client.history(&self.me, peer, &before, FILL_PAGE).await {
+        let (pages, per_page) = *self.refetch_limits.lock().unwrap();
+        for _ in 0..pages {
+            let page = match client.history(&self.me, peer, &before, per_page).await {
                 Ok(p) => p,
                 Err(e) if e.status().is_some() => return Err(e),
                 Err(_) => return Ok(None),
