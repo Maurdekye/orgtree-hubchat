@@ -52,16 +52,18 @@ impl Engine {
     }
 
     /// The person changed their profile here: each field that changed gets
-    /// this moment as its time, and every saved hub is owed it.
+    /// this moment as its time, and every saved hub is owed it. A field left
+    /// as it was keeps its time, or none: an unchanged empty field is no
+    /// clear, and an unchanged old value is not made new (@rig-sol-b
+    /// mc97d93eba410).
     pub(super) fn stamp_profile(&self, name: &str, about: &str) -> Result<()> {
         let now = unix_ms() as i64;
-        let (name_at, about_at) = self.profile_times();
         {
             let mut p = self.profile.lock().unwrap();
-            if p.org_name != name || name_at.is_none() {
+            if p.org_name != name {
                 self.store.set_meta(NAME_AT, &now.to_string())?;
             }
-            if p.blurb != about || about_at.is_none() {
+            if p.blurb != about {
                 self.store.set_meta(ABOUT_AT, &now.to_string())?;
             }
             p.org_name = name.to_owned();
@@ -162,7 +164,12 @@ impl Engine {
         let profile = self.profile();
         let (name_at, about_at) = self.profile_times();
         let r = if has("profile") {
-            client.set_profile_timed(&self.me, &profile.org_name, &profile.blurb, name_at, about_at).await
+            // on a hub with times a field without one is not sent: it was
+            // never changed here, and an untimed value counts there as made now
+            let timed = has("profile_at");
+            let name = (!timed || name_at.is_some()).then_some(profile.org_name.as_str());
+            let about = (!timed || about_at.is_some()).then_some(profile.blurb.as_str());
+            client.set_profile_timed(&self.me, name, about, name_at, about_at).await
         } else {
             // older hubs refresh the fields on registering again
             let mut p = profile.clone();

@@ -531,20 +531,23 @@ impl HubClient {
     /// v2 (G2): change our display name / about line. Only on hubs that
     /// list "profile" in their features.
     pub async fn set_profile(&self, me: &Identity, name: &str, about: &str) -> Result<()> {
-        self.set_profile_timed(me, name, about, None, None).await.map(|_| ())
+        self.set_profile_timed(me, Some(name), Some(about), None, None).await.map(|_| ())
     }
 
     /// `set_profile` with each field's set time (Mail hub 2.6.1, feature
     /// `profile_at`). The hub keeps the newest of each field and answers with
     /// our entry as it now stands: the winners, which may not be what we sent.
-    pub async fn set_profile_timed(&self, me: &Identity, name: &str, about: &str, name_at: Option<i64>, about_at: Option<i64>) -> Result<Option<RosterEntry>> {
+    /// A field given as `None` is not sent (the hub leaves it alone).
+    pub async fn set_profile_timed(&self, me: &Identity, name: Option<&str>, about: Option<&str>, name_at: Option<i64>, about_at: Option<i64>) -> Result<Option<RosterEntry>> {
         self.session_work(async {
         #[derive(Deserialize)]
         struct R {
             #[serde(default)]
             profile: Option<RosterEntry>,
         }
-        let mut body = serde_json::json!({ "name": name, "about": about });
+        let mut body = serde_json::json!({});
+        if let Some(v) = name { body["name"] = v.into(); }
+        if let Some(v) = about { body["about"] = v.into(); }
         if let Some(t) = name_at { body["name_at"] = t.into(); }
         if let Some(t) = about_at { body["about_at"] = t.into(); }
         let r: R = self.post_json(me, "/api/profile", &body, Duration::from_secs(20)).await?;

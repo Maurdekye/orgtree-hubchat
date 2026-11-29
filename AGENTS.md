@@ -4,7 +4,8 @@
   (`engine_profile.rs`; Mail hub 2.6.1 feature `profile_at`). Every hub
   session registers again, so a device must never send an old profile as
   new: each field keeps its set time (`profile.name_at`, `profile.about_at`,
-  `language.at`), stamped only by an edit made here and carried on register
+  `language.at`), stamped only when an edit made here changes it (a profile
+  change to a hub with times leaves untimed fields out) and carried on register
   and profile changes; our own roster entry with a newer time becomes ours
   (`heard_own_entry`, from `admit_roster_batch`; `Event::Profile`); a change
   here is owed to every saved hub (`profile.owed.<url>`, told by
