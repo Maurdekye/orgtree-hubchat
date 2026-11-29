@@ -47,11 +47,15 @@ pub struct Meta {
     /// later is shown without it too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallback: Option<(usize, usize)>,
+    /// A forwarded message's mark (forward.rs): who wrote the original, as a
+    /// hash only this device's address book can read, and when.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forward: Option<crate::forward::ForwardMeta>,
 }
 
 impl Meta {
     pub fn is_empty(&self) -> bool {
-        self.replies.is_empty() && self.question.is_none() && self.answers.is_empty() && self.fallback.is_none()
+        self.replies.is_empty() && self.question.is_none() && self.answers.is_empty() && self.fallback.is_none() && self.forward.is_none()
     }
 
     /// The column's value: None when there is nothing to keep.
@@ -159,7 +163,7 @@ fn check_fallback(v: &Value) -> Option<(usize, usize)> {
 
 /// The list a card with these options carries after its question, as
 /// Orgtree writes it: all a card's plain-text part may be.
-fn options_text(q: &QuestionMeta) -> String {
+pub(crate) fn options_text(q: &QuestionMeta) -> String {
     let mut s = String::from(if q.multiple { "\n\nPick one or more:" } else { "\n\nPick one:" });
     for (i, o) in q.options.iter().enumerate() {
         s.push_str(&format!("\n{}. {o}", i + 1));
@@ -214,7 +218,8 @@ fn fallback_ok(body: &str, (s, e): (usize, usize), reply_to: Option<&str>, meta:
 
 /// The text a received body shows: without its plain-text part when `meta`
 /// names one that stands for it, else without the one quote line a reply
-/// carries.
+/// carries. A forward shows without its plain first line and nothing else
+/// goes: it answers nothing.
 pub fn shown(body: &str, reply_to: Option<&str>, meta: &Meta) -> String {
     if let Some((s, e)) = meta.fallback.filter(|&r| fallback_ok(body, r, reply_to, meta)) {
         return format!("{}{}", &body[..s], &body[e..]);
@@ -241,6 +246,7 @@ pub fn incoming(body: &str, kind: Option<&str>, reply_to: Option<&str>, meta: Op
         answers: v.get("answers").map(|a| check_answers(a, &set)).unwrap_or_default(),
         replies,
         fallback: None,
+        forward: None,
     };
     let later = |e: usize| e > body.len() && (m.question.is_some() || reply_to.is_some());
     m.fallback = v.get("fallback").and_then(check_fallback).filter(|&r| later(r.1) || fallback_ok(body, r, reply_to, &m));
@@ -359,7 +365,7 @@ mod tests {
         assert_eq!(text, "Which one?");
         assert_eq!(m.question.unwrap().options.len(), 2);
         // a range in the middle, past the end or inside a character is ignored
-        let m = Meta { replies: vec![], question: Some(QuestionMeta { options: vec!["A".into(), "B".into()], multiple: false }), answers: vec![], fallback: None };
+        let m = Meta { question: Some(QuestionMeta { options: vec!["A".into(), "B".into()], multiple: false }), ..Default::default() };
         for (b, r) in [(body, (1, at)), (body, (at, body.len() + 1)), ("é", (0, 1))] {
             assert!(!fallback_ok(b, r, None, &m) && !fallback_ok(b, r, Some("a"), &m), "{b:?} {r:?}");
         }

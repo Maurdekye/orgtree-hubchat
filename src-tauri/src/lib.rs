@@ -514,6 +514,8 @@ pub fn run() {
             commands::hc_refetch_chat,
             commands::hc_message,
             commands::hc_send,
+            commands::hc_forward_check,
+            commands::hc_forward,
             commands::hc_retry,
             commands::hc_remove_attachment,
             commands::hc_cancel_transfer,

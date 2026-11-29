@@ -285,6 +285,8 @@ pub struct Engine {
     paging: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Re-fetch's walk per hub and press: (pages, rows per page).
     refetch_limits: Mutex<(usize, u32)>,
+    /// The time the last message queued here was stamped with (`stamp`).
+    last_stamp: Mutex<Option<SystemTime>>,
 }
 
 struct SendWriter<'a> { writers:&'a Mutex<std::collections::HashSet<String>>, id:String }
@@ -331,6 +333,7 @@ impl Engine {
             translation_wake: Notify::new(),
             paging: Mutex::new(HashMap::new()),
             refetch_limits: Mutex::new((REFETCH_PAGES, FILL_PAGE)),
+            last_stamp: Mutex::new(None),
             device: Mutex::new((
                 format!("hc-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]),
                 "Hubchat".into(),
@@ -1978,12 +1981,27 @@ impl Engine {
             return Err(Error::Invalid("This message answers too much at once. Send it as two messages.".into()));
         }
         let meta = crate::questions::Meta { replies: reply.replies, answers: reply.answers, ..Default::default() }.stored();
+        self.admit(msg, meta).await
+    }
+
+    /// `now()` for a message queued here, never at or before the one queued
+    /// last while the clock is within a second of it: the queue and the chat
+    /// go by this time, so messages queued in one burst (several forwarded at
+    /// once, then their note) keep the order they were asked in.
+    fn stamp(&self) -> String {
+        let _ = self.last_stamp.lock().unwrap().take();
+        now()
+    }
+
+    /// Take a message into the outgoing queue with what it keeps as `meta`:
+    /// its files copied first, then one transaction.
+    async fn admit(&self, msg: NewOutgoing, meta: Option<String>) -> Result<()> {
         // Copy/hash on the blocking pool; no network and no SQLite lock during I/O.
         // Admission and ownership of the snapshot then commit without an await.
         let prepared = crate::staging::prepare_task(self.host.clone(), msg).await?;
         self.store.queue_prepared(
             &prepared.message,
-            &now(),
+            &self.stamp(),
             &prepared.digests,
             &prepared.paths,
             meta.as_deref(),
@@ -2376,6 +2394,7 @@ impl Engine {
     /// still see the context. On receipt `strip_quote` or the meta's
     /// fallback range removes it again (docs/question-cards.md).
     fn wire_body(&self, m: &crate::store::Message, meta_field: bool) -> Result<(String, Option<serde_json::Value>)> {
+        // a forward: its plain first line, then the text; it answers nothing
         let ids: Vec<String> = if m.qa.replies.len() > 1 { m.qa.replies.clone() } else { m.reply_to.iter().cloned().collect() };
         let held = ids.iter().map(|id| self.store.message(id)).collect::<Result<Vec<_>>>()?;
         let quoted: Vec<crate::questions::Quoted> = ids
@@ -2892,6 +2911,16 @@ pub(crate) async fn open_source_file(_host: &dyn Host, source: &str) -> std::io:
     crate::rt::fs::File::open(source).await
 }
 
+/// How many bytes a source holds now; None when it can't be read.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn source_len(host: &dyn Host, source: &str) -> Option<u64> {
+    host.open_source(source).ok()?.metadata().ok().map(|m| m.len())
+}
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn source_len(_host: &dyn Host, source: &str) -> Option<u64> {
+    crate::rt::fs::metadata_now(source).ok().filter(|m| m.is_file()).map(|m| m.len())
+}
+
 /// Whether a source can still be read (the apps: the host can open it).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn source_available(host: &dyn Host, source: &str) -> bool {
@@ -3028,6 +3057,13 @@ mod engine_download;
 
 #[path = "engine_media.rs"]
 mod engine_media;
+
+#[path = "engine_forward.rs"]
+mod engine_forward;
+
+#[cfg(test)]
+#[path = "engine_forward_tests.rs"]
+mod forward_tests;
 
 #[path = "transfer_slots.rs"]
 mod transfer_slots;

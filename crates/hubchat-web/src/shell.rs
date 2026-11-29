@@ -752,6 +752,12 @@ impl Shell {
             "hc_draft_answers" => out(self.store.draft_answers(&arg::<String>(args, "peer")?).map_err(s)?),
             "hc_set_draft_answers" => unit(self.store.set_draft_answers(&arg::<String>(args, "peer")?, &arg(args, "answers")?)),
             "hc_card_answers" => out(self.store.card_answers(&arg::<String>(args, "peer")?, &arg::<Vec<String>>(args, "ids")?).map_err(s)?),
+            "hc_forward_check" => out(self.engine()?.forward_check(&arg::<Vec<String>>(args, "ids")?).map_err(s)?),
+            "hc_forward" => unit(
+                self.engine()?
+                    .forward(&arg::<String>(args, "id")?, &arg::<String>(args, "peer")?, &arg::<String>(args, "source")?)
+                    .await,
+            ),
             "hc_retry" => unit(self.engine()?.retry(&arg::<String>(args, "id")?)),
             // ------------------------------------------------------ files (files.rs)
             "hc_file_info" => self.file_info(&arg::<String>(args, "source")?).await,
@@ -1059,6 +1065,26 @@ pub(crate) mod tests {
         assert_eq!(chats[0]["peer"], "ann.111111");
         // the UI was told through the same `hc` events the apps emit
         assert!(seen.lock().unwrap().iter().any(|(name, json)| name == "hc" && json.contains(r#""type":"chat""#) && json.contains("ann.111111")), "{:?}", seen.lock().unwrap());
+        sh.shutdown();
+    }
+
+    #[tokio::test]
+    async fn a_page_forwards_by_naming_a_message_and_a_chat() {
+        let (sh, _) = fresh();
+        take(&sh, "hc_create_identity", json!({ "id": "maya", "name": "Maya" })).await;
+        // asked first, the picker is told what cannot go
+        let check = sh.call("hc_forward_check", &json!({ "ids": ["nope"] })).await.unwrap();
+        assert_eq!(check[0]["id"], "nope");
+        assert!(check[0]["refused"].as_str().unwrap().contains("no longer here"), "{check}");
+        let err = sh.call("hc_forward", &json!({ "id": "f1", "peer": "ann.111111", "source": "nope" })).await.unwrap_err();
+        assert!(err.contains("no longer here"), "{err}");
+        // a message that is still queued is not forwarded either
+        sh.call("hc_send", &json!({ "msg": { "id": "m1", "peer": "ann.111111", "body": "hello Ann", "kind": null, "reply_to": null } })).await.unwrap();
+        let check = sh.call("hc_forward_check", &json!({ "ids": ["m1"] })).await.unwrap();
+        assert!(check[0]["refused"].as_str().unwrap().contains("not sent"), "{check}");
+        let err = sh.call("hc_forward", &json!({ "id": "f1", "peer": "bo.222222", "source": "m1" })).await.unwrap_err();
+        assert!(err.contains("not sent"), "{err}");
+        assert_eq!(sh.call("hc_message", &json!({ "id": "f1" })).await.unwrap(), Value::Null);
         sh.shutdown();
     }
 

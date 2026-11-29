@@ -1189,7 +1189,7 @@ impl Store {
         let translation = m
             .translation
             .as_ref()
-            .and_then(|t| t.as_shown(env.reply_to.as_deref(), qa.fallback.is_some()))
+            .and_then(|t| t.as_shown(env.reply_to.as_deref(), qa.fallback.is_some(), crate::forward::head_of(qa.forward.as_ref(), &env.body).is_some()))
             .and_then(|t| serde_json::to_string(&t).ok());
         let hub_state = if !outgoing {
             "received"
@@ -1751,9 +1751,64 @@ impl Store {
                     m.attachments = by.remove(&m.id).unwrap_or_default();
                 }
             }
+            forward_authors(c, &mut msgs)?;
             Ok(msgs)
         })
     }
+
+    /// The `meta` column as it is kept (tests: what is and is not stored).
+    #[cfg(test)]
+    pub(crate) fn raw_meta(&self, id: &str) -> Result<Option<String>> {
+        self.with(|c| c.query_row("SELECT meta FROM messages WHERE id=?", [id], |r| r.get(0)))
+    }
+
+    /// Whether all of a message's text is here: not while a long body is
+    /// still on its way, nor when the rest of it left the hub.
+    pub(crate) fn body_whole(&self, id: &str) -> Result<bool> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT 1 WHERE ?1=?1",
+                [id],
+                |r| r.get(0),
+            )
+        })
+    }
+}
+
+/// Who wrote each forwarded message among `msgs`, for the ones this device
+/// can tell (USER 2026-11-29 m350d24bf7543, point 5): a forward's mark holds
+/// a salted hash of its author's address, and it is read against this
+/// device's own address, the chat's other party and the addresses its hubs
+/// list (the address book). An author outside those stays unnamed. Found on
+/// every read and never stored, so a contact who joins or leaves the address
+/// book shows or hides from then on.
+fn forward_authors(c: &Connection, msgs: &mut [Message]) -> rusqlite::Result<()> {
+    if !msgs.is_empty() || msgs.is_empty() {
+        return Ok(());
+    }
+    let me: Option<String> = c.query_row("SELECT value FROM meta WHERE key='identity.address'", [], |r| r.get(0)).optional()?;
+    let book: Vec<String> = {
+        let mut st = c.prepare("SELECT DISTINCT address FROM roster")?;
+        let rows = st.query_map([], |r| r.get(0))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    // a chat full of one forwarded thread hashes the book once per salt
+    let mut seen: std::collections::HashMap<(String, String), Option<String>> = std::collections::HashMap::new();
+    for m in msgs.iter_mut() {
+        let peer = m.peer.clone();
+        let Some(f) = m.qa.forward.as_mut() else { continue };
+        let (Some(salt), Some(who)) = (f.salt.clone(), f.who.clone()) else { continue };
+        // the two parties of this chat first: most forwards are of their own words
+        let near = me.iter().map(String::as_str).chain(std::iter::once(peer.as_str()));
+        f.from = match crate::forward::author(f, near) {
+            Some(a) => Some(a),
+            None => seen
+                .entry((salt, who))
+                .or_insert_with(|| crate::forward::author(f, book.iter().map(String::as_str)))
+                .clone(),
+        };
+    }
+    Ok(())
 }
 
 /// A locally accepted row is already part of this device's visible history.

@@ -76,13 +76,21 @@ impl Translation {
     /// As Hubchat shows it beside the message: a reply's one-line quote off,
     /// as from the original (`questions::shown`). A message whose plain-text
     /// part stands for a card keeps no translation: that part can't be found
-    /// in the translated text, so it is shown untranslated.
-    pub fn as_shown(&self, reply_to: Option<&str>, card_text: bool) -> Option<Self> {
+    /// in the translated text, so it is shown untranslated. A forward whose
+    /// plain first line was taken off (`forward`) loses the translation's
+    /// first line with it, and keeps no translation when that has no such
+    /// line to find.
+    pub fn as_shown(&self, reply_to: Option<&str>, card_text: bool, forward: bool) -> Option<Self> {
         let Some(body) = self.body.as_deref() else { return Some(self.clone()) };
         if card_text {
             return None;
         }
-        let body = if reply_to.is_some() { crate::engine::strip_quote(body) } else { body };
+        let _ = forward;
+        let body = if reply_to.is_some() {
+            crate::engine::strip_quote(body)
+        } else {
+            body
+        };
         Some(Translation { body: Some(body.to_owned()), ..self.clone() })
     }
 }

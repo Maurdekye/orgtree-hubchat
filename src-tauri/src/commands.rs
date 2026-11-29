@@ -785,6 +785,26 @@ pub async fn hc_remove_attachment(message_id:String,local_id:String) -> R<()> {
     engine()?.remove_attachment(&message_id,&local_id).await.map_err(s)
 }
 
+/// What forwarding these messages would take (the picker asks before Send):
+/// reads this device's files, so off the UI thread.
+#[tauri::command]
+pub async fn hc_forward_check(ids: Vec<String>) -> R<Vec<hubchat_core::forward::ForwardCheck>> {
+    let e = engine()?;
+    tokio::task::spawn_blocking(move || e.forward_check(&ids).map_err(s)).await.map_err(s)?
+}
+
+/// Forward the stored message `source` to `peer` as the new message `id`.
+/// The core builds it from its own row: no text and no path comes from the UI.
+#[tauri::command]
+pub async fn hc_forward(id: String, peer: String, source: String) -> R<()> {
+    let c=core::get()?;
+    // its files are copied, and one that is only on a hub is downloaded first
+    let _admission=c.file_admission(true);
+    let e=engine()?;
+    // Own preparation even if the invoking view/command goes away.
+    c.rt.spawn(async move { let _admission=_admission; e.forward(&id, &peer, &source).await.map_err(s) }).await.map_err(s)?
+}
+
 #[tauri::command]
 pub fn hc_retry(id: String) -> R<()> {
     let _admission=core::get()?.file_admission(true);
