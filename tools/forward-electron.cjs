@@ -14,7 +14,7 @@ const script = (p) => [
   ['step', 'select'], ['shot', p + '-03-two-selected-the-bar-offers-forward'],
   ['step', 'picker'], ['shot', p + '-04-forward-to'],
   ['step', 'pick'], ['shot', p + '-05-two-chats-picked-with-a-note'],
-  ['step', 'send'],
+  ['step', 'send'], ['shot', p + '-05b-the-chat-it-went-to-at-the-forward'],
   ['step', 'arrived'], ['shot', p + '-06-the-forwarded-messages-and-the-note'],
   ['step', 'preview'], ['shot', p + '-07-the-chat-list-says-forwarded'],
   ['step', 'info'], ['shot', p + '-08-message-info-of-a-forward'], ['step', 'info-close'],
@@ -22,29 +22,17 @@ const script = (p) => [
   ['step', 'rows-newchat'], ['shot', p + '-10-new-chat-rows'], ['step', 'rows-forward'], ['shot', p + '-11-forward-to-rows-the-same'], ['step', 'rows-close'],
   ['step', 'keys'], ['step', 'many'],
 ];
-// HUBCHAT_PROOF_PHASE=red expects exactly the failures measured on the source before Ctrl+Enter and the uncapped
-// chats (3ced6ec; the controls pass). The forward feature itself was red at 1.4.6's base: see this file's history.
+// HUBCHAT_PROOF_PHASE=red expects exactly the failures measured on the source before the jump after a forward
+// (a09fa96; the controls pass). Earlier red bases are in this file's history.
 const expectedRed = {
   desktop: [
-    "Command+Enter on a row of the list forwards too",
-    "Ctrl+Enter in the note forwards once, as Send does, even pressed twice at once",
-    "Forward to's row is New chat's: same height, hub chips and presence",
-    "a picked row keeps its chips and presence and adds its check",
-    "Send names all twelve",
-    "the message goes to each of the twelve chats",
-    "twelve chats can be picked, with no limit said",
+    "the first chat picked opens, at the first message forwarded to it",
   ],
   android: [
-    "Command+Enter on a row of the list forwards too",
-    "Ctrl+Enter in the note forwards once, as Send does, even pressed twice at once",
-    "Forward to's row is New chat's: same height, hub chips and presence",
-    "a picked row keeps its chips and presence and adds its check",
-    "Send names all twelve",
-    "the message goes to each of the twelve chats",
-    "twelve chats can be picked, with no limit said",
+    "the first chat picked opens, at the first message forwarded to it",
   ],
 };
-const counts = { desktop: 51, android: 48 };
+const counts = { desktop: 53, android: 50 };
 app.whenReady().then(async () => {
   const s = session.defaultSession;
   s.setPermissionRequestHandler((_w, _p, cb) => cb(false)); s.setPermissionCheckHandler(() => false);

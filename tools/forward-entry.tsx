@@ -58,6 +58,8 @@ async function run() {
   };
   const find = (id: string) => Object.values(chats).flat().find((m) => m.id === id);
   const calls: string[] = [];
+  /** each forwarded message the core made: its new id and its chat */
+  const forwarded: { id: string; peer: string }[] = [];
   /** set to make the next forwards to that chat fail */
   let refuse: string | null = null;
   let emit: ((e: HcEvent) => void) | null = null;
@@ -89,6 +91,7 @@ async function run() {
     forward: async (id: string, peer: string, source: string) => {
       calls.push("forward " + peer + " " + source);
       if (peer === refuse) throw new Error("hub Hub A refused the message");
+      forwarded.push({ id, peer });
       const m = find(source)!;
       const from = (m as Message & { forward?: { from?: string } }).forward ? (m as Message & { forward?: { from?: string } }).forward!.from : m.outgoing ? ME : m.peer;
       (chats[peer] ??= []).push(msg(id, peer, m.body, true, { forward: { at: m.sent_at ?? m.created_at, ...(from ? { from } : {}) }, attachments: going(m).map((a) => ({ ...a, local_id: id + a.local_id })) } as Partial<Message>));
@@ -146,7 +149,8 @@ async function run() {
     set.call(el, value); el.dispatchEvent(new Event("input", { bubbles: true })); await settle();
   };
   const openChat = async (name: string, wait: string) => {
-    if (platform === "android" && !row(name)) { history.back(); await until(() => !!row(name), 3000); await settle(); }
+    // Android: Back until the chat list shows (a forward opens its chat over the one it came from)
+    for (let i = 0; platform === "android" && !row(name) && i < 4; i++) { history.back(); await until(() => !!row(name), 1500); await settle(); }
     row(name)?.click(); await until(() => !!bubble(wait), 4000); await sleep(400);
   };
   /** what a contact row shows, measured: height, hub chips, presence words, the text column, a check */
@@ -261,6 +265,13 @@ async function run() {
         "forward " + LEE + " k-1", "forward " + LEE + " k-2", "send " + LEE + " Both of these are for the release notes.",
         "forward " + ADA + " k-1", "forward " + ADA + " k-2", "send " + ADA + " Both of these are for the release notes."]), { made });
       check("Forward to closes and says what went", closed && /2 messages forwarded to 2 chats/.test(toasts()), { closed, toast: toasts() });
+      // USER 2026-11-30 m532a18ff0027 (via the coordinator): the first chat picked opens, at the forward
+      const firstLee = forwarded.find((m) => m.peer === LEE)?.id;
+      const shown = await until(() => !!document.querySelector(".msg.flash"), 3000);
+      const flashed = [...document.querySelectorAll<HTMLElement>(".msg.flash")].map((m) => m.dataset.id);
+      const peerShown = text(document.querySelector(platform === "desktop" ? ".conv-head .name" : ".appbar:not(.select)"));
+      check("the first chat picked opens, at the first message forwarded to it", shown && !!firstLee && JSON.stringify(flashed) === JSON.stringify([firstLee]) && /Lee/.test(peerShown) && !!bubble(firstLee),
+        { shown, flashed, firstLee, peerShown });
       if (platform === "android") await until(() => !!bubble("k-mine"), 3000);
       check("the selection is gone", !document.querySelector(platform === "desktop" ? ".selbar" : ".appbar.select"), {});
       return { made };
@@ -324,6 +335,7 @@ async function run() {
       refuse = ADA;
       sendBtn()?.click();
       const said = await until(() => !!picker()?.querySelector(".fwd-line.bad"), 3000); await settle();
+      check("a forward that fails stays where it is: no chat opens", !!picker() && !document.querySelector(".msg.flash"), { flash: !!document.querySelector(".msg.flash") });
       check("a forward that fails says so and keeps Forward to open with the note", said && !!picker() && /Not forwarded: Ada: .*refused/.test(text(picker()?.querySelector(".fwd-line.bad") ?? null))
         && picker()?.querySelector<HTMLTextAreaElement>(".fwd-note")?.value === "Keep this note.", { line: text(picker()?.querySelector(".fwd-line.bad") ?? null) });
       refuse = null;
