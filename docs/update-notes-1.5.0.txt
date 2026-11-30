@@ -1,0 +1,1 @@
+Forward messages to multiple chats and jump to the first one that accepted the forward. Mark chats read from their menus, sync your profile through Mail hub 2.6.1, and get fixes for right-to-left lists and Linux AppImage media playback.

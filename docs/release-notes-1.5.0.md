@@ -1,0 +1,6 @@
+- Forward messages to any number of chats, with an optional note. Press Ctrl+Enter or Command+Enter to send. Hubchat opens the first chosen chat that accepted the forward and shows the forwarded message. On Android, Back returns to the original chat.
+- Mail hub 2.6.1 can copy a forwarded attachment on the hub that already holds it, without downloading it to your device.
+- Choose **Mark read** in a chat's menu to clear its unread badge without opening the chat or moving the timeline.
+- Your display name, About text, language and profile picture sync across devices linked to the same identity through Mail hub 2.6.1.
+- Right-to-left lists and quotes stay inside message bubbles, with markers and quote bars on the correct side.
+- The Linux AppImage includes the media support it needs to play inline video and audio on distributions such as Fedora.
