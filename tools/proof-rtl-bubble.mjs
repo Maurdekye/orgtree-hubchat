@@ -2,6 +2,7 @@
 // under the repository kernel Job (3072 MiB); dependencies are resolved in place.
 // node tools/proof-rtl-bubble.mjs --out C:/orgtree-build/<agent>/<new-dir>
 // Optional --source-ref <base-sha> reads product TS/CSS at that exact Git ref.
+// --suite lists runs tools/rtl-lists-entry.tsx instead (right-to-left lists and blockquotes).
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -13,6 +14,7 @@ const arg = name => { const i = process.argv.indexOf(name); return i < 0 ? null 
 const repo = process.cwd(), out = path.resolve(arg('--out') || '');
 const ref = arg('--source-ref');
 const diagnostic = process.argv.includes('--diagnostic');
+const lists = arg('--suite') === 'lists';
 if (process.env.HUBCHAT_JOB_CONTAINED !== '1' || !/^C:[\\/]orgtree-build[\\/]/i.test(out)) throw Error('Kernel Job and assigned C output required');
 const sessionOf = pid => Number(execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', `(Get-Process -Id ${pid}).SessionId`], { encoding: 'utf8', windowsHide: true }).trim());
 if (sessionOf(process.pid) !== 0) throw Error('Test must run in Session 0');
@@ -31,10 +33,16 @@ function source(file) {
 }
 const esbuild = dom('esbuild');
 try {
-  await esbuild.build({ entryPoints: [path.join(repo, 'tools/rtl-bubble-entry.tsx')], outfile: path.join(out, 'entry.js'), bundle: true,
-    platform: 'browser', format: 'iife', jsx: 'automatic', loader: { '.md': 'text' }, metafile: true,
+  await esbuild.build({ entryPoints: [path.join(repo, lists ? 'tools/rtl-lists-entry.tsx' : 'tools/rtl-bubble-entry.tsx')], outfile: path.join(out, 'entry.js'), bundle: true,
+    platform: 'browser', format: 'iife', jsx: 'automatic', metafile: true,
+    loader: { '.md': 'text', '.svg': 'text', '.png': 'dataurl', '.woff2': 'file', '.woff': 'file', '.ttf': 'file' },
     plugins: [{ name: 'existing-dependencies-and-base-source', setup(b) {
-      b.onResolve({ filter: /^[^./][^:]*/ }, a => ({ path: deps.resolve(a.path === 'qrcode' ? 'qrcode/lib/browser.js' : a.path) }));
+      // a package missing from HUBCHAT_DEPENDENCY_ROOT (katex) resolves from HUBCHAT_DOM_DEPENDENCY_ROOT
+      b.onResolve({ filter: /^[^./][^:]*/ }, a => {
+        if (a.kind === 'url-token') return undefined;
+        const n = a.path === 'qrcode' ? 'qrcode/lib/browser.js' : a.path;
+        try { return { path: deps.resolve(n) }; } catch { return { path: dom.resolve(n) }; }
+      });
       if (ref) b.onLoad({ filter: /[/\\]src[/\\].*\.(tsx?|css)$/ }, a => ({ contents: source(path.relative(repo, a.path).replaceAll('\\', '/')), loader: a.path.endsWith('.tsx') ? 'tsx' : a.path.endsWith('.css') ? 'css' : 'ts' }));
     } }],
   });
@@ -42,7 +50,7 @@ try {
 for (const platform of ['desktop', 'android']) {
   const sheets = ['tokens.css', 'base.css', 'app.css', ...(platform === 'desktop' ? ['desktop.css', 'app-desktop.css'] : ['mobile.css', 'app-mobile.css'])];
   fs.writeFileSync(path.join(out, platform + '.css'), sheets.map(n => source('src/styles/' + n)).join('\n'));
-  fs.writeFileSync(path.join(out, platform + '.html'), `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'none'"><link rel="stylesheet" href="${platform}.css"><div id="root" style="margin:16px"></div><script src="entry.js"></script>`);
+  fs.writeFileSync(path.join(out, platform + '.html'), `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'none'">${fs.existsSync(path.join(out, 'entry.css')) ? '<link rel="stylesheet" href="entry.css">' : ''}<link rel="stylesheet" href="${platform}.css"><div id="root" style="margin:16px"></div><script src="entry.js"></script>`);
 }
 const browserPath = process.env.HUBCHAT_CHROMIUM || 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
 const profile = path.join(out, 'browser-profile');
@@ -83,19 +91,21 @@ try {
     await call('Page.navigate', { url: pathToFileURL(path.join(out, platform + '.html')).href });
     await Promise.race([loaded, timeout(10000, 'Fixture navigation timeout')]);
     await evaluate(`new Promise((resolve,reject)=>{let n=0;const t=setInterval(()=>{if(window.rtlError){clearInterval(t);reject(Error(window.rtlError));}else if(window.rtlFixture){clearInterval(t);resolve(true);}else if(++n>200){clearInterval(t);reject(Error('fixture missing'));}},25)})`);
-    const contexts = diagnostic
+    const contexts = lists
+      ? [{ theme: 'dark', width: platform === 'desktop' ? 568 : 320 }, { theme: 'light', width: platform === 'desktop' ? 880 : 390 }]
+      : diagnostic
       ? [{ theme: 'dark', width: platform === 'desktop' ? 568 : 320 }, { theme: 'light', width: platform === 'desktop' ? 880 : 390, fontSize: 22 }]
       : ['dark', 'light'].flatMap(theme => (platform === 'desktop' ? [568, 880] : [320, 390]).map(width => ({ theme, width })));
     for (const { theme, width, fontSize } of contexts) {
       result.rows.push(...await evaluate(`window.rtlFixture.run(${JSON.stringify(platform)},${JSON.stringify(theme)},${width},${diagnostic},${fontSize || 'undefined'})`));
-      if (diagnostic || width === (platform === 'desktop' ? 568 : 320)) {
-        const shot = await call('Page.captureScreenshot', { format: 'png' });
-        fs.writeFileSync(path.join(out, platform + '-' + theme + '.png'), Buffer.from(shot.data, 'base64'));
+      if (lists || diagnostic || width === (platform === 'desktop' ? 568 : 320)) {
+        const shot = await call('Page.captureScreenshot', { format: 'png', captureBeyondViewport: lists });
+        fs.writeFileSync(path.join(out, platform + '-' + theme + (lists ? '-' + width : '') + '.png'), Buffer.from(shot.data, 'base64'));
       }
     }
   }
   result.failed = result.rows.flatMap(r => Object.entries(r.checks).filter(([, ok]) => !ok).map(([check]) => ({ id: r.id, platform: r.platform, theme: r.theme, width: r.width, check })));
-  result.verdict = result.rows.length === (diagnostic ? 40 : 80) && result.failed.length === 0 ? 'PASS' : 'FAIL';
+  result.verdict = result.rows.length === (lists ? 136 : diagnostic ? 40 : 80) && result.failed.length === 0 ? 'PASS' : 'FAIL';
   await send('Browser.close');
   await Promise.race([closed, timeout(10000, 'Browser close timed out')]);
 } catch (e) { result.error = String(e.stack || e); }
