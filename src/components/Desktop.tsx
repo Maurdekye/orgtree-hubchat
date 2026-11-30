@@ -294,7 +294,7 @@ export function Desktop() {
       </div>
       {ov?.k === "newchat" ? <NewChatModal initial={ov.q} onOpen={open} onInfo={contactInfo} onClose={() => setOv(null)} onDirectory={() => setOv({ k: "directory" })} /> : null}
       {ov?.k === "directory" ? <Directory onOpen={open} onInfo={contactInfo} onClose={() => setOv(null)} /> : null}
-      {ov?.k === "forward" ? <ForwardTo ids={ov.ids} from={ov.from} onClose={() => setOv(null)} onDone={() => { ov.done(); setOv(null); }} /> : null}
+      {ov?.k === "forward" ? <ForwardTo ids={ov.ids} from={ov.from} onClose={() => setOv(null)} onDone={(first) => { ov.done(); setOv(null); open(first.peer); setFileJump(first); }} /> : null}
       {ov?.k === "link" ? <LinkDeviceModal initial={ov.tab} input={ov.input} onClose={() => setOv(null)} onRecovery={() => settings("recovery")} /> : null}
       {ov?.k === "settings" ? <SettingsModal tab={ov.tab} setTab={(t) => setOv({ k: "settings", tab: t })} onClose={() => setOv(null)} onOpenChat={open} /> : null}
       {join ? <JoinFlow key={join.n} req={join} /> : null}

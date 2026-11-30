@@ -25,8 +25,9 @@ interface Props {
   /** The chat they are in: it is no destination. */
   from: string;
   onClose: () => void;
-  /** They went to at least one chat. */
-  onDone: () => void;
+  /** They went to at least one chat: `first` is the first chat picked that took them all, and the first message
+   *  forwarded to it, which the view opens and shows (USER 2026-11-30 m532a18ff0027, as Orgtree's chats do). */
+  onDone: (first: { peer: string; id: string }) => void;
 }
 
 /** A chat whose other side no hub lists any more still shows in the list, as its address. */
@@ -111,25 +112,30 @@ export function ForwardTo({ ids, from, onClose, onDone }: Props) {
     const total = plan.ids.length * picked.length;
     const failed: string[] = [];
     let step = 0, went = 0;
+    let first: { peer: string; id: string } | null = null;
     for (const peer of picked) {
       try {
         await openDm(peer);
         // one after the other: the chat shows them in the order they were written
+        let at: string | null = null;
         for (const source of plan.ids) {
           setBusy("Forwarding " + ++step + " of " + total + "…");
-          await api.forward(newId(), peer, source);
+          const id = newId();
+          await api.forward(id, peer, source);
+          at ??= id;
         }
         if (text) await api.send({ id: newId(), peer, body: text, kind: null, reply_to: null, attachments: [] });
         went++;
+        if (!first && at) first = { peer, id: at };
       } catch (e) {
         failed.push(nameOf(peer) + ": " + errText(e));
       }
     }
     setBusy(null);
     void refreshChats();
-    if (!went) { setErr(forwardDoneText(plan.ids.length, picked.length, failed)); return; }
+    if (!went || !first) { setErr(forwardDoneText(plan.ids.length, picked.length, failed)); return; }
     toast(failed.length ? "Forwarded to " + went + " of " + picked.length + " chats. " + forwardDoneText(plan.ids.length, picked.length, failed) : forwardDoneText(plan.ids.length, picked.length, []));
-    onDone();
+    onDone(first);
   };
 
   // Ctrl+Enter (Command+Enter) sends wherever the focus is in the picker, as the composer's does with Enter set to

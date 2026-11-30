@@ -345,6 +345,18 @@ export function Android() {
   // Forward to, for the chat on top of the stack (one callback: the chat's rows hold it)
   const onForward = useCallback((ids: string[]) => { const t = stackRef.current[stackRef.current.length - 1]; if (t.s === "conv") go({ s: "forward", ids, p: t.p }); }, [go]);
   const openChat = useCallback((a: string) => go({ s: "conv", p: a }), [go]);
+  // after a forward the chat it went to takes the place of Forward to, at the forward (USER 2026-11-30
+  // m532a18ff0027): Back from it goes to the chat it came from, as Back from Forward to did
+  const forwarded = useCallback((first: { peer: string; id: string }) => {
+    intent.invalidate();
+    closeMenu();
+    const st = stackRef.current;
+    const next: Scr[] = [...st.slice(0, -1), { s: "conv", p: first.peer }];
+    history.replaceState({ hc: next.length }, "");
+    setDir("enter");
+    commitStack(next);
+    setFileJump(first);
+  }, [intent, closeMenu, commitStack]);
 
   let screen;
   switch (top.s) {
@@ -363,7 +375,7 @@ export function Android() {
     case "info": screen = <ContactInfo peer={top.p} onClose={back} onShowMessage={id => { back(); setFileJump({peer:top.p,id}); }} />; break;
     case "newchat": screen = <NewChatScreen back={back} open={openChat} dir={() => go({ s: "directory" })} />; break;
     // back to the chat either way: sent, or given up
-    case "forward": screen = <ForwardTo ids={top.ids} from={top.p} onClose={back} onDone={back} />; break;
+    case "forward": screen = <ForwardTo ids={top.ids} from={top.p} onClose={back} onDone={forwarded} />; break;
     case "directory": return <Shell dir={dir} k="directory"><Directory onOpen={openChat} onBack={back} /></Shell>;
     case "settings": return <Shell dir={dir} k="settings"><SettingsList onOpen={(tab) => go({ s: "set", tab })} onBack={back} /></Shell>;
     case "set": screen = (
