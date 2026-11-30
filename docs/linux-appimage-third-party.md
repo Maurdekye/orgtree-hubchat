@@ -8,12 +8,11 @@ on any distribution. They keep their own licences:
 | Component | Ubuntu 22.04 packages | Licence |
 | --- | --- | --- |
 | WebKitGTK, GTK and their libraries | libwebkit2gtk-4.1-0, libgtk-3-0 and dependencies | LGPL-2.1+ and others, per package |
-| GStreamer core and plugins (since 1.4.6) | libgstreamer1.0-0, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-gl | LGPL-2.1+ |
-| GStreamer FFmpeg plugin (since 1.4.6) | gstreamer1.0-libav | LGPL-2.1+ |
-| FFmpeg libraries used by it (since 1.4.6) | libavcodec58, libavformat58, libavutil56, libavfilter7, libswresample3, libswscale5, libpostproc55 and their codec libraries | as built by Ubuntu: GPL-2+ (Ubuntu enables GPL components) |
+| GStreamer core and plugins (since 1.5.0) | libgstreamer1.0-0, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-gl | LGPL-2.1+ |
+| GStreamer FFmpeg plugin (since 1.5.0) | gstreamer1.0-libav | LGPL-2.1+ |
+| FFmpeg libraries used by it (since 1.5.0) | libavcodec58, libavformat58, libavutil56, libavfilter7, libswresample3, libswscale5, libpostproc55 and their codec libraries | as built by Ubuntu: GPL-2+ (Ubuntu enables GPL components) |
 
-Exact versions bundled in Hubchat 1.4.6 (amd64 and arm64 alike, measured in
-the 1.4.6 Linux build):
+Package versions measured in the reference Linux build (amd64 and arm64):
 
 | Ubuntu 22.04 package | Version | Ubuntu source package |
 | --- | --- | --- |

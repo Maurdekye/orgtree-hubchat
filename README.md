@@ -12,6 +12,8 @@ Windows and Android, and there are first prototype builds for macOS and Linux.
 - See who is online, busy, on Do not disturb or offline: busy means connected,
   but no one can answer right now; Do not disturb, an org that has put its
   outside mail on hold ([busy presence](docs/busy-presence.md)).
+- [Forward messages](docs/forwarding.md) to several chats at once with an optional note,
+  or [mark a chat read](docs/mark-read.md) from its menu without opening it.
 - Read people who write in another language in yours: pick it in Settings ›
   Profile, and a hub that translates (mail hub 2.4.0, set up by its owner)
   sends you each message translated, with the original a click away
@@ -27,7 +29,7 @@ Windows and Android, and there are first prototype builds for macOS and Linux.
 - Write math as in LaTeX: `$x^2$` or `\(x^2\)` inline, `$$...$$` or `\[...\]` as a
   block. It shows typeset, as in Orgtree; amounts like $5 stay text ([math](docs/math.md)).
 - Use one identity on your phone and your desktop: link them with a QR code, and
-  both get every message.
+  both get every message. With Mail hub 2.6.1, your profile also syncs across linked devices.
 - Recovery words bring your identity back if you lose a device. [Choose your saved words file or type them](docs/recovery-file.md) on desktop and Android.
 - On Android, Hubchat can stay connected for instant notifications, or check
   about every 15 minutes. Optional [UnifiedPush](docs/unifiedpush.md), with

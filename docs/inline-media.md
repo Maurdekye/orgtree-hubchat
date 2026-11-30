@@ -57,7 +57,7 @@ other distros that use `/usr/lib64` it found nothing, and every video showed
 "This format is not supported here". The .deb uses the system's GStreamer and
 was never affected.
 
-Since 1.4.6 (docket hubchat-linux-appimage-inline-video-audio-doesn-t, user
+Since 1.5.0 (docket hubchat-linux-appimage-inline-video-audio-doesn-t, user
 2026-11-29 "A"):
 
 - `bundle.linux.appimage.bundleMediaFramework` copies every plugin installed

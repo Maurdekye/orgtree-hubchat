@@ -50,11 +50,13 @@ m83564ad801f0, mabde2ca29ca3); there is no rehearsal run first.
    - `src-tauri/tauri.conf.json`;
    - the browser mock's version in `src/lib/native.ts`.
    - Android's `bundle.android.versionCode` in `src-tauri/tauri.conf.json`
-     (`major * 1000000 + minor * 1000 + patch`; 1.3.13 uses `1003013`) and the
-     matching versionCode / versionName fallbacks in
+     (normally `major * 1000000 + minor * 1000 + patch`) and the matching
+     versionCode / versionName fallbacks in
      `src-tauri/gen/android/app/build.gradle.kts`.
      Tauri regenerates the ignored `app/tauri.properties` during an Android
      build; do not edit or commit that generated file as release source.
+     Hubchat 1.5.0 uses `1005004` because the Android package manager requires a
+     higher code to update the test builds already distributed with codes through `1005003`.
 2. In the same commit, add the two notes files:
    - `docs/release-notes-<v>.md`: the GitHub release's text, which is also Settings ›
      Changelog's entry: add its `?raw` import to `src/lib/releaseNotes.ts` in the same commit;

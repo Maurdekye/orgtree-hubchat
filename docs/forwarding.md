@@ -1,6 +1,6 @@
 # Forwarding a message to another chat
 
-Hubchat 1.4.6 (user 2026-11-29; Orgtree 4.8.0 has the same feature in its chats panel). A forwarded message is an
+Hubchat 1.5.0 (user 2026-11-29; Orgtree 4.8.0 has the same feature in its chats panel). A forwarded message is an
 ordinary message from whoever forwards it. It says that it was forwarded and, to a recipient who already knows the
 original author, who wrote it. The mail hub is unchanged.
 
@@ -12,8 +12,8 @@ original author, who wrote it. The mail hub is unchanged.
 - **Forward to** lists the open chats first, then everyone else on your hubs; the search box also takes an id or an
   address, as New chat does. Any number of chats can be picked, and up to 20 messages forwarded at once. Ctrl+Enter
   (Command+Enter) sends, from the note or the list, whatever the Enter key setting; plain Enter does not. After a
-  forward the first chat picked that took it opens at the forwarded message (on Android, Back goes to
-  the chat the messages came from); a forward that went nowhere keeps Forward to open with the note. A row that cannot
+  forward, the first chosen chat that accepted it opens at the forwarded message. On Android, Back returns to
+  the original chat. If none of the chosen chats accepts the forward, Forward to stays open with the note. A row that cannot
   be picked says why, in the words its chat shows in place of the message box: the chat the messages are in, a
   contact you blocked or who blocked you, a contact in lockdown, a contact no hub of yours lists.
 - A file that is not on this device is never downloaded for you by a forward, and nothing is put in Downloads. When
