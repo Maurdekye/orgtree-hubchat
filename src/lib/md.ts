@@ -229,8 +229,13 @@ DOMPurify.addHook("afterSanitizeAttributes", (n) => {
     || (n.classList.contains("oref") && n.classList.contains("on") && n.hasAttribute("data-oref")));
   if (n.hasAttribute("tabindex") && !(linky && n.getAttribute("tabindex") === "0")) n.removeAttribute("tabindex");
   if (n.hasAttribute("role") && !(linky && n.getAttribute("role") === "link")) n.removeAttribute("role");
-  // each block takes its own direction (Arabic, Hebrew), without mirroring the layout
-  if (/^(P|LI|H[1-6]|BLOCKQUOTE|TD|TH)$/.test(n.nodeName)) n.setAttribute("dir", "auto");
+  // each block takes its own direction (Arabic, Hebrew), without mirroring the layout. A list or
+  // blockquote takes ONE direction, the browser's dir="auto" over its text, so every marker and
+  // the quote rule sit on the side its indent is on. The blocks inside it carry no dir of their
+  // own (dir="auto" would skip them and resolve left-to-right): they follow it, and CSS reads each
+  // one's text with unicode-bidi: plaintext. A nested list or quote takes its own.
+  if (/^(OL|UL|BLOCKQUOTE)$/.test(n.nodeName)) n.setAttribute("dir", "auto");
+  else if (/^(P|H[1-6]|TD|TH)$/.test(n.nodeName) && !n.parentElement?.closest("ol, ul, blockquote")) n.setAttribute("dir", "auto");
   else if (n.hasAttribute("dir")) n.removeAttribute("dir");
 });
 

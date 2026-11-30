@@ -194,19 +194,20 @@ input:focus-visible, textarea:focus-visible { outline: none; }
 .bubble .md-h1 { font-size: 1.18em; }
 .bubble .md-h2 { font-size: 1.1em; }
 .bubble .md-h3 { font-size: 1em; }
-.bubble ul, .bubble ol { margin: 2px 0 8px; padding-left: 20px; }
+.bubble ul, .bubble ol { margin: 2px 0 8px; padding-inline-start: 20px; }
 .bubble li ul, .bubble li ol { margin: 1px 0 2px; }
 .bubble li { margin: 1px 0; }
+.bubble :is(ol, ul, blockquote) :is(li, p, h1, h2, h3, h4, h5, h6, td, th) { unicode-bidi: plaintext; }
 .bubble li > p { margin: 0; }
 .bubble hr { border: 0; border-top: 1px solid var(--line); margin: 8px 0; }
 .bubble del { opacity: .7; }
-.bubble li:has(> .md-task) { list-style: none; margin-left: -18px; }
-.bubble .md-task { display: inline-block; width: 12px; height: 12px; margin-right: 5px; vertical-align: -1px; border: 1.5px solid var(--dim); border-radius: 3px; position: relative; box-sizing: border-box; }
+.bubble li:has(> .md-task) { list-style: none; margin-inline-start: -18px; }
+.bubble .md-task { display: inline-block; width: 12px; height: 12px; margin-inline-end: 5px; vertical-align: -1px; border: 1.5px solid var(--dim); border-radius: 3px; position: relative; box-sizing: border-box; }
 .bubble .md-task.on { background: var(--accent-text); border-color: var(--accent-text); }
 .bubble .md-task.on::after { content: ""; position: absolute; left: 2.5px; top: 0; width: 3px; height: 6px; border: solid #fff; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
 .bubble strong { color: inherit; font-weight: 700; }
 .bubble code { font-family: var(--mono); font-size: .9em; background: rgba(127, 127, 127, .16); padding: 1px 5px; border-radius: 4px; }
-.bubble blockquote { margin: 4px 0 8px; padding: 2px 10px; border-left: 3px solid var(--line); color: var(--dim); }
+.bubble blockquote { margin: 4px 0 8px; padding: 2px 10px; border-inline-start: 3px solid var(--line); color: var(--dim); }
 .bubble a.md-a, .bubble a.addr { color: var(--accent-text); text-decoration: underline; text-decoration-color: rgba(217, 119, 87, .45); cursor: pointer; }
 .msg.out .bubble a.addr { color: inherit; }
 .bubble .code { margin: 6px 0 8px; border-radius: 8px; background: var(--code-bg); border: 1px solid var(--line-soft); overflow: hidden; color: var(--ink); }
