@@ -2,7 +2,8 @@
 //   node --test tools/forward.test.ts
 import test from "node:test";
 import assert from "node:assert/strict";
-import { canForward, forwardDoneText, forwardFileNotes, forwardHead, forwardHubs, forwardLabel, forwardPlan, forwardPreview, forwardSendLabel, FORWARD_MAX_CHATS, FORWARD_MAX_MESSAGES } from "../src/lib/forward.ts";
+import { canForward, forwardDoneText, forwardFileNotes, forwardHead, forwardHubs, forwardLabel, forwardPlan, forwardPreview, forwardSendLabel, FORWARD_MAX_MESSAGES } from "../src/lib/forward.ts";
+import * as forwardModule from "../src/lib/forward.ts";
 import type { ForwardCheck, Message } from "../src/api";
 
 const ME = "me.000000", BOB = "bob.222222", ALICE = "alice.1a2b3c";
@@ -93,5 +94,7 @@ test("Send says how many messages go to how many chats, and the toast what went"
   assert.equal(forwardDoneText(3, 2, []), "3 messages forwarded to 2 chats");
   assert.equal(forwardDoneText(1, 1, ["Ada: refused"]), "Not forwarded: Ada: refused");
   assert.equal(forwardDoneText(1, 3, ["Ada: refused", "Bo: blocked", "Cy: offline"]), "Not forwarded: Ada: refused (and 2 more)");
-  assert.deepEqual([FORWARD_MAX_CHATS, FORWARD_MAX_MESSAGES], [10, 20], "Orgtree's chats panel has the same two limits");
+  assert.equal(FORWARD_MAX_MESSAGES, 20, "Orgtree's chats panel takes as many messages");
+  // a forward goes to any number of chats (USER 2026-11-30 mfad42ee7fd6e): no cap is left to enforce
+  assert.ok(!("FORWARD_MAX_CHATS" in forwardModule), "no cap on the chats one forward goes to");
 });

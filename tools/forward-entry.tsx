@@ -20,6 +20,7 @@ declare global {
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const until = async (f: () => boolean, ms: number) => { const t = performance.now(); while (performance.now() - t < ms) { if (f()) return true; await sleep(25); } return f(); };
 const KIM = "kim.19ac02", LEE = "lee.55d0e1", ADA = "ada.7c1d2e", ZED = "zed.000001", BO = "bo.5b10c7", ME = "scratch.abcdef", HUB = "wss://hub-a.invalid";
+const MANY = Array.from({ length: 12 }, (_, i) => "crew" + String(i + 1).padStart(2, "0") + ".c0ffee");
 /** someone no hub of this device lists: a forward from them names nobody */
 const STRANGER = "nobody.404404";
 Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
@@ -34,7 +35,9 @@ async function run() {
   const person = (address: string, username: string, extra: Partial<Contact> = {}) => ({ address, kind: "person", org_name: "", username, blurb: "", online: true, busy: false,
     last_seen: null, hubs: [HUB], picture: null, ...extra }) as unknown as Contact;
   // Zed is in lockdown and does not list us; Bo blocked us: neither can be messaged
-  const directory: Contact[] = [person(KIM, "Kim"), person(LEE, "Lee"), person(ADA, "Ada", { blurb: "Release notes" }), person(ZED, "Zed", { locked: "closed" }), person(BO, "Bo", { blocked_by: true })];
+  const directory: Contact[] = [person(KIM, "Kim"), person(LEE, "Lee"), person(ADA, "Ada", { blurb: "Release notes" }), person(ZED, "Zed", { locked: "closed" }), person(BO, "Bo", { blocked_by: true }),
+    // twelve more on the hub: a forward goes to more than ten chats at once (USER 2026-11-30 mfad42ee7fd6e)
+    ...MANY.map((a, i) => person(a, "Crew " + String(i + 1).padStart(2, "0")))];
   let clock = 1700000000000;
   const msg = (id: string, peer: string, body: string, outgoing = false, extra: Partial<Message> = {}): Message => ({ id, peer, outgoing, hub: HUB, body, kind: null,
     reply_to: null, created_at: new Date(clock += 60000).toISOString(), sent_at: new Date(clock).toISOString(), received_at: new Date(clock).toISOString(), state: outgoing ? "delivered" : "received",
@@ -146,6 +149,12 @@ async function run() {
     if (platform === "android" && !row(name)) { history.back(); await until(() => !!row(name), 3000); await settle(); }
     row(name)?.click(); await until(() => !!bubble(wait), 4000); await sleep(400);
   };
+  /** what a contact row shows, measured: height, hub chips, presence words, the text column, a check */
+  const rowFacts = (r: HTMLElement | null | undefined) => ({ h: Math.round((r?.getBoundingClientRect().height ?? 0) * 10) / 10,
+    chips: r?.querySelectorAll(".via .hubchip").length ?? 0, presence: text(r?.querySelector(".r") ?? null),
+    t: text(r?.querySelector(".t .t1") ?? null) + " | " + text(r?.querySelector(".t .t2") ?? null), mark: !!r?.querySelector(".pick-mark .ic") });
+  const ncRow = (name: string) => [...document.querySelectorAll<HTMLElement>(".nc-row:not(.pick)")].find((e) => text(e.querySelector(".t1")) === name) ?? null;
+  let newchatRow: ReturnType<typeof rowFacts> | null = null;
   const toasts = () => text(document.querySelector(platform === "desktop" ? ".toasts" : ".snack"));
 
   await until(() => !!row("Kim"), 3000);
@@ -327,6 +336,96 @@ async function run() {
       const left = await until(() => !picker(), 2000);
       check("POSITIVE CONTROL: Forward to can be left without sending", left && !!bubble("k-mine"), { open, left });
       return null;
+    },
+    // Ctrl+Enter (Command+Enter) sends from the note or from the list, as Send does; plain Enter does not; with
+    // nothing picked it does nothing (USER 2026-11-30 m25a965cc0984)
+    "keys": async () => {
+      // back to the chat, whether or not the forward went: a key that did nothing leaves the picker open
+      const leave = async () => {
+        if (picker()) { if (platform === "desktop") await escape(); else { history.back(); await settle(); } await until(() => !picker(), 2000); }
+        if (platform === "android") await until(() => !!bubble("k-mine"), 3000);
+      };
+      const key = (el: Element | null | undefined, init: KeyboardEventInit) => { (el ?? document.body).dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true, ...init })); return settle(); };
+      const openPicker = async () => {
+        if (!bubble("k-mine")) await openChat("Kim", "k-mine");
+        if (platform === "desktop") { await ctx(bubble("k-mine")); [...(menuEl()?.querySelectorAll<HTMLElement>(".mi") ?? [])].find((b) => text(b) === "Forward")?.click(); }
+        else { await longPress(bubble("k-mine")); barForward()?.click(); }
+        return until(() => !!picker() && !!prow(ADA), 3000);
+      };
+      const opened = await openPicker(); await settle();
+      const before = calls.length;
+      const search = picker()?.querySelector<HTMLInputElement>("input[aria-label='Search chats and contacts']");
+      const note = () => picker()?.querySelector<HTMLTextAreaElement>(".fwd-note") ?? null;
+      await key(search, { ctrlKey: true });
+      check("POSITIVE CONTROL: the picker is open for one message", opened, { opened });
+      check("Ctrl+Enter with nothing picked sends nothing and leaves Forward to open", calls.length === before && !!picker(), { calls: calls.slice(before) });
+      prow(ADA)?.click(); await settle();
+      await type(note(), "Sent with the keyboard.");
+      await key(note(), {});
+      check("plain Enter in the note sends nothing", calls.length === before && !!picker(), { calls: calls.slice(before) });
+      // twice in one go, before the first has started anything: one forward (integ-sol-c bounce m36ce8494c46c)
+      note()?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true, ctrlKey: true }));
+      await key(note(), { ctrlKey: true });
+      const closed = await until(() => !picker(), 4000); await settle();
+      check("Ctrl+Enter in the note forwards once, as Send does, even pressed twice at once", closed && JSON.stringify(calls.slice(before)) === JSON.stringify(["forward " + ADA + " k-mine", "send " + ADA + " Sent with the keyboard."]), { closed, calls: calls.slice(before) });
+      await leave();
+      const reopened = await openPicker(); await settle();
+      const mid = calls.length;
+      prow(LEE)?.click(); await settle();
+      await key(prow(LEE), { metaKey: true });
+      const closed2 = await until(() => !picker(), 4000); await settle();
+      check("Command+Enter on a row of the list forwards too", reopened && closed2 && JSON.stringify(calls.slice(mid)) === JSON.stringify(["forward " + LEE + " k-mine"]), { reopened, closed2, calls: calls.slice(mid) });
+      await leave();
+      return null;
+    },
+    // Forward to's rows are New chat's rows: the same height, avatar, name, hub chips and presence; a picked row adds
+    // its check beside them (USER 2026-11-30 mfad42ee7fd6e; integ-sol-c bounce m36ce8494c46c)
+    "rows-newchat": async () => {
+      if (platform === "android" && !document.querySelector(".fab")) { history.back(); await until(() => !!document.querySelector(".fab"), 3000); await settle(); }
+      (document.querySelector<HTMLElement>(platform === "desktop" ? '.icon-btn[aria-label="New chat"]' : '.fab[aria-label="New chat"]'))?.click();
+      const open = await until(() => !!ncRow("Ada"), 3000); await settle();
+      newchatRow = rowFacts(ncRow("Ada"));
+      check("POSITIVE CONTROL: New chat lists Ada with her hub chip and presence", open && newchatRow.chips === 1 && !!newchatRow.presence, { open, newchatRow });
+      return newchatRow;
+    },
+    "rows-forward": async () => {
+      if (platform === "desktop") await escape(); else { history.back(); await settle(); }
+      await until(() => !document.querySelector(".nc-row:not(.pick)"), 2000);
+      if (platform === "android") await until(() => !!bubble("k-mine") || !!row("Kim"), 3000);
+      if (!bubble("k-mine")) await openChat("Kim", "k-mine");
+      if (platform === "desktop") { await ctx(bubble("k-mine")); [...(menuEl()?.querySelectorAll<HTMLElement>(".mi") ?? [])].find((b) => text(b) === "Forward")?.click(); }
+      else { await longPress(bubble("k-mine")); barForward()?.click(); }
+      await until(() => !!picker() && !!prow(ADA), 3000); await settle();
+      const off = rowFacts(prow(LEE));
+      prow(LEE)?.click(); await settle();
+      const fw = rowFacts(prow(ADA)), on = rowFacts(prow(LEE));
+      check("Forward to's row is New chat's: same height, hub chips and presence", !!newchatRow && Math.abs(fw.h - newchatRow.h) <= 0.5 && fw.chips === newchatRow.chips && fw.presence === newchatRow.presence && fw.t === newchatRow.t, { fw, newchatRow });
+      check("a picked row keeps its chips and presence and adds its check", on.chips === 1 && !!on.presence && on.mark && Math.abs(on.h - off.h) <= 0.5, { on, off });
+      return { fw, on };
+    },
+    "rows-close": async () => {
+      if (picker()) { if (platform === "desktop") await escape(); else { history.back(); await settle(); } await until(() => !picker(), 2000); }
+      if (platform === "android") await until(() => !!bubble("k-mine"), 3000);
+      return null;
+    },
+    // no cap on the chats: twelve are picked and each gets the message (USER 2026-11-30 mfad42ee7fd6e)
+    "many": async () => {
+      if (!bubble("k-mine")) await openChat("Kim", "k-mine");
+      if (platform === "desktop") { await ctx(bubble("k-mine")); [...(menuEl()?.querySelectorAll<HTMLElement>(".mi") ?? [])].find((b) => text(b) === "Forward")?.click(); }
+      else { await longPress(bubble("k-mine")); barForward()?.click(); }
+      await until(() => !!picker() && !!prow(MANY[0]), 3000); await settle();
+      for (const a of MANY) { prow(a)?.click(); await sleep(30); }
+      await settle();
+      const on = [...(picker()?.querySelectorAll<HTMLElement>(".nc-row.pick.on") ?? [])].map((r) => r.dataset.pick);
+      check("twelve chats can be picked, with no limit said", on.length === 12 && !/at most/.test(toasts()), { on: on.length, toast: toasts() });
+      check("Send names all twelve", text(sendBtn()) === "Forward to 12 chats", { label: text(sendBtn()) });
+      const before = calls.length;
+      sendBtn()?.click();
+      const closed = await until(() => !picker(), 6000); await settle();
+      const made = calls.slice(before);
+      check("the message goes to each of the twelve chats", closed && JSON.stringify(made) === JSON.stringify(MANY.map((a) => "forward " + a + " k-mine")), { closed, made });
+      if (platform === "android") await until(() => !!bubble("k-mine"), 3000);
+      return { picked: on.length };
     },
   };
   window.forwardFixture = { checks, platform, step: async (name) => { const f = steps[name]; if (!f) throw Error("no step " + name); return f(); } };
