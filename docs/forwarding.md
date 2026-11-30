@@ -10,7 +10,8 @@ original author, who wrote it. The mail hub is unchanged.
   bar (desktop: Ctrl+click or Select; Android: long-press), and on Android's picture sheet. Several selected messages
   are forwarded in the order they were written. A message that was not sent has no Forward.
 - **Forward to** lists the open chats first, then everyone else on your hubs; the search box also takes an id or an
-  address, as New chat does. Up to 10 chats can be picked, and up to 20 messages forwarded at once. A row that cannot
+  address, as New chat does. Any number of chats can be picked, and up to 20 messages forwarded at once. Ctrl+Enter
+  (Command+Enter) sends, from the note or the list, whatever the Enter key setting; plain Enter does not. A row that cannot
   be picked says why, in the words its chat shows in place of the message box: the chat the messages are in, a
   contact you blocked or who blocked you, a contact in lockdown, a contact no hub of yours lists.
 - A file that is not on this device is never downloaded for you by a forward, and nothing is put in Downloads. When

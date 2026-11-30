@@ -1,14 +1,15 @@
 // Forward to: the chats one message, or several, are forwarded to (docs/question-cards.md, "A forwarded message").
 // The list is the chat list's own rows: open chats first, then the contacts on your hubs, and whatever the New chat
-// field's resolver finds for what is typed. Up to ten chats are picked; a note, if any, follows as an ordinary
-// message of its own. The core is asked first what the forward takes (a file downloaded first, a file left out, a
+// field's resolver finds for what is typed. Any number of chats are picked; a note, if any, follows as an ordinary
+// message of its own. Ctrl+Enter (Command+Enter) sends, from the note or the list, as the composer's does. The core is asked first what the forward takes (a file downloaded first, a file left out, a
 // message that cannot go), then builds each message itself: this view only names messages and chats.
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api, newId, type Contact, type ForwardCheck, type Message, type SendRoute } from "../api";
 import { openDm } from "../lib/dm";
-import { FORWARD_MAX_CHATS, forwardDoneText, forwardFileNotes, forwardHubs, forwardPlan, forwardSendLabel } from "../lib/forward";
+import { forwardDoneText, forwardFileNotes, forwardHubs, forwardPlan, forwardSendLabel, type ForwardPlan } from "../lib/forward";
 import { bytes } from "../lib/format";
 import { Icon } from "../lib/icons";
+import { sendsOnEnter } from "../lib/enterKey";
 import { canMessage, lockBarText } from "../lib/lockdown";
 import { errText } from "../lib/native";
 import { displayName, limitFor, notOnYourHubs, preview } from "../lib/peers";
@@ -88,7 +89,6 @@ export function ForwardTo({ ids, from, onClose, onDone }: Props) {
   };
   const toggle = (address: string) => {
     if (busy) return;
-    if (!picked.includes(address) && picked.length >= FORWARD_MAX_CHATS) { toast("Forward to at most " + FORWARD_MAX_CHATS + " chats at once."); return; }
     setPicked((p) => (p.includes(address) ? p.filter((x) => x !== address) : [...p, address]));
   };
   const nameOf = (a: string) => displayName(snap.byAddr.get(a), a);
@@ -97,8 +97,15 @@ export function ForwardTo({ ids, from, onClose, onDone }: Props) {
   const tooBig = plan ? picked.flatMap((a) => { const lim = limitFor(snap.byAddr.get(a), hubs); return lim && plan.largest > lim.bytes ? [nameOf(a) + " (hub " + lim.hub.name + " takes up to " + bytes(lim.bytes) + " per message)"] : []; }) : [];
   const can = !!plan && plan.ids.length > 0 && picked.length > 0 && !tooBig.length && !busy;
 
+  // one forward at a time: a second Send or Ctrl+Enter before the first has set `busy` is ignored
+  const sending = useRef(false);
   const send = async () => {
-    if (!can || !plan) return;
+    if (!can || !plan || sending.current) return;
+    sending.current = true;
+    setBusy("Forwarding…");
+    try { await sendAll(plan); } finally { sending.current = false; }
+  };
+  const sendAll = async (plan: ForwardPlan) => {
     setErr(null);
     const text = note.trim();
     const total = plan.ids.length * picked.length;
@@ -124,6 +131,21 @@ export function ForwardTo({ ids, from, onClose, onDone }: Props) {
     toast(failed.length ? "Forwarded to " + went + " of " + picked.length + " chats. " + forwardDoneText(plan.ids.length, picked.length, failed) : forwardDoneText(plan.ids.length, picked.length, []));
     onDone();
   };
+
+  // Ctrl+Enter (Command+Enter) sends wherever the focus is in the picker, as the composer's does with Enter set to
+  // make a new line (lib/enterKey); plain Enter keeps its own meaning, and nothing happens while Send is off
+  const sendRef = useRef(send);
+  sendRef.current = send;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!sendsOnEnter("newline", { key: e.key, shiftKey: e.shiftKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey, isComposing: e.isComposing })) return;
+      e.preventDefault(); e.stopPropagation();
+      if (e.repeat) return;
+      void sendRef.current();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, []);
 
   const row = (c: Contact) => <ContactRow key={c.address} c={c} hubs={hubs} onOpen={toggle} pick={{ on: picked.includes(c.address), off: off(c) }} />;
   const search = <input autoFocus={platform === "desktop"} value={q} onChange={(e) => setQ(e.target.value)} placeholder={platform === "android" ? "Search or type an address" : "Search chats and contacts, or type an address"} autoComplete="off" autoCapitalize="off" spellCheck={false} aria-label="Search chats and contacts" />;

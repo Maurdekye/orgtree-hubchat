@@ -24,9 +24,9 @@ export const listed = (dir: Contact[], me: string | undefined) => dir.filter((c)
 /** One contact as the Directory lists it: avatar, name, address, about line, one chip per hub that lists it (a hub
  *  that is not connected is dashed) and presence. New chat lists its contacts with this same row (symmetry audit
  *  ux05 S3/S4), so a contact reads the same wherever it is listed. Click, tap or Enter/Space opens its chat; a
- *  desktop right-click offers the chat menu. In Forward to the same row is picked instead (`pick`): it shows a check
- *  when it is on, says why when it cannot be (`off`, the words its chat shows in place of the message box), and has
- *  no menu. */
+ *  desktop right-click offers the chat menu. In Forward to the same row is picked instead (`pick`): its chips and
+ *  presence stay, a check beside them shows when it is on, it says why when it cannot be (`off`, the words its chat
+ *  shows in place of the message box), and it has no menu. */
 export function ContactRow({ c, hubs, onOpen, onInfo, pick }: { c: Contact; hubs: HubStatus[]; onOpen: (address: string) => void; onInfo?: (address: string) => void; pick?: { on: boolean; off?: string } }) {
   const platform = usePlatform();
   const p = presence(c, hubs);
@@ -41,12 +41,11 @@ export function ContactRow({ c, hubs, onOpen, onInfo, pick }: { c: Contact; hubs
         <div className="t1">{displayName(c, c.address)} <KindGlyph kind={kindOf(c)} /></div>
         <div className="t2" title={c.address}><Addr a={c.address} /></div>
         {pick?.off ? <div className="t3 pick-why">{pick.off}</div> : c.blurb ? <div className="t3" title={c.blurb}>{c.blurb}</div> : null}
-        {platform === "android" && !pick ? <div className="via">{via}</div> : null}
+        {platform === "android" ? <div className="via">{via}</div> : null}
       </div>
-      {platform === "desktop" && !pick ? <div className="via">{via}</div> : null}
-      <div className="r">
-        {pick ? <span className="pick-mark" aria-hidden="true">{pick.on ? <Icon name="check_circle" /> : null}</span> : <span>{p.short}</span>}
-      </div>
+      {platform === "desktop" ? <div className="via">{via}</div> : null}
+      <div className="r"><span>{p.short}</span></div>
+      {pick ? <span className="pick-mark" aria-hidden="true">{pick.on ? <Icon name="check_circle" /> : null}</span> : null}
     </div>
   );
 }

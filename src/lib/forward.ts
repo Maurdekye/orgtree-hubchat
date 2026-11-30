@@ -3,8 +3,8 @@
 // (crates/hubchat-core/src/forward.rs), the UI names a message and a chat.
 import type { ForwardCheck, Message, SendRoute } from "../api";
 
-/** The most chats one forward goes to, and the most messages it takes (Orgtree's chats panel has the same two). */
-export const FORWARD_MAX_CHATS = 10;
+/** The most messages one forward takes (Orgtree's chats panel has the same). It goes to any number of chats
+ *  (USER 2026-11-30 mfad42ee7fd6e): each chat is its own call, one after the other. */
 export const FORWARD_MAX_MESSAGES = 20;
 
 /** Forward is offered on a message the hub has: not on one that is still going out or failed. */
