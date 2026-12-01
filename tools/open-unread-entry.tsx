@@ -18,7 +18,7 @@ declare global {
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const frame = () => new Promise<void>((r) => requestAnimationFrame(() => r()));
 const until = async (f: () => boolean, ms: number) => { const t = performance.now(); while (performance.now() - t < ms) { if (f()) return true; await sleep(25); } return f(); };
-const KIM = "kim.19ac02", LEE = "lee.33bd01", MAX = "max.5e0f11", ME = "scratch.abcdef";
+const KIM = "kim.19ac02", LEE = "lee.33bd01", MAX = "max.5e0f11", ZOE = "zoe.7a2c40", ME = "scratch.abcdef";
 const HUB = "wss://hub-a.invalid";
 
 async function run() {
@@ -30,24 +30,34 @@ async function run() {
   const msg = (peer: string, id: string, outgoing: boolean, body: string, extra: Partial<Message> = {}): Message => ({ id, peer, outgoing, hub: HUB, body, kind: null, reply_to: null,
     created_at: new Date(1700000000000 + (clock++) * 60000).toISOString(), sent_at: null, received_at: null, state: "received", fetched_at: null, delivered_at: null, read_at: null,
     error: null, seen: true, attachments: [], ...extra } as unknown as Message);
-  const history = (peer: string, p: string, question: boolean) => {
+  const history = (peer: string, p: string, question: boolean, n = 30, at = 4) => {
     const l: Message[] = [];
-    for (let i = 0; i < 30; i++) {
-      if (question && i === 4) l.push(msg(peer, p + "-q", false, "Which channel should rc4 go to?", { kind: "question", question: { options: ["Beta", "Stable"], multiple: false } } as Partial<Message>));
+    for (let i = 0; i < n; i++) {
+      if (question && i === at) l.push(msg(peer, p + "-q", false, "Which channel should rc4 go to?", { kind: "question", question: { options: ["Beta", "Stable"], multiple: false } } as Partial<Message>));
       else l.push(msg(peer, p + i, i % 3 === 0, `Message ${i}: ` + "a line of chat text that wraps on a narrow window. ".repeat(1 + (i % 3))));
     }
     return l;
   };
-  const chats: Record<string, Message[]> = { [KIM]: history(KIM, "k", true), [MAX]: history(MAX, "x", false), [LEE]: [msg(LEE, "l0", false, "hi"), msg(LEE, "l1", true, "hello")] };
-  const unread: Record<string, number> = { [KIM]: 0, [MAX]: 0, [LEE]: 0 };
+  const chats: Record<string, Message[]> = { [KIM]: history(KIM, "k", true), [MAX]: history(MAX, "x", false), [LEE]: [msg(LEE, "l0", false, "hi"), msg(LEE, "l1", true, "hello")],
+    // Zoe: a long history (older pages load as the top comes near), a question waiting near the top of the newest page
+    [ZOE]: history(ZOE, "z", true, 130, 84) };
+  const unread: Record<string, number> = { [KIM]: 0, [MAX]: 0, [LEE]: 0, [ZOE]: 0 };
   // Kim's card stays unanswered throughout (nothing replies to it)
-  const pending = (peer: string) => (peer === KIM ? { needs_answer: 1, first_question: "k-q" } : { needs_answer: 0, first_question: null });
+  const pending = (peer: string) => (peer === KIM ? { needs_answer: 1, first_question: "k-q" } : peer === ZOE ? { needs_answer: 1, first_question: "z-q" } : { needs_answer: 0, first_question: null });
   let emit: ((e: unknown) => void) | null = null;
   Object.assign(api, mockApi, {
     state: async () => ({ ...await mockApi.state(), me: { id: "scratch", address: ME, name: "Scratch", about: "" }, hubs: [{ url: HUB, name: "Hub A", state: "connected", error: null, retry_at_ms: null, max_attachment_bytes: 1 << 30, features: ["v2"] }], platform, recovery_saved: true, file_background_hint: null }),
-    directory: async () => [contact(KIM, "Kim"), contact(LEE, "Lee"), contact(MAX, "Max")],
-    chats: async () => [KIM, MAX, LEE].map((peer) => ({ peer, last: chats[peer]!.at(-1), unread: unread[peer], ...pending(peer) })),
-    chat: async (peer: string) => (chats[peer] ?? []).map((m) => ({ ...m })),
+    directory: async () => [contact(KIM, "Kim"), contact(LEE, "Lee"), contact(MAX, "Max"), contact(ZOE, "Zoe")],
+    chats: async () => [KIM, MAX, LEE, ZOE].map((peer) => ({ peer, last: chats[peer]!.at(-1), unread: unread[peer], ...pending(peer) })),
+    // pages as the core gives them: the newest `limit`, those before `before`, or everything from `from` on
+    chat: async (peer: string, o: { limit?: number; before?: Message | null; from?: Message | null } = {}) => {
+      let l = chats[peer] ?? [];
+      const at = (m?: Message | null) => (m ? l.findIndex((x) => x.id === m.id) : -1);
+      if (o.before) l = l.slice(0, Math.max(0, at(o.before)));
+      else if (o.from) l = l.slice(Math.max(0, at(o.from)));
+      if (o.limit) l = l.slice(-o.limit);
+      return l.map((m) => ({ ...m }));
+    },
     message: async (id: string) => Object.values(chats).flat().find((m) => m.id === id) ?? null,
     picture: async () => null,
     transfers: async () => ({ rows: [], next: null }),
@@ -129,11 +139,20 @@ async function run() {
       await readAll(KIM, "Kim");
       await open("Kim", "k-q");
       const flashed = !!document.querySelector("#m-k-q.flash");
+      await sleep(500);
       const p = place("k-q");
-      // in view, at least in part: on desktop the card can sit partly above the top after its jump (measured -59 px before
-      // and after this fix at 57ef2d5/061ce68: not this change)
-      const seen = !("missing" in p) && (p.bottom ?? 0) > 0 && (p.top ?? 0) < (p.view ?? 0);
-      check("control: a chat with no new messages and a question waiting opens at the question, highlighted", seen && flashed, { place: p, flashed });
+      check("a read chat with a question waiting opens with the whole question in view, highlighted", p.shown && flashed, { place: p, flashed });
+      return p;
+    },
+    // the same in a long chat: older pages load during the jump (docket hubchat-desktop-jumping-to-a-waiting-question-ca,
+    // the card was left ~59 px above the top on desktop)
+    "question-long": async () => {
+      await open("Lee", "l1");
+      await open("Zoe", "z-q");
+      const flashed = !!document.querySelector("#m-z-q.flash");
+      await sleep(500);
+      const p = place("z-q");
+      check("a long chat with a question waiting opens with the whole question in view, highlighted", p.shown && flashed, { place: p, flashed });
       return p;
     },
   };

@@ -8,8 +8,11 @@ app.commandLine.appendSwitch('mute-audio');app.disableHardwareAcceleration();app
 app.on('window-all-closed',()=>{});
 const sessionOf=pid=>{try{return Number(execFileSync('powershell',['-NoProfile','-NonInteractive','-Command',`(Get-Process -Id ${pid}).SessionId`],{encoding:'utf8',windowsHide:true}).trim());}catch{return null;}};
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-const expectedRed=["a chat with a question waiting opens at its new message","several new messages: the first and the newest are in view"];
-const STEPS=['question-chat','plain-chat','several','question-only'],COUNT=4;
+// Red: the source before the question-jump fix (2d47d19, docket hubchat-desktop-jumping-to-a-waiting-question-ca),
+// measured: desktop fails only the long chat (its card 40 px above the top), Android fails nothing (it landed right).
+// The red of the unread fix (6377be6) is in this file's history.
+const expectedRedBy={desktop:["a long chat with a question waiting opens with the whole question in view, highlighted"],android:[]};
+const STEPS=['question-chat','plain-chat','several','question-only','question-long'],COUNT=5;
 app.whenReady().then(async()=>{
  const s=session.defaultSession;
  s.setPermissionRequestHandler((_w,_p,cb)=>cb(false));s.setPermissionCheckHandler(()=>false);
@@ -25,12 +28,13 @@ app.whenReady().then(async()=>{
    const r={platform,actions:[]};
    for(const step of STEPS){
     r.actions.push({step,state:await js(`window.unreadFixture.step(${JSON.stringify(step)})`)});
-    if(step==='question-chat'||step==='question-only'){win.webContents.invalidate();await sleep(400);
+    if(step!=='plain-chat'&&step!=='several'){win.webContents.invalidate();await sleep(400);
      fs.writeFileSync(path.join(out,`${red?'before':'after'}-${platform}-${step}.png`),(await win.webContents.capturePage()).toPNG());}
    }
    r.checks=await js('window.unreadFixture.checks');
    r.session={main:sessionOf(process.pid),renderer:sessionOf(win.webContents.getOSProcessId())};
    r.failed=r.checks.filter(c=>!c.ok).map(c=>c.name).sort();
+   const expectedRed=expectedRedBy[platform];
    r.verdict=r.checks.length===COUNT&&(red?expectedRed.every(n=>r.failed.includes(n))&&r.failed.every(n=>expectedRed.includes(n)):r.failed.length===0);
    results.push(r);win.destroy();win=null;
   }
