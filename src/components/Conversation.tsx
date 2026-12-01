@@ -218,6 +218,10 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onContactInfo, 
   // meanwhile. (Keeping the distance from the bottom lost a jump's original
   // when rows below it changed in the same commit, coordinator 2026-11-23.)
   // It holds until the older page is in (the oldest row changes).
+  // the message a jump just showed: an older page arriving during the jump's smooth scroll keeps it centred
+  // (restoring the anchor stops the smooth scroll midway: a question card was left ~59 px above the top,
+  // docket hubchat-desktop-jumping-to-a-waiting-question-ca)
+  const flashed = useRef<{ el: HTMLElement; until: number } | null>(null);
   const anchor = useRef<{ id: string; off: number; first: string | undefined } | { h: number; t: number; first: string | undefined } | null>(null);
   const olderBusy = useRef(false);
   const oldest = useRef<string | undefined>(undefined);
@@ -238,6 +242,8 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onContactInfo, 
       const row = document.getElementById(a.id);
       if (row) el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top - a.off;
     } else el.scrollTop = el.scrollHeight - a.h + a.t;
+    const f = flashed.current;
+    if (f && jumpHold.current && f.el.isConnected && performance.now() < f.until) f.el.scrollIntoView({ block: "center", behavior: "auto" });
   }, [msgs]);
   // a hub whose older messages couldn't be loaded is back: go on from it
   const backOnline = unreachable.some((u) => hubByUrl(hubs, u)?.state === "connected");
@@ -304,6 +310,7 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onContactInfo, 
 
   const flash = (el: HTMLElement, smooth = true) => {
     jumpHold.current = true;
+    flashed.current = { el, until: performance.now() + 1500 };
     el.scrollIntoView({ block: "center", behavior: smooth ? "smooth" : "auto" });
     el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash");
     setTimeout(() => el.classList.remove("flash"), 1500);
