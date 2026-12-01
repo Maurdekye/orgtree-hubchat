@@ -72,7 +72,9 @@ other sign in the app, so the dot now explains itself:
 - The chat list row (and the collapsed rail button) of such a chat has a bold
   name and a "?" badge ("N question(s) need your answer"). Clicking the row
   opens the chat, scrolls to the oldest pending card and highlights it, through
-  the existing `showMessage` jump (desktop and Android).
+  the existing `showMessage` jump (desktop and Android). When the chat also has
+  unread messages, the click opens it at the new messages instead, as any chat
+  with unread mail opens (Hubchat 1.5.1, `rowClick` in src/lib/asks.ts).
 - The taskbar button's hover text (the window title) reads
   "Hubchat - N question(s) await your answer - M unread", or "Hubchat" when
   neither applies (`taskbar::hint`, set with the overlay from `tray_recent`).
