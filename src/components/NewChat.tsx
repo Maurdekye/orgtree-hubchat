@@ -9,6 +9,7 @@ import { useSnap } from "../lib/store";
 import { ContactRow, isLinkWaiting, listed } from "./Directory";
 import { scanSetup } from "../lib/setup";
 import { Addr, PeerAvatar, pressKeys, usePlatform, useSeenTick } from "./ui";
+import { contactOf } from "../lib/chatkey";
 
 export function useResolve(q: string): Resolved | null {
   const [r, setR] = useState<Resolved | null>(null);
@@ -41,7 +42,8 @@ export function NewChatResults({ q, r, onOpen, onInfo, onDirectory }: { q: strin
   const up = hubs.filter((h) => h.state === "connected");
   const down = hubs.filter((h) => h.state !== "connected" && h.state !== "disabled");
   const names = (l: typeof hubs) => l.map((h, i) => <span key={h.url}>{i ? " and " : ""}<b style={{ display: "inline" }}>{h.name}</b></span>);
-  const started = (a: string) => snap.chats.some((c) => c.peer === a);
+  // (a thread's summary is its contact's chat too: lib/chatkey.ts)
+  const started = (a: string) => snap.chats.some((c) => contactOf(c.peer) === a);
   // the Directory's own list and counts (no waiting link addresses, not you)
   const everyone = listed(snap.directory, snap.state?.me?.address);
   const onlineN = everyone.filter((c) => presence(c, hubs).state === "online").length;
@@ -51,11 +53,12 @@ export function NewChatResults({ q, r, onOpen, onInfo, onDirectory }: { q: strin
   const row = (c: Contact) => <ContactRow key={c.address} c={c} hubs={hubs} onOpen={onOpen} onInfo={onInfo} />;
 
   if (!q.trim()) {
-    const recent = snap.chats.slice(0, 4);
+    // the newest four CONTACTS, each once, whichever of their chats was the newest
+    const recent = [...new Set(snap.chats.map((c) => contactOf(c.peer)))].slice(0, 4);
     return (
       <>
         {recent.length ? <div className="nc-sec">Recent</div> : null}
-        {recent.map((c) => { const ct = snap.byAddr.get(c.peer); return ct ? row(ct) : null; })}
+        {recent.map((a) => { const ct = snap.byAddr.get(a); return ct ? row(ct) : null; })}
         <div className="nc-sec">Directory</div>
         <div className={platform === "android" ? "" : "dir-chips"}>
           {platform === "android"

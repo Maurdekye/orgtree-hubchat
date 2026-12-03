@@ -28,7 +28,7 @@ check('Contact info opens that address\'s contact, not the open chat\'s', JSON.s
 await render(h(PlatformCtx.Provider, {value: 'desktop'}, h(CtxMenu), h('div', {id: 'row', onContextMenu: e => chatMenu(e, peer, noop, noop, 'Message')}, 'row')));
 await rightClick(document.getElementById('row'));
 const list = labels();
-check('the chat menu offers the same block for the same contact', JSON.stringify(list.slice(1)) === JSON.stringify(got.slice(1, 3)) || JSON.stringify(list) === '["Message","Contact info","Copy mention","Block"]');
+check('the chat menu offers the same block for the same contact', JSON.stringify(list.slice(1)) === JSON.stringify(got.slice(1, 3)) || JSON.stringify(list) === '["Message","Contact info","Copy mention","New thread…","Block"]');
 // without a Contact info handler (a surface that cannot open it) the entry is not offered
 await render(view(false));
 await rightClick(document.querySelector('a.addr'));

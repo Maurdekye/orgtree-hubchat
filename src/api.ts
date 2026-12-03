@@ -217,6 +217,7 @@ export interface Attachment {
 
 export interface Message {
   id: string;
+  /** The key of the chat it is in: the contact's address, or `<address>/<thread>` for a message in a thread. */
   peer: string;
   outgoing: boolean;
   hub: string | null;
@@ -285,7 +286,31 @@ export interface Translation {
   body?: string;
 }
 
+/** A thread (Mail hub 2.7.0, hub feature `threads`): a named side conversation with one contact, merged over the
+ *  hubs that hold it. Its messages are the chat `key` (lib/chatkey.ts), with their own summary in `chats`. */
+export interface Thread {
+  /** Its chat key: `<contact>/<thread>`. */
+  key: string;
+  contact: string;
+  /** Its name: lowercase letters and digits in groups joined by single hyphens. */
+  thread: string;
+  /** Open on any hub that holds it. A close or reopen picked here shows at once. */
+  open: boolean;
+  /** The hubs that hold it, by address. */
+  hubs: string[];
+  /** Whether the other side takes a new message in it now. Only a side that reports it has one (an org on Orgtree
+   *  4.9): null for a person, an older Orgtree, or a report that lapsed. */
+  listening: boolean | null;
+  /** The agent that handles it is in a turn right now. */
+  active_now: boolean;
+  created_by: string | null;
+  created_at: string | null;
+  state_by: string | null;
+  state_at: string | null;
+}
+
 export interface ChatSummary {
+  /** The chat's key: a contact's address (its main conversation), or `<address>/<thread>` (lib/chatkey.ts). */
   peer: string;
   last: Message;
   unread: number;
@@ -439,6 +464,9 @@ export type HcEvent =
   | { type: "status" }
   /** Your name or about line changed on another of your devices. */
   | { type: "profile" }
+  /** The threads changed (Mail hub 2.7.0): one was made, closed, reopened or removed, or what the other side
+   *  reports for one moved. Read `threads` again. */
+  | { type: "threads" }
   | { type: "preparing"; message_id: string; peer: string; name: string; done: number; total: number }
   | { type: "transfer"; local_id: string; message_id: string; upload: boolean; done: number; total: number };
 
@@ -510,7 +538,10 @@ export interface LinkLookup {
   unknown_hub: string | null;
 }
 
-/** The real commands. Names and argument shapes match commands.rs. */
+/** The real commands. Names and argument shapes match commands.rs. A `peer` argument of a command about one
+ *  conversation (chat, markRead, draft, send, composing, sendRoute, deleteChat, loadOlder, refetchChat, forward...)
+ *  is a chat key: a contact's address, or `<address>/<thread>` for one of its threads (lib/chatkey.ts). closeDm and
+ *  openDm act on the key's contact, with its threads. */
 /** A checked hubchat://setup link (crates/hubchat-core/src/setup.rs). */
 export interface SetupLink {
   hub: string;
@@ -596,6 +627,13 @@ export const makeApi = ({ invoke, listen, mediaUrl }: Transport) => ({
   directory: () => invoke<Contact[]>("hc_directory"),
   resolve: (input: string) => invoke<Resolved>("hc_resolve", { input }),
   chats: () => invoke<ChatSummary[]>("hc_chats"),
+  /** Every thread this device knows (Mail hub 2.7.0), open and closed, merged over the hubs that hold it. */
+  threads: () => invoke<Thread[]>("hc_threads"),
+  /** Make the thread `thread` with `contact` on a hub of ours that has threads. `existed`: a hub already had it and
+   *  nothing was made (offer to open or reopen it). Rejects with the reason when no hub can. */
+  createThread: (contact: string, thread: string) => invoke<{ thread: Thread; existed: boolean }>("hc_create_thread", { contact, thread }),
+  /** Close (`open` false) or reopen a thread, for both sides: shown at once, told to every hub that holds it. */
+  setThreadOpen: (contact: string, thread: string, open: boolean) => invoke<void>("hc_set_thread_open", { contact, thread, open }),
   /** Hide a DM from the chat list, keeping every message and file. */
   closeDm: (peer: string) => invoke<void>("hc_close_dm", { peer }),
   /** Explicitly opening a DM restores its chat-list entry. */

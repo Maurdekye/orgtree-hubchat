@@ -4,7 +4,7 @@
 // is kept apart so a progress tick re-renders only the file card it concerns.
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { forgetDraftAnswers } from "./answers";
-import { api, type ChatSummary, type Contact, type HcEvent, type Message, type NewOutgoing, type OlderPage, type SendRoute, type State, type TransferView } from "../api";
+import { api, type ChatSummary, type Contact, type HcEvent, type Message, type NewOutgoing, type OlderPage, type SendRoute, type State, type Thread, type TransferView } from "../api";
 import { errText } from "./native";
 import { earlier, focusGained, mergeWindow, readPlan, reuseSame, sameRows, WINDOW } from "./chatwindow";
 import { Outgoing, withLocal } from "./outgoing";
@@ -24,9 +24,15 @@ export interface Snap {
   drafts: Record<string, string>;
   /** The chat list has loaded once for this identity (`chats` is real). */
   chatsReady: boolean;
+  /** Every thread this device knows (Mail hub 2.7.0; docs/threads.md): open and closed, merged over the hubs that
+   *  hold it. The SAME list until a re-read finds something changed (`refreshThreads`). */
+  threads: Thread[];
+  /** `threads` has loaded once for this identity: only then does a thread's chat key that is not in it mean a thread
+   *  none of our hubs holds any more (history only), and not one that has not been read yet. */
+  threadsReady: boolean;
 }
 
-let snap: Snap = { ready: false, error: null, state: null, chats: [], directory: [], byAddr: new Map(), onboarding: false, drafts: {}, chatsReady: false };
+let snap: Snap = { ready: false, error: null, state: null, chats: [], directory: [], byAddr: new Map(), onboarding: false, drafts: {}, chatsReady: false, threads: [], threadsReady: false };
 const subs = new Set<() => void>();
 function set(p: Partial<Snap>) { snap = { ...snap, ...p }; subs.forEach((f) => f()); }
 const subscribe = (f: () => void) => { subs.add(f); return () => { subs.delete(f); }; };
@@ -51,24 +57,35 @@ export async function refreshDirectory(): Promise<void> {
     set({ directory, byAddr: new Map(directory.map((c) => [c.address, c])) });
   } catch (e) { console.warn("hc_directory", e); }
 }
+/** The threads (docs/threads.md). A re-read that found nothing changed keeps the list it had: the chat list, a
+ *  thread's header and every message row with a `@thread:` chip are built from it, and a hub event re-reads it. */
+export async function refreshThreads(): Promise<void> {
+  if (!snap.state?.me) return;
+  try {
+    const threads = await api.threads();
+    if (snap.threadsReady && JSON.stringify(threads) === JSON.stringify(snap.threads)) return;
+    set({ threads, threadsReady: true });
+  } catch (e) { console.warn("hc_threads", e); }
+}
 export async function refreshAll(): Promise<void> {
   await refreshState();
-  await Promise.all([refreshChats(), refreshDirectory(), refreshTransfers()]);
+  await Promise.all([refreshChats(), refreshDirectory(), refreshTransfers(), refreshThreads()]);
 }
 
 /** Coalesce bursts of events into one re-read per kind. */
-const pending = { state: false, chats: false, dir: false, transfers: false };
+const pending = { state: false, chats: false, dir: false, transfers: false, threads: false };
 let timer: ReturnType<typeof setTimeout> | null = null;
 function schedule(k: keyof typeof pending) {
   pending[k] = true;
   if (timer) return;
   timer = setTimeout(() => {
     timer = null;
-    const p = { ...pending }; pending.state = pending.chats = pending.dir = pending.transfers = false;
+    const p = { ...pending }; pending.state = pending.chats = pending.dir = pending.transfers = pending.threads = false;
     if (p.state) void refreshState();
     if (p.chats) void refreshChats();
     if (p.dir) void refreshDirectory();
     if (p.transfers) void refreshTransfers();
+    if (p.threads) void refreshThreads();
   }, 40);
 }
 
@@ -234,6 +251,33 @@ export function useMessages(peer: string | null, page = PAGE) {
     loadingOlder,
     loadOlder,
   };
+}
+
+/** Every message of several chats at once, each read whole (Contact info's Files: a contact's threads, beside its
+ *  main conversation, which `useMessages` reads; docs/threads.md). No chat: nothing is asked and it is loaded, with
+ *  the SAME empty list. A change in any of them reads them again. */
+export function useChatsMessages(keys: readonly string[], limit: number): { msgs: Message[]; loaded: boolean; error: string; reload: () => void } {
+  const id = keys.join("\n");
+  const [data, setData] = useState<{ id: string; msgs: Message[]; loaded: boolean; error: string }>({ id: "", msgs: NO_MESSAGES, loaded: true, error: "" });
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    const list = id ? id.split("\n") : [];
+    if (!list.length) return;
+    let live = true;
+    Promise.all(list.map((k) => api.chat(k, { limit }))).then((all) => {
+      if (live) setData({ id, msgs: all.flat(), loaded: true, error: "" });
+    }, (e) => {
+      console.warn("hc_chat", e);
+      // say so (the Files list shows it with a Retry); what was read stays
+      if (live) setData((d) => (d.id === id ? { ...d, error: errText(e) } : { id, msgs: NO_MESSAGES, loaded: false, error: errText(e) }));
+    });
+    const un = list.map((k) => onChatChange(k, () => setTick((t) => t + 1)));
+    return () => { live = false; un.forEach((f) => f()); };
+  }, [id, tick, limit]);
+  const reload = useCallback(() => setTick((t) => t + 1), []);
+  if (!id) return { msgs: NO_MESSAGES, loaded: true, error: "", reload };
+  const same = data.id === id;
+  return { msgs: same ? data.msgs : NO_MESSAGES, loaded: same && data.loaded, error: same ? data.error : "", reload };
 }
 
 // -------------------------------------------------------------- transfers
@@ -404,7 +448,7 @@ export async function reloadAfterSwitch(): Promise<void> {
   transfers.clear(); tsubs.forEach((f) => f());
   active.clear(); activeChanged();
   typing.clear(); typingChanged();
-  set({ chats: [], directory: [], byAddr: new Map(), drafts: {}, onboarding: false, chatsReady: false });
+  set({ chats: [], directory: [], byAddr: new Map(), drafts: {}, onboarding: false, chatsReady: false, threads: [], threadsReady: false });
   await refreshAll();
 }
 export function noteDraft(peer: string, body: string) {
@@ -472,12 +516,15 @@ function onEvent(e: HcEvent) {
     case "chat_filled": schedule("chats"); chatChanged(e.peer, true); break;
     case "incoming": typingEnded(e.peer); schedule("chats"); chatChanged(e.peer); break;
     case "file_lifecycle": schedule("state"); schedule("transfers"); break;
-    case "hub": schedule("state"); schedule("transfers"); break;
+    // a hub that connects brings its threads, one that goes takes them: the list follows either
+    case "hub": schedule("state"); schedule("transfers"); schedule("threads"); break;
     case "directory": schedule("dir"); schedule("state"); break;
-    case "attached": schedule("state"); schedule("chats"); schedule("dir"); schedule("transfers"); break;
+    case "attached": schedule("state"); schedule("chats"); schedule("dir"); schedule("transfers"); schedule("threads"); break;
     case "typing": noteTyping(e.peer); break;
     case "status": schedule("state"); break;
     case "profile": schedule("state"); break;
+    // a thread was made, closed, reopened or removed, or what its other side reports moved: its summary moves with it
+    case "threads": schedule("threads"); schedule("chats"); break;
     case "transfer":
       transfers.set(e.local_id, { done: e.done, total: e.total, upload: e.upload, message_id: e.message_id });
       tsubs.forEach((f) => f());
@@ -497,6 +544,6 @@ export async function startStore(): Promise<void> {
   try { await api.onEvent(onEvent); } catch (e) { console.warn("hc events", e); }
   await refreshState();
   if (snap.state && !snap.state.me) set({ onboarding: true });
-  await Promise.all([refreshChats(), refreshDirectory(), refreshTransfers()]);
+  await Promise.all([refreshChats(), refreshDirectory(), refreshTransfers(), refreshThreads()]);
   set({ ready: true });
 }

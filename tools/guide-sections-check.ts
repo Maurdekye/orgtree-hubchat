@@ -6,11 +6,12 @@ const source = readFileSync(process.argv[2], "utf8");
 const clean = source.replace(/\r\n?/g, "\n").replace(/^# .*\n+/, "")
   .replace(/<!-- screenshots -->[\s\S]*?<!-- \/screenshots -->\n*/g, "");
 const actual = splitGuide(source);
-assert.equal(actual.sections.length, 10, "every current setup section becomes a tab");
+assert.equal(actual.sections.length, 11, "every current setup section becomes a tab");
 assert.equal(actual.sections[0].title, "Developer teams: shared standalone mailhub");
 assert.equal(actual.sections[1].label, "With Orgtree and Tailscale");
 assert.equal(actual.sections[7].label, "When it stops working");
 assert.equal(actual.sections[9].label, "iPhone and other devices: Hubchat Web");
+assert.equal(actual.sections[10].label, "Threads");
 assert.equal(actual.intro + actual.sections.map(section => section.markdown).join(""), clean,
   "splitting preserves every retained character in order");
 assert.ok(!actual.sections.some(section => section.markdown.includes("<!-- screenshots -->")));
@@ -24,4 +25,4 @@ assert.deepEqual(splitGuide("Intro without sections.").sections, []);
 assert.equal(splitGuide("Intro without sections.").intro, "Intro without sections.");
 assert.deepEqual(splitGuide("## Same\n\nOne\n\n## Same\n\nTwo").sections.map(s => s.anchors),
   [["same"], ["same-1"]]);
-console.log("Guide splitting: 12 assertions passed; full document conserved, fences/anchors/duplicates covered.");
+console.log("Guide splitting: 13 assertions passed; full document conserved, fences/anchors/duplicates covered.");

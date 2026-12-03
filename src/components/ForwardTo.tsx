@@ -18,6 +18,7 @@ import { toast } from "../lib/toast";
 import { ContactRow, isLinkWaiting, listed } from "./Directory";
 import { useResolve } from "./NewChat";
 import { Modal, ModalHead, usePlatform } from "./ui";
+import { contactOf } from "../lib/chatkey";
 
 interface Props {
   /** The messages, in timeline order. */
@@ -70,7 +71,10 @@ export function ForwardTo({ ids, from, onClose, onDone }: Props) {
   const qq = q.trim().toLowerCase();
   const { chats, contacts } = useMemo(() => {
     const match = (c: Contact) => !qq || displayName(c, c.address).toLowerCase().includes(qq) || c.address.includes(qq);
-    const open = snap.chats.map((c) => snap.byAddr.get(c.peer) ?? unlisted(c.peer));
+    // a thread's summary is its contact's chat too (lib/chatkey.ts): each contact once.
+    // THREADS-TODO(hubchat-ui): a contact's threads are not offered as destinations yet (the plan: "Forward carries
+    // messages between threads and chats"); from a thread, its contact's main conversation can be picked
+    const open = [...new Set(snap.chats.map((c) => contactOf(c.peer)))].map((a) => snap.byAddr.get(a) ?? unlisted(a));
     const seen = new Set(open.map((c) => c.address));
     // what the New chat field would find for the typed text (an id, an address), beside the names that match
     const resolved = found ? [...(found.exact ? [found.exact] : []), ...found.matches] : [];
@@ -92,7 +96,8 @@ export function ForwardTo({ ids, from, onClose, onDone }: Props) {
     if (busy) return;
     setPicked((p) => (p.includes(address) ? p.filter((x) => x !== address) : [...p, address]));
   };
-  const nameOf = (a: string) => displayName(snap.byAddr.get(a), a);
+  // (a chat's key names its contact: the first message's chat may be a thread)
+  const nameOf = (key: string) => { const a = contactOf(key); return displayName(snap.byAddr.get(a), a); };
 
   // the composer's size check, against the hub each picked chat goes through
   const tooBig = plan ? picked.flatMap((a) => { const lim = limitFor(snap.byAddr.get(a), hubs); return lim && plan.largest > lim.bytes ? [nameOf(a) + " (hub " + lim.hub.name + " takes up to " + bytes(lim.bytes) + " per message)"] : []; }) : [];

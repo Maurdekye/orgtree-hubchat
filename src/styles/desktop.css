@@ -42,6 +42,31 @@
 /* a question card waits for an answer (the taskbar dot's rule): the chat's name is bold and a ? badge sits by the preview */
 .crow.asks .crow-name { font-weight: 700; }
 .badge.asks-badge { background: transparent; color: var(--accent-text); box-shadow: inset 0 0 0 1.5px var(--accent); margin-right: 4px; }
+/* threads (Hubchat 1.6.0, docs/threads.md): a contact's threads sit indented under its row, each with the thread mark
+   in the avatar's place; the fold arrow on the contact's row hides the quiet ones; the draft row is "New thread…" */
+.crow.thread { padding: 6px 10px 6px 32px; gap: 10px; }
+.crow-tmark { width: 28px; height: 28px; border-radius: 8px; flex: none; display: inline-flex; align-items: center; justify-content: center; background: var(--panel); color: var(--dim); }
+.crow-tmark .ic { width: 16px; height: 16px; }
+.crow.thread:hover .crow-tmark, .crow.thread.sel .crow-tmark { background: var(--side); }
+.crow.thread .crow-name { font-size: 13.5px; }
+.crow.thread.closed .crow-name { color: var(--dim); }
+.crow-tstat { font-size: 11.5px; font-weight: 600; flex: none; color: var(--dim); }
+.crow-tstat.active { color: var(--ok); }
+.crow-tstat.now { color: var(--accent-text); }
+.crow-tstat.closed { color: var(--faint); }
+.crow-fold { margin-left: auto; flex: none; display: inline-flex; align-items: center; gap: 2px; height: 20px; padding: 0 4px; border: 0; border-radius: 6px; background: transparent; color: var(--dim); font-size: 11.5px; font-weight: 600; cursor: pointer; }
+.crow-fold:hover { background: var(--line-soft); color: var(--ink-strong); }
+.crow-fold .ic { width: 16px; height: 16px; }
+.crow-fold + .crow-time { margin-left: 0; }
+.crow.thread.draft { cursor: default; align-items: flex-start; }
+.crow.thread.draft:hover { background: transparent; }
+.crow.thread.draft .crow-tmark { margin-top: 2px; }
+.crow.thread.draft .crow-l1 .input { flex: 1; min-width: 0; height: 32px; padding: 0 10px; }
+.crow.thread.draft .icon-btn { width: 28px; height: 28px; flex: none; }
+.crow.thread.draft .help { white-space: normal; overflow-wrap: anywhere; }
+/* a thread's name in its conversation's header, after the contact's */
+.tname { display: inline-flex; align-items: center; gap: 3px; min-width: 0; color: var(--ink-strong); font-weight: 600; }
+.tname .ic { width: 15px; height: 15px; flex: none; color: var(--dim); }
 .side-foot { border-top: 1px solid var(--line-soft); padding: 10px 12px 10px 16px; display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--dim); }
 .side-foot .addr { font-family: var(--mono); color: var(--ink); font-size: 12px; }
 .side-foot .icon-btn { width: 28px; height: 28px; margin-left: auto; }

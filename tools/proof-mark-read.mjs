@@ -137,7 +137,7 @@ await group('M1', async () => {
   const got = labels();
   const mr = pick('Mark read');
   check('M1 desktop unread chat-row menu puts Mark read first in chat block (above Re-fetch older messages)',
-    json(got) === '["Open","Contact info","Copy mention","Mark read","Re-fetch older messages","Close DM","Block"]');
+    json(got) === '["Open","Contact info","Copy mention","New thread…","Mark read","Re-fetch older messages","Close DM","Block"]');
   check('M1 Mark read shows the existing read double-check icon (done_all)', hasDoneAllIcon(mr));
   await clickEl(mr);
   await renderRows();
@@ -164,7 +164,7 @@ await group('M2', async () => {
   await wait();
   await rightClick(rowByName('dan'));
   check('M2 read chat row hides Mark read (not disabled, absent)',
-    json(labels()) === '["Open","Contact info","Copy mention","Re-fetch older messages","Close DM","Block"]');
+    json(labels()) === '["Open","Contact info","Copy mention","New thread…","Re-fetch older messages","Close DM","Block"]');
   await act(async () => { closeMenu(); });
   // After marking maya read, re-opening her menu hides Mark read too
   await rightClick(rowByName('maya'));
@@ -188,7 +188,7 @@ await group('M3', async () => {
   const danRail = document.querySelector('.rrow[title="dan"]');
   await rightClick(mayaRail);
   check('M3 unread rail row puts Mark read above Re-fetch older messages with done_all icon',
-    json(labels()) === '["Open","Contact info","Copy mention","Mark read","Re-fetch older messages","Close DM","Block"]' && hasDoneAllIcon(pick('Mark read')));
+    json(labels()) === '["Open","Contact info","Copy mention","New thread…","Mark read","Re-fetch older messages","Close DM","Block"]' && hasDoneAllIcon(pick('Mark read')));
   await clickEl(pick('Mark read'));
   check('M3 rail Mark read calls api.markRead and opens nothing', json(markReadCalls) === json([MAYA]) && unreadOf(MAYA) === 0 && opened.length === 0);
   await rightClick(danRail);
@@ -206,17 +206,17 @@ await group('M4', async () => {
   check('M4 precondition: open unread chat renders .newmark', !!document.querySelector('.newmark'));
   await rightClick(document.querySelector('.conv-head .who'));
   check('M4 header .who menu puts Mark read above Re-fetch older messages with done_all icon',
-    json(labels()) === '["Contact info","Copy mention","Mark read","Re-fetch older messages","Close DM","Block"]' && hasDoneAllIcon(pick('Mark read')));
+    json(labels()) === '["Contact info","Copy mention","New thread…","Mark read","Re-fetch older messages","Close DM","Block"]' && hasDoneAllIcon(pick('Mark read')));
   await act(async () => { closeMenu(); });
   await rightClick(document.querySelector('.conv-head .conv-av'));
   check('M4 header avatar menu offers the same Mark read entry',
-    json(labels()) === '["Contact info","Copy mention","Mark read","Re-fetch older messages","Close DM","Block"]');
+    json(labels()) === '["Contact info","Copy mention","New thread…","Mark read","Re-fetch older messages","Close DM","Block"]');
   await clickEl(pick('Mark read'));
   check('M4 header Mark read calls api.markRead, clears .newmark, and does not scroll',
     json(markReadCalls) === json([MAYA]) && unreadOf(MAYA) === 0 && !document.querySelector('.newmark') && tl.scrollTop === 123);
   await rightClick(document.querySelector('.conv-head .who'));
   check('M4 header menu hides Mark read once unread is 0',
-    json(labels()) === '["Contact info","Copy mention","Re-fetch older messages","Close DM","Block"]');
+    json(labels()) === '["Contact info","Copy mention","New thread…","Re-fetch older messages","Close DM","Block"]');
 });
 
 // M5: Android chat-list long-press sheet
@@ -229,7 +229,7 @@ await group('M5', async () => {
   await wait(80);
   await rightClick(rowByName('maya'));
   check('M5 Android long-press sheet on unread row puts Mark read above Re-fetch older messages with done_all icon',
-    !!document.querySelector('.sheet') && json(labels()) === '["Open","Contact info","Copy mention","Mark read","Re-fetch older messages","Close DM","Block"]' && hasDoneAllIcon(pick('Mark read')));
+    !!document.querySelector('.sheet') && json(labels()) === '["Open","Contact info","Copy mention","New thread…","Mark read","Re-fetch older messages","Close DM","Block"]' && hasDoneAllIcon(pick('Mark read')));
   await clickEl(pick('Mark read'));
   check('M5 Android long-press Mark read calls api.markRead, clears unread, does not navigate',
     json(markReadCalls) === json([MAYA]) && unreadOf(MAYA) === 0 && went.length === 0);
@@ -269,7 +269,7 @@ await group('M7', async () => {
   await wait();
   await rightClick(rowByName('maya'));
   check('M7 Hubchat Web desktop chat row offers Mark read when unread',
-    json(labels()) === '["Open","Contact info","Copy mention","Mark read","Re-fetch older messages","Close DM","Block"]');
+    json(labels()) === '["Open","Contact info","Copy mention","New thread…","Mark read","Re-fetch older messages","Close DM","Block"]');
   await clickEl(pick('Mark read'));
   check('M7 Hubchat Web Mark read clears unread without opening', json(markReadCalls) === json([MAYA]) && unreadOf(MAYA) === 0 && opened.length === 0);
 
@@ -328,7 +328,7 @@ await group('CT2', async () => {
   await wait();
   await rightClick(document.querySelector('.nc-row'));
   check('CT2 Directory ContactRow menu stays Message, Contact info, Copy mention, Block (no Mark read)',
-    json(labels()) === '["Message","Contact info","Copy mention","Block"]');
+    json(labels()) === '["Message","Contact info","Copy mention","New thread…","Block"]');
 });
 
 const out = process.env.HUBCHAT_RENDERER_OUT;

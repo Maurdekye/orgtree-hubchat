@@ -4,6 +4,7 @@ import { isTauri } from "../api";
 import { avatarPng } from "./avatarFallback";
 import { displayName, kindOf } from "./peers";
 import { useSnap } from "./store";
+import { contactOf } from "./chatkey";
 
 /** Persist the app's effective palette for Android's headless launcher renderer. */
 export function useLauncherTheme() {
@@ -33,17 +34,18 @@ export function useShortcutAvatars() {
       do {
         again = false;
         await document.fonts.ready;
-        for (const row of snap.chats) {
+        // one per CONTACT: a thread's summary is its contact's chat too (lib/chatkey.ts, docs/threads.md)
+        for (const peer of new Set(snap.chats.map((row) => contactOf(row.peer)))) {
           if (!live) break;
-          const contact = snap.byAddr.get(row.peer);
+          const contact = snap.byAddr.get(peer);
           if (kindOf(contact) === "chat") continue;
-          const name = displayName(contact, row.peer);
+          const name = displayName(contact, peer);
           const background = !!contact?.picture?.sha256;
           const png = avatarPng(kindOf(contact), name, background);
-          if (sent.get(row.peer) === png) continue;
+          if (sent.get(peer) === png) continue;
           try {
-            await invoke("hc_shortcut_avatar", { owner, peer: row.peer, name, kind: kindOf(contact), png, background });
-            sent.set(row.peer, png);
+            await invoke("hc_shortcut_avatar", { owner, peer, name, kind: kindOf(contact), png, background });
+            sent.set(peer, png);
           } catch { /* A closed DM or changed identity is no longer eligible. */ }
         }
       } while (live && again);

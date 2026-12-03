@@ -1,7 +1,10 @@
 // Forwarding messages to other chats (docs/question-cards.md, "A forwarded message"): what the bubble's header,
 // the chat list and the Forward-to picker say. Pure: the core builds and checks the messages themselves
 // (crates/hubchat-core/src/forward.rs), the UI names a message and a chat.
+//
+// ⚠ PURE: tools/forward.test.ts runs this file in Node, so its one import names its file with the extension.
 import type { ForwardCheck, Message, SendRoute } from "../api";
+import { contactOf } from "./chatkey.ts";
 
 /** The most messages one forward takes (Orgtree's chats panel has the same). It goes to any number of chats
  *  (USER 2026-11-30 mfad42ee7fd6e): each chat is its own call, one after the other. */
@@ -18,8 +21,9 @@ export function forwardHead(m: Message, me: string | undefined): ForwardHead {
   const f = m.forward;
   if (!f) return null;
   const from = f.from || "";
-  // whoever sent this message: me when it is mine, else the chat's other party
-  const forwarder = m.outgoing ? me ?? "" : m.peer;
+  // whoever sent this message: me when it is mine, else the chat's other party: the CONTACT, also in one of its
+  // threads, where `peer` is the chat's key (docs/threads.md)
+  const forwarder = m.outgoing ? me ?? "" : contactOf(m.peer);
   if (!from || from === forwarder) return { who: "nobody" };
   if (from === me) return { who: "you" };
   return { who: "contact", address: from };

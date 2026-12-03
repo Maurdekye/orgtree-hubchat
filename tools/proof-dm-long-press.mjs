@@ -64,7 +64,7 @@ const screen = async () => {
 await group('L1', async () => {
   const {went} = await screen();
   await press(rowOf(MAYA));
-  check('L1 a long-press on a DM row opens a sheet with exactly Open, Contact info, Copy mention, Re-fetch older messages, Close DM, Block', json(labels()) === '["Open","Contact info","Copy mention","Re-fetch older messages","Close DM","Block"]');
+  check('L1 a long-press on a DM row opens a sheet with exactly Open, Contact info, Copy mention, Re-fetch older messages, Close DM, Block', json(labels()) === '["Open","Contact info","Copy mention","New thread…","Re-fetch older messages","Close DM","Block"]');
   check('L1 the sheet is the phone bottom sheet (with its scrim)', !!document.querySelector('.sheet.contact-file-menu') && !!document.querySelector('.sheet-scrim'));
   check('L1 the long-press itself opens no chat', went.length === 0);
 });
@@ -109,7 +109,7 @@ await group('CT1', async () => {
   await render(h(PlatformCtx.Provider, {value: 'desktop'}, h(CtxMenu), h(ChatRows, {rows: [{peer: MAYA, last: null, unread: 0}], selected: null, onOpen: () => {}, onInfo: () => {}, onCloseDm: () => {}})));
   await wait();
   await press(document.querySelector('.crow'));
-  check('CT1 desktop right-click on a row still gives the same six entries', json(labels()) === '["Open","Contact info","Copy mention","Re-fetch older messages","Close DM","Block"]');
+  check('CT1 desktop right-click on a row still gives the same six entries', json(labels()) === '["Open","Contact info","Copy mention","New thread…","Re-fetch older messages","Close DM","Block"]');
 });
 await group('CT2', async () => {
   const went = [];

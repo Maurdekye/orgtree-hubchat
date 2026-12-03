@@ -11,8 +11,12 @@
 // link, and the right-click menu opens just the org. Everywhere else the chip
 // is display-only, with a hint.
 //
+// `@thread:<org>/<contact address>/<name>` (Orgtree 4.9.0, Mail hub 2.7.0; plan Amendment 2, docs/threads.md) names
+// a thread an org has with one of its contacts. It is a chip like the others, with one difference: a reference to
+// the READER'S OWN thread with the message's org opens that thread in Hubchat, on every platform (`ownThread`).
+//
 // ⚠ PURE: no imports. Node's own test runner loads this file directly
-// (tools/orgtree-chips.test.ts), and md.ts and MessageView call it.
+// (tools/orgtree-chips.test.ts, tools/orgtree-thread-tokens.test.ts), and md.ts and MessageView call it.
 
 /** The canonical token grammar, copied from Orgtree's
  *  packages/contracts/reference-tokens.ts and pinned against its own fixture
@@ -20,20 +24,27 @@
  *  `@<generation>`; a token ends at a boundary or it is not one. */
 const SEG = "[a-z0-9-]+";
 const NODE = "[a-z0-9-]+(?:@[0-9]+)?";
-const END = "(?![A-Za-z0-9_/-])(?!@(?!(?:item|ticket|doc|agent|project|mail|app|panel):))";
+/** A thread reference's two own parts (Orgtree's docs/rust-engine/hub-threads.md, "References"; pinned by
+ *  tools/orgtree-thread-tokens.json, a fixture of this repository until Orgtree's own carries the cases): a hub
+ *  address, and a thread's name, 1 to 64 characters of lowercase letters and digits in groups joined by single
+ *  hyphens (the rule of lib/chatkey.ts `validThread`, which the test holds this pattern to). */
+const ADDRESS = "[a-z0-9][a-z0-9._-]{0,127}";
+const THREAD = "(?![a-z0-9-]{65})[a-z0-9]+(?:-[a-z0-9]+)*";
+const END = "(?![A-Za-z0-9_/-])(?!@(?!(?:item|ticket|doc|agent|project|mail|app|panel|thread):))";
 const TOKEN = "@(?:(item|ticket|doc|app|panel):(" + SEG + "/" + SEG + ")"
   + "|(agent|project):(" + SEG + "/" + NODE + ")"
-  + "|(mail):(" + SEG + "/(?:user|org)/" + SEG + "|" + SEG + "/node/" + NODE + "/" + SEG + "))" + END;
+  + "|(mail):(" + SEG + "/(?:user|org)/" + SEG + "|" + SEG + "/node/" + NODE + "/" + SEG + ")"
+  + "|(thread):(" + SEG + "/" + ADDRESS + "/" + THREAD + "))" + END;
 const LEAD = /[A-Za-z0-9_@-]/;
 
-export type OrefKind = "item" | "doc" | "app" | "panel" | "agent" | "project" | "mail";
+export type OrefKind = "item" | "doc" | "app" | "panel" | "agent" | "project" | "mail" | "thread";
 
 export interface Oref {
   kind: OrefKind;
   org: string;
-  /** everything after `@<kind>:<org>/` */
+  /** everything after `@<kind>:<org>/` (a thread: `<contact address>/<name>`) */
   rest: string;
-  /** what the chip shows: the target's own id (a mail's id, a node's name) */
+  /** what the chip shows: the target's own id (a mail's id, a node's name, a thread's name) */
   id: string;
   /** the token as written */
   token: string;
@@ -44,9 +55,9 @@ export function parseOref(token: string): Oref | null {
   const m = new RegExp("^" + TOKEN + "$").exec(String(token ?? ""));
   if (!m) return null;
   // a ticket's two forms are one kind; `token` below keeps the form written
-  const written = m[1] ?? m[3] ?? m[5];
+  const written = m[1] ?? m[3] ?? m[5] ?? m[7];
   const kind = (written === "ticket" ? "item" : written) as OrefKind;
-  const path = String(m[2] ?? m[4] ?? m[6]);
+  const path = String(m[2] ?? m[4] ?? m[6] ?? m[8]);
   const at = path.indexOf("/");
   const org = path.slice(0, at), rest = path.slice(at + 1);
   return { kind, org, rest, id: rest.slice(rest.lastIndexOf("/") + 1), token: m[0] };
@@ -112,6 +123,10 @@ export interface OrefContext {
   unlisted?: boolean;
   /** Whether the local desktop runs Windows (keeps "PC" on Windows, uses "device" off Windows). */
   windows?: boolean;
+  /** `@thread:` references to the reader's own threads with the message's org (`ownThread`): the reader's address,
+   *  the org's hub address, and whether this device knows a thread of that name with it (open or closed). Absent or
+   *  null: the message has no org, so no reference is the reader's own. */
+  mine?: { me: string; org: string; has: (thread: string) => boolean } | null;
 }
 
 /** The rules, decided by the user 2026-11-08 m7c183781895c (Q1-Q4):
@@ -120,10 +135,13 @@ export interface OrefContext {
  *  - a token opens only when that org is one of this PC's orgs BY ADDRESS and
  *    the token's org is one of this PC's slugs; my own messages to people
  *    count as this PC's; desktop only, and only with an Orgtree that takes
- *    orgtree:// links. */
+ *    orgtree:// links.
+ *  `peer` is the chat's CONTACT (a thread's messages have its contact's org). `me` and `threads` (the names of the
+ *  threads this device knows with that contact) make a `@thread:` reference to one of them the reader's own. */
 export function orefContext(o: {
   peer: string; peerKind: string; peerName: string; outgoing: boolean;
   desktop: boolean; links: boolean; orgs: readonly LocalOrg[]; windows?: boolean;
+  me?: string; threads?: (thread: string) => boolean;
 }): OrefContext {
   const org = o.peerKind === "org";
   const local = org ? o.orgs.find((x) => x.address === o.peer) ?? null : null;
@@ -135,8 +153,38 @@ export function orefContext(o: {
     orgName: (slug) => o.orgs.find((x) => x.slug === slug)?.name || slug,
     unlisted: o.desktop && o.links && o.orgs.length === 0,
     windows: o.windows,
+    mine: org && o.me && o.threads ? { me: o.me, org: o.peer, has: o.threads } : null,
   };
 }
+
+// ---------------------------------------------------------------- threads
+
+/** The org an org's hub address names: Orgtree registers an org as `<org>.<username>.<fingerprint>` (the mail
+ *  hub's docs/mailserver-spec.md, "slug"), so its part before the FIRST dot. An address without a dot names none. */
+const orgOfAddress = (address: string): string => { const i = address.indexOf("."); return i > 0 ? address.slice(0, i) : ""; };
+
+/** A thread reference that names the READER'S OWN thread with the message's org (plan Amendment 2): its
+ *  `<contact address>` is my address, and the message's org (its sender, or the org I sent it to: the rule above)
+ *  is the reference's `<org>` by its hub address. `contact` is that org's address and `thread` the name: the chat
+ *  Hubchat opens for it, on every platform, when `known` (this device has that thread, open or closed). Not known:
+ *  the chip is muted and says so; nothing is made, reopened, or opened in its place. Null: not the reader's own,
+ *  and the reference is Orgtree's like any other. */
+export function ownThread(ref: Oref, ctx: OrefContext): { contact: string; thread: string; known: boolean } | null {
+  const mine = ctx.mine;
+  if (ref.kind !== "thread" || !mine) return null;
+  if (ref.rest.slice(0, ref.rest.lastIndexOf("/")) !== mine.me || orgOfAddress(mine.org) !== ref.org) return null;
+  return { contact: mine.org, thread: ref.id, known: mine.has(ref.id) };
+}
+
+/** A click on a chip, for a `@thread:` reference to the reader's own thread: the chat it opens in Hubchat (see
+ *  `ownThread`), decided again from the token. Null: any other chip (`chipOpen` decides that one). */
+export function chipThread(token: string | undefined, ctx: OrefContext): { contact: string; thread: string; known: boolean } | null {
+  const ref = token ? parseOref(token) : null;
+  return ref ? ownThread(ref, ctx) : null;
+}
+
+/** The hint on the chip of an own thread this device does not have (lib/threads.ts says the same of a link). */
+export const THREAD_NOT_HERE = "That thread isn't on this device.";
 
 /** No message context (a preview, a guide): every chip is display-only. */
 export const NO_OREF_CONTEXT: OrefContext = { opens: () => false, nodes: null, orgName: (slug) => slug };
@@ -145,13 +193,15 @@ export const NO_OREF_CONTEXT: OrefContext = { opens: () => false, nodes: null, o
 
 const KIND_WORD: Record<OrefKind | "node", string> = {
   item: "Ticket", doc: "Document", app: "App", panel: "Panel", mail: "Mail",
-  agent: "Agent or project", project: "Project", node: "Agent or project",
+  agent: "Agent or project", project: "Project", node: "Agent or project", thread: "Thread",
 };
 
 /** Orgtree's own marks (its canvas/refmarks.tsx), and one generic mark for an
  *  agent or a project, which a mention cannot tell apart (user 2026-11-08
- *  m0dc5cb44bd7f): Material's AccountTreeOutlined, a node in a tree. */
-export const OREF_MARKS: Record<"item" | "doc" | "app" | "panel" | "mail" | "node", string> = {
+ *  m0dc5cb44bd7f): Material's AccountTreeOutlined, a node in a tree. A thread
+ *  wears the app's own thread mark (lib/icons.tsx `thread`, Material's Tag). */
+export const OREF_MARKS: Record<"item" | "doc" | "app" | "panel" | "mail" | "node" | "thread", string> = {
+  thread: "M20 10V8h-4V4h-2v4h-4V4H8v4H4v2h4v4H4v2h4v4h2v-4h4v4h2v-4h4v-2h-4v-4h4zm-6 4h-4v-4h4v4z",
   item: "M7 15h7v2H7zm0-4h10v2H7zm0-4h10v2H7zm12-4h-4.18C14.4 1.84 13.3 1 12 1s-2.4.84-2.82 2H5c-.14 0-.27.01-.4.04-.39.08-.74.28-1.01.55-.18.18-.33.4-.43.64-.1.23-.16.49-.16.77v14c0 .27.06.54.16.78s.25.45.43.64c.27.27.62.47 1.01.55.13.02.26.03.4.03h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2m-7-.25c.41 0 .75.34.75.75s-.34.75-.75.75-.75-.34-.75-.75.34-.75.75-.75M19 19H5V5h14z",
   doc: "M8 16h8v2H8zm0-4h8v2H8zm6-10H6c-1.1 0-2 .9-2 2v16c0 1.1.89 2 1.99 2H18c1.1 0 2-.9 2-2V8zm4 18H6V4h7v5h5z",
   app: "M4 8h4V4H4zm6 12h4v-4h-4zm-6 0h4v-4H4zm0-6h4v-4H4zm6 0h4v-4h-4zm6-10v4h4V4zm-6 4h4V4h-4zm6 6h4v-4h-4zm0 6h4v-4h-4z",
@@ -190,9 +240,14 @@ export interface OrefChip {
 }
 
 export function tokenChip(ref: Oref, ctx: OrefContext): OrefChip {
+  const hidden = ref.token.slice(0, ref.token.length - ref.id.length);
+  // the reader's own thread: a link into Hubchat when this device has it, a muted chip that says so when not
+  const own = ownThread(ref, ctx);
+  if (own) return { mark: "thread", token: ref.token, org: ref.org, hidden, id: ref.id, open: own.known,
+    title: own.known ? `${KIND_WORD.thread} ${ref.id} · Open in Hubchat` : THREAD_NOT_HERE };
   const open = ctx.opens(ref.org);
   const mark = ref.kind === "agent" || ref.kind === "project" ? "node" : ref.kind;
-  return { mark, token: ref.token, org: ref.org, hidden: ref.token.slice(0, ref.token.length - ref.id.length), id: ref.id, open,
+  return { mark, token: ref.token, org: ref.org, hidden, id: ref.id, open,
     title: open ? `${KIND_WORD[ref.kind]} ${ref.org}/${ref.rest} · Open in Orgtree` : hint(ctx, ctx.orgName(ref.org)) };
 }
 
@@ -238,9 +293,11 @@ export function orgMenuEntry(token: string | undefined, ctx: OrefContext): { lab
 }
 
 /** A click on a chip: the org and token to open, or null when it cannot open
- *  here. Decided again from the token, never from the chip's class. */
+ *  here. Decided again from the token, never from the chip's class. The
+ *  reader's own thread never opens in Orgtree: Hubchat opens it (`chipThread`). */
 export function chipOpen(token: string | undefined, ctx: OrefContext): { org: string; token: string } | null {
   const ref = token ? parseOref(token) : null;
+  if (ref && ownThread(ref, ctx)) return null;
   // A TICKET OPENS BY ITS OLDER FORM: the link is built from this token
   // (src-tauri local_orgtree.rs `link_url`), and orgtree://item/... is the one
   // link every Orgtree that takes links opens, also one from before 4.7.0.

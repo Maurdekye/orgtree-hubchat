@@ -29,7 +29,7 @@
 // maya.e71f2b, or with a code starting "SAME" this device's own); nothing is
 // adopted before linkConfirm. A key file opens with any passphrase but
 // "wrong". Hubs on 127.0.0.1 / localhost can't be reached from the "phone".
-import type { Api, LogInfo, SetupLink, SetupState, Attachment, ChatSummary, DraftAnswers, SendRoute, Contact, HcEvent, HubRow, HubStatus, LinkEvent, LinkLookup, LinkRole, Message, NewOutgoing, OlderPage, Refetched, ParsedLink, Probe, PushState, Resolved, State } from "../api";
+import type { Api, LogInfo, SetupLink, SetupState, Attachment, ChatSummary, DraftAnswers, SendRoute, Contact, HcEvent, HubRow, HubStatus, LinkEvent, LinkLookup, LinkRole, Message, NewOutgoing, OlderPage, Refetched, ParsedLink, Probe, PushState, Resolved, State, Thread } from "../api";
 import { toast } from "./toast";
 import { cardStates } from "./questions";
 import { replyIds } from "./replies";
@@ -99,7 +99,7 @@ const st: State = {
 
 function seedHubs(): HubStatus[] {
   return [
-    { url: OFFICE, name: "office", state: "connected", error: null, retry_at_ms: null, max_attachment_bytes: GB, features: ["v2"], version: "1.4.0" },
+    { url: OFFICE, name: "office", state: "connected", error: null, retry_at_ms: null, max_attachment_bytes: GB, features: ["v2", "threads"], version: "1.4.0" },
     params.get("lab") === "up"
       ? { url: LAB, name: "lab", state: "connected", error: null, retry_at_ms: null, max_attachment_bytes: 25 * 1048576, features: [] }
       : { url: LAB, name: "lab", state: "disconnected", error: "connection refused (os error 10061)", retry_at_ms: now() + 14000, max_attachment_bytes: 25 * 1048576, features: [] },
@@ -670,6 +670,9 @@ let mockOwnLockdown: string[] = [];
   mockOwnLockdown = hubs; emit({ type: "directory" });
 };
 
+/** The threads made in this run (docs/threads.md). */
+const mockThreads: Thread[] = [];
+
 export const mockApi: Api = {
   // an identity arrived (any way): nothing is lost any more
   state: async () => { if (st.me) st.key_lost = null; return clone(st); },
@@ -800,6 +803,31 @@ export const mockApi: Api = {
     return { exact: clone(exact), matches: clone(matches), is_me: raw === st.me?.address, valid, address: raw };
   },
   chats: async () => chatsList(),
+  // Threads (Mail hub 2.7.0; docs/threads.md): made here and kept for this run, with the core's own refusals.
+  // THREADS-TODO(hubchat-ui): none is SEEDED yet (an open and a closed one, unread mail, a waiting question, Active,
+  // Active now). The plan was to seed them under one org contact, older than its main conversation's last message,
+  // so the proofs that mount the default mock keep their first rows.
+  threads: async () => clone(mockThreads),
+  createThread: async (contact, thread) => {
+    const c = dir.find((x) => x.address === contact);
+    const on = st.hubs.filter((h) => !!c && c.hubs.includes(h.url) && h.state === "connected");
+    if (!on.length) throw "None of your hubs that list this contact is connected.";
+    const hub = on.find((h) => h.features.includes("threads"));
+    if (!hub) throw "This contact's hub has no threads yet (it needs Mail hub 2.7.0 or later).";
+    const had = mockThreads.find((t) => t.contact === contact && t.thread === thread);
+    if (had) return { thread: clone(had), existed: true };
+    const made: Thread = { key: contact + "/" + thread, contact, thread, open: true, hubs: [hub.url], listening: c?.kind === "org" ? true : null, active_now: false,
+      created_by: st.me?.address ?? null, created_at: new Date().toISOString(), state_by: null, state_at: null };
+    mockThreads.push(made);
+    emit({ type: "threads" });
+    return { thread: clone(made), existed: false };
+  },
+  setThreadOpen: async (contact, thread, open) => {
+    const t = mockThreads.find((x) => x.contact === contact && x.thread === thread);
+    if (!t) throw "None of your hubs has this thread any more.";
+    t.open = open; t.state_by = st.me?.address ?? null; t.state_at = new Date().toISOString();
+    emit({ type: "threads" });
+  },
   closeDm: async (peer) => { dmVisibility(peer, true); chatEv(peer); },
   openDm: async (peer) => { if (dmVisibility(peer, false)) chatEv(peer); },
   chat: async (peer, o = {}) => {

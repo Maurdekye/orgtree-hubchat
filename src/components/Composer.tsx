@@ -10,6 +10,8 @@ import { isImage, isPastedImage, MAX_PASTED_BYTES, needsNativePaste, pastedFiles
 import { pasteInto } from "../lib/ctxmenu";
 import { errText, pickFiles } from "../lib/native";
 import { displayName, kindOf, limitFor, msgTime, preview } from "../lib/peers";
+// `peer` is the chat's key (docs/threads.md): drafts, sends and typing go by it; who the chat is with is its contact
+import { contactOf } from "../lib/chatkey";
 import {
   activeMentionToken,
   completeMentionText,
@@ -494,7 +496,7 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
   }, [restore, peer]);
 
   const one = replies.length === 1 ? replies[0] : null;
-  const who = one ? (one.outgoing ? "yourself" : displayName(c, peer)) : "";
+  const who = one ? (one.outgoing ? "yourself" : displayName(c, contactOf(peer))) : "";
   const fold = foldAt(replies.length), folded = !allReplies && fold < replies.length;
   const mentionList = mentionOpen ? (
     <div
@@ -555,7 +557,7 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
             <span className="rb-who">{platform === "android" ? <Icon name="reply" style={{ width: 16, height: 16 }} /> : null}Replying to {replies.length} messages</span>
             {(folded ? replies.slice(0, fold) : replies).map((r) => (
               <span className="rb-item" key={r.id}>
-                <span className="rb-txt" dir="auto"><b>{r.outgoing ? "You" : displayName(c, peer)}:</b> {preview(r)}</span>
+                <span className="rb-txt" dir="auto"><b>{r.outgoing ? "You" : displayName(c, contactOf(peer))}:</b> {preview(r)}</span>
                 <button className="icon-btn" disabled={sending} onClick={() => onRemoveReply(r.id)} title="Don't reply to this one" aria-label={"Don't reply to: " + preview(r).slice(0, 60)}><Icon name="close" /></button>
               </span>
             ))}
@@ -605,7 +607,7 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
     <div className="comp-row">
       <div className="comp-box">
         <button className="icon-btn" disabled={sending} onClick={attach} title="Attach files" aria-label="Attach files"><Icon name="attach" /></button>
-        <textarea disabled={sending} ref={ta} rows={1} value={text} spellCheck dir="auto" aria-label={"Message " + displayName(c, peer)} placeholder={"Message " + displayName(c, peer)}
+        <textarea disabled={sending} ref={ta} rows={1} value={text} spellCheck dir="auto" aria-label={"Message " + displayName(c, contactOf(peer))} placeholder={"Message " + displayName(c, contactOf(peer))}
           onChange={(e) => { setCaret(e.target.selectionStart ?? e.target.value.length); setDismissedAt(null); change(e.target.value); }}
           onSelect={syncCaret}
           onClick={syncCaret}

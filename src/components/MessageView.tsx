@@ -17,7 +17,7 @@ import { playable } from "../lib/media";
 import { openMenu, selectionIn, type MenuEntry } from "../lib/ctxmenu";
 import { mentionReach, mentionWireToken } from "../lib/mentions";
 import { useLocalOrgtree } from "../lib/localOrgtree";
-import { chipMention, chipOpen, chipOpenLabel, orefContext, orgMenuEntry } from "../lib/orgtreeRefs";
+import { chipMention, chipOpen, chipOpenLabel, chipThread, orefContext, orgMenuEntry } from "../lib/orgtreeRefs";
 import { attachmentMenu } from "../lib/attachmentActions";
 import { discardLocal, isLocalId, retryLocal, useSnap, useTransfer } from "../lib/store";
 import { canForward, forwardHead, forwardLabel } from "../lib/forward";
@@ -27,6 +27,7 @@ import { AttImage } from "./AttImage";
 import { AttMedia } from "./AttMedia";
 import { useMentionMarks } from "./MentionMark";
 import { pressKeys, useIsWindowsDesktop, usePlatform } from "./ui";
+import { chatKey, contactOf } from "../lib/chatkey";
 
 function metaHTML(m: Message): string {
   // the clock; its hover and spoken label carry the full date and time (a message with no time keeps a plain clock)
@@ -130,9 +131,13 @@ interface Props extends MsgHandlers {
   highlighted?: boolean;
   /** False in a Message info preview, where nothing can be opened: a mention's menu is only Copy mention. */
   mentionOpen?: boolean;
+  /** For `@thread:` chips (lib/orgtreeRefs.ts `ownThread`): the reader's address, and whether this device has a
+   *  thread of that name with this chat's contact. The SAME object until either changes: the rows are memoized.
+   *  Absent (a preview): no reference is the reader's own. */
+  ownThreads?: { me: string; has: (thread: string) => boolean };
 }
 
-export const MessageView = memo(function MessageView({ m, first, peerName, peerKind, quoted, quotes, card, picks, notes, hover, selected, highlighted, mentionOpen = true, onReply, onForward, onSelect, onPick, onInfo, onDelete, onJump, onOpenAddr, onContactInfo, closed = false }: Props) {
+export const MessageView = memo(function MessageView({ m, first, peerName, peerKind, quoted, quotes, card, picks, notes, hover, selected, highlighted, mentionOpen = true, ownThreads, onReply, onForward, onSelect, onPick, onInfo, onDelete, onJump, onOpenAddr, onContactInfo, closed = false }: Props) {
   const platform = usePlatform();
   const [open, setOpen] = useState(false);
   const [allQuotes, setAllQuotes] = useState(false);
@@ -148,10 +153,19 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
   const desktop = platform === "desktop";
   const isWin = useIsWindowsDesktop();
   const localOrgtree = useLocalOrgtree(desktop);
-  const oref = useMemo(() => orefContext({ peer: m.peer, peerKind, peerName, outgoing: m.outgoing, desktop,
-    links: localOrgtree.links, orgs: localOrgtree.orgs, windows: isWin }), [m.peer, peerKind, peerName, m.outgoing, desktop, localOrgtree, isWin]);
-  // a chip opens its target in Orgtree, navigation only; elsewhere a tap says where it opens
+  // (the message's org is its CONTACT, also in one of its threads, where `m.peer` is the chat's key; `ownThreads`
+  // makes a `@thread:` reference to the reader's own thread with that org Hubchat's to open, on every platform)
+  const oref = useMemo(() => orefContext({ peer: contactOf(m.peer), peerKind, peerName, outgoing: m.outgoing, desktop,
+    links: localOrgtree.links, orgs: localOrgtree.orgs, windows: isWin, me: ownThreads?.me, threads: ownThreads?.has }), [m.peer, peerKind, peerName, m.outgoing, desktop, localOrgtree, isWin, ownThreads]);
+  // a chip opens its target in Orgtree, navigation only; elsewhere a tap says where it opens. The reader's own
+  // thread opens here, as its chat; one this device does not have opens nothing (never the main conversation)
   const openChip = (chip: HTMLElement) => {
+    const own = chipThread(chip.dataset.oref || "", oref);
+    if (own) {
+      if (own.known) onOpenAddr(chatKey(own.contact, own.thread));
+      else if (platform === "android") toast(chip.title);
+      return;
+    }
     const go = chipOpen(chip.dataset.oref, oref);
     if (go) void api.openOrgtreeLink(go.org, go.token).catch((e) => toast(errText(e)));
     else if (platform === "android") toast(chip.title);
@@ -303,6 +317,10 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
   const chipBlock = (chip: HTMLElement): MenuEntry[] => {
     const token = chip.dataset.oref;
     const copy = copyMentionEntry(chipMention(token, chip.textContent || ""));
+    // the reader's own thread: what a click does (open it here), on every platform; off, with the chip's own words,
+    // when this device does not have it
+    const own = chipThread(token || "", oref);
+    if (own) return mentionOpen ? [{ label: "Open thread", icon: "thread", disabled: !own.known, title: own.known ? undefined : chip.title, run: () => { if (own.known) onOpenAddr(chatKey(own.contact, own.thread)); } }, copy] : [copy];
     if (!mentionOpen || platform !== "desktop") return [copy];
     // the same entry a left-click is, only where it can run; the org entry is user ruling 2026-11-08 mb6a4bdb7c944
     const go = chipOpen(token, oref);

@@ -4,6 +4,7 @@ import { Icon } from "../lib/icons";
 import { dayLabel, ms, timeSec } from "../lib/format";
 import { displayName, hubName, isAgent } from "../lib/peers";
 import { forwardHead } from "../lib/forward";
+import { contactOf } from "../lib/chatkey";
 import { useSnap } from "../lib/store";
 import { usePlatform } from "./ui";
 import type { ReactNode } from "react";
@@ -37,7 +38,7 @@ function Forwarded({ m, H }: { m: Message; H: (p: { t: string }) => ReactNode })
   const t = ms(m.forward?.at ?? null);
   const who = h.who === "contact" ? displayName(snap.byAddr.get(h.address), h.address) + " (@net:" + h.address + ")"
     : h.who === "you" ? "You"
-    : m.forward?.from ? (m.outgoing ? "You" : displayName(snap.byAddr.get(m.peer), m.peer) + ", who forwarded it")
+    : m.forward?.from ? (m.outgoing ? "You" : displayName(snap.byAddr.get(contactOf(m.peer)), contactOf(m.peer)) + ", who forwarded it")
     : "Not someone on your hubs, or not said";
   return (
     <div data-forward-info={h.who}>
@@ -53,7 +54,8 @@ export function MessageInfoBody({ m }: { m: Message }) {
   const snap = useSnap();
   const platform = usePlatform();
   const hubs = snap.state?.hubs || [];
-  const c = snap.byAddr.get(m.peer);
+  // (the message's `peer` is its chat's key: who it is with is the key's contact, lib/chatkey.ts)
+  const c = snap.byAddr.get(contactOf(m.peer));
   const agent = isAgent(c);
   const hub = hubName(hubs, m.hub);
   const when = (s: string | null) => { const t = ms(s); return t ? timeSec(t) + " · " + dayLabel(t) : null; };

@@ -16,7 +16,10 @@ import { refreshKey, refreshView, useRestoredRefreshState, useRefreshState } fro
 import { useNavigationIntent } from "../lib/navigationIntent";
 import { IDLE_STOPS_READING, useActive, useForeground, useLastChat, useMessage, usePendingLink, useReadTracking } from "../lib/visibility";
 import { isSetupLink, startSetup, useSetupChat } from "../lib/setup";
-import { chatLinkQuestion, chatLinkTarget, shortcutView } from "../lib/chatlink";
+import { chatLinkGo, chatLinkQuestion, shortcutView } from "../lib/chatlink";
+import { contactOf } from "../lib/chatkey";
+import { THREAD_NOT_HERE } from "../lib/threads";
+import { chatLinkHere, hasChat, useDraftStart } from "../lib/threadui";
 import { startUpdateChecks } from "../lib/updates";
 import { HubBanner, KeyRestoredBanner, NotifyBanner, RecoveryBanner, UpdateBanner } from "./Banners";
 import { ChatRows, EmptyChats, RailRows, useFilteredChats, type ChatFilter } from "./ChatList";
@@ -120,7 +123,8 @@ export function Desktop() {
   const close = useCallback((peer: string) => {
     setFileJump(null);
     const current = intent.begin();
-    void closeDm(peer, () => { setChat((p) => p === peer ? null : p); setPanel((i) => i?.k === "msg" && i.peer === peer ? null : i); }, current);
+    // Close DM hides the contact with its threads (docs/threads.md): whichever of its chats is on screen goes
+    void closeDm(peer, () => { const gone = contactOf(peer); setChat((p) => p !== null && contactOf(p) === gone ? null : p); setPanel((i) => i?.k === "msg" && contactOf(i.peer) === gone ? null : i); }, current);
   }, [intent]);
   const onInfo = useCallback((m: Message) => setInfo({ k: "msg", id: m.id, peer: m.peer }), [setInfo]);
   const chatRef = useRef(chat);
@@ -143,12 +147,23 @@ export function Desktop() {
       return;
     }
     if (isSetupLink(input)) { intent.invalidate(); startSetup(input); return; }
-    // a profile QR's chat link opens that chat; your own opens your profile
-    const to = chatLinkTarget(input, me.address);
-    if (to !== null) {
-      if (!to) toast("That chat link doesn't name an address.");
-      else if (to === snap.state?.me?.address) settings("profile");
-      else { open(to); const q = chatLinkQuestion(input); if (q) setFileJump({ peer: to, id: q }); }
+    // a profile QR's chat link opens that chat; your own opens your profile. A link may name a thread (a
+    // notification's does, docs/threads.md): one this device has opens; one it does not have opens nothing in its
+    // place, never the main conversation: the list shows the contact's entry and a line says the thread isn't here
+    const go = chatLinkGo(input, me.address, hasChat);
+    if (go) {
+      if (go.go === "bad") toast("That chat link doesn't name an address.");
+      else if (go.go === "contact") {
+        // not here as far as this window knows: the catalog is read once more first (lib/threadui.ts `chatLinkHere`)
+        const current = intent.begin();
+        void chatLinkHere(input, me.address).then((again) => {
+          if (!current() || !again) return;
+          if (again.go === "chat") { open(again.key); const q = chatLinkQuestion(input); if (q) setFileJump({ peer: again.key, id: q }); }
+          else { setRail(false); setOv(null); setFilter("all"); setQ(go.address); toast(THREAD_NOT_HERE); }
+        });
+      }
+      else if (go.key === snap.state?.me?.address) settings("profile");
+      else { open(go.key); const q = chatLinkQuestion(input); if (q) setFileJump({ peer: go.key, id: q }); }
       return;
     }
     const current = intent.begin();
@@ -162,6 +177,9 @@ export function Desktop() {
   const join = useJoin();
   useEffect(() => { if (join) setOv(null); }, [join]);
   useLastChat(chat, !!ov || !!join, open);
+  // "New thread…" puts its draft row in the chat list (user 2026-12-03 19:59Z): the full list comes forward, from the
+  // collapsed list or from under an overlay (the Directory's and New chat's menus offer it too)
+  useDraftStart(() => { setRail(false); setOv(null); });
 
   // Alt+Up / Alt+Down (user 2026-10-09 08:35Z): the chat above or below the
   // open one in the list as it shows now (sorted, filtered); the new chat's
@@ -266,7 +284,7 @@ export function Desktop() {
           <label className="search input"><Icon name="search" /><input id="chat-q" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search chats" autoComplete="off" spellCheck={false} /></label>
           <div className="filters">{fchip("all", "All")}{fchip("agents", "Agents")}{fchip("people", "People")}</div>
           <div className="clist scroll">
-            {!total && !chat ? <EmptyChats onNew={() => setOv({ k: "newchat", q: "" })} />
+            {!total && !chat && !rows.length ? <EmptyChats onNew={() => setOv({ k: "newchat", q: "" })} />
               : rows.length ? <ChatRows rows={rows} selected={chat} onOpen={open} onInfo={contactInfo} onCloseDm={close} onShowQuestion={(p, id) => { open(p); setFileJump({ peer: p, id }); }} />
               : <div className="list-empty"><Icon name="search" /><b>No chats match</b>To reach someone new, use <button className="link" onClick={() => setOv({ k: "newchat", q })}>New chat</button> and type their address.</div>}
           </div>
@@ -289,7 +307,9 @@ export function Desktop() {
             </div>
           </section>
         )}
-        {chat && info?.k === "contact" ? <ContactInfo peer={chat} onClose={() => setInfo(null)} onShowMessage={id => { setInfo(null); setFileJump({peer:chat,id}); }} /> : null}
+        {/* Contact info is the CONTACT's, also from one of its threads; its Files are the main conversation's and its
+            threads', and "Show in chat" opens the message in its own chat (docs/threads.md) */}
+        {chat && info?.k === "contact" ? <ContactInfo peer={contactOf(chat)} onClose={() => setInfo(null)} onShowMessage={(id, key) => { setInfo(null); if (key !== chat) open(key); setFileJump({peer:key,id}); }} /> : null}
         {chat && info?.k === "msg" && info.peer === chat ? <InfoPanel id={info.id} peer={info.peer} onClose={() => setInfo(null)} /> : null}
       </div>
       {ov?.k === "newchat" ? <NewChatModal initial={ov.q} onOpen={open} onInfo={contactInfo} onClose={() => setOv(null)} onDirectory={() => setOv({ k: "directory" })} /> : null}

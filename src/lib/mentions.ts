@@ -14,6 +14,7 @@ import { useEffect, useMemo, useState } from "react";
 import { ms } from "./format";
 import { displayName, kindOf, msgTime, notOnYourHubs, peerHubs, presence, type Kind } from "./peers";
 import { getSnap, type Snap } from "./store";
+import { contactOf } from "./chatkey";
 
 const LINK_WAITING = "Waiting to be linked to a Hubchat identity";
 const isLinkWaiting = (c: Contact) => /^link\.[^.]+$/.test(c.address) && c.blurb === LINK_WAITING;
@@ -290,10 +291,12 @@ export function mentionContacts(snap: Snap = getSnap()): Contact[] {
     out.push(c);
   }
   for (const ch of snap.chats) {
-    if (!ch.peer || ch.peer === me || seen.has(ch.peer)) continue;
-    seen.add(ch.peer);
-    out.push(snap.byAddr.get(ch.peer) ?? {
-      address: ch.peer,
+    // a thread's summary is its contact's chat too (lib/chatkey.ts): the contact, once
+    const peer = contactOf(ch.peer);
+    if (!peer || peer === me || seen.has(peer)) continue;
+    seen.add(peer);
+    out.push(snap.byAddr.get(peer) ?? {
+      address: peer,
       kind: "person",
       org_name: "",
       username: "",
@@ -354,7 +357,8 @@ export function filterMentionContacts(
   for (const ch of chats) {
     if (!ch.peer || !ch.last) continue;
     const t = msgTime(ch.last) || ms(ch.last.created_at);
-    const peerKey = ch.peer.toLowerCase();
+    // (the contact, also for one of its threads: lib/chatkey.ts)
+    const peerKey = contactOf(ch.peer).toLowerCase();
     if (t > (chatAt.get(peerKey) ?? 0)) chatAt.set(peerKey, t);
     if (ch.last.outgoing && ch.last.body && t > 0) {
       for (const slug of extractMentionSlugs(ch.last.body, contacts)) {

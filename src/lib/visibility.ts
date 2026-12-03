@@ -119,7 +119,9 @@ export function useLastChat(current: string | null, busy: boolean, open: (peer: 
       const l = live.current;
       const p = localStorage.getItem(lastKey(me));
       // the state a take just set may not have rendered yet: `took` says so
-      if (!took.includes(true) && p && l.current === null && !l.busy && getSnap().chats.some((c) => c.peer === p)) l.open(p);
+      // (an open thread without a message here has no summary, and is still a chat that was open: docs/threads.md)
+      const s = getSnap();
+      if (!took.includes(true) && p && l.current === null && !l.busy && (s.chats.some((c) => c.peer === p) || s.threads.some((t) => t.key === p && t.open))) l.open(p);
       setDone(true);
     });
     return () => { alive = false; };

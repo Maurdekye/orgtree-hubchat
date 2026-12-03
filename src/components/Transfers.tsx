@@ -1,6 +1,8 @@
 // Transfer progress and paged history, reached through Settings on both layouts.
 import { useEffect, useRef, useState } from "react";
-import { api, type TransferHistoryView } from "../api";
+import { api, type Contact, type TransferHistoryView } from "../api";
+import { contactOf } from "../lib/chatkey";
+import { chatLabel } from "../lib/threads";
 import { Icon } from "../lib/icons";
 import { bytes } from "../lib/format";
 import { errText } from "../lib/native";
@@ -11,6 +13,10 @@ import { pressKeys, usePlatform } from "./ui";
 
 const pct = (done: number, total: number) => Math.floor((100 * done) / Math.max(1, total));
 
+/** Who a transfer's chat is with, and for a thread its name too ("Acme · release-notes"): a transfer's `peer` is its
+ *  chat's key (docs/threads.md), which a click opens. */
+const chatName = (byAddr: Map<string, Contact>, key: string) => { const a = contactOf(key); return chatLabel(displayName(byAddr.get(a), a), key); };
+
 function overall(list: Active[]) {
   const total = list.reduce((s, t) => s + t.total, 0);
   const done = list.reduce((s, t) => s + t.done, 0);
@@ -20,7 +26,7 @@ function overall(list: Active[]) {
 function XRow({ t, onOpen, android }: { t: Active; onOpen: (peer: string) => void; android?: boolean }) {
   const snap = useSnap();
   const peer = t.peer;
-  const who = peer ? displayName(snap.byAddr.get(peer), peer) : "…";
+  const who = peer ? chatName(snap.byAddr, peer) : "…";
   const cancel = () => cancelTransfer(t.local_id).catch((e) => toast(errText(e)));
   const finishing = ["publishing", "exporting"].includes(t.state) || (!t.upload && t.state === "running" && t.done === t.total);
   const label = finishing ? "Finishing..." : ["queued", "pending"].includes(t.state) ? "Waiting" : t.state === "paused" ? "Paused" : pct(t.done, t.total) + "%";
@@ -42,7 +48,7 @@ function XRow({ t, onOpen, android }: { t: Active; onOpen: (peer: string) => voi
 function HistoryRow({ t, refresh, onOpen }: {t: TransferHistoryView; refresh: () => void; onOpen?: (peer: string) => void}) {
   const snap = useSnap();
   // the same "to / from <who>" an unfinished row shows (symmetry audit ux05 S5)
-  const who = t.peer ? displayName(snap.byAddr.get(t.peer), t.peer) : "";
+  const who = t.peer ? chatName(snap.byAddr, t.peer) : "";
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
   const live = useRef(true);

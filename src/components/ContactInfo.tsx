@@ -3,19 +3,21 @@
 // Desktop shows it in the right-hand panel (the conversation header, its info
 // button, Ctrl+I); Android as a screen from the conversation's menu or a tap
 // on its name. An address no hub lists still opens: its name is the address.
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useMemo, type ReactNode } from "react";
+import { contactOf } from "../lib/chatkey";
 import { api } from "../api";
 import { Icon } from "../lib/icons";
 import { closeMenu } from "../lib/ctxmenu";
 import { forgetLocalOrgtreeOrg, useLocalOrgtreeOrg } from "../lib/localOrgtree";
 import { copyText } from "../lib/native";
-import { displayName, hubCls, hubStatusText, kindInfo, kindOf, peerHubs, presence, splitAddr, viaHub, type Kind } from "../lib/peers";
-import { useMessages, useSnap } from "../lib/store";
+import { displayName, hubCls, hubStatusText, kindInfo, kindOf, msgTime, peerHubs, presence, splitAddr, viaHub, type Kind } from "../lib/peers";
+import { useChatsMessages, useMessages, useSnap } from "../lib/store";
 import { toast } from "../lib/toast";
 import { languageName } from "../lib/translation";
-import { Addr, KindChip, PeerAvatar, PresText, useNow, usePlatform } from "./ui";
+import { Addr, KindChip, PeerAvatar, PresText, pressKeys, useNow, usePlatform } from "./ui";
 import { ContactFile } from "./ContactFile";
 import { blockEntry } from "./Block";
+import { newThreadEntry } from "../lib/threadui";
 
 const ONLINE_NOTE = "“Online” means its Orgtree is connected to the hub — not that an agent is typing.";
 /** What busy means (Mail hub 2.3.0; user 2026-10-30), said while they are busy. */
@@ -31,8 +33,9 @@ const DND_NOTE: Partial<Record<Kind, string>> = {
 };
 const bare = (url: string) => url.replace(/^https?:\/\//, "");
 
-/** `onClose`: desktop closes the panel; Android goes back to the chat. */
-export function ContactInfo({ peer, onClose, onShowMessage }: { peer: string; onClose: () => void; onShowMessage: (id: string) => void }) {
+/** `onClose`: desktop closes the panel; Android goes back to the chat. `peer` is the CONTACT's address (of a thread's
+ *  chat too: `contactOf(key)`). `onShowMessage`: a file's message and the chat it is in, which may be a thread. */
+export function ContactInfo({ peer, onClose, onShowMessage }: { peer: string; onClose: () => void; onShowMessage: (id: string, chat: string) => void }) {
   const platform = usePlatform();
   const snap = useSnap();
   const owner = snap.state?.me?.address ?? "";
@@ -54,10 +57,24 @@ export function ContactInfo({ peer, onClose, onShowMessage }: { peer: string; on
   const pres = presence(c, hubs).state;
   // Block / Unblock (Mail hub 2.6.0): as every contact menu offers it
   const block = blockEntry(peer, c, hubs);
+  // "New thread…" (docs/threads.md): its draft row opens in the chat list, under this contact. Off, with the reason
+  // in view, when no hub of ours that lists the contact has threads.
+  const fresh = newThreadEntry(peer, c, hubs);
   const stateNote = pres === "busy" ? BUSY_NOTE[kind] : pres === "dnd" ? DND_NOTE[kind] : undefined;
   const via = viaHub(c, hubs);
   const now = useNow(ph.some((h) => h.state === "disconnected"));
-  const { msgs, loaded, error, reload } = useMessages(peer, 5000); // every file in the chat, not just the newest page
+  const main = useMessages(peer, 5000); // every file in the chat, not just the newest page
+  // The contact's threads' files too (docs/threads.md): every thread this device knows with it, and any it only
+  // holds messages of. A contact without threads reads its main conversation alone, exactly as before.
+  const threadKeys = useMemo(() => [...new Set([
+    ...snap.threads.filter((t) => t.contact === peer).map((t) => t.key),
+    ...snap.chats.map((s) => s.peer).filter((k) => k !== peer && contactOf(k) === peer),
+  ])].sort(), [snap.threads, snap.chats, peer]);
+  const inThreads = useChatsMessages(threadKeys, 5000);
+  const loaded = main.loaded && inThreads.loaded, error = main.error || inThreads.error;
+  const reload = () => { main.reload(); inThreads.reload(); };
+  // one list, oldest first, as the main conversation's alone was
+  const msgs = useMemo(() => (inThreads.msgs.length ? [...main.msgs, ...inThreads.msgs].sort((x, y) => msgTime(x) - msgTime(y)) : main.msgs), [main.msgs, inThreads.msgs]);
   const files = msgs.flatMap((m) => m.attachments.map((a) => ({ a, m })));
   const tag = splitAddr(peer)[1];
   const blurb = (c?.blurb || "").trim();
@@ -93,6 +110,10 @@ export function ContactInfo({ peer, onClose, onShowMessage }: { peer: string; on
             <button onClick={onClose}><Icon name="forum" />Message</button>
             <button onClick={copy}><Icon name="copy" />Copy address</button>
             <button onClick={block.run} disabled={block.disabled} title={block.title} className={block.bad ? "bad" : undefined}><Icon name="block" />{block.label}</button>
+          </div>
+          <div className="li" role="button" tabIndex={0} aria-disabled={fresh.disabled || undefined} onClick={fresh.disabled ? undefined : fresh.run} onKeyDown={fresh.disabled ? undefined : pressKeys(fresh.run)}>
+            <Icon name="thread" />
+            <div className="t"><div className="t1">{fresh.label}</div>{fresh.disabled && fresh.title ? <div className="t2">{fresh.title}</div> : null}</div>
           </div>
           <div className="sec-h">Address</div>
           <div className="li">
@@ -156,6 +177,11 @@ export function ContactInfo({ peer, onClose, onShowMessage }: { peer: string; on
         <div className="info-sec">
           <h4 aria-level={2}>Files</h4>
           {filesBody}
+        </div>
+        <div className="info-sec">
+          <h4 aria-level={2}>Threads</h4>
+          <button className="btn ghost" onClick={fresh.run} disabled={fresh.disabled} title={fresh.title}><Icon name="thread" />{fresh.label}</button>
+          {fresh.disabled && fresh.title ? <div className="help" style={{ marginTop: 6 }}>{fresh.title}</div> : null}
         </div>
         <div className="info-sec">
           <button className={"btn " + (block.bad ? "danger" : "ghost")} onClick={block.run} disabled={block.disabled} title={block.title}><Icon name="block" />{block.label} {name}</button>

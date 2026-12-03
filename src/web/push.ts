@@ -3,6 +3,7 @@
 // makes itself, and hands the subscription and that key to the core, which registers them with every
 // hub (crates/hubchat-core/src/engine_webpush.rs). Each hub then pushes its notifications there, and
 // the service worker shows them (web/sw.template.js). The page never raises a notification itself.
+import { navigateChat } from "../lib/chatlink";
 import { workerRegistration } from "./update";
 
 /** One command to the core (webApi.ts). */
@@ -116,11 +117,11 @@ export function syncPush(call: Call, onlyWhenOwed = false): Promise<void> {
 // ---- a tapped notification names a chat
 
 let pending: string | null = null;
-/** The chat a `navigate` address names (`.../#/chat/<address>`), if it names one. */
-function chatOf(address: string): string | null {
-  const m = /#\/chat\/([a-z0-9][a-z0-9._-]{0,80})$/i.exec(address);
-  return m ? m[1] : null;
-}
+/** The chat a `navigate` address names, if it names one: `.../#/chat/<address>`, and for a notification about a
+ *  thread `.../#/chat/<address>/<thread>` (Mail hub 2.7.0; the core tells each hub this browser opens threads). Its
+ *  chat key, read by lib/chatlink.ts (tools/chatlink-threads.test.ts): a thread it cannot read opens nothing, never
+ *  the main conversation in its place. */
+const chatOf = navigateChat;
 // opened by a tapped notification: the address carries the chat
 pending = chatOf(location.href);
 if (pending) history.replaceState(null, "", location.pathname + location.search);
