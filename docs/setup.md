@@ -179,3 +179,12 @@ tailscale serve --bg --https=443 http://127.0.0.1:8080
 ```
 
 Then add the web app's address to the hub's `HUB_WEB_ORIGINS` setting, or Hubchat Web says **This hub doesn't allow this web app yet**. Every setting, and how to offer your hub with one tap: [Running Hubchat Web](https://github.com/Maurdekye/orgtree-hubchat/blob/main/docs/hubchat-web-server.md). On a home or office network without Tailscale, HTTPS comes from a certificate authority of your own: the same guide, **On a LAN only**.
+
+## 10. Threads
+
+A thread is a side conversation with one contact, under a name of its own. Threads need Mail hub 2.7.0 or later on a hub that lists the contact.
+
+- **Start one.** Open the contact's menu (right-click its chat on desktop, long-press it on Android), a conversation's menu, or Contact info, and choose **New thread…**. A row appears under the contact in the chat list: type a name and press Enter or the checkmark. Escape discards it. Names use lowercase letters, numbers and hyphens.
+- **Find them.** A contact's threads sit under its row. The arrow on the contact's row hides the quiet ones; a thread with unread messages or a waiting question stays. The search box finds threads by name, closed ones too.
+- **Close and reopen.** **Close thread** is in the thread's menu and in its conversation's header or menu. It closes the thread for both sides, and a closed thread leaves the list once nothing in it waits. Sending a message in a closed thread reopens it. **Close DM** still hides the whole contact, with its threads, on this device only.
+- **Status.** Beside a thread's name, **Active** means the other side takes a new message there now, **Inactive** that it does not, and **Active now** that its agent is working on it. Only an Orgtree org reports this; a person's threads show no status.

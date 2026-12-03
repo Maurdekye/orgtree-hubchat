@@ -1,5 +1,50 @@
 # Hubchat development invariants
 
+- 2026-12-03: Threads in the window (Hubchat 1.6.0; docs/threads.md). A
+  chat is a contact's main conversation or one of its threads. Its KEY
+  (`lib/chatkey.ts`) is what every per-conversation thing goes by (messages,
+  drafts, unread, typing, the send queue, a command's or event's `peer`);
+  `contactOf(key)` is what everything about the CONTACT goes by (name,
+  picture, presence, blocks, mention, Contact info, Close DM): never look a
+  key up in `byAddr`. What the list shows is decided in `lib/threads.ts`
+  (`chatList`), which keeps no DOM, no store and no import but
+  `./chatkey.ts`, because Node runs it: threads under their contact; a
+  closed or hub-less thread only while unread, asked or on screen; folding
+  (per contact, `localStorage` `hubchat.threads.folded`) hides only quiet
+  threads; search matches the names of every thread known, closed ones
+  too; a contact's row counts its main conversation, the rail its total.
+  "New thread…" opens ONE draft row in the list (`lib/threadui.ts`):
+  nothing goes to a hub before Enter or the checkmark; Escape, the x or
+  leaving the empty field discards it. A link, a notification or a
+  `@thread:` chip naming a thread this device does not have never opens
+  the main conversation in its place. A message row's `ownThreads` is one
+  memoized object and MessageView still never reads the store.
+  `ChatRows`/`RailRows` take the old row shape too (proofs mount them with
+  plain summaries). [user 2026-12-03 "a contact's threads are collapsible,
+  and all threads of a given contact are searchable (incl. closed ones)";
+  19:59Z the inline draft row; tests: tools/threads-list.test.ts,
+  threads-draft.test.ts, threads-status.test.ts, chatlink-threads.test.ts,
+  orgtree-thread-tokens.test.ts; the components are not proven mounted yet]
+- 2026-12-03: Threads in the core (Hubchat 1.6.0; mail hub feature
+  `threads`, 2.7.0). A chat KEY is the contact's address or
+  `<address>/<thread>` (`chat.rs`; addresses never contain `/`).
+  `messages.peer` holds the key, and the generated column
+  `messages.contact` the address: per-conversation code goes by `peer`,
+  per-contact code (Close DM, tray, launcher shortcuts, blocks) by
+  `contact`. Never build a key by hand: `chat::key`. The catalog
+  (`store_threads.rs`, table `threads`) is per hub: a thread on several
+  hubs is ONE row, open if any hub has it open; a close or reopen for a
+  hub that is away is `owed` and told before that hub's next sync; a hub
+  that restarts its thread news is read as a snapshot (`stale` rows that
+  it no longer names are dropped). A thread message is sent ONLY through
+  `/api/threads/send` on a hub that holds the thread: a 404 or an unknown
+  thread fails the send with a sentence, it is never retried as a plain
+  message (the hub would file it in the main conversation). Flat mail
+  from before the upgrade is re-filed into its thread once
+  (`threads.refile_due.<url>`), never out of one. "Delete chat" acts on
+  the chat it is used in, "Close DM" on the contact and all its threads.
+  [plan threads-plan-FINAL.md v6 section 3; tests: `store_threads.rs`
+  unit tests, `tests/threads_v2.rs` against a scratch 2.7.0 hub]
 - 2026-11-29: A person's profile, newest per field, on every device
   (`engine_profile.rs`; hub 2.6.1 `profile_at`). Fields keep set times
   (`profile.name_at`/`about_at`, `language.at`), stamped only when an edit
