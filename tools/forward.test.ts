@@ -40,6 +40,11 @@ test("the header names the original author only when the core told one, and not 
   assert.deepEqual(forwardHead(msg({ outgoing: true, state: "sent", forward: { from: ALICE } } as Partial<Message>), ME), { who: "contact", address: ALICE });
   // before this device knows its own address nothing is taken for "you"
   assert.deepEqual(forwardHead(msg({ forward: { from: ALICE } }), undefined), { who: "contact", address: ALICE });
+  // in one of the contact's threads (the message's `peer` is the chat's key, docs/threads.md) the other party is
+  // still the contact: their own words read plainly there too, someone else's are named
+  assert.deepEqual(forwardHead(msg({ peer: BOB + "/release-notes", forward: { from: BOB } }), ME), { who: "nobody" });
+  assert.deepEqual(forwardHead(msg({ peer: BOB + "/release-notes", forward: { from: ALICE } }), ME), { who: "contact", address: ALICE });
+  assert.deepEqual(forwardHead(msg({ peer: BOB + "/release-notes", outgoing: true, state: "sent", forward: { from: BOB } } as Partial<Message>), ME), { who: "contact", address: BOB });
 });
 
 test("one line says a forward is one", () => {

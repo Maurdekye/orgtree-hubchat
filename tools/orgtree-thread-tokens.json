@@ -1,0 +1,153 @@
+{
+  "_note": "The @thread:<org>/<contact address>/<name> reference (Orgtree 4.9.0, Mail hub 2.7.0; Orgtree's docs/rust-engine/hub-threads.md, 'References'). Written by hand in Hubchat on 2026-12-03, in the shape of orgtree-ref-tokens.json, which is copied from Orgtree and holds no thread case yet: these cases are to be mirrored in Orgtree's own fixture, and this file then goes. 'parse' is a whole string that is one token or null; 'prose' lists [kind, org/rest] of every token in a text, with the other tokens' start and end rules.",
+  "parse": {
+    "@thread:alpha/pat.3f9c2a/release-notes": {
+      "contact": "pat.3f9c2a",
+      "id": "release-notes",
+      "kind": "thread",
+      "org": "alpha"
+    },
+    "@thread:alpha/a_b.c-d.123456/q4-2026-plan": {
+      "contact": "a_b.c-d.123456",
+      "id": "q4-2026-plan",
+      "kind": "thread",
+      "org": "alpha"
+    },
+    "@thread:my-org/7up.ab12cd/0": {
+      "contact": "7up.ab12cd",
+      "id": "0",
+      "kind": "thread",
+      "org": "my-org"
+    },
+    "@thread:alpha/research.someone.a3f9c1/a": {
+      "contact": "research.someone.a3f9c1",
+      "id": "a",
+      "kind": "thread",
+      "org": "alpha"
+    },
+    "@thread:alpha/nodot/notes": {
+      "contact": "nodot",
+      "id": "notes",
+      "kind": "thread",
+      "org": "alpha"
+    },
+    "@thread:alpha/pat.3f9c2a/a123456789a123456789a123456789a123456789a123456789a123456789b123": {
+      "contact": "pat.3f9c2a",
+      "id": "a123456789a123456789a123456789a123456789a123456789a123456789b123",
+      "kind": "thread",
+      "org": "alpha"
+    },
+    "@thread:alpha/p012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789.abcdef/notes": {
+      "contact": "p012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789.abcdef",
+      "id": "notes",
+      "kind": "thread",
+      "org": "alpha"
+    },
+    "@thread:alpha/pat.3f9c2a/a123456789a123456789a123456789a123456789a123456789a123456789b1234": null,
+    "@thread:alpha/p0012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789.abcdef/notes": null,
+    "@thread:alpha/pat.3f9c2a": null,
+    "@thread:alpha/pat.3f9c2a/": null,
+    "@thread:alpha//notes": null,
+    "@thread:/pat.3f9c2a/notes": null,
+    "@thread:alpha": null,
+    "@thread:alpha/pat.3f9c2a/Release": null,
+    "@thread:alpha/pat.3f9c2a/release--notes": null,
+    "@thread:alpha/pat.3f9c2a/-notes": null,
+    "@thread:alpha/pat.3f9c2a/notes-": null,
+    "@thread:alpha/pat.3f9c2a/release_notes": null,
+    "@thread:alpha/pat.3f9c2a/release.notes": null,
+    "@thread:alpha/pat.3f9c2a/notes/extra": null,
+    "@thread:alpha/pat.3f9c2a/notes@4": null,
+    "@thread:Alpha/pat.3f9c2a/notes": null,
+    "@thread:alpha/Pat.3f9c2a/notes": null,
+    "@thread:alpha/.pat/notes": null,
+    "@thread:alpha/pat 3f9c2a/notes": null,
+    "@thread:alpha/pat.3f9c2a/notes ": null,
+    "@threads:alpha/pat.3f9c2a/notes": null,
+    "thread:alpha/pat.3f9c2a/notes": null
+  },
+  "prose": {
+    "see @thread:alpha/pat.3f9c2a/release-notes, then reply there": [
+      [
+        "thread",
+        "alpha/pat.3f9c2a/release-notes"
+      ]
+    ],
+    "@thread:alpha/pat.3f9c2a/notes.": [
+      [
+        "thread",
+        "alpha/pat.3f9c2a/notes"
+      ]
+    ],
+    "@thread:alpha/pat.3f9c2a/notes.json": [
+      [
+        "thread",
+        "alpha/pat.3f9c2a/notes"
+      ]
+    ],
+    "`@thread:alpha/pat.3f9c2a/notes` in backticks is still a mention": [
+      [
+        "thread",
+        "alpha/pat.3f9c2a/notes"
+      ]
+    ],
+    "two @thread:alpha/a.1/one and @thread:beta/b.2/two together": [
+      [
+        "thread",
+        "alpha/a.1/one"
+      ],
+      [
+        "thread",
+        "beta/b.2/two"
+      ]
+    ],
+    "@item:alpha/one@thread:alpha/pat.3f9c2a/notes": [
+      [
+        "item",
+        "alpha/one"
+      ],
+      [
+        "thread",
+        "alpha/pat.3f9c2a/notes"
+      ]
+    ],
+    "@thread:alpha/pat.3f9c2a/notes@item:alpha/two": [
+      [
+        "thread",
+        "alpha/pat.3f9c2a/notes"
+      ],
+      [
+        "item",
+        "alpha/two"
+      ]
+    ],
+    "@agent:alpha/one@2@thread:alpha/pat.3f9c2a/notes": [
+      [
+        "agent",
+        "alpha/one@2"
+      ],
+      [
+        "thread",
+        "alpha/pat.3f9c2a/notes"
+      ]
+    ],
+    "@thread:alpha/pat.3f9c2a/notes/extra then @thread:alpha/pat.3f9c2a/ok": [
+      [
+        "thread",
+        "alpha/pat.3f9c2a/ok"
+      ]
+    ],
+    "https://x.dev/@thread:alpha/pat.3f9c2a/notes is a URL": [
+      [
+        "thread",
+        "alpha/pat.3f9c2a/notes"
+      ]
+    ],
+    "before @thread:alpha/pat.3f9c2a/notes@4 after": [],
+    "before @thread:alpha/pat.3f9c2a/Notes after": [],
+    "before @thread:alpha/pat.3f9c2a/notes- after": [],
+    "before @thread:alpha/pat.3f9c2a/a123456789a123456789a123456789a123456789a123456789a123456789b1234 after": [],
+    "not-a-token@thread:alpha/pat.3f9c2a/notes is attached to a word": [],
+    "x@thread:alpha/pat.3f9c2a/notes": []
+  }
+}
