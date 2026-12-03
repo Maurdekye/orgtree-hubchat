@@ -38,6 +38,8 @@ theres no lag."
   it until the user moves it (wheel, touch, pointer, key, jump-to-bottom), so
   a resize during the smooth scroll can't pull it back to the bottom, and a
   chat re-read that changed nothing keeps its state (`chatwindow.sameRows`).
+  In Hubchat 1.5.1, a jump also keeps its target centred when an older page
+  arrives during the jump, including jumps to question cards.
 - An older page (scrolling back, or after a jump lands near the top) keeps
   the first message in view where it is: the anchor is that message and its
   offset from the top, held until the page is in. Keeping the distance from

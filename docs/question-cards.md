@@ -33,6 +33,10 @@ Hubchat (which shows them and sends the answers).
   it decides. Later replies are ordinary chat. The sender can't withdraw a
   card. To change an answer, the agent asks a new question.
 - Unsent replies and picked options stay with their chat, across restarts.
+- In Hubchat 1.5.1, opening a chat with unread messages from the chat list
+  takes you to the new messages even when a question is waiting. With no
+  unread messages, the row still takes you to the waiting question. A
+  jump to a question card keeps it in view when older history loads.
 
 ## On the hub: `meta`
 

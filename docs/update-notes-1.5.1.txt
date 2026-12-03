@@ -1,0 +1,1 @@
+Chats open at unread messages even when a question is waiting. Jumps to messages and question cards stay in place as older history loads.

@@ -1,0 +1,2 @@
+- Open a chat from the chat list to see its unread messages, even when a question is waiting. If there are no unread messages, the row still jumps to the waiting question.
+- Jumping to a message or question card keeps it in view when older history loads, including in long chats.
