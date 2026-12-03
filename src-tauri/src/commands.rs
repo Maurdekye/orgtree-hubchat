@@ -672,6 +672,28 @@ pub fn hc_chats() -> R<Vec<ChatSummary>> {
     core::get()?.store.chats().map_err(s)
 }
 
+/// Every thread this device knows (Mail hub 2.7.0), merged over the hubs
+/// that hold it. A thread's messages are the chat `<contact>/<thread>`.
+#[tauri::command]
+pub fn hc_threads() -> R<Vec<hubchat_core::store::Thread>> {
+    core::get()?.store.threads().map_err(s)
+}
+
+/// Make the thread `thread` with `contact` on a hub of ours that has
+/// threads. `existed`: the hub already had it, and nothing was made.
+#[tauri::command]
+pub async fn hc_create_thread(contact: String, thread: String) -> R<hubchat_core::engine::Created> {
+    let e = engine()?;
+    on_core(async move { e.create_thread(&contact, &thread).await.map_err(s) }).await
+}
+
+/// Close (`open` false) or reopen a thread, for both sides: shown at once,
+/// told to every hub that holds it.
+#[tauri::command]
+pub fn hc_set_thread_open(contact: String, thread: String, open: bool) -> R<()> {
+    engine()?.set_thread_open(&contact, &thread, open).map_err(s)
+}
+
 #[tauri::command]
 pub fn hc_shortcut_theme(dark: bool) -> R<()> {
     #[cfg(target_os = "android")]

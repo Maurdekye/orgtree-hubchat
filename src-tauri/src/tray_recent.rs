@@ -156,6 +156,8 @@ pub fn event(app: &AppHandle, event: &Event) {
     let Some(r) = app.try_state::<Recent>() else { return; };
     match event {
         Event::Typing { peer } => {
+            // the list is one row per contact: a draft in one of its threads shows on it
+            let peer = &hubchat_core::chat::contact(peer).to_owned();
             let Ok(c) = core() else { return; };
             let Ok(engine) = c.engine() else { return; };
             let owner = engine.me().address(); let at = Instant::now();
@@ -180,7 +182,7 @@ pub fn event(app: &AppHandle, event: &Event) {
         }
         Event::Incoming { owner, peer, .. } => {
             let mut v = r.view.lock().unwrap();
-            if v.owner == *owner { v.typing.remove(peer); }
+            if v.owner == *owner { v.typing.remove(hubchat_core::chat::contact(peer)); }
             drop(v); changed(app);
         }
         Event::Chat { .. } | Event::Directory | Event::Hub { .. } => changed(app),

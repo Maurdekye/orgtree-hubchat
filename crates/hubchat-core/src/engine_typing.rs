@@ -93,8 +93,10 @@ impl Engine {
         let me = self.me.address();
         let mut told = BTreeSet::new();
         for r in rows {
-            if r.from != me && !just_wrote.contains(&r.from) && told.insert(r.from.as_str()) {
-                self.host.event(Event::Typing { peer: r.from.clone() });
+            // the chat the draft is in: the writer's, or one of its threads
+            let key = crate::chat::key(&r.from, r.thread.as_deref().filter(|t| crate::chat::valid_thread(t)));
+            if r.from != me && !just_wrote.contains(&key) && told.insert(key.clone()) {
+                self.host.event(Event::Typing { peer: key });
             }
         }
     }
@@ -107,7 +109,7 @@ impl Engine {
             self.composing.stop(peer);
             return;
         }
-        if peer == self.me.address() || self.stopped.load(std::sync::atomic::Ordering::Relaxed) {
+        if crate::chat::contact(peer) == self.me.address() || self.stopped.load(std::sync::atomic::Ordering::Relaxed) {
             return;
         }
         let Some(run) = self.composing.edit(peer, Instant::now()) else { return };
@@ -148,7 +150,11 @@ impl Engine {
         let Some((url, client, _)) = next else { return };
         let relays = self.hubs.lock().unwrap().get(&url).is_some_and(|h| h.status.features.iter().any(|f| f == "typing"));
         if relays {
-            let _ = client.typing(&self.me, &[peer.to_string()], BEAT).await;
+            let _ = match crate::chat::split(peer) {
+                // a draft in a thread names it (the route holds the thread, so the hub knows the key)
+                (contact, Some(thread)) => client.typing_in(&self.me, contact, thread, BEAT).await,
+                (contact, None) => client.typing(&self.me, &[contact.to_string()], BEAT).await,
+            };
         }
     }
 }

@@ -225,7 +225,7 @@ impl Engine {
             let until = (came.min(now) + NOTICE_WAIT_MS).max(0);
             if until > now {
                 self.held.lock().unwrap().push(Held {
-                    peer: m.env.from.clone(),
+                    peer: m.chat_key(&self.me.address()),
                     id: m.env.id.clone(),
                     quiet,
                     until_ms: until as u64,
@@ -244,7 +244,8 @@ impl Engine {
             }
             None => notice_text(&m.env.body, m.translation.as_ref()),
         };
-        self.host.event(self.incoming_event(m.env.from.clone(), m.env.id.clone(), preview, quiet));
+        // the chat it came into: a thread's notification names and opens the thread
+        self.host.event(self.incoming_event(m.chat_key(&self.me.address()), m.env.id.clone(), preview, quiet));
     }
 
     /// A translation's outcome came for mail already here: a held

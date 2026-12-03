@@ -116,7 +116,7 @@ impl Engine {
     /// the hub can copy, lists the peer, and the chat is not pinned to
     /// another hub (a pinned chat's messages go that way only).
     fn copies_for(&self, peer: &str, hub: &str) -> Result<Option<HubClient>> {
-        if !self.store.hubs_reaching(peer)?.iter().any(|(u, _)| u == hub) || self.store.send_hub(peer)?.is_some_and(|p| p != hub) {
+        if !self.reaching(peer)?.iter().any(|(u, _)| u == hub) || self.store.send_hub(peer)?.is_some_and(|p| p != hub) {
             return Ok(None);
         }
         Ok(self.copying_hub(hub))
@@ -149,7 +149,7 @@ impl Engine {
     /// is nowhere any more is left out (`forward_check` names it beforehand).
     /// Nothing is queued unless all of it can go.
     pub async fn forward(&self, id: &str, peer: &str, source: &str) -> Result<()> {
-        if peer == self.me.address() {
+        if crate::chat::contact(peer) == self.me.address() {
             return Err(Error::Invalid("that's you".into()));
         }
         let m = self.store.message(source)?.ok_or_else(|| Error::Invalid(GONE.into()))?;
@@ -194,7 +194,8 @@ impl Engine {
         if body.is_empty() && attachments.is_empty() && ready.is_empty() {
             return Err(Error::Invalid(NOTHING.into()));
         }
-        let author = if m.outgoing { self.me.address() } else { m.peer.clone() };
+        // who wrote it: the contact of the chat it is in (a thread's too)
+        let author = if m.outgoing { self.me.address() } else { crate::chat::contact(&m.peer).to_owned() };
         let written = [m.sent_at.as_deref(), m.received_at.as_deref(), Some(m.created_at.as_str())];
         let mark = crate::forward::mark(m.qa.forward.as_ref(), &author, &written);
         let meta = crate::questions::Meta { forward: Some(mark), ..Default::default() }.stored();

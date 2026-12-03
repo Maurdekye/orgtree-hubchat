@@ -30,6 +30,21 @@ pub struct SyncedMessage {
     /// in a language. Untrusted: one that fails its checks is left out.
     #[serde(default, deserialize_with = "checked_translation")]
     pub translation: Option<Translation>,
+    /// The thread it is in (Mail hub 2.7.0, feature `threads`), told only
+    /// to a client that asked for thread news; absent: the main
+    /// conversation. Not `thread_id`, which stays whatever its sender put
+    /// there.
+    #[serde(default)]
+    pub thread: Option<String>,
+}
+
+impl SyncedMessage {
+    /// The chat it belongs to as `me` holds it: the other side's address,
+    /// and its thread when it is in one (`crate::chat`).
+    pub fn chat_key(&self, me: &str) -> String {
+        let contact = if self.env.from == me { &self.env.to } else { &self.env.from };
+        crate::chat::key(contact, self.thread.as_deref().filter(|t| crate::chat::valid_thread(t)))
+    }
 }
 
 /// A message's translation for its reader, as the hub tells it
@@ -239,12 +254,24 @@ pub struct SyncResult {
     /// are no changes (the hub answered from memory).
     #[serde(default)]
     pub typing_only: bool,
+    /// Thread news (Mail hub 2.7.0, feature `threads`): only when the sync
+    /// asked for it (`threads`).
+    #[serde(default)]
+    pub threads: Option<crate::hub_threads::ThreadNews>,
+    /// What the other side of our threads reports for each (listening,
+    /// active now): with the presence sets (`online`), for a sync that
+    /// asked for thread news. A thread it does not name has no status.
+    #[serde(default)]
+    pub thread_status: Option<crate::hub_threads::StatusMap>,
 }
 
 /// A sender whose typing heartbeat an answer relays (`typing`).
 #[derive(Debug, Clone, Deserialize)]
 pub struct TypingRow {
     pub from: String,
+    /// The thread the draft is in (to a sync that asked for thread news).
+    #[serde(default)]
+    pub thread: Option<String>,
 }
 
 /// The body of a typing heartbeat: the addresses and nothing else, never
@@ -325,6 +352,23 @@ impl HubClient {
         wait_secs: u64,
         typing: Option<serde_json::Value>,
     ) -> Result<SyncResult> {
+        self.sync_with(me, device_id, device_name, cursor, start_now, wait_secs, typing, None).await
+    }
+
+    /// `sync`, asking for thread news too (hubs with `threads`): `threads`
+    /// is the last answer's thread cursor, "" for everything from the start.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn sync_with(
+        &self,
+        me: &Identity,
+        device_id: &str,
+        device_name: &str,
+        cursor: Option<&str>,
+        start_now: bool,
+        wait_secs: u64,
+        typing: Option<serde_json::Value>,
+        threads: Option<&str>,
+    ) -> Result<SyncResult> {
         self.session_work(async {
         let wait = wait_secs.min(crate::hub::POLL_WAIT_SECS);
         let mut body = serde_json::json!({
@@ -341,6 +385,9 @@ impl HubClient {
         // last answer's typing_seq
         if let Some(t) = typing {
             body["typing"] = t;
+        }
+        if let Some(t) = threads {
+            body["threads"] = t.into();
         }
         // the stream when the hub lists it, the long poll otherwise
         self.carrier.sync(self, me, body, wait).await
@@ -530,7 +577,7 @@ impl HubClient {
         }).await
     }
 
-    async fn delete(&self, me: &Identity, path: &str) -> Result<u64> {
+    pub(crate) async fn delete(&self, me: &Identity, path: &str) -> Result<u64> {
         self.session_work(async {
         #[derive(Deserialize)]
         struct R {
@@ -666,6 +713,9 @@ impl HubClient {
                     "kind": "webpush", "device_id": device_id, "endpoint": s.endpoint,
                     "p256dh": s.p256dh, "auth": s.auth, "vapid": s.vapid,
                     "navigate": s.navigate, "preview": s.preview,
+                    // a notification names its thread and opens it (Mail hub 2.7.0;
+                    // an older hub ignores the key)
+                    "threads": true,
                 }),
                 Duration::from_secs(15),
             )

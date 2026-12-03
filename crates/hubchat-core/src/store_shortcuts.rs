@@ -10,13 +10,14 @@ pub struct ShortcutContact {
 impl Store {
     pub fn shortcut_contacts(&self, open_only: bool, limit: Option<u32>) -> Result<Vec<ShortcutContact>> {
         self.with(|c| {
-            let mut q = c.prepare("SELECT peer,
-                COALESCE((SELECT NULLIF(MAX(NULLIF(org_name,'')), '') FROM roster WHERE address=m.peer),
-                         (SELECT NULLIF(MAX(NULLIF(username,'')), '') FROM roster WHERE address=m.peer), peer)
+            // one entry per contact: a thread's mail counts for its contact
+            let mut q = c.prepare("SELECT contact,
+                COALESCE((SELECT NULLIF(MAX(NULLIF(org_name,'')), '') FROM roster WHERE address=m.contact),
+                         (SELECT NULLIF(MAX(NULLIF(username,'')), '') FROM roster WHERE address=m.contact), contact)
                 FROM messages m
-                WHERE (?1=0 OR NOT EXISTS(SELECT 1 FROM closed_dms d WHERE d.peer=m.peer))
-                  AND NOT EXISTS(SELECT 1 FROM roster r WHERE r.address=m.peer AND r.kind='chat')
-                GROUP BY peer ORDER BY MAX(created_at) DESC, peer ASC LIMIT ?2")?;
+                WHERE (?1=0 OR NOT EXISTS(SELECT 1 FROM closed_dms d WHERE d.peer=m.contact))
+                  AND NOT EXISTS(SELECT 1 FROM roster r WHERE r.address=m.contact AND r.kind='chat')
+                GROUP BY contact ORDER BY MAX(created_at) DESC, contact ASC LIMIT ?2")?;
             let rows = q.query_map(params![open_only, limit.map(i64::from).unwrap_or(-1)], |r|
                 Ok(ShortcutContact { peer:r.get(0)?, name:r.get(1)? }))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;

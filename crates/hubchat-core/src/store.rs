@@ -322,6 +322,41 @@ END;
     r#"ALTER TABLE roster ADD COLUMN active INTEGER NOT NULL DEFAULT 0;
        ALTER TABLE roster ADD COLUMN active_at TEXT;
        INSERT OR REPLACE INTO meta(key, value) SELECT 'sync.directory_refresh_due.' || url, 'yes' FROM hubs;"#,
+    // 26: threads (Mail hub 2.7.0, feature `threads`; docs/threads.md). A
+    // chat is the main conversation with a contact (`messages.peer` is the
+    // contact's address, as it always was) or one of its threads (`peer` is
+    // `<address>/<thread>`, crate::chat); `contact` is the address either
+    // way, for what is about the contact and not one conversation (Close DM,
+    // the tray's and the launcher's recent contacts). `threads` is each
+    // hub's word on the threads we have there: its id (a name used again is
+    // another thread), open or closed, what the other side reports for it
+    // (none: NULL), and a close or reopen picked here that the hub is still
+    // to be told (`owed`); `stale` marks a row from before the hub's thread
+    // news started over, until that hub names it again. Every saved hub
+    // sorts the thread mail this device stored flat into its threads once
+    // (engine_threads `refile`).
+    r#"ALTER TABLE messages ADD COLUMN contact TEXT GENERATED ALWAYS AS
+         (CASE WHEN instr(peer,'/')>0 THEN substr(peer,1,instr(peer,'/')-1) ELSE peer END) VIRTUAL;
+       CREATE INDEX messages_by_contact ON messages(contact, created_at);
+       CREATE TABLE threads (
+         hub        TEXT NOT NULL REFERENCES hubs(url) ON DELETE CASCADE,
+         contact    TEXT NOT NULL,
+         thread     TEXT NOT NULL,
+         id         TEXT NOT NULL,
+         open       INTEGER NOT NULL,
+         rev        INTEGER NOT NULL DEFAULT 0,
+         created_by TEXT,
+         created_at TEXT,
+         state_by   TEXT,
+         state_at   TEXT,
+         listening  INTEGER,
+         active_now INTEGER,
+         owed       INTEGER,
+         stale      INTEGER NOT NULL DEFAULT 0,
+         PRIMARY KEY (hub, contact, thread)
+       );
+       CREATE INDEX threads_by_contact ON threads(contact, thread);
+       INSERT OR REPLACE INTO meta(key, value) SELECT 'threads.refile_due.' || url, 'yes' FROM hubs;"#,
 ];
 
 pub struct Store {
@@ -1093,7 +1128,7 @@ impl Store {
             let mut st = c.prepare(
                 "SELECT peer, MAX(created_at) AS last, SUM(CASE WHEN outgoing=0 AND seen=0 THEN 1 ELSE 0 END)
                    + (SELECT COALESCE(SUM(h.old_unread), 0) FROM history_marks h WHERE h.peer=messages.peer)
-                 FROM messages WHERE NOT EXISTS(SELECT 1 FROM closed_dms d WHERE d.peer=messages.peer)
+                 FROM messages WHERE NOT EXISTS(SELECT 1 FROM closed_dms d WHERE d.peer=messages.contact)
                  GROUP BY peer ORDER BY last DESC",
             )?;
             let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? as u64)))?;
@@ -1165,7 +1200,7 @@ impl Store {
             c.execute_batch(
                 "DELETE FROM attachments; DELETE FROM messages; DELETE FROM roster; DELETE FROM hubs;
                  DELETE FROM drafts; DELETE FROM notification_replies; DELETE FROM meta; DELETE FROM closed_dms;
-                 DELETE FROM draft_answers; DELETE FROM reply_links;",
+                 DELETE FROM draft_answers; DELETE FROM reply_links; DELETE FROM threads;",
             )
         })
     }
@@ -1196,11 +1231,11 @@ impl Store {
         let env = &m.env;
         let at = shift_ms(&env.received_at, -offset_ms).unwrap_or_else(|| env.received_at.clone());
         let outgoing = env.from == me;
-        let peer = if outgoing {
-            env.to.as_str()
-        } else {
-            env.from.as_str()
-        };
+        // the chat it is in: the other side's address, and its thread when
+        // the hub names one (Mail hub 2.7.0)
+        let key = m.chat_key(me);
+        let peer = key.as_str();
+        let contact = crate::chat::contact(peer);
         let (body, qa) = crate::questions::incoming(&env.body, env.kind.as_deref(), env.reply_to.as_deref(), env.meta.as_ref());
         // its translation for us, as shown beside it; none told: the last one kept
         let translation = m
@@ -1236,7 +1271,8 @@ impl Store {
             ).optional()?;
             let fresh = existing.is_none();
             if live && fresh && !outgoing {
-                close_dm::reopen(&tx, peer)?;
+                // mail in a thread brings its contact back too
+                close_dm::reopen(&tx, contact)?;
             }
             match existing {
                 None => {
@@ -1269,7 +1305,14 @@ impl Store {
                         insert_remote_attachment(&tx, hub, &env.id, i, a)?;
                     }
                 }
-                Some((state, created_at, existing_peer)) => {
+                Some((state, created_at, mut existing_peer)) => {
+                    // kept flat by a build before threads, or before this
+                    // hub said where it is: into its thread (never back out
+                    // of one: only a thread's removal does that)
+                    if existing_peer != peer && crate::chat::thread(peer).is_some() && crate::chat::thread(&existing_peer).is_none() {
+                        store_threads::refile_one(&tx, &env.id, &existing_peer, peer)?;
+                        existing_peer = peer.to_owned();
+                    }
                     preserve_visible_retime(&tx, &existing_peer, &created_at, &at)?;
                     let state = if rank(hub_state) > rank(&state) { hub_state.to_owned() } else { state };
                     // the label stays the hub it first came through;
@@ -1816,7 +1859,7 @@ fn forward_authors(c: &Connection, msgs: &mut [Message]) -> rusqlite::Result<()>
         let Some(f) = m.qa.forward.as_mut() else { continue };
         let (Some(salt), Some(who)) = (f.salt.clone(), f.who.clone()) else { continue };
         // the two parties of this chat first: most forwards are of their own words
-        let near = me.iter().map(String::as_str).chain(std::iter::once(peer.as_str()));
+        let near = me.iter().map(String::as_str).chain(std::iter::once(crate::chat::contact(&peer)));
         f.from = match crate::forward::author(f, near) {
             Some(a) => Some(a),
             None => seen
@@ -2042,6 +2085,8 @@ fn forget_hub_sync(tx: &rusqlite::Transaction, url: &str) -> rusqlite::Result<()
         language_owed_key(url),
         language_said_key(url),
         webpush_said_key(url),
+        store_threads::threads_cursor_key(url),
+        store_threads::threads_refile_key(url),
         store_hub_enabled::disabled_key(url),
     ] {
         tx.execute("DELETE FROM meta WHERE key=?", [key])?;
@@ -2310,6 +2355,7 @@ mod tests {
             read_at: None,
             body_bytes: None,
             translation: None,
+            thread: None,
         }
     }
 
@@ -2837,3 +2883,7 @@ pub use store_tray::TrayChat;
 #[path = "store_shortcuts.rs"]
 mod store_shortcuts;
 pub use store_shortcuts::ShortcutContact;
+#[path = "store_threads.rs"]
+mod store_threads;
+pub use store_threads::{Thread, ThreadOn};
+pub(crate) use store_threads::{threads_cursor_key, threads_refile_key};

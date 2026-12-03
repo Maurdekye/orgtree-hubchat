@@ -1,0 +1,557 @@
+//! The thread catalog (Mail hub 2.7.0, feature `threads`; docs/threads.md):
+//! each hub's word on the threads we have with a contact, kept per hub and
+//! merged for the window. A thread's messages are an ordinary chat whose key
+//! is `<contact>/<thread>` (`crate::chat`).
+use super::*;
+use std::collections::BTreeMap;
+
+use crate::hub_threads::{HubThread, ThreadChange, ThreadStatus};
+
+/// A thread as the window shows it: one row for the same name with the same
+/// contact, whichever of our hubs hold it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Thread {
+    /// Its chat key, `<contact>/<thread>`.
+    pub key: String,
+    pub contact: String,
+    pub thread: String,
+    /// Open on any hub that holds it. A close or reopen picked here counts
+    /// at once, before its hubs have taken it.
+    pub open: bool,
+    /// The hubs that hold it, by address.
+    pub hubs: Vec<String>,
+    /// Whether the other side takes a new message in it now: only a side
+    /// that reports it (an org on Orgtree 4.9) has one. None: no status.
+    pub listening: Option<bool>,
+    /// The agent that handles it is in a turn right now.
+    pub active_now: bool,
+    pub created_by: Option<String>,
+    pub created_at: Option<String>,
+    pub state_by: Option<String>,
+    pub state_at: Option<String>,
+}
+
+/// One hub's copy of a thread.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ThreadOn {
+    pub hub: String,
+    pub id: String,
+    pub open: bool,
+    pub rev: i64,
+    /// A close (false) or reopen (true) picked here that the hub is still
+    /// to be told.
+    pub owed: Option<bool>,
+}
+
+/// Where this device's thread news from the hub stands (its cursor).
+pub(crate) fn threads_cursor_key(url: &str) -> String {
+    format!("threads.cursor.{url}")
+}
+
+/// The hub's threads are still to be sorted out of the mail this device
+/// stored flat before it knew threads (migration 26; engine_threads).
+pub(crate) fn threads_refile_key(url: &str) -> String {
+    format!("threads.refile_due.{url}")
+}
+
+/// Whether each question of chat `key` still waits, by the taskbar's rule
+/// (taskbar_later_reply.sql): for after messages moved between chats.
+fn retime_attention(tx: &rusqlite::Transaction<'_>, key: &str) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE taskbar_questions SET pending=NOT (
+           EXISTS(SELECT 1 FROM messages a WHERE a.peer=taskbar_questions.peer AND a.outgoing=1
+             AND a.created_at>(SELECT created_at FROM messages WHERE id=taskbar_questions.id))
+           OR EXISTS(SELECT 1 FROM messages a WHERE a.peer=taskbar_questions.peer AND a.outgoing=1
+             AND a.id IN (SELECT id FROM messages WHERE reply_to=taskbar_questions.id
+                          UNION SELECT message_id FROM reply_links WHERE target=taskbar_questions.id)))
+         WHERE peer=?",
+        [key],
+    )?;
+    Ok(())
+}
+
+/// A stored message belongs to chat `key` after all (a device that kept
+/// thread mail flat before it knew threads; a hub's word on where a message
+/// is): it moves there with its question mark. Nothing is notified again.
+pub(super) fn refile_one(tx: &rusqlite::Transaction<'_>, id: &str, from: &str, key: &str) -> rusqlite::Result<()> {
+    if from == key {
+        return Ok(());
+    }
+    tx.execute("UPDATE messages SET peer=? WHERE id=?", [key, id])?;
+    tx.execute("UPDATE taskbar_questions SET peer=? WHERE id=?", [key, id])?;
+    retime_attention(tx, from)?;
+    retime_attention(tx, key)?;
+    // it is on screen where it now belongs, as it was where it came from
+    if let Some(ms) = tx
+        .query_row("SELECT created_at FROM messages WHERE id=?", [id], |r| r.get::<_, String>(0))
+        .optional()?
+        .as_deref()
+        .and_then(history_ms)
+    {
+        let shown = match tx.query_row("SELECT value FROM meta WHERE key=?", [format!("history.floor.{from}")], |r| r.get::<_, String>(0)).optional()? {
+            None => false,
+            Some(v) if v == "all" => true,
+            Some(v) => v.parse::<i64>().is_ok_and(|floor| ms >= floor),
+        };
+        if shown {
+            merge_history_floor(tx, key, Some(ms))?;
+        }
+    }
+    Ok(())
+}
+
+/// A thread is gone from every hub that held it: what this device still has
+/// of it is the contact's main conversation again (the hub put its mail
+/// there, or holds none). Its draft goes there too when that chat has none.
+fn dissolve(tx: &rusqlite::Transaction<'_>, contact: &str, thread: &str) -> rusqlite::Result<()> {
+    let key = crate::chat::key(contact, Some(thread));
+    tx.execute("UPDATE messages SET peer=?2 WHERE peer=?1", [key.as_str(), contact])?;
+    tx.execute("UPDATE taskbar_questions SET peer=?2 WHERE peer=?1", [key.as_str(), contact])?;
+    retime_attention(tx, contact)?;
+    tx.execute("UPDATE OR IGNORE drafts SET peer=?2 WHERE peer=?1", [key.as_str(), contact])?;
+    tx.execute("DELETE FROM drafts WHERE peer=?", [key.as_str()])?;
+    tx.execute("DELETE FROM draft_answers WHERE peer=?", [key.as_str()])?;
+    tx.execute("DELETE FROM history_marks WHERE peer=?", [key.as_str()])?;
+    tx.execute("DELETE FROM pending_chat_deletes WHERE peer=?", [key.as_str()])?;
+    tx.execute("DELETE FROM chat_hub WHERE peer=?", [key.as_str()])?;
+    tx.execute("DELETE FROM meta WHERE key IN (?1, ?2)", [format!("history.floor.{key}"), format!("history.whole.{key}")])?;
+    Ok(())
+}
+
+fn held_elsewhere(tx: &rusqlite::Transaction<'_>, hub: &str, contact: &str, thread: &str) -> rusqlite::Result<bool> {
+    tx.query_row("SELECT EXISTS(SELECT 1 FROM threads WHERE contact=?1 AND thread=?2 AND hub<>?3)", [contact, thread, hub], |r| r.get(0))
+}
+
+fn put(tx: &rusqlite::Transaction<'_>, hub: &str, t: &HubThread) -> rusqlite::Result<()> {
+    // the same name under another id is another thread: the old one went
+    // while this device was away
+    let old: Option<String> = tx
+        .query_row("SELECT id FROM threads WHERE hub=? AND contact=? AND thread=?", [hub, &t.with, &t.thread], |r| r.get(0))
+        .optional()?;
+    if old.as_deref().is_some_and(|id| id != t.id) {
+        tx.execute("DELETE FROM threads WHERE hub=? AND contact=? AND thread=?", [hub, &t.with, &t.thread])?;
+        if !held_elsewhere(tx, hub, &t.with, &t.thread)? {
+            dissolve(tx, &t.with, &t.thread)?;
+        }
+    }
+    tx.execute(
+        "INSERT INTO threads(hub, contact, thread, id, open, rev, created_by, created_at, state_by, state_at)
+         VALUES(?,?,?,?,?,?,?,?,?,?)
+         ON CONFLICT(hub, contact, thread) DO UPDATE SET open=excluded.open, rev=excluded.rev,
+           created_by=excluded.created_by, created_at=excluded.created_at, state_by=excluded.state_by,
+           state_at=excluded.state_at, stale=0,
+           -- what was picked here is done once the hub says the same
+           owed=CASE WHEN threads.owed=excluded.open THEN NULL ELSE threads.owed END
+         -- a row from before the hub's news started over takes its word whatever its rev
+         WHERE excluded.rev >= threads.rev OR threads.stale=1",
+        params![hub, t.with, t.thread, t.id, t.open(), t.rev, t.created_by, t.created_at, t.state_by, t.state_at],
+    )?;
+    Ok(())
+}
+
+impl Store {
+    /// Thread news from `hub` (sync's `threads`, or a list): threads that
+    /// are new or changed there and ones it removed; `reset` first forgets
+    /// what the hub said before (its news starts over). Returns the chat
+    /// keys this touched.
+    pub fn hear_threads(&self, hub: &str, changes: &[ThreadChange], reset: bool) -> Result<Vec<String>> {
+        self.with(|c| {
+            let tx = c.transaction()?;
+            let mut touched = std::collections::BTreeSet::new();
+            if reset {
+                // what it still has comes again; what it has not named when
+                // its snapshot ends is gone (`threads_snapshot_done`)
+                tx.execute("UPDATE threads SET stale=1 WHERE hub=?", [hub])?;
+            }
+            for ch in changes {
+                match ch {
+                    ThreadChange::Is(t) => {
+                        if !crate::chat::valid_thread(&t.thread) || t.with.is_empty() || t.with.contains('/') {
+                            continue;
+                        }
+                        put(&tx, hub, t)?;
+                        touched.insert(crate::chat::key(&t.with, Some(&t.thread)));
+                    }
+                    ThreadChange::Gone { id, with, thread } => {
+                        let n = tx.execute("DELETE FROM threads WHERE hub=? AND contact=? AND thread=? AND (id=? OR stale=1)", [hub, with, thread, id])?;
+                        if n > 0 && !held_elsewhere(&tx, hub, with, thread)? {
+                            dissolve(&tx, with, thread)?;
+                            touched.insert(with.clone());
+                        }
+                        touched.insert(crate::chat::key(with, Some(thread)));
+                    }
+                }
+            }
+            tx.commit()?;
+            Ok(touched.into_iter().collect())
+        })
+    }
+
+    /// A reset's snapshot is complete: what `hub` did not list again is gone.
+    pub fn threads_snapshot_done(&self, hub: &str) -> Result<Vec<String>> {
+        self.with(|c| {
+            let tx = c.transaction()?;
+            let gone: Vec<(String, String)> = {
+                let mut st = tx.prepare("SELECT contact, thread FROM threads WHERE hub=? AND stale=1")?;
+                let rows = st.query_map([hub], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                rows.collect::<rusqlite::Result<_>>()?
+            };
+            let mut touched = Vec::new();
+            for (contact, thread) in gone {
+                tx.execute("DELETE FROM threads WHERE hub=? AND contact=? AND thread=?", [hub, &contact, &thread])?;
+                if !held_elsewhere(&tx, hub, &contact, &thread)? {
+                    dissolve(&tx, &contact, &thread)?;
+                    touched.push(contact.clone());
+                }
+                touched.push(crate::chat::key(&contact, Some(&thread)));
+            }
+            tx.commit()?;
+            Ok(touched)
+        })
+    }
+
+    /// One thread as `hub` just told it (the answer to a create, a close or
+    /// a reopen).
+    pub fn put_thread(&self, hub: &str, t: &HubThread) -> Result<()> {
+        self.with(|c| {
+            let tx = c.transaction()?;
+            put(&tx, hub, t)?;
+            tx.commit()
+        })
+    }
+
+    /// What the other side reports for our threads with it on `hub`, as an
+    /// answer with the presence sets says it (`thread_status`): exactly
+    /// these have a status now, every other thread there has none. True
+    /// when anything moved.
+    pub fn hear_thread_status(&self, hub: &str, status: Option<&BTreeMap<String, BTreeMap<String, ThreadStatus>>>) -> Result<bool> {
+        self.with(|c| {
+            let tx = c.transaction()?;
+            let had: Vec<(String, String, Option<bool>, Option<bool>)> = {
+                let mut st = tx.prepare("SELECT contact, thread, listening, active_now FROM threads WHERE hub=?")?;
+                let rows = st.query_map([hub], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+                rows.collect::<rusqlite::Result<_>>()?
+            };
+            let mut moved = false;
+            for (contact, thread, listening, active_now) in had {
+                let now = status.and_then(|m| m.get(&contact)).and_then(|m| m.get(&thread));
+                let (l, a) = (now.map(|s| s.listening), now.map(|s| s.active_now));
+                if (l, a) != (listening, active_now) {
+                    tx.execute("UPDATE threads SET listening=?, active_now=? WHERE hub=? AND contact=? AND thread=?", params![l, a, hub, contact, thread])?;
+                    moved = true;
+                }
+            }
+            tx.commit()?;
+            Ok(moved)
+        })
+    }
+
+    /// Every thread this device knows, merged over the hubs that hold it:
+    /// by contact, then by name.
+    pub fn threads(&self) -> Result<Vec<Thread>> {
+        self.with(|c| {
+            let mut st = c.prepare(
+                "SELECT contact, thread, hub, COALESCE(owed, open), listening, active_now, created_by, created_at, state_by, state_at
+                 FROM threads ORDER BY contact, thread, hub",
+            )?;
+            let rows = st.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, bool>(3)?,
+                    r.get::<_, Option<bool>>(4)?,
+                    r.get::<_, Option<bool>>(5)?,
+                    r.get::<_, Option<String>>(6)?,
+                    r.get::<_, Option<String>>(7)?,
+                    r.get::<_, Option<String>>(8)?,
+                    r.get::<_, Option<String>>(9)?,
+                ))
+            })?;
+            let mut out: Vec<Thread> = Vec::new();
+            for row in rows {
+                let (contact, thread, hub, open, listening, active_now, created_by, created_at, state_by, state_at) = row?;
+                match out.last_mut() {
+                    Some(t) if t.contact == contact && t.thread == thread => {
+                        t.open |= open;
+                        t.hubs.push(hub);
+                        // listening on any hub is listening; a "no" counts only where none says yes
+                        t.listening = match (t.listening, listening) {
+                            (Some(true), _) | (_, Some(true)) => Some(true),
+                            (Some(false), _) | (_, Some(false)) => Some(false),
+                            _ => None,
+                        };
+                        t.active_now |= active_now.unwrap_or(false);
+                        // the latest word on who changed it
+                        if state_at > t.state_at {
+                            t.state_at = state_at;
+                            t.state_by = state_by;
+                        }
+                        if t.created_at.is_none() || (created_at.is_some() && created_at < t.created_at) {
+                            t.created_at = created_at;
+                            t.created_by = created_by;
+                        }
+                    }
+                    _ => out.push(Thread {
+                        key: crate::chat::key(&contact, Some(&thread)),
+                        contact,
+                        thread,
+                        open,
+                        hubs: vec![hub],
+                        listening,
+                        active_now: active_now.unwrap_or(false),
+                        created_by,
+                        created_at,
+                        state_by,
+                        state_at,
+                    }),
+                }
+            }
+            Ok(out)
+        })
+    }
+
+    /// The hubs that hold thread `thread` with `contact`, each with its own
+    /// word on it.
+    pub fn thread_hubs(&self, contact: &str, thread: &str) -> Result<Vec<ThreadOn>> {
+        self.with(|c| {
+            let mut st = c.prepare("SELECT hub, id, open, rev, owed FROM threads WHERE contact=? AND thread=? ORDER BY hub")?;
+            let rows = st.query_map([contact, thread], |r| Ok(ThreadOn { hub: r.get(0)?, id: r.get(1)?, open: r.get(2)?, rev: r.get(3)?, owed: r.get(4)? }))?;
+            rows.collect()
+        })
+    }
+
+    /// A close (`Some(false)`) or reopen (`Some(true)`) picked here that
+    /// `hub` is still to be told, or (None) nothing owed any more.
+    pub fn set_thread_owed(&self, hub: &str, contact: &str, thread: &str, open: Option<bool>) -> Result<()> {
+        self.with(|c| {
+            c.execute("UPDATE threads SET owed=? WHERE hub=? AND contact=? AND thread=?", params![open, hub, contact, thread]).map(|_| ())
+        })
+    }
+
+    /// What `hub` is still to be told: (contact, thread, open).
+    pub fn threads_owed(&self, hub: &str) -> Result<Vec<(String, String, bool)>> {
+        self.with(|c| {
+            let mut st = c.prepare("SELECT contact, thread, owed FROM threads WHERE hub=? AND owed IS NOT NULL ORDER BY contact, thread")?;
+            let rows = st.query_map([hub], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            rows.collect()
+        })
+    }
+
+    /// The names of the threads `hub` holds with anyone: (contact, thread).
+    pub fn hub_threads(&self, hub: &str) -> Result<Vec<(String, String)>> {
+        self.with(|c| {
+            let mut st = c.prepare("SELECT contact, thread FROM threads WHERE hub=? ORDER BY contact, thread")?;
+            let rows = st.query_map([hub], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            rows.collect()
+        })
+    }
+
+    /// Every chat key this device holds messages of with `contact`: its
+    /// main conversation and its threads.
+    pub fn chats_with(&self, contact: &str) -> Result<Vec<String>> {
+        self.with(|c| {
+            let mut st = c.prepare("SELECT DISTINCT peer FROM messages WHERE contact=? ORDER BY peer")?;
+            let rows = st.query_map([contact], |r| r.get(0))?;
+            rows.collect()
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hub_v2::SyncedMessage;
+
+    const HUB: &str = "http://one.invalid:7370";
+    const HUB2: &str = "http://two.invalid:7370";
+    const ME: &str = "me.000000";
+    const ORG: &str = "acme.111111";
+
+    fn t(id: &str, thread: &str, state: &str, rev: i64) -> HubThread {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "with": ORG, "peer_owner": "o1", "thread": thread, "state": state, "rev": rev,
+            "created_by": ME, "created_at": "2026-12-03T10:00:00.000Z", "state_by": ME, "state_at": "2026-12-03T10:00:00.000Z"
+        }))
+        .unwrap()
+    }
+    fn is(id: &str, thread: &str, state: &str, rev: i64) -> ThreadChange {
+        ThreadChange::Is(t(id, thread, state, rev))
+    }
+    fn msg(id: &str, from: &str, thread: Option<&str>, at: &str) -> SyncedMessage {
+        let to = if from == ME { ORG } else { ME };
+        let mut v = serde_json::json!({ "id": id, "from": from, "to": to, "body": id, "received_at": at });
+        if let Some(t) = thread {
+            v["thread"] = t.into();
+        }
+        serde_json::from_value(v).unwrap()
+    }
+    fn store() -> Store {
+        let s = Store::open_in_memory().unwrap();
+        s.add_hub(HUB, "t0").unwrap();
+        s.add_hub(HUB2, "t0").unwrap();
+        s
+    }
+
+    #[test]
+    fn the_same_thread_on_two_hubs_is_one_row_open_while_any_holds_it_open() {
+        let s = store();
+        s.hear_threads(HUB, &[is("1", "release-notes", "open", 1), is("2", "billing", "closed", 2)], false).unwrap();
+        s.hear_threads(HUB2, &[is("9", "release-notes", "closed", 4)], false).unwrap();
+        let all = s.threads().unwrap();
+        assert_eq!(all.iter().map(|t| (t.key.as_str(), t.open, t.hubs.len())).collect::<Vec<_>>(), [("acme.111111/billing", false, 1), ("acme.111111/release-notes", true, 2)]);
+        // closed on the last hub that held it open: closed
+        s.hear_threads(HUB, &[is("1", "release-notes", "closed", 2)], false).unwrap();
+        assert!(!s.threads().unwrap()[1].open);
+        // an older word never undoes a newer one
+        s.hear_threads(HUB, &[is("1", "release-notes", "open", 1)], false).unwrap();
+        assert!(!s.threads().unwrap()[1].open);
+    }
+
+    #[test]
+    fn a_close_picked_here_shows_at_once_and_is_owed_until_the_hub_says_it() {
+        let s = store();
+        s.hear_threads(HUB, &[is("1", "release-notes", "open", 1)], false).unwrap();
+        s.set_thread_owed(HUB, ORG, "release-notes", Some(false)).unwrap();
+        assert!(!s.threads().unwrap()[0].open, "closed for the window before the hub took it");
+        assert_eq!(s.threads_owed(HUB).unwrap(), [(ORG.to_owned(), "release-notes".to_owned(), false)]);
+        // the hub's word that it is closed ends the debt
+        s.hear_threads(HUB, &[is("1", "release-notes", "closed", 2)], false).unwrap();
+        assert!(s.threads_owed(HUB).unwrap().is_empty());
+        assert!(!s.threads().unwrap()[0].open);
+    }
+
+    #[test]
+    fn status_is_kept_per_hub_and_only_for_what_an_answer_names() {
+        let s = store();
+        s.hear_threads(HUB, &[is("1", "release-notes", "open", 1), is("2", "billing", "open", 1)], false).unwrap();
+        assert_eq!(s.threads().unwrap()[0].listening, None);
+        let said: BTreeMap<String, BTreeMap<String, ThreadStatus>> =
+            serde_json::from_value(serde_json::json!({ ORG: { "release-notes": { "listening": true, "active_now": true }, "billing": { "listening": false, "active_now": false } } })).unwrap();
+        assert!(s.hear_thread_status(HUB, Some(&said)).unwrap());
+        assert!(!s.hear_thread_status(HUB, Some(&said)).unwrap(), "the same word again moves nothing");
+        let all = s.threads().unwrap();
+        assert_eq!((all[0].listening, all[0].active_now), (Some(false), false));
+        assert_eq!((all[1].listening, all[1].active_now), (Some(true), true));
+        // an answer with presence and no thread status: none has one
+        assert!(s.hear_thread_status(HUB, None).unwrap());
+        assert!(s.threads().unwrap().iter().all(|t| t.listening.is_none() && !t.active_now));
+    }
+
+    #[test]
+    fn thread_mail_is_its_own_chat_with_its_own_unread_count() {
+        let s = store();
+        s.hear_threads(HUB, &[is("1", "release-notes", "open", 1)], false).unwrap();
+        assert!(s.upsert_synced(HUB, ME, &msg("m1", ORG, None, "2026-12-03T10:00:00.000Z")).unwrap());
+        assert!(s.upsert_synced(HUB, ME, &msg("m2", ORG, Some("release-notes"), "2026-12-03T10:00:01.000Z")).unwrap());
+        assert!(s.upsert_synced(HUB, ME, &msg("m3", ORG, Some("release-notes"), "2026-12-03T10:00:02.000Z")).unwrap());
+        let chats = s.chats().unwrap();
+        assert_eq!(chats.iter().map(|c| (c.peer.as_str(), c.unread)).collect::<Vec<_>>(), [("acme.111111/release-notes", 2), ("acme.111111", 1)]);
+        assert_eq!(s.chat("acme.111111/release-notes", None, None, 50).unwrap().iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["m2", "m3"]);
+        assert_eq!(s.chat(ORG, None, None, 50).unwrap().len(), 1);
+        // reading the thread leaves the main conversation unread
+        s.mark_seen("acme.111111/release-notes", "t1").unwrap();
+        assert_eq!((s.unread(ORG).unwrap(), s.unread("acme.111111/release-notes").unwrap()), (1, 0));
+        assert_eq!(s.chats_with(ORG).unwrap(), ["acme.111111", "acme.111111/release-notes"]);
+    }
+
+    #[test]
+    fn mail_kept_flat_moves_into_its_thread_once_the_hub_says_where_it_is() {
+        let s = store();
+        // stored by a build before threads: all in the contact's one chat
+        assert!(s.upsert_synced(HUB, ME, &msg("old", ORG, None, "2026-12-03T10:00:00.000Z")).unwrap());
+        assert_eq!(s.unread(ORG).unwrap(), 1);
+        // the hub's word on it now names its thread: it moves, nothing is new
+        assert!(!s.upsert_synced(HUB, ME, &msg("old", ORG, Some("release-notes"), "2026-12-03T10:00:00.000Z")).unwrap());
+        assert_eq!((s.unread(ORG).unwrap(), s.unread("acme.111111/release-notes").unwrap()), (0, 1));
+        assert_eq!(s.message("old").unwrap().unwrap().peer, "acme.111111/release-notes");
+        // a later answer without the thread (another device's plain copy) never moves it back
+        assert!(!s.upsert_synced(HUB2, ME, &msg("old", ORG, None, "2026-12-03T10:00:00.000Z")).unwrap());
+        assert_eq!(s.message("old").unwrap().unwrap().peer, "acme.111111/release-notes");
+    }
+
+    #[test]
+    fn a_thread_gone_from_its_last_hub_leaves_its_mail_in_the_main_conversation() {
+        let s = store();
+        s.hear_threads(HUB, &[is("1", "release-notes", "open", 1)], false).unwrap();
+        s.hear_threads(HUB2, &[is("9", "release-notes", "open", 1)], false).unwrap();
+        s.upsert_synced(HUB, ME, &msg("m1", ORG, Some("release-notes"), "2026-12-03T10:00:00.000Z")).unwrap();
+        s.set_draft("acme.111111/release-notes", "half a thought").unwrap();
+        let gone = |id: &str| ThreadChange::Gone { id: id.into(), with: ORG.into(), thread: "release-notes".into() };
+        // still held on the other hub: the chat stays
+        s.hear_threads(HUB, &[gone("1")], false).unwrap();
+        assert_eq!(s.message("m1").unwrap().unwrap().peer, "acme.111111/release-notes");
+        assert_eq!(s.threads().unwrap()[0].hubs, [HUB2]);
+        // gone from the last one: its mail and draft are the contact's again
+        let touched = s.hear_threads(HUB2, &[gone("9")], false).unwrap();
+        assert!(touched.contains(&ORG.to_owned()) && touched.contains(&"acme.111111/release-notes".to_owned()));
+        assert!(s.threads().unwrap().is_empty());
+        assert_eq!(s.message("m1").unwrap().unwrap().peer, ORG);
+        assert_eq!(s.draft(ORG).unwrap().as_deref(), Some("half a thought"));
+        assert_eq!(s.draft("acme.111111/release-notes").unwrap(), None);
+        // the same name made again is a new, empty thread
+        s.hear_threads(HUB, &[is("77", "release-notes", "open", 1)], false).unwrap();
+        assert!(s.chat("acme.111111/release-notes", None, None, 50).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_name_under_another_id_is_another_thread() {
+        let s = store();
+        s.hear_threads(HUB, &[is("1", "release-notes", "open", 5)], false).unwrap();
+        s.upsert_synced(HUB, ME, &msg("m1", ORG, Some("release-notes"), "2026-12-03T10:00:00.000Z")).unwrap();
+        // removed and made again while this device was away: the news names only the new one
+        s.hear_threads(HUB, &[is("2", "release-notes", "open", 1)], false).unwrap();
+        assert_eq!(s.thread_hubs(ORG, "release-notes").unwrap()[0].id, "2");
+        assert_eq!(s.message("m1").unwrap().unwrap().peer, ORG, "the old thread's mail is not the new thread's");
+    }
+
+    #[test]
+    fn a_reset_keeps_what_the_hub_lists_again_and_drops_the_rest() {
+        let s = store();
+        s.hear_threads(HUB, &[is("1", "release-notes", "open", 3), is("2", "billing", "open", 1)], false).unwrap();
+        s.upsert_synced(HUB, ME, &msg("m1", ORG, Some("billing"), "2026-12-03T10:00:00.000Z")).unwrap();
+        // the first page of a snapshot: the hub's word wins whatever the rev, and
+        // what is not named yet stays as it was
+        s.hear_threads(HUB, &[is("1", "release-notes", "closed", 1)], true).unwrap();
+        assert_eq!(s.threads().unwrap().iter().map(|t| (t.thread.as_str(), t.open)).collect::<Vec<_>>(), [("billing", true), ("release-notes", false)]);
+        assert_eq!(s.message("m1").unwrap().unwrap().peer, "acme.111111/billing");
+        // the snapshot ended without it: gone
+        s.threads_snapshot_done(HUB).unwrap();
+        assert_eq!(s.message("m1").unwrap().unwrap().peer, ORG);
+        assert_eq!(s.threads().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_thread_counts_for_its_contact_in_the_tray_and_a_closed_contact_hides_its_threads() {
+        let s = store();
+        s.upsert_synced(HUB, ME, &msg("m1", ORG, None, "2026-12-03T10:00:00.000Z")).unwrap();
+        s.upsert_synced(HUB, ME, &msg("m2", ORG, Some("release-notes"), "2026-12-03T10:00:01.000Z")).unwrap();
+        let (rows, any) = s.tray_overview().unwrap();
+        assert!(any);
+        assert_eq!(rows.iter().map(|r| (r.peer.as_str(), r.unread)).collect::<Vec<_>>(), [(ORG, 2)], "one entry per contact, every message once");
+        assert_eq!(s.shortcut_contacts(true, None).unwrap().iter().map(|r| r.peer.as_str()).collect::<Vec<_>>(), [ORG]);
+        // Close DM hides the contact and its threads on this device
+        s.close_dm(ORG).unwrap();
+        assert!(s.chats().unwrap().is_empty());
+        // new mail in a thread brings the contact back
+        s.upsert_live_synced_at(HUB, ME, &msg("m3", ORG, Some("release-notes"), "2026-12-03T10:00:02.000Z"), 0).unwrap();
+        assert_eq!(s.chats().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_question_in_a_thread_waits_in_that_thread_only() {
+        let s = store();
+        let mut q = msg("q1", ORG, Some("release-notes"), "2026-12-03T10:00:00.000Z");
+        q.env.kind = Some("question".into());
+        s.upsert_synced(HUB, ME, &q).unwrap();
+        s.upsert_synced(HUB, ME, &msg("m1", ORG, None, "2026-12-03T10:00:01.000Z")).unwrap();
+        let chats = s.chats().unwrap();
+        let of = |key: &str| chats.iter().find(|c| c.peer == key).map(|c| c.needs_answer).unwrap();
+        assert_eq!((of(ORG), of("acme.111111/release-notes")), (0, 1));
+        // an answer in the main conversation does not settle the thread's question
+        s.upsert_synced(HUB, ME, &msg("a1", ME, None, "2026-12-03T10:00:05.000Z")).unwrap();
+        assert_eq!(s.chats().unwrap().iter().find(|c| c.peer == "acme.111111/release-notes").unwrap().needs_answer, 1);
+        s.upsert_synced(HUB, ME, &msg("a2", ME, Some("release-notes"), "2026-12-03T10:00:06.000Z")).unwrap();
+        assert_eq!(s.chats().unwrap().iter().find(|c| c.peer == "acme.111111/release-notes").unwrap().needs_answer, 0);
+    }
+}

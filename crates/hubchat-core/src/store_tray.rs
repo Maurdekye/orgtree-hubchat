@@ -10,14 +10,16 @@ pub struct TrayChat {
 impl Store {
     /// Open chats, newest message in either direction first, independent of
     /// receipt/update timestamps. The dot also covers closed/history-only chats.
+    /// One entry per contact: its threads count with it (every message once).
     pub fn tray_overview(&self) -> Result<(Vec<TrayChat>, bool)> {
         self.with(|c| {
             let any: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM messages WHERE outgoing=0 AND seen=0)
                 OR EXISTS(SELECT 1 FROM history_marks WHERE old_unread>0)", [], |r| r.get(0))?;
-            let mut q = c.prepare("SELECT peer, SUM(CASE WHEN outgoing=0 AND seen=0 THEN 1 ELSE 0 END)
-                + (SELECT COALESCE(SUM(old_unread),0) FROM history_marks h WHERE h.peer=m.peer)
-                FROM messages m WHERE NOT EXISTS(SELECT 1 FROM closed_dms d WHERE d.peer=m.peer)
-                GROUP BY peer ORDER BY MAX(created_at) DESC, peer ASC")?;
+            let mut q = c.prepare("SELECT contact, SUM(CASE WHEN outgoing=0 AND seen=0 THEN 1 ELSE 0 END)
+                + (SELECT COALESCE(SUM(old_unread),0) FROM history_marks h
+                    WHERE h.peer=m.contact OR substr(h.peer,1,length(m.contact)+1)=m.contact||'/')
+                FROM messages m WHERE NOT EXISTS(SELECT 1 FROM closed_dms d WHERE d.peer=m.contact)
+                GROUP BY contact ORDER BY MAX(created_at) DESC, contact ASC")?;
             let rows = q.query_map([], |r| Ok(TrayChat { peer: r.get(0)?, unread: r.get::<_, i64>(1)?.max(0) as u64 }))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             Ok((rows, any))
