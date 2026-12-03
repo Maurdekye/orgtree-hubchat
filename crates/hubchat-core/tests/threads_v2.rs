@@ -355,6 +355,9 @@ async fn a_new_device_knows_every_thread_closed_ones_too_and_pages_each_by_itsel
     let page = a.load_older(&open_key).await.unwrap();
     assert!(page.added >= 49, "a page of the thread's own older messages: {page:?}");
     assert!(bodies(&a, &open_key).iter().all(|b| b.starts_with("open ")));
+    // the main conversation pages by itself too (a new device shows a chat's
+    // messages once it has paged them), and none of the thread's mail is in it
+    a.load_older(&bob_at).await.unwrap();
     assert_eq!(bodies(&a, &bob_at), ["main"], "the main conversation got none of them");
 }
 
