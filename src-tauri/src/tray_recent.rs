@@ -295,7 +295,7 @@ fn set_dot(app: &AppHandle, dot: bool) {
 mod tests {
     use super::{attention_dot, Clicks, Instant, Duration, typing_live};
     #[test]
-    fn heartbeat_expires_at_one_second_without_a_stop_event() {
+    fn heartbeat_expires_at_three_seconds_without_a_stop_event() {
         // 3 s after the last heartbeat (USER 2026-12-04 m42450a542540)
         let at=Instant::now();assert!(typing_live(at,at+Duration::from_millis(2900)));
         assert!(!typing_live(at,at+Duration::from_millis(3100)));

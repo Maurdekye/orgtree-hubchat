@@ -10,10 +10,10 @@ people we write to while our user writes. Both directions use the mail hub's
 
 A writer sends a **heartbeat** about every 500 ms while it writes. There is
 no start message and no stop message: the heartbeats simply stop. The
-receiver shows the indicator while the last heartbeat **arrived** within one
-second, by its own clock. So the indicator can't get stuck: a writer that
-crashes, loses its connection or forgets to stop leaves nothing behind, and
-clock skew between machines plays no part.
+receiver shows the indicator while the last heartbeat **arrived** within three
+seconds (one second before Hubchat 1.6.0), by its own clock. So the indicator
+can't get stuck: a writer that crashes, loses its connection or forgets to stop
+leaves nothing behind, and clock skew between machines plays no part.
 
 ## Shown: someone writes to us
 
@@ -72,9 +72,11 @@ clock skew between machines plays no part.
 
 - `IDLE` 3 s: "stop sending once the user pauses", read with the earlier
   "after a few seconds idle" (user 2026-10-13 22:33Z).
-- `PACE` 250 ms, the composer's 250 ms throttle, and the 1 s window fit the
-  hub's limits: one heartbeat per sender and recipient per 300 ms, kept 2 s,
-  relayed while under 1 s old.
+- `PACE` 250 ms and the composer's 250 ms throttle fit the hub's limits: one
+  heartbeat per sender and recipient per 300 ms, kept 2 s, relayed while under
+  1 s old. That 1 s is the hub's relay freshness (a heartbeat older than that
+  is not passed on); the display timer is separate: the row stays 3 s after the
+  last heartbeat that arrived (USER 2026-12-04 m42450a542540).
 
 ## Tests
 
