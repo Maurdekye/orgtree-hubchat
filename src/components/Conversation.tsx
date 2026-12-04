@@ -649,7 +649,8 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onContactInfo, 
       // Re-fetch act on the chat on screen, Close DM on the contact with its threads
       newThreadEntry(contact, c, hubs),
       ...(unread > 0 ? [markReadEntry(peer)] : []),
-      { label: REFETCH_LABEL, icon: "history" as const, run: () => void refetchChat(peer) },
+      // (what is left of a removed thread is on no hub: there is nothing to fetch again)
+      ...(threadName && isLeftover(threadName) ? [] : [{ label: REFETCH_LABEL, icon: "history" as const, run: () => void refetchChat(peer) }]),
       ...(threadInfo ? [threadOpenEntry(threadInfo)] : []),
       ...(onCloseDm ? [{ label: "Close DM", icon: "close" as const, run: onCloseDm }] : []),
       "sep" as const,
@@ -717,7 +718,7 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onContactInfo, 
               : via ? <><span className={"sep" + gone(parts.hub)} /><span className="chip hubchip" title={"Messages go through hub " + via.name}>via {via.name}</span></> : null}
           </div>
         </div>
-        <button className="icon-btn" onClick={() => void refetchChat(peer)} title={REFETCH_LABEL} aria-label={REFETCH_LABEL}><Icon name="history" /></button>
+        {threadName && isLeftover(threadName) ? null : <button className="icon-btn" onClick={() => void refetchChat(peer)} title={REFETCH_LABEL} aria-label={REFETCH_LABEL}><Icon name="history" /></button>}
         <button className="icon-btn" onClick={copyAddr} title="Copy address" aria-label="Copy address"><Icon name="copy" /></button>
         <button className={"icon-btn" + (infoOn ? " on" : "")} onClick={onContact} title="Contact info (Ctrl+I)" aria-label="Contact info" aria-pressed={!!infoOn}><Icon name="info" /></button>
         {threadInfo ? <button className="icon-btn" onClick={() => void setThreadOpen(threadInfo, !threadInfo.open)} title={threadInfo.open ? "Close thread (for both sides)" : "Reopen thread"} aria-label={threadInfo.open ? "Close thread" : "Reopen thread"}><Icon name={threadInfo.open ? "check_circle" : "restart"} /></button> : null}

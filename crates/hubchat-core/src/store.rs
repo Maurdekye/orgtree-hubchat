@@ -640,6 +640,7 @@ impl Store {
             tx.execute("DELETE FROM meta WHERE substr(key, 1, length(?1)) = ?1", [format!("refetch.resume.{url} ")])?;
             relabel(&tx, url)?;
             forget_hub_sync(&tx, url)?;
+            store_threads::forget_hub(&tx, url)?;
             tx.execute("DELETE FROM hubs WHERE url=?", [url])?;
             tx.commit()
         })

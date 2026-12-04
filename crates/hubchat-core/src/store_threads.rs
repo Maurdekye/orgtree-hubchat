@@ -174,6 +174,25 @@ fn dissolve(tx: &rusqlite::Transaction<'_>, contact: &str, thread: &str) -> rusq
     Ok(())
 }
 
+/// Hub `url` is being removed from this device: its copies of threads go, and a thread no other hub holds is
+/// dissolved as when its hub removes it (history joins the main conversation, what was never sent stays under
+/// what is left of it, and the conversation's word ends, so a thread made later under the name is another).
+/// Called before the hub's row is deleted, which would only drop the rows (review 2026-12-04, HC-20).
+pub(crate) fn forget_hub(tx: &rusqlite::Transaction<'_>, url: &str) -> rusqlite::Result<()> {
+    let held: Vec<(String, String)> = {
+        let mut st = tx.prepare("SELECT contact, thread FROM threads WHERE hub=?")?;
+        let rows = st.query_map([url], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    tx.execute("DELETE FROM threads WHERE hub=?", [url])?;
+    for (contact, thread) in held {
+        if !held_elsewhere(tx, url, &contact, &thread)? {
+            dissolve(tx, &contact, &thread)?;
+        }
+    }
+    Ok(())
+}
+
 /// The hubs that hold a thread, each with its id of it, as JSON `{"<hub>": "<id>"}`.
 pub(crate) fn ids_json(c: &rusqlite::Connection, contact: &str, thread: &str) -> rusqlite::Result<String> {
     let mut st = c.prepare("SELECT hub, id FROM threads WHERE contact=? AND thread=? ORDER BY hub")?;
@@ -478,7 +497,9 @@ impl Store {
     pub fn threads(&self) -> Result<Vec<Thread>> {
         self.with(|c| {
             let mut st = c.prepare(
-                "SELECT contact, thread, hub, COALESCE(owed, open), listening, active_now, created_by, created_at, state_by, state_at,
+                // what was picked here, else what the hub is being asked right now, else what it last said: a
+                // close on its way reads closed also after a reopen was picked and taken back (HC-18)
+                "SELECT contact, thread, hub, COALESCE(owed, telling, open), listening, active_now, created_by, created_at, state_by, state_at,
                         EXISTS(SELECT 1 FROM closed_dms d WHERE d.peer=threads.contact),
                         COALESCE((SELECT value FROM meta WHERE key='threads.of.' || threads.contact || '/' || threads.thread), '')
                  FROM threads ORDER BY contact, thread, hub",
@@ -981,6 +1002,70 @@ mod tests {
         assert!(!s.claim_thread_telling(HUB, ORG, name, "1", false, Some(3)).unwrap());
     }
 
+    /// Review 2026-12-04, HC-13: a reply typed on a thread's notification is a message of that thread, sent as
+    /// one, and a thread that is gone takes none.
+    #[test]
+    fn a_notification_reply_in_a_thread_is_queued_for_that_thread() {
+        let s = store();
+        let me = "me.000000";
+        s.set_meta("identity.address", me).unwrap();
+        let key = "acme.111111/release-notes";
+        let (live, late) = ("bb05866b-b96c-46c0-ae3f-236b3dd65fa2", "cc05866b-b96c-46c0-ae3f-236b3dd65fa3");
+        s.hear_threads(HUB, &[is("1", "release-notes", "open", 1)], false).unwrap();
+        assert!(s.queue_notification_reply(me, live, key, "from the notification").unwrap());
+        assert_eq!(s.thread_send_hubs(live).unwrap(), vec![HUB.to_owned()], "the worker has a hub to send it through");
+        assert_eq!(s.thread_send_ref(live, key, HUB).unwrap(), SendRef::As("1".into()));
+        // the thread goes: a reply to an old notification of it is refused, and nothing is queued
+        s.hear_threads(HUB, &[ThreadChange::Gone { id: "1".into(), with: ORG.into(), thread: "release-notes".into() }], false).unwrap();
+        assert!(s.queue_notification_reply(me, late, key, "too late").is_err());
+        assert!(s.message(late).unwrap().is_none());
+        // POSITIVE CONTROL: the main conversation takes a reply as it always did
+        assert!(s.queue_notification_reply(me, late, ORG, "plain").unwrap());
+    }
+
+    /// HC-18: what the hub is being asked shows until its answer, whatever was picked and taken back meanwhile.
+    #[test]
+    fn a_close_on_its_way_reads_closed_after_a_reopen_was_picked_and_taken_back() {
+        let s = store();
+        let name = "release-notes";
+        let pick = |s: &Store, open: bool| {
+            let on = s.thread_hubs(ORG, name).unwrap().remove(0);
+            s.set_thread_owed(HUB, ORG, name, (on.telling.unwrap_or(on.open) != open).then_some(open)).unwrap();
+        };
+        s.hear_threads(HUB, &[is("1", name, "open", 1)], false).unwrap();
+        assert!(s.threads().unwrap()[0].open, "POSITIVE CONTROL");
+        pick(&s, false);
+        assert!(s.claim_thread_telling(HUB, ORG, name, "1", false, Some(1)).unwrap());
+        pick(&s, true);
+        assert!(s.threads().unwrap()[0].open, "the reopen picked meanwhile shows");
+        pick(&s, false);
+        assert_eq!(s.thread_hubs(ORG, name).unwrap()[0].owed, None, "taken back: the close on its way is what was wanted");
+        assert!(!s.threads().unwrap()[0].open, "and the window reads closed, not the state the hub last told");
+    }
+
+    /// HC-20: a hub removed from this device takes its threads the way a removal does.
+    #[test]
+    fn removing_a_hub_dissolves_the_threads_only_it_held() {
+        let s = store();
+        let out = |id: &str, key: &str| NewOutgoing { id: id.into(), peer: key.into(), body: id.into(), kind: None, reply_to: None, attachments: vec![] };
+        s.hear_threads(HUB, &[is("1", "only-here", "open", 1), is("2", "on-both", "open", 1)], false).unwrap();
+        s.hear_threads(HUB2, &[is("9", "on-both", "open", 1)], false).unwrap();
+        s.queue_outgoing(&out("q1", "acme.111111/only-here"), "2026-12-03T10:00:05.000Z").unwrap();
+        s.queue_outgoing(&out("q2", "acme.111111/on-both"), "2026-12-03T10:00:06.000Z").unwrap();
+        let (first, both) = (s.thread_of(ORG, "only-here").unwrap().unwrap(), s.thread_of(ORG, "on-both").unwrap().unwrap());
+        s.remove_hub(HUB).unwrap();
+        assert_eq!(s.thread_of(ORG, "only-here").unwrap(), None);
+        assert!(s.message("q1").unwrap().unwrap().peer.starts_with("acme.111111/only-here~"), "what was never sent stays with what is left of it");
+        // the thread the other hub still holds is the same conversation, with its queued mail
+        assert_eq!(s.thread_of(ORG, "on-both").unwrap(), Some(both));
+        assert_eq!(s.message("q2").unwrap().unwrap().peer, "acme.111111/on-both");
+        assert_eq!(s.thread_send_hubs("q2").unwrap(), vec![HUB2.to_owned()]);
+        // a thread made later under the dissolved name is another conversation
+        s.add_hub(HUB, "t1").unwrap();
+        s.hear_threads(HUB, &[is("7", "only-here", "open", 1)], false).unwrap();
+        assert_ne!(s.thread_of(ORG, "only-here").unwrap(), Some(first));
+    }
+
     /// Second batch, finding 5: a late answer is about the thread it was asked for.
     #[test]
     fn a_late_answer_to_a_close_says_nothing_of_the_thread_made_since() {
@@ -1036,6 +1121,9 @@ mod tests {
         // with no thread of the name at all, a save that names one keeps nothing either
         s.hear_threads(HUB, &[ThreadChange::Gone { id: "2".into(), with: ORG.into(), thread: "release-notes".into() }], false).unwrap();
         s.set_draft_answers_of(key, &picks, Some(&second)).unwrap();
+        assert_eq!(s.draft_answers(key).unwrap(), None);
+        // nor does one that names none (HC-20)
+        s.set_draft_answers(key, &picks).unwrap();
         assert_eq!(s.draft_answers(key).unwrap(), None);
     }
 

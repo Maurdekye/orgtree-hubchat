@@ -500,6 +500,8 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
   useEffect(() => {
     if (!restore) return;
     takeRestore(peer);
+    // (never one written in another thread of this name: `discardLocal` keeps those where they are)
+    if (restore.of && restore.of !== ofs.current.get(peer)) return;
     if (textRef.current.trim() !== "" || attsRef.current.length > 0) return;
     setText(restore.body); setCaret(restore.body.length); setAtts(restore.attachments ?? []); noteDraft(peer, restore.body);
     const ids = restore.replies ?? (restore.reply_to ? [restore.reply_to] : []);

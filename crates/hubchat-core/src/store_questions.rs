@@ -78,10 +78,13 @@ impl Store {
             return Err(Error::Invalid("too many replies or answers at once".into()));
         }
         self.with(|c| {
-            if let (Some(of), (contact, Some(thread))) = (of, crate::chat::split(peer)) {
-                // only for the conversation that is there now: another's, or none at all, keeps nothing
-                if super::store_threads::of(c, contact, thread)?.as_deref() != Some(of) {
-                    return Ok(());
+            if let (contact, Some(thread)) = crate::chat::split(peer) {
+                // only for the conversation that is there now: another's keeps nothing, and a thread this device
+                // does not have keeps none at all, named or not (as `set_draft_of`; review 2026-12-04, HC-20)
+                match (super::store_threads::of(c, contact, thread)?, of) {
+                    (None, _) => return c.execute("DELETE FROM draft_answers WHERE peer=?", [peer]).map(|_| ()),
+                    (Some(now), Some(of)) if now != of => return Ok(()),
+                    _ => {}
                 }
             }
             if d.replies.is_empty() && d.picks.is_empty() {

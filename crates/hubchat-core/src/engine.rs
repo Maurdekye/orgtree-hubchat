@@ -2529,7 +2529,11 @@ impl Engine {
                 crate::store::SendRef::NotMine => return Ok(true),
                 // this hub's copy is not the thread it was queued for, but another hub still holds that one:
                 // back to the queue, whose route picks among those
-                _ if !self.store.thread_send_hubs(id)?.is_empty() => {
+                // (not one with a file that exists only on this hub: it can go through no other, `route_of`
+                // would hand it back here for ever, so it ends here; review 2026-12-04, HC-19)
+                _ if !self.store.thread_send_hubs(id)?.is_empty()
+                    && !m.attachments.iter().any(|a| a.state == "uploaded" && a.staged_path.is_none() && a.source.is_none() && a.hub.as_deref() == Some(url.as_str())) =>
+                {
                     self.store.requeue_send(id)?;
                     return Ok(false);
                 }

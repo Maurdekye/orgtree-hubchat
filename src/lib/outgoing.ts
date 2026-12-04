@@ -91,6 +91,12 @@ export class Outgoing {
     void this.run(found.msg);
   }
 
+  /** The message of a local row, left where it is. */
+  find(id: string): NewOutgoing | null {
+    for (const rows of this.byPeer.values()) { const row = rows.find((r) => r.msg.id === id); if (row) return row.msg; }
+    return null;
+  }
+
   /** Discard: the bubble goes; the message is returned so the caller can restore it into an empty composer. */
   discard(id: string): NewOutgoing | null {
     for (const [peer, rows] of this.byPeer) {

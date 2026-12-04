@@ -41,8 +41,21 @@ impl Store {
             }
             let consumed = tx.execute("INSERT OR IGNORE INTO notification_replies(id) VALUES(?)", [id]).map_err(db)?;
             if consumed == 0 { return Ok(false); }
+            // A reply to a thread's notification is a message of that thread: it keeps the hubs that hold the
+            // thread now and their ids, as every queued thread message does (`messages.thread_ids`), or the send
+            // worker could never send it. A thread that is gone takes no reply (review 2026-12-04, HC-13).
+            let thread_ids: Option<String> = match crate::chat::split(peer) {
+                (contact, Some(thread)) => {
+                    let ids = if crate::chat::valid_thread(thread) { super::store_threads::ids_json(&tx, contact, thread).map_err(db)? } else { "{}".to_owned() };
+                    if ids == "{}" {
+                        return Err(Error::Invalid(crate::chat::THREAD_GONE.into()));
+                    }
+                    Some(ids)
+                }
+                _ => None,
+            };
             let at = now();
-            tx.execute("INSERT INTO messages(id,peer,outgoing,body,sent_at,created_at,state) VALUES(?,?,1,?,?,?,'queued')", params![id, peer, body, at, at]).map_err(db)?;
+            tx.execute("INSERT INTO messages(id,peer,outgoing,body,sent_at,created_at,state,thread_ids) VALUES(?,?,1,?,?,?,'queued',?)", params![id, peer, body, at, at, thread_ids]).map_err(db)?;
             show_local_outgoing(&tx, peer, &at).map_err(db)?;
             tx.commit().map_err(db)?;
             Ok(true)

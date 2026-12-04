@@ -176,11 +176,29 @@ impl Engine {
     pub(super) async fn tell_threads(&self, client: &HubClient, url: &str, features: &[String]) -> Result<()> {
         // nothing is being asked of this hub while its sync is here (a turn that broke off left its mark)
         self.store.clear_thread_telling(url)?;
-        let owed = self.store.threads_owed(url)?;
-        if owed.is_empty() {
-            return Ok(());
-        }
         let able = features.iter().any(|f| f == FEATURE);
+        // A choice made while the one before it was on its way becomes owed when that one is answered: it is told
+        // in this same turn, not after the next long poll (review 2026-12-04, HC-18). A thread whose hub failed
+        // (5xx) waits for the next turn, and the passes are bounded.
+        let mut waits: std::collections::HashSet<(String, String)> = std::collections::HashSet::new();
+        let mut any = false;
+        for _pass in 0..4 {
+            let owed: Vec<_> = self.store.threads_owed(url)?.into_iter().filter(|o| !waits.contains(&(o.0.clone(), o.1.clone()))).collect();
+            if owed.is_empty() {
+                break;
+            }
+            any = true;
+            self.tell_owed(client, url, able, owed, &mut waits).await?;
+        }
+        if any {
+            self.host.event(Event::Threads);
+        }
+        Ok(())
+    }
+
+    /// One pass of `tell_threads` over what was owed when it was read. `waits` gains the threads whose request
+    /// the hub failed, or that were not this pass's to ask.
+    async fn tell_owed(&self, client: &HubClient, url: &str, able: bool, owed: Vec<(String, String, bool, Option<i64>, String)>, waits: &mut std::collections::HashSet<(String, String)>) -> Result<()> {
         for (contact, thread, open, rev, id) in owed {
             // What comes back is about the thread with THIS id: the store applies it, and ends the debt, only
             // while this device still holds that thread on this hub (`thread_state_told`). An answer that
@@ -206,7 +224,10 @@ impl Engine {
                     Some(400..=499) => {
                         self.store.thread_state_told(url, &contact, &thread, &id, open, None)?;
                     }
-                    Some(_) => self.store.clear_thread_telling(url)?,
+                    Some(_) => {
+                        self.store.clear_thread_telling(url)?;
+                        waits.insert((contact, thread));
+                    }
                     None => {
                         self.store.clear_thread_telling(url)?;
                         return Err(e);
@@ -214,7 +235,6 @@ impl Engine {
                 },
             }
         }
-        self.host.event(Event::Threads);
         Ok(())
     }
 

@@ -9,7 +9,7 @@ import { getSnap, refreshThreads, useSendRoute, useSnap } from "../lib/store";
 import { closeDm, openDm } from "../lib/dm";
 import { useNavigationIntent } from "../lib/navigationIntent";
 import { chatLinkGo } from "../lib/chatlink";
-import { contactOf, threadOf } from "../lib/chatkey";
+import { contactOf, isLeftover, threadOf } from "../lib/chatkey";
 import { findThread, THREAD_NOT_HERE } from "../lib/threads";
 import { chatLinkHere, hasChat, newThreadEntry, setThreadOpen, useDraftStart } from "../lib/threadui";
 import { useLauncherTheme } from "../lib/shortcutAvatars";
@@ -159,7 +159,7 @@ export function ConvMenu({ peer, onContact, onClose, onCloseDm }: { peer: string
         <button className="mi" role="menuitem" disabled={fresh.disabled} title={fresh.title} onClick={() => { onClose(); fresh.run(); }}><Icon name="thread" />{fresh.label}{fresh.disabled && fresh.title ? <span className="s mi-why">{fresh.title}</span> : null}</button>
         {thread ? <button className="mi" role="menuitem" onClick={() => { onClose(); void setThreadOpen(thread, !thread.open); }}><Icon name={thread.open ? "check_circle" : "restart"} />{thread.open ? "Close thread" : "Reopen thread"}</button> : null}
         {unread > 0 ? <button className="mi" role="menuitem" onClick={() => { onClose(); void markChatRead(peer); }}><Icon name="done_all" />{MARK_READ_LABEL}</button> : null}
-        <button className="mi" role="menuitem" onClick={() => { onClose(); void refetchChat(peer); }}><Icon name="history" />{REFETCH_LABEL}</button>
+        {isLeftover(threadOf(peer) ?? "") ? null : <button className="mi" role="menuitem" onClick={() => { onClose(); void refetchChat(peer); }}><Icon name="history" />{REFETCH_LABEL}</button>}
         <button className="mi" role="menuitem" onClick={onCloseDm}><Icon name="close" />Close DM</button>
         {(() => { const b = blockEntry(contact, snap.byAddr.get(contact), snap.state?.hubs || []); return <button className={"mi" + (b.bad ? " bad" : "")} role="menuitem" disabled={b.disabled} title={b.title} onClick={() => { onClose(); b.run(); }}><Icon name="block" />{b.label}</button>; })()}
       </div>

@@ -426,7 +426,13 @@ export const holdsDraft = (peer: string, d: string) => outgoing.holdsBody(peer, 
 const restores = new Map<string, NewOutgoing>();
 const restoreSubs = new Set<() => void>();
 const subscribeRestore = (f: () => void) => { restoreSubs.add(f); return () => { restoreSubs.delete(f); }; };
+/** The words when a failed message of a thread that has gone is discarded: it stays, to read and copy. */
+export const DISCARD_OTHER_THREAD = "This was written in a thread that is gone. It stays here so you can copy what you need; it cannot go back into the message box.";
 export function discardLocal(id: string) {
+  // A message written in a thread that has gone (another has its name now, or none) is not put into the box of
+  // the thread that is there: it stays where it is (review 2026-12-04: the replacement's empty box took it).
+  const held = outgoing.find(id);
+  if (held?.of && threadOf(held.peer) && getSnap().threads.find((t) => t.key === held.peer)?.of !== held.of) { toast(DISCARD_OTHER_THREAD); return; }
   const m = outgoing.discard(id);
   if (!m) return;
   restores.set(m.peer, m); restoreSubs.forEach((f) => f());
