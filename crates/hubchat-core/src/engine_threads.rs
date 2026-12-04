@@ -157,8 +157,10 @@ impl Engine {
             return Err(Error::Invalid("None of your hubs has this thread any more.".into()));
         }
         for h in on {
-            // a hub that already says so is owed nothing
-            let owed = (h.open != open).then_some(open);
+            // a hub that already says so is owed nothing. A close or reopen that is being asked of the hub
+            // right now counts as said: picked again the other way before its answer, the new choice is owed
+            // (it is told after the answer, on the answer's revision; `thread_state_told`)
+            let owed = (h.telling.unwrap_or(h.open) != open).then_some(open);
             self.store.set_thread_owed(&h.hub, contact, name, owed)?;
         }
         self.host.event(Event::Threads);
@@ -172,6 +174,8 @@ impl Engine {
     /// no longer, and the row shows the hub's word again. A server error
     /// waits for the next turn; a network failure ends the session.
     pub(super) async fn tell_threads(&self, client: &HubClient, url: &str, features: &[String]) -> Result<()> {
+        // nothing is being asked of this hub while its sync is here (a turn that broke off left its mark)
+        self.store.set_thread_telling(url, None)?;
         let owed = self.store.threads_owed(url)?;
         if owed.is_empty() {
             return Ok(());
@@ -185,6 +189,7 @@ impl Engine {
                 self.store.thread_state_told(url, &contact, &thread, &id, open, None)?;
                 continue;
             }
+            self.store.set_thread_telling(url, Some((&contact, &thread, &id, open)))?;
             match client.set_thread_state(&self.me, &contact, &thread, open, rev, Some(&id)).await {
                 Ok(t) => {
                     // the thread changed on the hub since the choice was made here: the hub's state
@@ -197,8 +202,11 @@ impl Engine {
                     Some(400..=499) => {
                         self.store.thread_state_told(url, &contact, &thread, &id, open, None)?;
                     }
-                    Some(_) => {}
-                    None => return Err(e),
+                    Some(_) => self.store.set_thread_telling(url, None)?,
+                    None => {
+                        self.store.set_thread_telling(url, None)?;
+                        return Err(e);
+                    }
                 },
             }
         }

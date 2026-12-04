@@ -53,6 +53,9 @@ pub struct ThreadOn {
     /// A close (false) or reopen (true) picked here that the hub is still
     /// to be told.
     pub owed: Option<bool>,
+    /// The close (false) or reopen (true) the hub is being asked for right
+    /// now: its answer has not come yet.
+    pub telling: Option<bool>,
 }
 
 /// Where this device's thread news from the hub stands (its cursor).
@@ -194,6 +197,14 @@ pub(crate) fn of(c: &rusqlite::Connection, contact: &str, thread: &str) -> rusql
     Ok(Some(word.unwrap_or_default()))
 }
 
+/// A thread as a send was admitted for it (`Store::thread_admitted`): which conversation (`Thread.of`) and
+/// the hubs that held it then, each with its id (JSON, as `messages.thread_ids` keeps it).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Admitted {
+    pub of: String,
+    pub ids: String,
+}
+
 /// What the send worker may do with a queued thread message on one hub (`Store::thread_send_ref`).
 #[derive(Debug, Clone, PartialEq)]
 pub enum SendRef {
@@ -316,6 +327,49 @@ impl Store {
         self.with(|c| of(c, contact, thread))
     }
 
+    /// The thread as a send is admitted for it now, read in one step (None: no hub holds it).
+    pub fn thread_admitted(&self, contact: &str, thread: &str) -> Result<Option<Admitted>> {
+        self.with(|c| {
+            let Some(word) = of(c, contact, thread)? else { return Ok(None) };
+            Ok(Some(Admitted { of: word, ids: ids_json(c, contact, thread)? }))
+        })
+    }
+
+    /// The hubs queued message `id` may still go through: those that hold, under the id the message was
+    /// queued with, the thread it was written for. Automatic sending picks among these only, so a hub whose
+    /// copy was replaced is not chosen while another original copy can take the message (review 2026-12-04).
+    pub fn thread_send_hubs(&self, id: &str) -> Result<Vec<String>> {
+        self.with(|c| {
+            let row: Option<(String, Option<String>)> = c.query_row("SELECT peer, thread_ids FROM messages WHERE id=?", [id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+            let Some((peer, Some(ids))) = row else { return Ok(Vec::new()) };
+            let (contact, Some(thread)) = crate::chat::split(&peer) else { return Ok(Vec::new()) };
+            let queued: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&ids).unwrap_or_default();
+            let mut st = c.prepare("SELECT hub, id FROM threads WHERE contact=? AND thread=? ORDER BY hub")?;
+            let rows = st.query_map([contact, thread], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            let mut out = Vec::new();
+            for row in rows {
+                let (hub, held) = row?;
+                if queued.get(&hub).and_then(|v| v.as_str()) == Some(held.as_str()) {
+                    out.push(hub);
+                }
+            }
+            Ok(out)
+        })
+    }
+
+    /// `hub` is being asked now to close (false) or reopen (true) the thread with id `id`; None: nothing is
+    /// being asked of that hub (its sync starts a turn). Until the answer is here, a choice made in the window
+    /// is weighed against what is being asked, not against the state the hub last told (`set_thread_open`).
+    pub fn set_thread_telling(&self, hub: &str, told: Option<(&str, &str, &str, bool)>) -> Result<()> {
+        self.with(|c| {
+            match told {
+                None => c.execute("UPDATE threads SET telling=NULL WHERE hub=? AND telling IS NOT NULL", [hub]),
+                Some((contact, thread, id, open)) => c.execute("UPDATE threads SET telling=?5 WHERE hub=?1 AND contact=?2 AND thread=?3 AND id=?4", params![hub, contact, thread, id, open]),
+            }
+            .map(|_| ())
+        })
+    }
+
     /// One thread as `hub` just told it (the answer to a create, a close or
     /// a reopen).
     pub fn put_thread(&self, hub: &str, t: &HubThread) -> Result<()> {
@@ -339,10 +393,24 @@ impl Store {
             if now.as_deref() != Some(id) {
                 return Ok(false);
             }
-            if let Some(t) = answer.filter(|t| t.id == id && t.with == contact && t.thread == thread) {
-                put(&tx, hub, t)?;
-            }
-            tx.execute("UPDATE threads SET owed=NULL, owed_rev=NULL WHERE hub=?1 AND contact=?2 AND thread=?3 AND id=?4 AND owed=?5", params![hub, contact, thread, id, open])?;
+            let applied = match answer.filter(|t| t.id == id && t.with == contact && t.thread == thread) {
+                Some(t) => {
+                    put(&tx, hub, t)?;
+                    true
+                }
+                None => false,
+            };
+            // What was asked is done. A DIFFERENT choice made while it was on its way stays owed (review
+            // 2026-12-04: Close, then Reopen before the Close was answered, ended closed with nothing queued):
+            // it was made knowing the first, so it goes out on the revision the hub just answered with. One
+            // that asks for what the hub now says is owed nothing (`put` ends it, as does the line below).
+            tx.execute(
+                "UPDATE threads SET telling=NULL,
+                        owed=CASE WHEN owed=?5 OR owed=open THEN NULL ELSE owed END,
+                        owed_rev=CASE WHEN owed=?5 OR owed=open THEN NULL WHEN ?6 THEN rev ELSE owed_rev END
+                  WHERE hub=?1 AND contact=?2 AND thread=?3 AND id=?4",
+                params![hub, contact, thread, id, open, applied],
+            )?;
             tx.commit()?;
             Ok(true)
         })
@@ -472,8 +540,8 @@ impl Store {
     /// word on it.
     pub fn thread_hubs(&self, contact: &str, thread: &str) -> Result<Vec<ThreadOn>> {
         self.with(|c| {
-            let mut st = c.prepare("SELECT hub, id, open, rev, owed FROM threads WHERE contact=? AND thread=? ORDER BY hub")?;
-            let rows = st.query_map([contact, thread], |r| Ok(ThreadOn { hub: r.get(0)?, id: r.get(1)?, open: r.get(2)?, rev: r.get(3)?, owed: r.get(4)? }))?;
+            let mut st = c.prepare("SELECT hub, id, open, rev, owed, telling FROM threads WHERE contact=? AND thread=? ORDER BY hub")?;
+            let rows = st.query_map([contact, thread], |r| Ok(ThreadOn { hub: r.get(0)?, id: r.get(1)?, open: r.get(2)?, rev: r.get(3)?, owed: r.get(4)?, telling: r.get(5)? }))?;
             rows.collect()
         })
     }
@@ -820,7 +888,7 @@ mod tests {
         let key = "acme.111111/release-notes";
         let out = |id: &str| NewOutgoing { id: id.into(), peer: key.into(), body: "written in the first".into(), kind: None, reply_to: None, attachments: vec![] };
         s.hear_threads(HUB, &[is("1", "release-notes", "open", 1)], false).unwrap();
-        let first = s.thread_of(ORG, "release-notes").unwrap().expect("held");
+        let first = s.thread_admitted(ORG, "release-notes").unwrap().expect("held");
         assert!(s.queue_prepared_for(&out("ok"), "2026-12-03T10:00:05.000Z", &[], &[], None, &[], Some(&first)).unwrap(), "POSITIVE CONTROL");
         // while the next one's files were being copied, another thread took the name
         s.hear_threads(HUB, &[is("2", "release-notes", "open", 1)], false).unwrap();
@@ -830,6 +898,67 @@ mod tests {
         s.hear_threads(HUB, &[ThreadChange::Gone { id: "2".into(), with: ORG.into(), thread: "release-notes".into() }], false).unwrap();
         assert!(!s.queue_prepared_for(&out("gone"), "2026-12-03T10:00:07.000Z", &[], &[], None, &[], Some(&first)).unwrap());
         assert_eq!(s.thread_of(ORG, "release-notes").unwrap(), None);
+    }
+
+    /// The ids a message keeps are those of the moment it was admitted, and automatic sending picks among the
+    /// hubs that still hold that thread under them (review 2026-12-04, first hand-in of round 2).
+    #[test]
+    fn a_message_goes_through_a_hub_that_still_holds_the_thread_it_was_admitted_for() {
+        let s = store();
+        let key = "acme.111111/release-notes";
+        let out = |id: &str| NewOutgoing { id: id.into(), peer: key.into(), body: id.into(), kind: None, reply_to: None, attachments: vec![] };
+        s.hear_threads(HUB, &[is("1", "release-notes", "open", 1)], false).unwrap();
+        s.hear_threads(HUB2, &[is("5", "release-notes", "open", 1)], false).unwrap();
+        let admitted = s.thread_admitted(ORG, "release-notes").unwrap().expect("held");
+        // while its files are copied, one hub's copy is replaced; the other still holds the conversation
+        s.hear_threads(HUB, &[is("2", "release-notes", "open", 1)], false).unwrap();
+        assert_eq!(s.thread_of(ORG, "release-notes").unwrap().as_deref(), Some(admitted.of.as_str()), "the same conversation");
+        assert!(s.queue_prepared_for(&out("x"), "2026-12-03T10:00:05.000Z", &[], &[], None, &[], Some(&admitted)).unwrap());
+        assert_eq!(s.thread_send_hubs("x").unwrap(), vec![HUB2.to_owned()], "only the hub with the original copy");
+        assert_eq!(s.thread_send_ref("x", key, HUB).unwrap(), SendRef::NotThere, "never as the copy made meanwhile");
+        assert_eq!(s.thread_send_ref("x", key, HUB2).unwrap(), SendRef::As("5".into()));
+        // POSITIVE CONTROL: one queued now may take either hub
+        s.queue_outgoing(&out("y"), "2026-12-03T10:00:06.000Z").unwrap();
+        assert_eq!(s.thread_send_hubs("y").unwrap(), vec![HUB.to_owned(), HUB2.to_owned()]);
+        // the last original copy goes: none is left to choose
+        s.hear_threads(HUB2, &[is("6", "release-notes", "open", 1)], false).unwrap();
+        assert!(s.thread_send_hubs("x").unwrap().is_empty());
+    }
+
+    /// Close, then Reopen before the hub answered the Close: the later choice stays owed and goes out on the
+    /// revision the hub answered with (review 2026-12-04: it ended closed with nothing queued).
+    #[test]
+    fn a_choice_made_while_the_one_before_is_being_told_is_kept() {
+        let s = store();
+        let name = "release-notes";
+        // what Engine::set_thread_open decides for one hub's copy
+        let pick = |s: &Store, open: bool| {
+            let on = s.thread_hubs(ORG, name).unwrap().remove(0);
+            s.set_thread_owed(HUB, ORG, name, (on.telling.unwrap_or(on.open) != open).then_some(open)).unwrap();
+        };
+        s.hear_threads(HUB, &[is("1", name, "open", 1)], false).unwrap();
+        pick(&s, false);
+        // the hub is being asked to close it; before its answer, Reopen is picked
+        s.set_thread_telling(HUB, Some((ORG, name, "1", false))).unwrap();
+        pick(&s, true);
+        assert_eq!(s.thread_hubs(ORG, name).unwrap()[0].owed, Some(true), "the later choice is owed");
+        // the hub answers the Close
+        assert!(s.thread_state_told(HUB, ORG, name, "1", false, Some(&t("1", name, "closed", 2))).unwrap());
+        assert_eq!(s.threads_owed(HUB).unwrap(), [(ORG.to_owned(), name.to_owned(), true, Some(2), "1".to_owned())], "the reopen is still to be told, on the answered revision");
+        assert_eq!(s.thread_hubs(ORG, name).unwrap()[0].telling, None);
+        // ...and its answer ends it
+        assert!(s.thread_state_told(HUB, ORG, name, "1", true, Some(&t("1", name, "open", 3))).unwrap());
+        assert!(s.threads_owed(HUB).unwrap().is_empty());
+        // POSITIVE CONTROL: with nothing being told, picking back what the hub says owes nothing
+        pick(&s, false);
+        pick(&s, true);
+        assert!(s.threads_owed(HUB).unwrap().is_empty());
+        // a refusal of what was asked leaves a later choice that asks for what the hub has owed nothing
+        pick(&s, false);
+        s.set_thread_telling(HUB, Some((ORG, name, "1", false))).unwrap();
+        pick(&s, true);
+        assert!(s.thread_state_told(HUB, ORG, name, "1", false, None).unwrap());
+        assert!(s.threads_owed(HUB).unwrap().is_empty(), "the hub kept it open, which is what was picked last");
     }
 
     /// Second batch, finding 5: a late answer is about the thread it was asked for.

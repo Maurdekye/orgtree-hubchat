@@ -331,7 +331,9 @@ END;
     // hub's word on the threads we have there: its id (a name used again is
     // another thread), open or closed, what the other side reports for it
     // (none: NULL), and a close or reopen picked here that the hub is still
-    // to be told (`owed`); `stale` marks a row from before the hub's thread
+    // to be told (`owed`), and the one it is being told right now
+    // (`telling`: its answer is not here yet, so a choice made meanwhile
+    // is weighed against it); `stale` marks a row from before the hub's thread
     // news started over, until that hub names it again. Every saved hub
     // sorts the thread mail this device stored flat into its threads once
     // (engine_threads `refile`). `messages.thread_ids`: for a message
@@ -356,6 +358,7 @@ END;
          active_now INTEGER,
          owed       INTEGER,
          owed_rev   INTEGER,
+         telling    INTEGER,
          stale      INTEGER NOT NULL DEFAULT 0,
          PRIMARY KEY (hub, contact, thread)
        );
@@ -928,20 +931,23 @@ impl Store {
     /// (`Thread.of`) when the send was taken, before its files were copied. In the queueing transaction the
     /// thread must still be that conversation; a thread that went meanwhile, with or without another under its
     /// name, queues nothing (false). Review 2026-12-04, second batch.
-    pub(crate) fn queue_prepared_for(&self, msg: &NewOutgoing, now: &str, digests: &[String], paths: &[String], meta: Option<&str>, ready: &[ReadyFile], of: Option<&str>) -> Result<bool> {
+    pub(crate) fn queue_prepared_for(&self, msg: &NewOutgoing, now: &str, digests: &[String], paths: &[String], meta: Option<&str>, ready: &[ReadyFile], of: Option<&store_threads::Admitted>) -> Result<bool> {
         let mut free = (0..msg.attachments.len() + ready.len()).filter(|p| !ready.iter().any(|r| r.position == *p));
         self.with(|c| {
             let tx = c.transaction()?;
             if let (Some(of), (contact, Some(thread))) = (of, crate::chat::split(&msg.peer)) {
-                if store_threads::of(&tx, contact, thread)?.as_deref() != Some(of) {
+                if store_threads::of(&tx, contact, thread)?.as_deref() != Some(of.of.as_str()) {
                     return Ok(false);
                 }
             }
             // a message in a thread keeps the thread it is written for: every hub that holds it now, with its
             // id of it (`thread_ids`; review 2026-12-04, second batch, finding 2). The worker sends it only as
             // that thread (`thread_send_ref`), whatever takes the name afterwards
-            let thread_ids: Option<String> = match crate::chat::split(&msg.peer) {
-                (contact, Some(thread)) => Some(store_threads::ids_json(&tx, contact, thread)?),
+            // (admitted for a conversation: the ids it had when the send was taken, before its files were
+            // copied; a hub whose copy was replaced meanwhile is then not one the message goes to)
+            let thread_ids: Option<String> = match (of, crate::chat::split(&msg.peer)) {
+                (Some(of), (_, Some(_))) => Some(of.ids.clone()),
+                (None, (contact, Some(thread))) => Some(store_threads::ids_json(&tx, contact, thread)?),
                 _ => None,
             };
             tx.execute(
@@ -2931,5 +2937,5 @@ mod store_shortcuts;
 pub use store_shortcuts::ShortcutContact;
 #[path = "store_threads.rs"]
 mod store_threads;
-pub use store_threads::{SendRef, Thread, ThreadOn};
+pub use store_threads::{Admitted, SendRef, Thread, ThreadOn};
 pub(crate) use store_threads::{threads_cursor_key, threads_refile_key};

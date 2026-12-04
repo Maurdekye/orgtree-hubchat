@@ -2098,7 +2098,7 @@ impl Engine {
         // still that conversation, so a send never lands in a thread made under the name meanwhile (review
         // 2026-12-04, second batch; a forward is admitted here too).
         let of = match crate::chat::split(&msg.peer) {
-            (contact, Some(thread)) => Some(self.store.thread_of(contact, thread)?.ok_or_else(|| Error::Invalid("None of your hubs has this thread any more.".into()))?),
+            (contact, Some(thread)) => Some(self.store.thread_admitted(contact, thread)?.ok_or_else(|| Error::Invalid("None of your hubs has this thread any more.".into()))?),
             _ => None,
         };
         // Copy/hash on the blocking pool; no network and no SQLite lock during I/O.
@@ -2111,7 +2111,7 @@ impl Engine {
             &prepared.paths,
             meta.as_deref(),
             ready,
-            of.as_deref(),
+            of.as_ref(),
         )? {
             // (`prepared` is dropped uncommitted: its staged copies go with it)
             return Err(Error::Invalid(crate::chat::THREAD_CHANGED.into()));
@@ -2160,8 +2160,18 @@ impl Engine {
     /// way (user 2026-10-09 08:41Z: "say so plainly instead of silently
     /// switching").
     fn route(&self, peer: &str, connected: &[(String, HubClient, u64)]) -> Result<Route> {
+        self.route_among(peer, connected, None)
+    }
+
+    /// `route`, among `only` of the hubs that reach the chat (a queued thread message: the hubs that still
+    /// hold the thread it was queued for, `Store::thread_send_hubs`). The pin is kept: a pinned hub that is
+    /// not among them is waited for, as a pinned hub that is away is.
+    fn route_among(&self, peer: &str, connected: &[(String, HubClient, u64)], only: Option<&[String]>) -> Result<Route> {
         // a thread's messages go only through a hub that holds the thread
-        let reaching = self.reaching(peer)?;
+        let mut reaching = self.reaching(peer)?;
+        if let Some(only) = only {
+            reaching.retain(|(u, _)| only.contains(u));
+        }
         let last = self.store.last_send_hub(peer)?;
         let pinned = self.store.send_hub(peer)?;
         let automatic = pick_hub(connected, &reaching, last.as_deref());
@@ -2257,6 +2267,15 @@ impl Engine {
             // a hub that was removed since: the usual route, which says the file is missing
             if self.hubs.lock().unwrap().contains_key(hub) {
                 return Ok(connected.iter().find(|(u, _, _)| u == hub).cloned());
+            }
+        }
+        // A queued thread message goes through a hub that still holds, under the id it was queued with, the
+        // thread it was written for: a copy made later under the name is not chosen while an original one can
+        // take it. With none left the chat's route stands, and the worker ends the message there.
+        if crate::chat::thread(&m.peer).is_some() {
+            let originals = self.store.thread_send_hubs(&m.id)?;
+            if !originals.is_empty() {
+                return Ok(self.route_among(&m.peer, connected, Some(&originals))?.next);
             }
         }
         Ok(self.route(&m.peer, connected)?.next)
@@ -2498,6 +2517,12 @@ impl Engine {
             Some(t) => match self.store.thread_send_ref(id, &m.peer, &url)? {
                 crate::store::SendRef::As(on) if crate::chat::valid_thread(t) => Some(on),
                 crate::store::SendRef::NotMine => return Ok(true),
+                // this hub's copy is not the thread it was queued for, but another hub still holds that one:
+                // back to the queue, whose route picks among those
+                _ if !self.store.thread_send_hubs(id)?.is_empty() => {
+                    self.store.requeue_send(id)?;
+                    return Ok(false);
+                }
                 _ => {
                     self.fail(&m.peer, id, if crate::chat::is_gone(t) { crate::chat::THREAD_GONE } else { "This hub no longer has this thread. The message was not sent anywhere else." })?;
                     return Ok(true);
