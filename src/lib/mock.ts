@@ -817,7 +817,7 @@ export const mockApi: Api = {
     const had = mockThreads.find((t) => t.contact === contact && t.thread === thread);
     if (had) return { thread: clone(had), existed: true };
     const made: Thread = { key: contact + "/" + thread, contact, thread, open: true, hubs: [hub.url], listening: c?.kind === "org" ? true : null, active_now: false,
-      created_by: st.me?.address ?? null, created_at: new Date().toISOString(), state_by: null, state_at: null };
+      created_by: st.me?.address ?? null, created_at: new Date().toISOString(), state_by: null, state_at: null, closed_dm: false };
     mockThreads.push(made);
     emit({ type: "threads" });
     return { thread: clone(made), existed: false };

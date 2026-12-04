@@ -307,6 +307,9 @@ export interface Thread {
   created_at: string | null;
   state_by: string | null;
   state_at: string | null;
+  /** The contact's DM was closed on this device ("Close DM"): none of its chats is listed until mail comes. Apart
+   *  from that an open thread shows with its contact, even one nothing was ever written in. */
+  closed_dm: boolean;
 }
 
 export interface ChatSummary {
@@ -467,6 +470,9 @@ export type HcEvent =
   /** The threads changed (Mail hub 2.7.0): one was made, closed, reopened or removed, or what the other side
    *  reports for one moved. Read `threads` again. */
   | { type: "threads" }
+  /** A close or reopen picked on this device was not applied: the thread had changed on the hub since. `open` is
+   *  the state it has. Said once. */
+  | { type: "thread_kept"; peer: string; open: boolean }
   | { type: "preparing"; message_id: string; peer: string; name: string; done: number; total: number }
   | { type: "transfer"; local_id: string; message_id: string; upload: boolean; done: number; total: number };
 

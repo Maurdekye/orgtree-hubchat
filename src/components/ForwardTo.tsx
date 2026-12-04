@@ -1,10 +1,11 @@
 // Forward to: the chats one message, or several, are forwarded to (docs/question-cards.md, "A forwarded message").
 // The list is the chat list's own rows: open chats first, then the contacts on your hubs, and whatever the New chat
-// field's resolver finds for what is typed. Any number of chats are picked; a note, if any, follows as an ordinary
+// field's resolver finds for what is typed. Under a contact come its open threads (docs/threads.md: Forward is the way
+// to carry a message into another thread or chat). Any number of chats are picked; a note, if any, follows as an ordinary
 // message of its own. Ctrl+Enter (Command+Enter) sends, from the note or the list, as the composer's does. The core is asked first what the forward takes (a file downloaded first, a file left out, a
 // message that cannot go), then builds each message itself: this view only names messages and chats.
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, newId, type Contact, type ForwardCheck, type Message, type SendRoute } from "../api";
+import { api, newId, type Contact, type ForwardCheck, type Message, type SendRoute, type Thread } from "../api";
 import { openDm } from "../lib/dm";
 import { forwardDoneText, forwardFileNotes, forwardHubs, forwardPlan, forwardSendLabel, type ForwardPlan } from "../lib/forward";
 import { bytes } from "../lib/format";
@@ -17,8 +18,9 @@ import { refreshChats, useSnap } from "../lib/store";
 import { toast } from "../lib/toast";
 import { ContactRow, isLinkWaiting, listed } from "./Directory";
 import { useResolve } from "./NewChat";
-import { Modal, ModalHead, usePlatform } from "./ui";
-import { contactOf } from "../lib/chatkey";
+import { Modal, ModalHead, pressKeys, usePlatform } from "./ui";
+import { chatKey, contactOf, threadOf } from "../lib/chatkey";
+import { forwardThreads } from "../lib/threads";
 
 interface Props {
   /** The messages, in timeline order. */
@@ -60,7 +62,7 @@ export function ForwardTo({ ids, from, onClose, onDone }: Props) {
   const [routes, setRoutes] = useState<Record<string, SendRoute>>({});
   useEffect(() => {
     let live = true;
-    for (const p of picked) if (!routes[p]) api.sendRoute(p).then((r) => { if (live) setRoutes((all) => ({ ...all, [p]: r })); }, () => {});
+    for (const p of picked) if (!routes[p]) api.sendRoute(contactOf(p)).then((r) => { if (live) setRoutes((all) => ({ ...all, [p]: r })); }, () => {});
     return () => { live = false; };
   }, [picked, routes]);
   const pickedHubs = useMemo(() => picked.map((p) => forwardHubs(routes[p])), [picked, routes]);
@@ -71,36 +73,35 @@ export function ForwardTo({ ids, from, onClose, onDone }: Props) {
   const qq = q.trim().toLowerCase();
   const { chats, contacts } = useMemo(() => {
     const match = (c: Contact) => !qq || displayName(c, c.address).toLowerCase().includes(qq) || c.address.includes(qq);
-    // a thread's summary is its contact's chat too (lib/chatkey.ts): each contact once.
-    // THREADS-TODO(hubchat-ui): a contact's threads are not offered as destinations yet (the plan: "Forward carries
-    // messages between threads and chats"); from a thread, its contact's main conversation can be picked
+    // a thread's summary is its contact's chat too (lib/chatkey.ts): each contact once, its threads under it
     const open = [...new Set(snap.chats.map((c) => contactOf(c.peer)))].map((a) => snap.byAddr.get(a) ?? unlisted(a));
     const seen = new Set(open.map((c) => c.address));
     // what the New chat field would find for the typed text (an id, an address), beside the names that match
     const resolved = found ? [...(found.exact ? [found.exact] : []), ...found.matches] : [];
     const rest = [...resolved, ...listed(snap.directory, me)].filter((c) => !isLinkWaiting(c) && c.address !== me && !seen.has(c.address) && (seen.add(c.address), true));
-    return { chats: open.filter(match), contacts: rest.filter((c) => match(c) || resolved.includes(c)) };
-  }, [snap.chats, snap.byAddr, snap.directory, me, qq, found]);
+    return { chats: open.filter((c) => match(c) || forwardThreads(c.address, snap.threads, qq).length > 0), contacts: rest.filter((c) => match(c) || resolved.includes(c)) };
+  }, [snap.chats, snap.threads, snap.byAddr, snap.directory, me, qq, found]);
 
   /** Why a row cannot be picked: the words the chat itself shows in place of its message box. */
-  const off = (c: Contact): string | undefined => {
+  const off = (c: Contact, thread?: string): string | undefined => {
     const name = displayName(c, c.address);
-    if (c.address === from) return "These messages are already in this chat";
+    if (chatKey(c.address, thread) === from) return thread ? "These messages are already in this thread" : "These messages are already in this chat";
     if (c.blocked) return "You blocked " + name;
     if (c.blocked_by) return "You have been blocked by @" + name + " and cannot message them";
     if (!canMessage(c)) return lockBarText(name);
     if (!snap.byAddr.get(c.address) && snap.directory.length > 0) return notOnYourHubs(name);
     return undefined;
   };
-  const toggle = (address: string) => {
+  /** Picks a chat by its key: a contact's address, or `<address>/<thread>`. */
+  const toggle = (key: string) => {
     if (busy) return;
-    setPicked((p) => (p.includes(address) ? p.filter((x) => x !== address) : [...p, address]));
+    setPicked((p) => (p.includes(key) ? p.filter((x) => x !== key) : [...p, key]));
   };
-  // (a chat's key names its contact: the first message's chat may be a thread)
-  const nameOf = (key: string) => { const a = contactOf(key); return displayName(snap.byAddr.get(a), a); };
+  // (a chat's key names its contact, and its thread when it is one)
+  const nameOf = (key: string) => { const a = contactOf(key), t = threadOf(key); return displayName(snap.byAddr.get(a), a) + (t ? " · " + t : ""); };
 
   // the composer's size check, against the hub each picked chat goes through
-  const tooBig = plan ? picked.flatMap((a) => { const lim = limitFor(snap.byAddr.get(a), hubs); return lim && plan.largest > lim.bytes ? [nameOf(a) + " (hub " + lim.hub.name + " takes up to " + bytes(lim.bytes) + " per message)"] : []; }) : [];
+  const tooBig = plan ? picked.flatMap((a) => { const lim = limitFor(snap.byAddr.get(contactOf(a)), hubs); return lim && plan.largest > lim.bytes ? [nameOf(a) + " (hub " + lim.hub.name + " takes up to " + bytes(lim.bytes) + " per message)"] : []; }) : [];
   const can = !!plan && plan.ids.length > 0 && picked.length > 0 && !tooBig.length && !busy;
 
   // one forward at a time: a second Send or Ctrl+Enter before the first has set `busy` is ignored
@@ -120,7 +121,7 @@ export function ForwardTo({ ids, from, onClose, onDone }: Props) {
     let first: { peer: string; id: string } | null = null;
     for (const peer of picked) {
       try {
-        await openDm(peer);
+        await openDm(contactOf(peer));
         // one after the other: the chat shows them in the order they were written
         let at: string | null = null;
         for (const source of plan.ids) {
@@ -158,7 +159,26 @@ export function ForwardTo({ ids, from, onClose, onDone }: Props) {
     return () => window.removeEventListener("keydown", onKey, true);
   }, []);
 
-  const row = (c: Contact) => <ContactRow key={c.address} c={c} hubs={hubs} onOpen={toggle} pick={{ on: picked.includes(c.address), off: off(c) }} />;
+  const threadRow = (c: Contact, t: Thread) => {
+    const why = off(c, t.thread), on = picked.includes(t.key);
+    const pick = () => { if (!why) toggle(t.key); };
+    return (
+      <div key={t.key} className={"nc-row dir-row pick thread-pick" + (on ? " on" : "") + (why ? " off" : "")} data-pick={t.key} onClick={pick} role="checkbox" aria-checked={on} aria-disabled={why ? true : undefined}
+        title={why ?? "Thread " + t.thread} tabIndex={0} onKeyDown={pressKeys(pick)}>
+        <Icon name="thread" />
+        <div className="t"><div className="t1">{t.thread}</div>{why ? <div className="t3 pick-why">{why}</div> : null}</div>
+        <span className="pick-mark" aria-hidden="true">{on ? <Icon name="check_circle" /> : null}</span>
+      </div>
+    );
+  };
+  const row = (c: Contact) => {
+    const named = !qq || displayName(c, c.address).toLowerCase().includes(qq) || c.address.includes(qq);
+    return [
+      <ContactRow key={c.address} c={c} hubs={hubs} onOpen={toggle} pick={{ on: picked.includes(c.address), off: off(c) }} />,
+      // with the contact found by its own name, all its open threads; else the ones the search names
+      ...forwardThreads(c.address, snap.threads, named ? "" : qq).map((t) => threadRow(c, t)),
+    ];
+  };
   const search = <input autoFocus={platform === "desktop"} value={q} onChange={(e) => setQ(e.target.value)} placeholder={platform === "android" ? "Search or type an address" : "Search chats and contacts, or type an address"} autoComplete="off" autoCapitalize="off" spellCheck={false} aria-label="Search chats and contacts" />;
   const list = (
     <>

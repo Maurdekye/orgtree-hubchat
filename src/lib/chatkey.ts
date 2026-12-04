@@ -33,6 +33,14 @@ export function threadOf(key: string): string | null {
   return i < 0 ? null : key.slice(i + 1);
 }
 
+/** What is left of a REMOVED thread: the core keeps what was never sent in it (its unsent messages and its draft)
+ *  under `<name>~<n>`, which is no thread name, so nothing kept there can be sent and a thread made later under
+ *  the same name starts empty (`chat::gone` in the core). */
+export const isLeftover = (thread: string): boolean => thread.includes("~");
+
+/** A thread's name as it is shown: what is left of a removed thread says so. */
+export const shownThread = (thread: string): string => isLeftover(thread) ? `${thread.slice(0, thread.indexOf("~"))} (removed)` : thread;
+
 /** The name a thread gets from what was typed for it ("Release notes!" is `release-notes`): lowercase, every run
  *  of anything but a letter or digit of the Latin alphabet becomes one hyphen, none at either end, at most 64
  *  characters. "" when nothing of it can be kept (the names take no other script in this release). */

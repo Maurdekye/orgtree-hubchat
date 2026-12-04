@@ -2,6 +2,7 @@
 // the contact's address as its key, a thread's key is `<address>/<thread>`, and the name a thread gets from what
 // the user typed is shown before it is made. The same rules as the core's chat.rs (its own tests pin them there).
 import test from "node:test";
+import { isLeftover, shownThread } from "../src/lib/chatkey.ts";
 import assert from "node:assert/strict";
 import { chatKey, contactOf, slugify, threadOf, validThread } from "../src/lib/chatkey.ts";
 
@@ -38,4 +39,11 @@ test("what was typed becomes the name it will get", () => {
     const s = slugify(typed);
     assert.equal(s === "" || validThread(s), true, typed);
   }
+});
+
+test("what is left of a removed thread is told apart and named as such", () => {
+  assert.equal(isLeftover("plans~1"), true);
+  assert.equal(isLeftover("plans"), false);
+  assert.equal(shownThread("plans~12"), "plans (removed)");
+  assert.equal(shownThread("release-notes"), "release-notes");
 });

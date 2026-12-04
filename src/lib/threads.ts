@@ -6,7 +6,7 @@
 // ⚠ PURE: no imports but types and ./chatkey.ts, named with its extension: Node's own test runner loads this file
 // directly and resolves nothing else.
 import type { ChatSummary, Message, Thread } from "../api";
-import { THREAD_NAME_MAX, chatKey, contactOf, slugify, threadOf } from "./chatkey.ts";
+import { THREAD_NAME_MAX, chatKey, contactOf, isLeftover, slugify, threadOf } from "./chatkey.ts";
 
 // ------------------------------------------------------------------ status
 
@@ -55,6 +55,8 @@ export const THREAD_CLOSED_NOTE = "This thread is closed. Sending a message reop
 /** In place of the message box of a thread none of our hubs holds any more (its hub was removed): the core's own
  *  refusal words, and what is left. */
 export const THREAD_GONE_NOTE = "None of your hubs has this thread any more. Its messages stay on this device, and nothing can be sent in it.";
+/** In place of the box of what is left of a removed thread (lib/chatkey.ts `isLeftover`). */
+export const THREAD_LEFT_NOTE = "This thread was removed. What is here was never sent, and nothing can be sent from here: copy what you still need into another conversation.";
 
 /** Why "New thread…" is off for a contact, or null when a thread can be made: one of the contact's hubs that this
  *  device has must list the hub feature `threads` (Mail hub 2.7.0). `listed`: this device's hubs that list the
@@ -147,9 +149,10 @@ const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
  *    under its contact though folded or closed. Typed words match as the name they would become too ("Release
  *    notes" finds `release-notes`).
  *
- *  A thread the catalog names for a contact the core does not list is NOT shown without a search: the core lists no
- *  chat of a contact whose DM was closed on this device ("Close DM" hides the contact and its threads), and the
- *  catalog does not say which contacts those are. */
+ *  An OPEN thread the catalog names shows with its contact even when the core lists no chat with them (nothing was
+ *  ever written: someone just made the thread). The one exception is a contact whose DM was closed on this device
+ *  ("Close DM" hides the contact and its threads until mail comes): the catalog says which those are
+ *  (`Thread.closed_dm`). A closed thread with no chat still shows only in a search. */
 export function chatList(i: ListInput): ChatList {
   const qq = i.q.trim().toLowerCase();
   const asName = qq ? slugify(qq) : "";
@@ -173,7 +176,13 @@ export function chatList(i: ListInput): ChatList {
     g.rank = Math.min(g.rank, at);
     if (t === null) g.main = c; else entry(g, t, c.peer).chat = c;
   });
-  for (const t of i.threads) entry(group(t.contact), t.thread, t.key).info = t;
+  for (const t of i.threads) {
+    const g = group(t.contact);
+    entry(g, t.thread, t.key).info = t;
+    // an open thread shows with its contact even when no message was ever exchanged with them (a thread someone
+    // just made). Only "Close DM" on this device hides a contact, and the core says so (`closed_dm`)
+    if (t.open && !t.closed_dm) g.listed = true;
+  }
   if (i.open) {
     const g = group(contactOf(i.open)), t = threadOf(i.open);
     g.listed = true;
@@ -196,10 +205,11 @@ export function chatList(i: ListInput): ChatList {
     if (!own && !hits.length) continue;
 
     const loud = (t: Entry) => (!!t.chat && (t.chat.unread > 0 || t.chat.needs_answer > 0)) || t.key === i.open;
-    const stays = (t: Entry) => !!t.info?.open || loud(t);
+    // what is left of a removed thread always stays: it holds text that was never sent
+    const stays = (t: Entry) => !!t.info?.open || loud(t) || isLeftover(t.name);
     const folded = i.folded.has(g.contact);
     const base = own ? all.filter(stays) : [];
-    const rows = [...new Set([...(folded ? base.filter(loud) : base), ...hits])];
+    const rows = [...new Set([...(folded ? base.filter((t) => loud(t) || isLeftover(t.name)) : base), ...hits])];
     const when = (t: Entry) => (t.chat ? time(t.chat.last.created_at) : 0) || time(t.info?.created_at);
     rows.sort((a, b) => when(b) - when(a) || byText(a.name, b.name));
 
@@ -409,4 +419,12 @@ export async function openExisting(
   }
   tell({ type: "done", contact });
   return { did: "open", key: exists.key };
+}
+
+/** The OPEN threads of a contact that messages can be forwarded into, by name; with `q`, the ones it names (typed
+ *  words match as the name they would become too, as the chat list's search does). */
+export function forwardThreads(contact: string, threads: Thread[], q: string): Thread[] {
+  const asName = q ? slugify(q) : "";
+  return threads.filter((t) => t.contact === contact && t.open && !isLeftover(t.thread) && (!q || t.thread.includes(q) || (!!asName && t.thread.includes(asName))))
+    .sort((a, b) => (a.thread < b.thread ? -1 : a.thread > b.thread ? 1 : 0));
 }

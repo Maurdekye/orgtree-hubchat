@@ -5,7 +5,7 @@
 //   node --test tools/threads-list.test.ts
 import test from "node:test";
 import assert from "node:assert/strict";
-import { FOLD_KEY, chatList, isThreadRow, readFolded, setFolded, writeFolded, type ChatFilter, type ListRow } from "../src/lib/threads.ts";
+import { FOLD_KEY, chatList, forwardThreads, isThreadRow, readFolded, setFolded, writeFolded, type ChatFilter, type ListRow } from "../src/lib/threads.ts";
 import type { ChatSummary, Message, Thread } from "../src/api";
 
 const ACME = "acme.ann.111111", BOB = "bob.222222", CAROL = "carol.333333", DOCS = "docs.dan.444444";
@@ -17,7 +17,7 @@ const chat = (peer: string, minute: number, unread = 0, needs_answer = 0): ChatS
   ({ peer, last: { id: peer + "@" + minute, peer, created_at: at(minute) } as Message, unread, needs_answer });
 const thread = (contact: string, name: string, o: Partial<Thread> = {}): Thread => ({
   key: contact + "/" + name, contact, thread: name, open: true, hubs: ["https://hub.invalid"], listening: null, active_now: false,
-  created_by: null, created_at: at(0), state_by: null, state_at: null, ...o });
+  created_by: null, created_at: at(0), state_by: null, state_at: null, closed_dm: false, ...o });
 
 interface In { chats?: ChatSummary[]; threads?: Thread[]; open?: string | null; folded?: string[]; draft?: string | null; filter?: ChatFilter; q?: string }
 const list = (i: In) => chatList({
@@ -124,8 +124,8 @@ test("the search finds a contact's threads by name: closed ones, folded ones and
     threads: [
       thread(ACME, "release-notes", { open: false }), thread(ACME, "billing"), thread(ACME, "release-plan", { open: false }),
       thread(BOB, "release-party"), thread(BOB, "lunch"),
-      // a contact the list does not have: no message with it is on this device
-      thread(CAROL, "release-check", { open: false }), thread(CAROL, "other"),
+      // a contact the list does not have: its DM was closed on this device
+      thread(CAROL, "release-check", { open: false, closed_dm: true }), thread(CAROL, "other", { closed_dm: true }),
     ],
     folded: [BOB],
   };
@@ -155,7 +155,7 @@ test("the search finds a contact's threads by name: closed ones, folded ones and
 test("All, Agents and People go by the contact, and the chips count contacts", () => {
   const input: In = {
     chats: [chat(ACME, 50), chat(ACME + "/billing", 40), chat(BOB, 30), chat(BOB + "/plans", 20), chat(DOCS + "/guide", 10)],
-    threads: [thread(ACME, "billing"), thread(BOB, "plans"), thread(DOCS, "guide"), thread(CAROL, "plans")],
+    threads: [thread(ACME, "billing"), thread(BOB, "plans"), thread(DOCS, "guide"), thread(CAROL, "plans", { closed_dm: true })],
   };
   assert.deepEqual(keys(list({ ...input, filter: "agents" }).rows), [ACME, ACME + "/billing", DOCS, DOCS + "/guide"]);
   assert.deepEqual(keys(list({ ...input, filter: "people" }).rows), [BOB, BOB + "/plans"]);
@@ -182,10 +182,33 @@ test("the collapsed list is one row per contact, and its badge counts every mess
   assert.equal(rail.reduce((n, r) => n + (r.all?.unread ?? 0), 0), 2 + 3 + 1 + 0 + 4 + 7);
 });
 
-test("a thread of a contact the core does not list stays out of the list until it is opened or searched for", () => {
-  // Close DM hides a contact and its threads on this device: the core then lists none of its chats, while the
-  // catalog still names its threads
+test("a new open thread shows with its contact even when no message was ever exchanged with them", () => {
+  // someone just made the thread (review 2026-12-04, finding 4): the core lists no chat with that contact, and the
+  // catalog names the open thread. Both sides see it at once, on a fresh device too
   const input: In = { chats: [chat(BOB, 10)], threads: [thread(CAROL, "plans"), thread(CAROL, "archive", { open: false })] };
+  const { rows, counts } = list(input);
+  assert.deepEqual(keys(rows), [BOB, CAROL, CAROL + "/plans"], "the contact's row and its open thread; a closed thread with nothing in it stays out");
+  assert.deepEqual(counts, { all: 2, agents: 0, people: 2 });
+  assert.deepEqual([row(rows, CAROL).unread, row(rows, CAROL + "/plans").thread?.thread], [0, "plans"]);
+  // folded, the quiet thread hides and the contact stays
+  assert.deepEqual(keys(list({ ...input, folded: [CAROL] }).rows), [BOB, CAROL]);
+  // a contact with only a closed thread and no chat is not brought into the list by it
+  assert.deepEqual(keys(list({ chats: [chat(BOB, 10)], threads: [thread(CAROL, "archive", { open: false })] }).rows), [BOB]);
+});
+
+test("what is left of a removed thread always stays in the list: it holds text that was never sent", () => {
+  // the core keeps a removed thread's unsent messages and draft under `<name>~<n>`; no hub lists it
+  const { rows } = list({ chats: [chat(BOB, 10), chat(CAROL + "/plans~1", 12)], threads: [thread(CAROL, "plans")] });
+  assert.deepEqual(keys(rows), [CAROL, CAROL + "/plans~1", CAROL + "/plans", BOB]);
+  assert.equal(row(rows, CAROL + "/plans~1").thread, null, "no hub names it");
+  assert.equal(row(rows, CAROL + "/plans~1").closed, true);
+  assert.deepEqual(keys(list({ chats: [chat(BOB, 10), chat(CAROL + "/plans~1", 12)], folded: [CAROL] }).rows), [CAROL, CAROL + "/plans~1", BOB], "folding hides quiet threads; this one stays");
+});
+
+test("a contact whose DM was closed here stays out of the list with its threads until it is opened or searched for", () => {
+  // Close DM hides a contact and its threads on this device: the core then lists none of its chats, and the
+  // catalog says so on each of its threads (`closed_dm`)
+  const input: In = { chats: [chat(BOB, 10)], threads: [thread(CAROL, "plans", { closed_dm: true }), thread(CAROL, "archive", { open: false, closed_dm: true })] };
   assert.deepEqual(keys(list(input).rows), [BOB]);
   assert.deepEqual(list(input).counts, { all: 1, agents: 0, people: 1 });
   // opened (an explicit open brings a closed DM back): its row and its open threads, placed by when the open one was made
@@ -233,4 +256,12 @@ test("which contacts are folded is kept as a list of addresses, and anything els
   assert.deepEqual([...readFolded(writeFolded(two))].sort(), [ACME, BOB]);
   assert.deepEqual([...setFolded(two, ACME, false)], [BOB]);
   assert.deepEqual([...none], [], "the set given is never changed");
+});
+
+test("Forward to offers a contact's open threads, and a search names them as the list's does", () => {
+  const threads = [thread(BOB, "plans"), thread(BOB, "archive", { open: false }), thread(BOB, "release-notes"), thread(CAROL, "plans"), thread(BOB, "old~1")];
+  const names = (q: string) => forwardThreads(BOB, threads, q.toLowerCase()).map((t) => t.thread);
+  assert.deepEqual(names(""), ["plans", "release-notes"], "open ones by name: no closed one, nothing left of a removed one, no other contact's");
+  assert.deepEqual(names("release notes"), ["release-notes"]);
+  assert.deepEqual(names("zzz"), []);
 });

@@ -6,6 +6,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { forgetDraftAnswers } from "./answers";
 import { api, type ChatSummary, type Contact, type HcEvent, type Message, type NewOutgoing, type OlderPage, type SendRoute, type State, type Thread, type TransferView } from "../api";
 import { errText } from "./native";
+import { shownThread, threadOf } from "./chatkey";
+import { toast } from "./toast";
 import { earlier, focusGained, mergeWindow, readPlan, reuseSame, sameRows, WINDOW } from "./chatwindow";
 import { Outgoing, withLocal } from "./outgoing";
 
@@ -525,6 +527,10 @@ function onEvent(e: HcEvent) {
     case "profile": schedule("state"); break;
     // a thread was made, closed, reopened or removed, or what its other side reports moved: its summary moves with it
     case "threads": schedule("threads"); schedule("chats"); break;
+    case "thread_kept":
+      toast(`The thread ${shownThread(threadOf(e.peer) ?? "")} was ${e.open ? "reopened" : "closed"} on the other side in the meantime, so it stays ${e.open ? "open" : "closed"}.`);
+      schedule("threads");
+      break;
     case "transfer":
       transfers.set(e.local_id, { done: e.done, total: e.total, upload: e.upload, message_id: e.message_id });
       tsubs.forEach((f) => f());

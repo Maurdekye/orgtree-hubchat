@@ -29,8 +29,8 @@ import { HubHelpLink } from "./HubHelp";
 import { HubChip, routeLabel, routeVia } from "./HubPicker";
 import { MessageView } from "./MessageView";
 import { Addr, KindChip, KindGlyph, NoteCard, PeerAvatar, PresText, pressKeys, useIsWindowsDesktop, useNow, usePlatform, useSeenTick } from "./ui";
-import { contactOf, threadOf } from "../lib/chatkey";
-import { findThread, threadNames, threadStatus, THREAD_CLOSED_NOTE, THREAD_GONE_NOTE } from "../lib/threads";
+import { contactOf, isLeftover, shownThread, threadOf } from "../lib/chatkey";
+import { findThread, threadNames, threadStatus, THREAD_CLOSED_NOTE, THREAD_GONE_NOTE, THREAD_LEFT_NOTE } from "../lib/threads";
 import { newThreadEntry, setThreadOpen, threadOpenEntry } from "../lib/threadui";
 
 const GROUP_GAP = 5 * 60000;
@@ -512,7 +512,7 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onContactInfo, 
         <b>{name}</b>
         <div className="mono" style={{ fontSize: 12.5, overflowWrap: "anywhere" }}>@net:{contact}</div>
         {/* one plain line (user 2026-10-09 07:26Z) */}
-        {threadName ? <NoteCard icon="thread">Thread <b>{threadName}</b> with {name}. Nothing has been written in it yet.</NoteCard>
+        {threadName ? <NoteCard icon="thread">Thread <b>{shownThread(threadName)}</b> with {name}. Nothing has been written in it yet.</NoteCard>
           : <NoteCard icon={c ? k.icon : "search"}>{c ? k.intro : "Not on any mail hub you're connected to."}</NoteCard>}
       </div>,
     );
@@ -624,7 +624,12 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onContactInfo, 
   // A thread none of our hubs holds any more cannot be written in: the bar says so in place of the box. A closed
   // thread keeps its box, under one line that says sending reopens it (the hub does that): nothing is disabled.
   const threadBar = (text: string) => <div className="block-bar lock" role="status" data-thread-note={threadGone ? "gone" : "closed"}><Icon name="thread" /><span>{text}</span></div>;
-  const bottom = blockBar ?? (threadGone ? threadBar(THREAD_GONE_NOTE) : threadInfo && !threadInfo.open ? <>{threadBar(THREAD_CLOSED_NOTE)}{composer}</> : composer);
+  // what is left of a removed thread: its note, and the draft that was being written in it, to copy (it is never
+  // put into another conversation's box)
+  const leftover = !!threadName && isLeftover(threadName);
+  const keptDraft = leftover ? snap.drafts[peer] : "";
+  const leftBar = <>{threadBar(THREAD_LEFT_NOTE)}{keptDraft ? <div className="thread-kept-draft"><span className="t" dir="auto">{keptDraft}</span><button className="btn" onClick={() => void copyText(keptDraft, "Draft copied")}>Copy draft</button></div> : null}</>;
+  const bottom = blockBar ?? (leftover ? leftBar : threadGone ? threadBar(THREAD_GONE_NOTE) : threadInfo && !threadInfo.open ? <>{threadBar(THREAD_CLOSED_NOTE)}{composer}</> : composer);
   const jumpBtn = <button className={"jump" + (far ? "" : " hide")} onClick={toBottom} title="Jump to the newest message" aria-label="Jump to the newest message"><Icon name="arrow_down" /></button>;
   const copyAddr = () => copyText("@net:" + contact, "Address copied");
   // desktop right-click on the header's avatar or name (user 2026-11-10): what a click does, Copy mention, Mark read (when unread), Re-fetch, Close DM
@@ -667,7 +672,7 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onContactInfo, 
             <div className="who" onClick={onContact} role="button" tabIndex={0} title="Contact info" onKeyDown={onContact ? pressKeys(onContact) : undefined}>
               <PeerAvatar address={contact} c={c} hubs={hubs} size={40} dm />
               <div className="t">
-                <span className="n"><span className="ell">{name}</span> <KindGlyph kind={kind} />{threadName ? <span className="tname" title={"Thread " + threadName}><Icon name="thread" /><span className="ell">{threadName}</span></span> : null}</span>
+                <span className="n"><span className="ell">{name}</span> <KindGlyph kind={kind} />{threadName ? <span className="tname" title={"Thread " + shownThread(threadName)}><Icon name="thread" /><span className="ell">{shownThread(threadName)}</span></span> : null}</span>
                 <span className="s">{p.state === "disconnected" ? <Icon name="cloud_off" /> : null}{p.short}{tstatus ? " · " + tstatus.text : ""}{viaLabel && hubs.length > 1 ? " · " + viaLabel : ""}</span>
               </div>
             </div>
@@ -696,7 +701,7 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onContactInfo, 
         <span className="conv-av" onClick={onContact} onContextMenu={headMenu} title="Contact info"><PeerAvatar address={contact} c={c} hubs={hubs} size={40} dm /></span>
         <div className="who" onClick={onContact} onContextMenu={headMenu} title="Contact info">
           <div className="n1"><span className="name">{name}</span>{c ? <KindChip kind={kind} /> : null}
-            {threadName ? <span className="tname" title={"Thread " + threadName}><Icon name="thread" /><span className="ell">{threadName}</span></span> : null}
+            {threadName ? <span className="tname" title={"Thread " + shownThread(threadName)}><Icon name="thread" /><span className="ell">{shownThread(threadName)}</span></span> : null}
             {tstatus ? <span className={"crow-tstat " + tstatus.kind}>{tstatus.text}</span> : null}</div>
           <div className="n2" ref={line}>
             <PresText c={c} hubs={hubs} dm />

@@ -5,11 +5,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { Message } from "../api";
 import { Icon } from "../lib/icons";
 import { displayName, kindOf } from "../lib/peers";
-import { getSnap, useSendRoute, useSnap } from "../lib/store";
+import { getSnap, refreshThreads, useSendRoute, useSnap } from "../lib/store";
 import { closeDm, openDm } from "../lib/dm";
 import { useNavigationIntent } from "../lib/navigationIntent";
 import { chatLinkGo } from "../lib/chatlink";
-import { contactOf } from "../lib/chatkey";
+import { contactOf, threadOf } from "../lib/chatkey";
 import { findThread, THREAD_NOT_HERE } from "../lib/threads";
 import { chatLinkHere, hasChat, newThreadEntry, setThreadOpen, useDraftStart } from "../lib/threadui";
 import { useLauncherTheme } from "../lib/shortcutAvatars";
@@ -155,8 +155,8 @@ export function ConvMenu({ peer, onContact, onClose, onCloseDm }: { peer: string
         <button className="mi" role="menuitem" onClick={onContact}><Icon name="info" />Contact info</button>
         {hasChoice(route) ? <button className="mi" role="menuitem" onClick={() => setHubSheet(true)}><Icon name="dns" />Send through…<span className="s">{routeLabel(route, snap.state?.hubs || []).replace(/^via /, "")}</span></button> : null}
         <button className="mi" role="menuitem" onClick={() => { onClose(); void copyText(mentionWireToken(contact), "Mention copied"); }}><Icon name="copy" />Copy mention</button>
-        {/* THREADS-TODO(hubchat-ui): when off, the reason is only the title here (not visible on a phone) */}
-        <button className="mi" role="menuitem" disabled={fresh.disabled} title={fresh.title} onClick={() => { onClose(); fresh.run(); }}><Icon name="thread" />{fresh.label}</button>
+        {/* off, it says why under its name: a phone has no hover for a title (as Contact info does) */}
+        <button className="mi" role="menuitem" disabled={fresh.disabled} title={fresh.title} onClick={() => { onClose(); fresh.run(); }}><Icon name="thread" />{fresh.label}{fresh.disabled && fresh.title ? <span className="s mi-why">{fresh.title}</span> : null}</button>
         {thread ? <button className="mi" role="menuitem" onClick={() => { onClose(); void setThreadOpen(thread, !thread.open); }}><Icon name={thread.open ? "check_circle" : "restart"} />{thread.open ? "Close thread" : "Reopen thread"}</button> : null}
         {unread > 0 ? <button className="mi" role="menuitem" onClick={() => { onClose(); void markChatRead(peer); }}><Icon name="done_all" />{MARK_READ_LABEL}</button> : null}
         <button className="mi" role="menuitem" onClick={() => { onClose(); void refetchChat(peer); }}><Icon name="history" />{REFETCH_LABEL}</button>
@@ -317,8 +317,15 @@ export function Android() {
     const take = () => {
       if (document.visibilityState !== "visible") return;
       const current = intent.capture();
-      return api.takePendingChat().then((p) => {
+      return api.takePendingChat().then(async (p) => {
         if (!p || !current()) return false;
+        // a thread this device does not have opens nothing in its place (docs/threads.md): the catalog is read once
+        // more first, since the notification can arrive before the catalog's own event
+        if (threadOf(p) !== null && !hasChat(p)) {
+          await refreshThreads();
+          if (!current()) return false;
+          if (!hasChat(p)) { toast(THREAD_NOT_HERE); return true; }
+        }
         const t = stackRef.current[stackRef.current.length - 1];
         if (t.s !== "conv" || t.p !== p) go({ s: "conv", p });
         return true;

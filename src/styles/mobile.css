@@ -235,6 +235,8 @@
 .sheet .mi:active { background: var(--panel-2); }
 .sheet .mi .ic { width: 24px; height: 24px; color: var(--dim); }
 .sheet .mi .s { margin-left: auto; font-size: 13px; color: var(--faint); }
+/* why an entry is off, said in the entry: a phone has no hover for a title */
+.sheet .mi .s.mi-why { max-width: 58%; white-space: normal; text-align: right; line-height: 1.25; }
 .sheet .mi.bad, .sheet .mi.bad .ic { color: var(--bad); }
 .sheet .sep { height: 1px; background: var(--line-soft); margin: 6px 24px; }
 .appbar .me-status { margin-left: 10px; }

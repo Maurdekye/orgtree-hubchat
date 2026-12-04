@@ -13,7 +13,7 @@ import { mentionWireToken } from "../lib/mentions";
 import { needsAnswerLabel, rowClick } from "../lib/asks";
 import { markReadEntry } from "../lib/markread";
 import { REFETCH_LABEL, refetchChat } from "../lib/refetch";
-import { THREAD_NAME_MAX, contactOf, threadOf } from "../lib/chatkey";
+import { THREAD_NAME_MAX, contactOf, shownThread, threadOf } from "../lib/chatkey";
 import { chatList, draftKey, draftView, isThreadRow, threadStatus, type DraftResult, type ListRow, type ThreadDraft } from "../lib/threads";
 import { draftTell, foldThreads, newThreadEntry, openDraftThread, submitThreadDraft, threadMenu, useDraftStarts, useFolded, useThreadDraft } from "../lib/threadui";
 import { Addr, KindGlyph, PeerAvatar, Tick, pressKeys, usePlatform } from "./ui";
@@ -167,7 +167,7 @@ export function ChatRows({ rows, selected, onOpen, onInfo, onCloseDm, onShowQues
               onKeyDown={pressKeys(() => onOpen(c.peer))}>
               <span className="crow-tmark"><Icon name="thread" /></span>
               <div className="crow-main">
-                <div className="crow-l1"><span className="crow-name" title={"Thread " + thread}>{thread}</span>{st ? <span className={"crow-tstat " + st.kind}>{st.text}</span> : null}{when}</div>
+                <div className="crow-l1"><span className="crow-name" title={"Thread " + shownThread(thread)}>{shownThread(thread)}</span>{st ? <span className={"crow-tstat " + st.kind}>{st.text}</span> : null}{when}</div>
                 {line2}
               </div>
             </div>
