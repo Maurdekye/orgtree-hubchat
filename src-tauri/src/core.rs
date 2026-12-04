@@ -25,8 +25,10 @@ pub trait Platform: Send + Sync + 'static {
     /// `sound`: play the notification sound (Settings › Notifications).
     fn notify(&self, title: &str, body: &str, peer: &str, sound: bool);
     /// Incoming notifications retain the identity of the producing engine.
-    fn notify_incoming(&self, owner: &str, title: &str, body: &str, peer: &str, sound: bool) {
-        let _ = owner;
+    /// `of`: which conversation the notification is of (a thread's `Thread.of`; empty for a plain chat), for a
+    /// platform whose notifications can be answered.
+    fn notify_incoming(&self, owner: &str, title: &str, body: &str, peer: &str, of: &str, sound: bool) {
+        let _ = (owner, of);
         self.notify(title, body, peer, sound);
     }
     /// A local transfer failure uses its own replacement key, separate from
@@ -389,7 +391,7 @@ impl Host for ShellHost {
             let now = self.notify_settings_now();
             if !showing && !quiet && now.enabled {
                 if let Some(n) = hubchat_core::notification_reply::incoming_notice(&ev, &self.store, now.preview) {
-                    self.platform.notify_incoming(&n.owner, &n.title, &n.body, &n.peer, now.sound);
+                    self.platform.notify_incoming(&n.owner, &n.title, &n.body, &n.peer, &n.of, now.sound);
                 }
             }
         }

@@ -28,6 +28,9 @@ impl IdentityLoader {
 pub struct IncomingNotice {
     pub owner: String,
     pub peer: String,
+    /// which conversation it is of: a thread's `Thread.of`, empty for a plain chat. A shell whose notifications
+    /// can be answered carries it with the reply (`admit`), so the reply goes into that conversation only
+    pub of: String,
     pub title: String,
     pub body: String,
 }
@@ -38,9 +41,14 @@ pub fn incoming_notice(event: &Event, store: &Store, preview: bool) -> Option<In
     if let Err(e) = store.note_notice_thread(peer) {
         tracing::warn!(error = %e, "the notification's thread was not noted; its reply is checked by the thread's hubs only");
     }
+    let of = match crate::chat::split(peer) {
+        (contact, Some(thread)) => store.thread_of(contact, thread).ok().flatten().unwrap_or_default(),
+        _ => String::new(),
+    };
     Some(IncomingNotice {
         owner: owner.clone(),
         peer: peer.clone(),
+        of,
         title: {
             // the contact, and for a thread its name: "Acme · release-notes"
             let (contact, thread) = crate::chat::split(peer);
@@ -51,9 +59,11 @@ pub fn incoming_notice(event: &Event, store: &Store, preview: bool) -> Option<In
     })
 }
 
-pub fn admit(engine: Option<&Engine>, owner: &str, id: &str, peer: &str, body: &str) -> &'static str {
+/// `of`: the conversation the answered notification was of, as the shell carried it from the notification
+/// through its saved work (None: a plain chat, or a shell that does not carry it).
+pub fn admit(engine: Option<&Engine>, owner: &str, id: &str, peer: &str, body: &str, of: Option<&str>) -> &'static str {
     let Some(engine) = engine else { return "retry" };
-    match engine.queue_notification_reply(owner, id, peer, body) {
+    match engine.queue_notification_reply_of(owner, id, peer, body, of) {
         Ok(_) => "queued",
         Err(Error::Invalid(_)) => "rejected",
         Err(_) => "retry",
@@ -100,13 +110,13 @@ mod tests {
         resume.wait();
         let notice = callback.join().unwrap();
         assert_eq!(notice.owner, owner_a);
-        assert_eq!(admit(Some(&engine_b), &notice.owner, ID, &notice.peer, "reply"), "rejected");
+        assert_eq!(admit(Some(&engine_b), &notice.owner, ID, &notice.peer, "reply", None), "rejected");
         assert!(store.message(ID).unwrap().is_none());
     }
 
     #[test]
     fn published_core_without_engine_retains_reply_for_retry() {
-        assert_eq!(admit(None, "alice.123456", ID, PEER, "sole saved text"), "retry");
+        assert_eq!(admit(None, "alice.123456", ID, PEER, "sole saved text", None), "retry");
     }
 
     #[test]
@@ -115,11 +125,11 @@ mod tests {
         let me = Identity::generate("alice").unwrap();
         let owner = me.address();
         store.set_meta("identity.address", &owner).unwrap();
-        assert_eq!(admit(None, &owner, ID, PEER, "sole saved text"), "retry");
+        assert_eq!(admit(None, &owner, ID, PEER, "sole saved text", None), "retry");
         assert!(store.message(ID).unwrap().is_none());
         let engine = engine(store.clone(), me);
-        assert_eq!(admit(Some(&engine), &owner, ID, PEER, "sole saved text"), "queued");
-        assert_eq!(admit(Some(&engine), &owner, ID, PEER, "sole saved text"), "queued");
+        assert_eq!(admit(Some(&engine), &owner, ID, PEER, "sole saved text", None), "queued");
+        assert_eq!(admit(Some(&engine), &owner, ID, PEER, "sole saved text", None), "queued");
         assert_eq!(store.message(ID).unwrap().unwrap().body, "sole saved text");
         assert_eq!(store.queue_notification_reply(&owner, ID, PEER, "sole saved text").unwrap(), false);
     }
@@ -133,7 +143,7 @@ mod tests {
         store.set_meta("identity.address", &owner).unwrap();
         let published = Arc::new((IdentityLoader::default(), Mutex::new(None::<Arc<Engine>>)));
         assert!(published.0.attach(|| Err("injected startup I/O failure".into())).is_err());
-        assert_eq!(admit(published.1.lock().unwrap().as_deref(), &owner, ID, PEER, "saved"), "retry");
+        assert_eq!(admit(published.1.lock().unwrap().as_deref(), &owner, ID, PEER, "saved", None), "retry");
         let entered = Arc::new(Barrier::new(2));
         let release = Arc::new(Barrier::new(2));
         let loads = Arc::new(AtomicUsize::new(0));
@@ -145,7 +155,7 @@ mod tests {
             Ok(true)
         }));
         entered.wait(); // published core, but no engine while the first attach loads
-        assert_eq!(admit(published.1.lock().unwrap().as_deref(), &owner, ID, PEER, "saved"), "retry");
+        assert_eq!(admit(published.1.lock().unwrap().as_deref(), &owner, ID, PEER, "saved", None), "retry");
         let p = published.clone();
         let second_entered = Arc::new(Barrier::new(2));
         let e = second_entered.clone();
@@ -160,7 +170,7 @@ mod tests {
         published.0.attach(|| panic!("completed first load must not run twice")).unwrap();
         assert_eq!(loads.load(Ordering::SeqCst), 1);
         let e = published.1.lock().unwrap().clone().unwrap();
-        for _ in 0..2 { assert_eq!(admit(Some(&e), &owner, ID, PEER, "saved"), "queued"); }
+        for _ in 0..2 { assert_eq!(admit(Some(&e), &owner, ID, PEER, "saved", None), "queued"); }
         assert_eq!(store.message(ID).unwrap().unwrap().body, "saved");
         assert!(!store.queue_notification_reply(&owner, ID, PEER, "saved").unwrap());
         *published.1.lock().unwrap() = None; // intentional departure after startup
@@ -219,8 +229,8 @@ mod tests {
             }).unwrap();
             let e = active.lock().unwrap().clone().unwrap();
             assert_eq!(e.me().address(), owner_b);
-            assert_eq!(admit(Some(&e), &owner_b, ID, PEER, "saved"), "queued");
-            assert_eq!(admit(Some(&e), &owner_b, ID, PEER, "saved"), "queued");
+            assert_eq!(admit(Some(&e), &owner_b, ID, PEER, "saved", None), "queued");
+            assert_eq!(admit(Some(&e), &owner_b, ID, PEER, "saved", None), "queued");
             assert!(!store.queue_notification_reply(&owner_b, ID, PEER, "saved").unwrap());
         }
     }
@@ -283,8 +293,8 @@ mod tests {
         store.set_meta("identity.address", &owner).unwrap();
         let e = engine(store.clone(), me);
         e.shutdown();
-        assert_eq!(admit(Some(&e), &owner, ID, PEER, "saved"), "retry");
-        assert_eq!(admit(Some(&e), "another.ffffff", ID, PEER, "saved"), "rejected");
+        assert_eq!(admit(Some(&e), &owner, ID, PEER, "saved", None), "retry");
+        assert_eq!(admit(Some(&e), "another.ffffff", ID, PEER, "saved", None), "rejected");
         assert!(store.message(ID).unwrap().is_none());
     }
 }

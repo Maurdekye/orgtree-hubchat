@@ -40,6 +40,13 @@ impl Store {
     }
 
     pub(crate) fn queue_notification_reply(&self, owner: &str, id: &str, peer: &str, body: &str) -> Result<bool> {
+        self.queue_notification_reply_of(owner, id, peer, body, None)
+    }
+
+    /// `of`: the conversation the answered notification was of, carried by the shell from the notification
+    /// itself through its saved work (Android). None: the shell did not carry it, and the word kept when this
+    /// chat's notification was last shown stands in for it.
+    pub(crate) fn queue_notification_reply_of(&self, owner: &str, id: &str, peer: &str, body: &str, of: Option<&str>) -> Result<bool> {
         if owner.is_empty() || peer.is_empty() || owner == peer || body.trim().is_empty()
             || uuid::Uuid::parse_str(id).is_err() {
             return Err(Error::Invalid("This notification reply is empty or invalid.".into()));
@@ -65,14 +72,17 @@ impl Store {
                         return Err(Error::Invalid(crate::chat::THREAD_GONE.into()));
                     }
                     // ...and only into the conversation the notification was of: the reply is typed later, and
-                    // the thread may have gone and another taken its name meanwhile (review 2026-12-04). The
-                    // shells carry only the chat's key, so the word is the one kept when the notification of
-                    // this chat was last shown (`note_notice_thread`).
-                    let shown: Option<String> = tx.query_row("SELECT value FROM meta WHERE key=?", [format!("notice.of.{peer}")], |r| r.get(0)).optional().map_err(db)?;
-                    if let Some(shown) = shown {
-                        if super::store_threads::of(&tx, contact, thread).map_err(db)?.as_deref() != Some(shown.as_str()) {
-                            return Err(Error::Invalid(crate::chat::THREAD_CHANGED.into()));
-                        }
+                    // its saved work may run later still; the thread may have gone and another taken its name
+                    // meanwhile (review 2026-12-04). The shell carries the word from the notification that was
+                    // answered (`of`). Without it, the word kept when this chat's notification was last shown
+                    // stands in (`note_notice_thread`). A thread's reply with neither is not admitted: nothing
+                    // says which conversation it was written for.
+                    let shown: Option<String> = match of {
+                        Some(o) => Some(o.to_owned()),
+                        None => tx.query_row("SELECT value FROM meta WHERE key=?", [format!("notice.of.{peer}")], |r| r.get(0)).optional().map_err(db)?,
+                    };
+                    if shown.is_none() || super::store_threads::of(&tx, contact, thread).map_err(db)?.as_deref() != shown.as_deref() {
+                        return Err(Error::Invalid(crate::chat::THREAD_CHANGED.into()));
                     }
                     Some(ids)
                 }

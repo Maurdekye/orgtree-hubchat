@@ -76,7 +76,8 @@ class ConnectionService : Service() {
 
     /** Rust entry: one check (design D6); blocks, so never on the main thread. */
     @JvmStatic external fun checkNow(timeoutSecs: Int): Boolean
-    @JvmStatic external fun queueNotificationReply(owner: String, id: String, peer: String, body: String): String
+    /** `of`: the conversation the answered notification was of (a thread's `Thread.of`; empty for a plain chat). */
+    @JvmStatic external fun queueNotificationReply(owner: String, id: String, peer: String, body: String, of: String): String
     @JvmStatic external fun checkNotificationReply(owner: String, id: String, peer: String, timeoutSecs: Int): String
     @JvmStatic external fun pushWork(action: String, capability: String): String
     @JvmStatic external fun fileServiceChanged()
@@ -142,7 +143,7 @@ class ConnectionService : Service() {
 
     /** Called from Rust (any thread) when a message arrives. */
     @JvmStatic
-    fun notifyMessage(title: String, body: String, peer: String, owner: String) = synchronized(NotificationReplies) {
+    fun notifyMessage(title: String, body: String, peer: String, owner: String, of: String) = synchronized(NotificationReplies) {
       val ctx = appContext ?: return
       // One notification per chat (replaced as new messages arrive); tapping
       // it opens that chat.
@@ -174,7 +175,9 @@ class ConnectionService : Service() {
           putString(NotificationReplies.ACTION_TOKEN, actionToken)
           putString(NotificationReplies.OWNER, owner)
         })
-        builder.addAction(NotificationReplies.action(ctx, owner, peer, actionToken))
+        // the reply action carries which conversation this notification is of: a thread can go and another take
+        // its name before the reply is typed or its saved work runs
+        builder.addAction(NotificationReplies.action(ctx, owner, peer, actionToken, of))
       }
       val n = builder.build()
       nm.notify(peer, MESSAGE_ID, n)

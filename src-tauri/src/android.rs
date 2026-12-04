@@ -180,11 +180,11 @@ impl crate::core::Platform for AndroidPlatform {
     /// The sound follows Android's own settings for the Messages channel
     /// (the design has no sound switch on Android).
     fn notify(&self, title: &str, body: &str, peer: &str, sound: bool) {
-        self.notify_incoming("", title, body, peer, sound);
+        self.notify_incoming("", title, body, peer, "", sound);
     }
-    fn notify_incoming(&self, owner: &str, title: &str, body: &str, peer: &str, _sound: bool) {
+    fn notify_incoming(&self, owner: &str, title: &str, body: &str, peer: &str, of: &str, _sound: bool) {
         if let Some(j) = JNI.get() {
-            call(&j.service, "notifyMessage", &[title, body, peer, owner], false);
+            call(&j.service, "notifyMessage", &[title, body, peer, owner, of], false);
         }
     }
     fn notify_transfer(&self, notice:&hubchat_core::store::TransferFailure,title:&str,body:&str,_sound:bool)->std::io::Result<()> {
@@ -362,29 +362,31 @@ fn check_now(timeout_secs: i32) -> bool {
 
 /// WorkManager first admits locally, then a separate bounded check attempts delivery.
 /// No notification text or identity keys are written to logs or error results.
-fn notification_reply(mut env: JNIEnv, owner: JString, id: JString, peer: JString, body: JString) -> jni::sys::jstring {
+fn notification_reply(mut env: JNIEnv, owner: JString, id: JString, peer: JString, body: JString, of: JString) -> jni::sys::jstring {
     let result = (|| -> Result<&'static str, ()> {
         let owner = env.get_string(&owner).map(String::from).map_err(|_| ())?;
         let id = env.get_string(&id).map(String::from).map_err(|_| ())?;
         let peer = env.get_string(&peer).map(String::from).map_err(|_| ())?;
         let body = env.get_string(&body).map(String::from).map_err(|_| ())?;
+        // the conversation the answered notification was of (empty: a plain chat)
+        let of = env.get_string(&of).map(String::from).map_err(|_| ())?;
         let c = crate::core::get().ok();
         let e = c.and_then(|c| c.engine().ok());
         let _admission = c.map(|c| c.file_admission(body.len() as u64 > hubchat_core::engine::BODY_INLINE_MAX));
-        Ok(hubchat_core::notification_reply::admit(e.as_deref(), &owner, &id, &peer, &body))
+        Ok(hubchat_core::notification_reply::admit(e.as_deref(), &owner, &id, &peer, &body, Some(of.as_str()).filter(|o| !o.is_empty())))
     })().unwrap_or("retry");
     env.new_string(result).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
 }
 
 #[no_mangle]
 pub extern "system" fn Java_dev_orgtree_hubchat_ConnectionService_queueNotificationReply(
-    env: JNIEnv, _class: JClass, owner: JString, id: JString, peer: JString, body: JString,
-) -> jni::sys::jstring { notification_reply(env, owner, id, peer, body) }
+    env: JNIEnv, _class: JClass, owner: JString, id: JString, peer: JString, body: JString, of: JString,
+) -> jni::sys::jstring { notification_reply(env, owner, id, peer, body, of) }
 
 #[no_mangle]
 pub extern "system" fn Java_dev_orgtree_hubchat_ConnectionService_00024Companion_queueNotificationReply(
-    env: JNIEnv, _this: JObject, owner: JString, id: JString, peer: JString, body: JString,
-) -> jni::sys::jstring { notification_reply(env, owner, id, peer, body) }
+    env: JNIEnv, _this: JObject, owner: JString, id: JString, peer: JString, body: JString, of: JString,
+) -> jni::sys::jstring { notification_reply(env, owner, id, peer, body, of) }
 
 /// A reply may be sent while unrelated hubs/outbox work remains pending.
 fn check_notification_reply(mut env: JNIEnv, owner: JString, id: JString, peer: JString, timeout_secs: i32) -> jni::sys::jstring {

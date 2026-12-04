@@ -39,7 +39,7 @@ class NotificationReplyReceiver : BroadcastReceiver() {
       try {
         val id = UUID.randomUUID().toString()
         val payload = JSONObject().put("owner", target.owner).put("peer", target.peer)
-          .put("token", target.token).put("action", target.action).put("body", body)
+          .put("token", target.token).put("action", target.action).put("of", target.of).put("body", body)
         NotificationReplies.save(context, id, payload)
         NotificationReplies.status(context, target, "Reply queued")
         NotificationReplies.enqueue(context, id).result.get(8, TimeUnit.SECONDS)
@@ -64,13 +64,13 @@ class NotificationReplyWorker(context: Context, params: WorkerParameters) : Work
       if (raw.isEmpty()) return Result.retry() // transient Keystore failure: retain text
       val reply = JSONObject(raw)
       val token = reply.getString("token")
-      val target = ReplyTarget(reply.getString("owner"), reply.getString("peer"), token, reply.optString("action", token))
+      val target = ReplyTarget(reply.getString("owner"), reply.getString("peer"), token, reply.optString("action", token), reply.optString("of", ""))
       knownTarget = target
       val body = reply.getString("body")
       knownBody = body
       val outcome = runReplyWork(
         attach = { ConnectionService.attach(applicationContext) },
-        queue = { ConnectionService.queueNotificationReply(target.owner, id, target.peer, body) },
+        queue = { ConnectionService.queueNotificationReply(target.owner, id, target.peer, body, target.of) },
         check = { ConnectionService.checkNotificationReply(target.owner, id, target.peer, 45) },
         queued = { NotificationReplies.status(applicationContext, target, "Reply queued") },
       )
@@ -96,7 +96,9 @@ class NotificationReplyWorker(context: Context, params: WorkerParameters) : Work
   }
 }
 
-internal data class ReplyTarget(val owner: String, val peer: String, val token: String, val action: String = token)
+/** `of`: the conversation the notification was of (a thread's `Thread.of`; empty for a plain chat). It comes from
+ *  the action's own URI, is saved with the reply, and the core admits the reply only into that conversation. */
+internal data class ReplyTarget(val owner: String, val peer: String, val token: String, val action: String = token, val of: String = "")
 
 internal object NotificationReplies {
   const val ACTION = "dev.orgtree.hubchat.REPLY"
@@ -110,12 +112,13 @@ internal object NotificationReplies {
     if (uri?.scheme != "hubchat-reply" || uri.authority != "reply") return null
     val parts = uri.pathSegments
     if (parts.size != 3 || parts[0].isBlank() || parts[1].isBlank() || !validReplyId(parts[2])) return null
-    return ReplyTarget(parts[0], parts[1], parts[2])
+    return ReplyTarget(parts[0], parts[1], parts[2], of = uri.getQueryParameter("of") ?: "")
   }
 
-  fun action(context: Context, owner: String, peer: String, token: String): NotificationCompat.Action {
+  fun action(context: Context, owner: String, peer: String, token: String, of: String = ""): NotificationCompat.Action {
     val uri = Uri.Builder().scheme("hubchat-reply").authority("reply")
-      .appendPath(owner).appendPath(peer).appendPath(token).build()
+      .appendPath(owner).appendPath(peer).appendPath(token)
+      .apply { if (of.isNotEmpty()) appendQueryParameter("of", of) }.build()
     // Identity lives in the filled base URI, not mutable extras; hash collisions
     // cannot send another chat's reply. Only this PendingIntent is mutable.
     val intent = Intent(context, NotificationReplyReceiver::class.java).setAction(ACTION).setData(uri)

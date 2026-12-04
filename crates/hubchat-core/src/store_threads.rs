@@ -1051,6 +1051,9 @@ mod tests {
         let key = "acme.111111/release-notes";
         let (live, late) = ("bb05866b-b96c-46c0-ae3f-236b3dd65fa2", "cc05866b-b96c-46c0-ae3f-236b3dd65fa3");
         s.hear_threads(HUB, &[is("1", "release-notes", "open", 1)], false).unwrap();
+        // (a thread's reply with no conversation named at all is not admitted)
+        assert!(s.queue_notification_reply(me, "aa05866b-b96c-46c0-ae3f-236b3dd65fa1", key, "of nothing").is_err());
+        s.note_notice_thread(key).unwrap();
         assert!(s.queue_notification_reply(me, live, key, "from the notification").unwrap());
         assert_eq!(s.thread_send_hubs(live).unwrap(), vec![HUB.to_owned()], "the worker has a hub to send it through");
         assert_eq!(s.thread_send_ref(live, key, HUB).unwrap(), SendRef::As("1".into()));
@@ -1071,6 +1074,19 @@ mod tests {
         s.note_notice_thread(key).unwrap();
         assert!(s.queue_notification_reply(me, new, key, "for thread 4").unwrap());
         assert_eq!(s.thread_send_ref(new, key, HUB).unwrap(), SendRef::As("4".into()));
+        // ANDROID carries the word from the notification that was answered through its saved work: a reply
+        // saved for thread 4 that runs after thread 5 took the name, and after a notification of thread 5 was
+        // shown, is still refused; one that carries thread 5's word is taken (review 2026-12-04, finding 1)
+        let four = s.thread_of(ORG, "release-notes").unwrap().unwrap();
+        s.hear_threads(HUB, &[is("5", "release-notes", "open", 1)], false).unwrap();
+        s.note_notice_thread(key).unwrap();
+        let five = s.thread_of(ORG, "release-notes").unwrap().unwrap();
+        assert_ne!(four, five, "POSITIVE CONTROL: another conversation");
+        let (saved, fresh) = ("ff05866b-b96c-46c0-ae3f-236b3dd65fa6", "ab05866b-b96c-46c0-ae3f-236b3dd65fa7");
+        assert!(s.queue_notification_reply_of(me, saved, key, "saved for thread 4", Some(&four)).is_err());
+        assert!(s.message(saved).unwrap().is_none());
+        assert!(s.queue_notification_reply_of(me, fresh, key, "for thread 5", Some(&five)).unwrap());
+        assert_eq!(s.thread_send_ref(fresh, key, HUB).unwrap(), SendRef::As("5".into()));
     }
 
     /// HC-18: what the hub is being asked shows until its answer, whatever was picked and taken back meanwhile.

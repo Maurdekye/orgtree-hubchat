@@ -20,11 +20,17 @@ impl Engine {
     /// The account was captured when the notification was posted, never at send time.
     /// Admission is local; routing, delivery and retries remain the sender's job.
     pub fn queue_notification_reply(&self, owner: &str, id: &str, peer: &str, body: &str) -> Result<bool> {
+        self.queue_notification_reply_of(owner, id, peer, body, None)
+    }
+
+    /// `queue_notification_reply` with the conversation the notification was of (`IncomingNotice::of`), as the
+    /// shell carried it: a thread's reply is admitted only while the thread is still that conversation.
+    pub fn queue_notification_reply_of(&self, owner: &str, id: &str, peer: &str, body: &str, of: Option<&str>) -> Result<bool> {
         if owner != self.me().address() {
             return Err(Error::Invalid("The notification belongs to an identity that is no longer connected.".into()));
         }
         if self.stopped.load(std::sync::atomic::Ordering::Relaxed) { return Err(Error::Cancelled); }
-        let added = self.store.queue_notification_reply(owner, id, peer, body)?;
+        let added = self.store.queue_notification_reply_of(owner, id, peer, body, of)?;
         if added {
             if body.len() as u64 > BODY_INLINE_MAX { self.host.file_work_changed(); }
             self.host.event(Event::Chat { peer: peer.into() });
