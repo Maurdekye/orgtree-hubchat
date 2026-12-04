@@ -1,0 +1,1 @@
+Named threads keep separate conversations with one contact on Mail hub 2.7.0 or later. Each thread has its own unread counts, drafts and typing indicator.
