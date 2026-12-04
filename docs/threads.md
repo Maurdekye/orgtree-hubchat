@@ -117,20 +117,12 @@ every thread, oldest first, a thread's file with the thread's name; "Show in cha
 
 ### Status
 
-| The other side reports | Label |
-| --- | --- |
-| it takes a new message in the thread | **Active** |
-| it does not | **Inactive** |
-| nothing (a person, an older Orgtree) | no label |
-| it takes one and its agent is in a turn | **Active now** |
-| it does not, and a turn still runs | **Inactive · active now** |
-| the thread is closed, or no hub holds it | **Closed**, and no status |
+A thread reads **Closed** beside its name, in the chat list and in its header, when it is closed or no hub holds it
+any more. An open thread reads nothing: there is no Active, Inactive or Active now (user 2026-12-04: "just remove
+the whole "active / active now" labels from threads generally, just keep the "last seen" info"). What the other
+side reports of a thread (`listening`, `active_now`) is still received and stored; nothing shows it.
 
-The presence dot stays on the contact.
-
-These are the words of the thread's **header**. A thread's row in the chat list shows only **Closed** or
-**Inactive** (`rowStatus`): Active and Active now are not in the list (user 2026-12-04), and a turn that still runs
-on a thread that no longer listens reads Inactive there.
+The presence dot and the "last seen" line stay on the contact.
 
 ### Links and notifications
 

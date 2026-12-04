@@ -56,8 +56,6 @@
 .crow.thread .crow-name { font-size: 15px; }
 .crow.thread.closed .crow-name { color: var(--dim); }
 .crow-tstat { font-size: 12px; font-weight: 600; flex: none; color: var(--dim); }
-.crow-tstat.active { color: var(--ok); }
-.crow-tstat.now { color: var(--accent-text); }
 .crow-tstat.closed { color: var(--faint); }
 .crow-fold { margin-left: auto; flex: none; display: inline-flex; align-items: center; gap: 2px; min-width: 36px; height: 28px; padding: 0 6px; border: 0; border-radius: 8px; background: transparent; color: var(--dim); font-size: 12px; font-weight: 600; }
 .crow-fold .ic { width: 20px; height: 20px; }

@@ -75,7 +75,7 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onContactInfo, 
   // a thread as our hubs know it; once the catalog was read without it, none of them holds it any more (history only)
   const threadInfo = threadName ? findThread(snap.threads, peer) : undefined;
   const threadGone = !!threadName && snap.threadsReady && !threadInfo;
-  // Closed, Active, Inactive, Active now (lib/threads.ts): beside the thread's name; the presence stays the contact's
+  // Closed, or nothing (lib/threads.ts): beside the thread's name; the presence and "last seen" stay the contact's
   const tstatus = threadName && (threadInfo || snap.threadsReady) ? threadStatus(threadInfo) : null;
   // `@thread:` chips (lib/orgtreeRefs.ts): who is reading, and which threads this device has with this contact. One
   // object for the rows until a thread's NAME joins or leaves: a status that moves must not re-render every row.

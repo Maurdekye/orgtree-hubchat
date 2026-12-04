@@ -14,7 +14,7 @@ import { needsAnswerLabel, rowClick } from "../lib/asks";
 import { markReadEntry } from "../lib/markread";
 import { REFETCH_LABEL, refetchChat } from "../lib/refetch";
 import { THREAD_NAME_MAX, contactOf, shownThread, threadOf } from "../lib/chatkey";
-import { chatList, draftKey, draftView, isThreadRow, rowStatus, type DraftResult, type ListRow, type ThreadDraft } from "../lib/threads";
+import { chatList, draftKey, draftView, isThreadRow, threadStatus, type DraftResult, type ListRow, type ThreadDraft } from "../lib/threads";
 import { draftTell, foldThreads, newThreadEntry, submitThreadDraft, threadMenu, useDraftStarts, useFolded, useThreadDraft } from "../lib/threadui";
 import { Addr, KindGlyph, PeerAvatar, Tick, pressKeys, usePlatform } from "./ui";
 
@@ -169,9 +169,9 @@ export function ChatRows({ rows, selected, onOpen, onInfo, onCloseDm, onShowQues
         const line2 = <div className="crow-l2"><span className="crow-prev">{prev}</span>{c.needs_answer ? <span className="badge asks-badge" title={needsAnswerLabel(c.needs_answer)} role="img" aria-label={needsAnswerLabel(c.needs_answer)}>?</span> : null}{c.unread ? <span className="badge" title={unreadLabel(c.unread)} role="img" aria-label={unreadLabel(c.unread)}>{c.unread}</span> : null}</div>;
         const when = <span className="crow-time">{m ? shortWhen(msgTime(m)) : ""}</span>;
         if (thread !== null) {
-          // Closed or Inactive only (lib/threads.ts `rowStatus`): Active and Active now are the header's (user
-          // 2026-12-04); the presence dot stays on the contact
-          const st = c.thread === undefined ? null : rowStatus(c.thread);
+          // Closed, or nothing (lib/threads.ts `threadStatus`: no Active or Inactive words, user 2026-12-04); the
+          // presence dot stays on the contact
+          const st = c.thread === undefined ? null : threadStatus(c.thread);
           return (
             <div key={c.peer} data-chat={c.peer} className={"crow thread" + cls + (c.closed ? " closed" : "")} onClick={click} role="button" tabIndex={0}
               onContextMenu={(e) => { if (platform === "android") pressedAt.current = Date.now(); threadMenu(e, c.peer, c.thread, c.unread, onOpen); }}

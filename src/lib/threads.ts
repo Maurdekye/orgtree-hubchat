@@ -10,36 +10,20 @@ import { THREAD_NAME_MAX, chatKey, contactOf, isLeftover, slugify, threadOf } fr
 
 // ------------------------------------------------------------------ status
 
-export const THREAD_ACTIVE = "Active";
-export const THREAD_INACTIVE = "Inactive";
-export const THREAD_ACTIVE_NOW = "Active now";
-export const THREAD_INACTIVE_NOW = "Inactive · active now";
 export const THREAD_CLOSED = "Closed";
 
-/** `kind` is the label's class: `now` for a turn that runs. */
-export interface ThreadStatus { text: string; kind: "active" | "inactive" | "now" | "closed" }
+/** `kind` is the label's class. */
+export interface ThreadStatus { text: string; kind: "closed" }
 
-/** What a thread's row and header read beside its name (plan 4.5). Closed: only that, and no status. Open: Active
- *  while the other side takes a new message in it and Inactive while it does not, when it says so at all (an org on
- *  Orgtree 4.9; a person and an org that reports nothing have no word); "Active now" in place of Active while its
- *  agent is in a turn, and "Inactive · active now" for a turn still running on a thread that no longer listens.
- *  `t` null: no hub of ours holds the thread any more (history only), which reads as closed. The contact's presence
- *  dot is not this: it stays on the contact. */
-export function threadStatus(t: Pick<Thread, "open" | "listening" | "active_now"> | null | undefined): ThreadStatus | null {
-  if (!t || !t.open) return { text: THREAD_CLOSED, kind: "closed" };
-  if (t.listening === true) return t.active_now ? { text: THREAD_ACTIVE_NOW, kind: "now" } : { text: THREAD_ACTIVE, kind: "active" };
-  if (t.listening === false) return t.active_now ? { text: THREAD_INACTIVE_NOW, kind: "now" } : { text: THREAD_INACTIVE, kind: "inactive" };
-  return null;
-}
-
-/** What a thread's ROW in the chat list reads beside its name (user 2026-12-04 12:48Z, alpha.1: "remove the
- *  "active" and "active now" annotations from the thread in the chats list, keep them only in the thread's
- *  header"). Closed and Inactive stay: they say why a thread is quiet. A turn that still runs on a thread that
- *  no longer listens reads Inactive here, with its "active now" left to the header. */
-export function rowStatus(t: Pick<Thread, "open" | "listening" | "active_now"> | null | undefined): ThreadStatus | null {
-  const st = threadStatus(t);
-  if (!st || st.kind === "closed" || st.kind === "inactive") return st;
-  return t?.listening === false ? { text: THREAD_INACTIVE, kind: "inactive" } : null;
+/** What a thread's row and header read beside its name: **Closed** for a closed thread, and nothing for an open
+ *  one. There is no Active, Inactive or Active now any more, in the list or in the header (user 2026-12-04
+ *  13:34Z, alpha.1: "just remove the whole "active / active now" labels from threads generally, just keep the
+ *  "last seen" info"; "doesn't make sense for threads with people"). What the other side reports of a thread
+ *  (`listening`, `active_now`) is still received and kept; nothing shows it. The contact's own presence line
+ *  ("last seen ...") stays where it was, on the contact. `t` null: no hub of ours holds the thread any more
+ *  (history only), which reads as closed. */
+export function threadStatus(t: Pick<Thread, "open"> | null | undefined): ThreadStatus | null {
+  return !t || !t.open ? { text: THREAD_CLOSED, kind: "closed" } : null;
 }
 
 /** The thread a chat key names, as this device's hubs know it; undefined when none holds it (or it is a main
