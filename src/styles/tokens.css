@@ -31,7 +31,7 @@
   --warn-soft: rgba(229, 192, 123, .13);
   --bad-soft: rgba(241, 76, 76, .13);
   --sky-soft: rgba(124, 192, 255, .13);
-  --orange: #f0a35e;      /* rich messages: [text]{.orange}, and .purple / Important callouts */
+  --orange: #f0a35e;      /* rich messages: the orange and purple text colours, and the Important callout */
   --purple: #c3a0ff;
   --in: #2c2c2f;          /* incoming bubble */
   --in-ink: #e8e8e8;
