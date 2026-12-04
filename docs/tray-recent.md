@@ -28,7 +28,7 @@ native menu and existing left-click show-window behavior; Android is unchanged.
   activity column keeps that wider badge inside the row. Accessible labels
   retain the actual count.
 - Native `Event::Typing` is the existing protocol signal: no new wire payload.
-  Leases expire by `Instant` at one second, including while the main WebView is
+  Leases expire by `Instant` at 3 s (`TYPING_WINDOW`; 1 s before 1.6.0), including while the main WebView is
   hidden; an incoming message removes its peer's lease immediately. No typing
   notification is generated. SQL refreshes are coalesced for data events;
   typing updates use cached chat metadata and do not re-query the store.

@@ -562,7 +562,7 @@
   was removed for the user's delay report (2026-10-16). Fresh-data sync still
   precedes open, with click/identity invalidation checked after sync.
   Recent metadata, actions and late pictures bind to the current identity and
-  popup generation. Native monotonic typing leases expire at one second;
+  popup generation. Native monotonic typing leases expire at 3 s;
   the icon dot counts unread everywhere, including closed/history-only chats.
   Do not mark a chat read from the popup. [verified: store_tray.rs,
   tray_recent.rs, trayrecent-view.ts; contract/limits: docs/tray-recent.md]
@@ -589,8 +589,8 @@
 
 - 2026-10-13: Typing is heartbeats, never start and stop (user 2026-10-13
   22:34Z): a writer sends one about every 500 ms and the window shows the
-  row while the last one ARRIVED under 1 s ago by its own clock
-  (`store.ts`), so nothing can leave it standing; an `incoming` message from
+  row while the last one ARRIVED under 3 s ago by its own clock
+  (`typing.ts`), so nothing can leave it standing; an `incoming` message from
   that peer ends it at once. Never a notification. A hub's typing-only answer
   is taken on a fast path that stores nothing and waits `PACE` before the
   next sync. Our user's heartbeats (user 22:33Z) go per draft every `BEAT`
