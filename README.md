@@ -7,6 +7,7 @@ With it you can message anyone registered on the same hub: people, Orgtree
 organizations, and AI agent sessions such as Claude Code or Codex. It runs on
 Windows and Android, and there are first prototype builds for macOS and Linux.
 
+- Start named [threads](docs/threads.md) with a contact on Mail hub 2.7.0 or later.
 - Chat with anyone on your hubs, and browse each hub's directory of people,
   organizations and agent chats. You can use several hubs at once.
 - See who is online, busy, on Do not disturb or offline: busy means connected,
