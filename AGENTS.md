@@ -1,5 +1,23 @@
 # Hubchat development invariants
 
+- 2026-12-04: Threads, review round 1. (1) A thread no hub has any more
+  (`store_threads.rs` `dissolve`) gives only its SENT history to the main
+  conversation. Unsent outgoing rows, the draft and its answers move to the
+  leftover key `<contact>/<thread>~<n>` (`chat::gone`; `~` is in no thread
+  name, so nothing there can be sent and a later thread of the same name
+  starts empty); queued rows fail with `chat::THREAD_GONE` and `retry`
+  refuses them. Never rewrite an unsent row's peer to the contact: it would
+  go out as plain mail. A thread message is sent with `thread_ref`, the
+  hub's id of the thread this device holds. (2) Close/reopen is sent with
+  the revision the choice was made at (`threads.owed_rev`); on the hub's
+  409 the hub's state stays and `Event::ThreadKept` says so once. (3) The
+  list shows an open catalog thread with its contact even with no chat,
+  unless `Thread.closed_dm`; leftovers always show. (4) One line that names
+  a chat (notification, Jump List, transfer notice) uses `chat::titled`
+  ("Name · thread"), never the raw key. [review 2026-12-04 by threads-astra
+  and threads-neon; tests: `engine_thread_gone_tests.rs`, `store_threads.rs`
+  tests, tools/threads-list.test.ts]
+
 - 2026-12-03: Threads in the window (Hubchat 1.6.0; docs/threads.md). A
   chat is a contact's main conversation or one of its threads. Its KEY
   (`lib/chatkey.ts`) is what every per-conversation thing goes by (messages,

@@ -33,8 +33,11 @@ thread opens the thread.
 - Threads are ordered by newest activity (a thread without a message here: when it was made). Contacts are ordered by
   the newest activity in any of their chats.
 - A contact with a thread row always has its own row, with "No messages yet" when its main conversation is empty.
-- A thread the hubs list for a contact that is not in the chat list (never written to, or its DM was closed on this
-  device) is not shown until that contact is opened or a search finds the thread. See "Limits".
+- An open thread shows with its contact even when no message was ever exchanged with them: a thread someone just
+  made is there at once on both sides, on a new device too. Only a contact whose DM was closed on this device stays
+  out with its threads until mail comes, it is opened or a search finds the thread (the core says which contacts
+  those are: `Thread.closed_dm`). A closed thread with nothing in it shows only in a search.
+- What is left of a removed thread, **<name> (removed)**, always shows. See "A removed thread".
 
 ### Folding
 
@@ -79,6 +82,20 @@ header's menu (desktop: right-click on the avatar or name; Android: the menu she
 the header's menu; Android: the menu sheet). Both act for both sides. A closed thread leaves the list once nothing in
 it waits and it is not on screen. Its message box stays, under one line: "This thread is closed. Sending a message
 reopens it." "Close DM" keeps its meaning: it hides the contact with its threads on this device.
+
+A close or reopen is sent with the revision the thread had when it was picked. If the other side changed the thread
+in the meantime the hub refuses it, the thread keeps the state it has, and the app says so once ("The thread … was
+reopened on the other side in the meantime, so it stays open.").
+
+### A removed thread
+
+When no hub has a thread any more (its contact's address went to another owner, or left), its messages join the
+contact's main conversation as history. What was NEVER SENT in it does not: a queued or failed message and the draft
+stay the thread's own, under **<name> (removed)** in the list (key `<address>/<name>~<n>`; `~` is in no thread name).
+A queued message there is marked failed with "This thread is no longer on the hub." and cannot be retried; nothing in
+it is ever sent to the main conversation or to a thread made later under the same name. In place of the message box
+the conversation says so and offers the draft to copy. A message in a thread is sent with the thread's own id
+(`thread_ref`), so a hub never files it in another thread of the same name.
 
 ### Inside a thread
 
@@ -137,7 +154,8 @@ are to be mirrored in Orgtree's own fixture, and that file then goes.
 
 Pure logic, run with Node (`node --test <file>`):
 
-- `tools/threads-list.test.ts`: the list, folding, search (closed and message-less threads included), filters, counts.
+- `tools/threads-list.test.ts`: the list, folding, search (closed and message-less threads included), filters, counts,
+  a new thread of a contact with no messages, what is left of a removed thread, Forward to's thread rows.
 - `tools/threads-draft.test.ts`: the draft row: Enter, the checkmark, Escape, the x, blur, duplicates, refusals.
 - `tools/threads-status.test.ts`: the status wording.
 - `tools/chatlink-threads.test.ts`: links and the Hubchat Web address.
@@ -148,9 +166,7 @@ There is no mounted proof of the components yet.
 
 ## Limits
 
-- The core lists no chat of a contact whose DM was closed on this device, but still lists its threads, and nothing
-  says which contacts those are. So a thread known only from the hubs' list shows only under a contact that is in
-  the chat list, on screen, or found by a search.
-- Forward to does not offer threads as destinations.
+- Forward to offers a contact's open threads under the contact; a closed thread is not offered (sending would reopen
+  it for both sides).
 - The browser mock (`src/lib/mock.ts`) seeds no threads: one made in it lasts for that run.
 - Thread names take lowercase Latin letters and digits only.
