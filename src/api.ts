@@ -298,8 +298,10 @@ export interface Thread {
   open: boolean;
   /** The hubs that hold it, by address. */
   hubs: string[];
-  /** Which thread this is, as an opaque word: a thread made later under the same name has another. What a chat's
-   *  window saves for a thread (its draft, its picked answers) says it, so a late save is not kept for the other. */
+  /** Which conversation this is, as an opaque word this device keeps while any of our hubs holds the thread (a
+   *  hub that joins or leaves does not change it): a thread made later under the same name has another. What a
+   *  chat's window saves for a thread (its draft, its picked answers) says it, so a late save is not kept for
+   *  the other. */
   of: string;
   /** Whether the other side takes a new message in it now. Only a side that reports it has one (an org on Orgtree
    *  4.9): null for a person, an older Orgtree, or a report that lapsed. */

@@ -102,7 +102,7 @@ export function ForwardTo({ ids, from, onClose, onDone }: Props) {
   const nameOf = (key: string) => { const a = contactOf(key), t = threadOf(key); return displayName(snap.byAddr.get(a), a) + (t ? " · " + t : ""); };
 
   // the composer's size check, against the hub each picked chat goes through (a thread's: one that holds it)
-  const tooBig = plan ? picked.flatMap((a) => { const lim = limitFor(snap.byAddr.get(contactOf(a)), hubs, threadOf(a) ? findThread(snap.threads, a)?.hubs ?? [] : null, routes[a]?.next); return lim && plan.largest > lim.bytes ? [nameOf(a) + " (hub " + lim.hub.name + " takes up to " + bytes(lim.bytes) + " per message)"] : []; }) : [];
+  const tooBig = plan ? picked.flatMap((a) => { const lim = limitFor(snap.byAddr.get(contactOf(a)), hubs, threadOf(a) ? findThread(snap.threads, a)?.hubs ?? [] : null, routes[a]?.pinned ?? routes[a]?.next); return lim && plan.largest > lim.bytes ? [nameOf(a) + " (hub " + lim.hub.name + " takes up to " + bytes(lim.bytes) + " per message)"] : []; }) : [];
   const can = !!plan && plan.ids.length > 0 && picked.length > 0 && !tooBig.length && !busy;
 
   // one forward at a time: a second Send or Ctrl+Enter before the first has set `busy` is ignored

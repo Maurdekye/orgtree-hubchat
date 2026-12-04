@@ -20,9 +20,12 @@ pub struct Thread {
     pub open: bool,
     /// The hubs that hold it, by address.
     pub hubs: Vec<String>,
-    /// Which thread this is, as an opaque word: the hubs that hold it with
-    /// their ids of it. A thread made later under the same name has
-    /// another. A message box says it with what it saves (`set_draft_of`).
+    /// Which conversation this is, as an opaque word this device made when
+    /// the first of our hubs named the thread. It stays while any hub
+    /// still holds the thread (a hub that joins or leaves does not change
+    /// it) and ends with `dissolve`: a thread made later under the same
+    /// name has another. A message box says it with what it saves
+    /// (`set_draft_of`).
     pub of: String,
     /// Whether the other side takes a new message in it now: only a side
     /// that reports it (an org on Orgtree 4.9) has one. None: no status.
@@ -124,6 +127,8 @@ pub(super) fn refile_one(tx: &rusqlite::Transaction<'_>, id: &str, from: &str, k
 /// conversation's own draft is not touched.
 fn dissolve(tx: &rusqlite::Transaction<'_>, contact: &str, thread: &str) -> rusqlite::Result<()> {
     let key = crate::chat::key(contact, Some(thread));
+    // the conversation ends here: a thread made later under the name is another (`Thread.of`)
+    tx.execute("DELETE FROM meta WHERE key=?", [of_key(contact, thread)])?;
     let unsent: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM messages WHERE peer=?1 AND outgoing=1 AND state IN ('queued','sending','failed'))
              OR EXISTS(SELECT 1 FROM drafts WHERE peer=?1) OR EXISTS(SELECT 1 FROM draft_answers WHERE peer=?1)",
@@ -174,16 +179,19 @@ pub(crate) fn ids_json(c: &rusqlite::Connection, contact: &str, thread: &str) ->
     Ok(serde_json::Value::Object(map).to_string())
 }
 
-/// `Thread.of` for one thread (None: no hub holds it).
-pub(crate) fn of(c: &rusqlite::Connection, contact: &str, thread: &str) -> rusqlite::Result<Option<String>> {
-    let mut st = c.prepare("SELECT hub, id FROM threads WHERE contact=? AND thread=? ORDER BY hub")?;
-    let rows = st.query_map([contact, thread], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
-    let all: Vec<(String, String)> = rows.collect::<rusqlite::Result<_>>()?;
-    Ok((!all.is_empty()).then(|| of_word(all.iter().map(|(h, i)| (h.as_str(), i.as_str())))))
+/// Where `Thread.of` of a conversation is kept (the `meta` table).
+fn of_key(contact: &str, thread: &str) -> String {
+    format!("threads.of.{}", crate::chat::key(contact, Some(thread)))
 }
 
-fn of_word<'a>(rows: impl Iterator<Item = (&'a str, &'a str)>) -> String {
-    rows.map(|(hub, id)| format!("{id}@{hub}")).collect::<Vec<_>>().join(" ")
+/// `Thread.of` for one thread (None: no hub holds it).
+pub(crate) fn of(c: &rusqlite::Connection, contact: &str, thread: &str) -> rusqlite::Result<Option<String>> {
+    let held: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM threads WHERE contact=? AND thread=?)", [contact, thread], |r| r.get(0))?;
+    if !held {
+        return Ok(None);
+    }
+    let word: Option<String> = c.query_row("SELECT value FROM meta WHERE key=?", [of_key(contact, thread)], |r| r.get(0)).optional()?;
+    Ok(Some(word.unwrap_or_default()))
 }
 
 /// What the send worker may do with a queued thread message on one hub (`Store::thread_send_ref`).
@@ -229,6 +237,8 @@ fn put(tx: &rusqlite::Transaction<'_>, hub: &str, t: &HubThread) -> rusqlite::Re
          WHERE excluded.rev >= threads.rev OR threads.stale=1",
         params![hub, t.with, t.thread, t.id, t.open(), t.rev, t.created_by, t.created_at, t.state_by, t.state_at],
     )?;
+    // the conversation's own word, made once and kept while any hub holds the thread
+    tx.execute("INSERT OR IGNORE INTO meta(key, value) VALUES(?, ?)", params![of_key(&t.with, &t.thread), uuid::Uuid::new_v4().simple().to_string()])?;
     Ok(dissolved)
 }
 
@@ -388,7 +398,8 @@ impl Store {
         self.with(|c| {
             let mut st = c.prepare(
                 "SELECT contact, thread, hub, COALESCE(owed, open), listening, active_now, created_by, created_at, state_by, state_at,
-                        EXISTS(SELECT 1 FROM closed_dms d WHERE d.peer=threads.contact), id
+                        EXISTS(SELECT 1 FROM closed_dms d WHERE d.peer=threads.contact),
+                        COALESCE((SELECT value FROM meta WHERE key='threads.of.' || threads.contact || '/' || threads.thread), '')
                  FROM threads ORDER BY contact, thread, hub",
             )?;
             let rows = st.query_map([], |r| {
@@ -409,11 +420,10 @@ impl Store {
             })?;
             let mut out: Vec<Thread> = Vec::new();
             for row in rows {
-                let (contact, thread, hub, open, listening, active_now, created_by, created_at, state_by, state_at, closed_dm, id) = row?;
+                let (contact, thread, hub, open, listening, active_now, created_by, created_at, state_by, state_at, closed_dm, of) = row?;
                 match out.last_mut() {
                     Some(t) if t.contact == contact && t.thread == thread => {
                         t.open |= open;
-                        t.of = format!("{} {}", t.of, of_word(std::iter::once((hub.as_str(), id.as_str()))));
                         t.hubs.push(hub);
                         // listening on any hub is listening; a "no" counts only where none says yes
                         t.listening = match (t.listening, listening) {
@@ -437,7 +447,7 @@ impl Store {
                         contact,
                         thread,
                         open,
-                        of: of_word(std::iter::once((hub.as_str(), id.as_str()))),
+                        of,
                         hubs: vec![hub],
                         listening,
                         active_now: active_now.unwrap_or(false),
@@ -828,6 +838,14 @@ mod tests {
         assert_eq!(s.draft(key).unwrap().as_deref(), Some("typed in the first"), "POSITIVE CONTROL");
         s.set_draft(key, "").unwrap();
         // another thread takes the name, and something is being written in it
+        // (a second hub that comes to hold the SAME thread, and goes again, leaves the conversation what it is)
+        s.hear_threads(HUB2, &[is("7", "release-notes", "open", 1)], false).unwrap();
+        assert_eq!(s.threads().unwrap()[0].of, first, "another hub's copy is the same conversation");
+        s.hear_threads(HUB2, &[ThreadChange::Gone { id: "7".into(), with: ORG.into(), thread: "release-notes".into() }], false).unwrap();
+        assert_eq!(s.threads().unwrap()[0].of, first, "while one hub still holds it, it is the same conversation");
+        s.set_draft_of(key, "still the first", Some(&first)).unwrap();
+        assert_eq!(s.draft(key).unwrap().as_deref(), Some("still the first"));
+        s.set_draft(key, "").unwrap();
         s.hear_threads(HUB, &[is("2", "release-notes", "open", 1)], false).unwrap();
         let second = s.threads().unwrap()[0].of.clone();
         assert_ne!(first, second);
@@ -841,6 +859,10 @@ mod tests {
         assert_eq!(s.draft_answers(key).unwrap(), None);
         s.set_draft_answers_of(key, &picks, Some(&second)).unwrap();
         assert!(s.draft_answers(key).unwrap().is_some());
+        // with no thread of the name at all, a save that names one keeps nothing either
+        s.hear_threads(HUB, &[ThreadChange::Gone { id: "2".into(), with: ORG.into(), thread: "release-notes".into() }], false).unwrap();
+        s.set_draft_answers_of(key, &picks, Some(&second)).unwrap();
+        assert_eq!(s.draft_answers(key).unwrap(), None);
     }
 
     #[test]

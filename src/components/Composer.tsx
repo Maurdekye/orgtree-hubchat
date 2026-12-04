@@ -55,6 +55,10 @@ interface Props {
   ref?: Ref<ComposerApi>;
   /** For a thread: which thread the box is on (`Thread.of`; undefined until its hubs are known). */
   of?: string;
+  /** The hub this chat's next message takes, as the core says it: the hub it is pinned to (also while a message
+   *  waits for that hub), else the one Automatic picks (`SendRoute`). A thread on several hubs shows that hub's
+   *  size limit (second review batch, finding 1). */
+  via?: string | null;
   /** Why nothing can be sent here (no hub lists the address): shown instead of the box. */
   off?: string | null;
 }
@@ -106,7 +110,7 @@ function keepMentionItemInView(listEl: HTMLElement, activeEl: HTMLElement | null
   activeEl.scrollIntoView?.({ block: "nearest" });
 }
 
-export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos, onRemoveReply, onUnpick, onCancelReply, onSent, ref, off, of }: Props) {
+export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos, onRemoveReply, onUnpick, onCancelReply, onSent, ref, off, of, via }: Props) {
   // which thread each chat this box showed was (a draft save says it: one that comes after that thread went and
   // another took its name is not kept for the other; second review batch, finding 5)
   const ofs = useRef(new Map<string, string>());
@@ -414,7 +418,7 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
   };
 
   // (a thread's message goes through a hub that holds the thread: that hub's limit)
-  const lim = limitFor(c, hubs, threadOf(peer) ? findThread(snap.threads, peer)?.hubs ?? [] : null);
+  const lim = limitFor(c, hubs, threadOf(peer) ? findThread(snap.threads, peer)?.hubs ?? [] : null, via);
   const total = utf8Len(text) + atts.reduce((n, a) => n + a.bytes, 0);
   const over = lim ? total > lim.bytes : false;
   const overNote = lim ? "This message is " + bytes(total) + ". Hub " + lim.hub.name + " takes up to " + bytes(lim.bytes) + " per message, text and files together." : "";

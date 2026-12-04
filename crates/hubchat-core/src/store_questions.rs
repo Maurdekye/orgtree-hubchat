@@ -79,7 +79,8 @@ impl Store {
         }
         self.with(|c| {
             if let (Some(of), (contact, Some(thread))) = (of, crate::chat::split(peer)) {
-                if super::store_threads::of(c, contact, thread)?.is_some_and(|now| now != of) {
+                // only for the conversation that is there now: another's, or none at all, keeps nothing
+                if super::store_threads::of(c, contact, thread)?.as_deref() != Some(of) {
                     return Ok(());
                 }
             }

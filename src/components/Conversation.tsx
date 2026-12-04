@@ -623,7 +623,7 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onContactInfo, 
   else if (threadInfo?.of && !box.current.of) box.current.of = threadInfo.of;
   else if (threadInfo?.of && box.current.of !== threadInfo.of) box.current = { peer, of: threadInfo.of, n: box.current.n + 1 };
   noteThreadOf(peer, threadInfo?.of);
-  const composer = <Composer key={box.current.n} of={box.current.of} ref={comp} peer={peer} c={c} hubs={hubs} msgs={msgs} replies={replies} picked={picked} cardState={cardState} pos={pos} onRemoveReply={(id) => removeReply(peer, id)} onUnpick={(id) => unpick(peer, [id])} onCancelReply={() => setReplies(peer, [])}
+  const composer = <Composer key={box.current.n} of={box.current.of} via={route?.pinned ?? route?.next ?? null} ref={comp} peer={peer} c={c} hubs={hubs} msgs={msgs} replies={replies} picked={picked} cardState={cardState} pos={pos} onRemoveReply={(id) => removeReply(peer, id)} onUnpick={(id) => unpick(peer, [id])} onCancelReply={() => setReplies(peer, [])}
     onSent={(m) => { sentDraftAnswers(peer, m); pinned.current = true; refresh(); }} off={off} />;
   // either side blocks the other (Mail hub 2.6.0): the composer gives way to the bar that says so
   // a block wins; then a lockdown that doesn't list us (Mail hub 2.6.0): they can't be messaged
@@ -729,7 +729,7 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onContactInfo, 
           onMouseDown={() => { userMoves(); if (hlRef.current) leaveHl(); }} {...gestureHandlers} onKeyDown={userMoves}
           onBlur={(e) => { if (hlRef.current && document.hasFocus() && !e.currentTarget.contains(e.relatedTarget as Node | null)) leaveHl(); }}><div className="tl-inner">{rows}{typingNow ? <TypingRow name={name} /> : null}</div></div>
         {jumpBtn}
-        {dragging ? <DropZone lim={limitFor(c, hubs, threadName ? threadInfo?.hubs ?? [] : null)} /> : null}
+        {dragging ? <DropZone lim={limitFor(c, hubs, threadName ? threadInfo?.hubs ?? [] : null, route?.pinned ?? route?.next)} /> : null}
       </div>
       {sel.length ? (
         <div className="selbar" role="toolbar" aria-label="Selected messages">
