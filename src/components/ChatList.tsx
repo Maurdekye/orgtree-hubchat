@@ -1,7 +1,7 @@
 // The chat list rows (desktop sidebar and Android's first screen): a contact's row, its threads indented under it
 // (Hubchat 1.6.0, docs/threads.md) and the draft row "New thread…" opens. What shows, in which order and with which
 // counts is decided in lib/threads.ts (`chatList`, tools/threads-list.test.ts); these components draw it.
-import { Fragment, useEffect, useMemo, useRef, type MouseEvent as ReactMouseEvent } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { Icon, Logo } from "../lib/icons";
 import { shortWhen } from "../lib/format";
 import { displayName, isAgent, kindOf, msgTime, preview } from "../lib/peers";
@@ -108,8 +108,31 @@ function DraftRow({ draft, onOpen }: { draft: ThreadDraft; onOpen: (key: string)
   const submit = () => void submitThreadDraft().then(opened);
   // a press on the row's own buttons leaves the cursor in the field (its blur would discard an empty draft)
   const keep = (e: ReactMouseEvent) => e.preventDefault();
+  // The note is drawn below the row, over what lies there. Under the last contact of the list there is nothing
+  // below but the list's edge, which would cut it off: there it is drawn above the row instead (review 2026-12-04,
+  // @threads-neon HC-A2-2).
+  const row = useRef<HTMLDivElement>(null);
+  const [above, setAbove] = useState(false);
+  useLayoutEffect(() => {
+    const el = row.current, list = el?.closest(".clist, .scroll");
+    if (!el || !list || !view.note) return;
+    setAbove(list.getBoundingClientRect().bottom - el.getBoundingClientRect().bottom < 76);
+  }, [view.note, draft.contact]);
   return (
-    <div className="crow thread draft" data-thread-draft={draft.contact}>
+    // The ROW owns leaving and Escape, not the field alone: the cursor may be on the row's button (the keyboard),
+    // and from there too Escape discards the draft and going elsewhere in the window does (review 2026-12-04,
+    // @threads-neon HC-A2-1: with the handlers on the field only, a draft whose button had the cursor could not be
+    // left). Within the row nothing happens; the whole window in the background keeps a draft with text.
+    <div ref={row} className="crow thread draft" data-thread-draft={draft.contact}
+      onBlur={(e) => {
+        if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return;
+        draftTell({ type: document.hasFocus() ? "outside" : "blur" });
+      }}
+      onKeyDown={(e) => {
+        if (draftKey(e.key, e.nativeEvent.isComposing) !== "escape") return;
+        e.preventDefault(); e.stopPropagation();
+        draftTell({ type: "escape" });
+      }}>
       <span className="crow-tmark"><Icon name="thread" /></span>
       <div className="crow-main">
         <div className="crow-l1">
@@ -122,20 +145,13 @@ function DraftRow({ draft, onOpen }: { draft: ThreadDraft; onOpen: (key: string)
                 // the key is the row's: not the layout's Escape, not the list's
                 e.preventDefault(); e.stopPropagation();
                 if (k === "submit") submit(); else draftTell({ type: "escape" });
-              }}
-              onBlur={(e) => {
-                // the cursor went to the row's own button (the keyboard): the draft is still being written
-                const row = e.currentTarget.closest(".crow");
-                if (row && e.relatedTarget instanceof Node && row.contains(e.relatedTarget)) return;
-                // somewhere else in this window: the draft goes. The whole window in the background: it stays
-                draftTell({ type: document.hasFocus() ? "outside" : "blur" });
               }} />
           </label>
           {view.exists
             ? <button type="button" className="icon-btn" disabled={!view.can} title="Open the thread (Enter)" aria-label="Open the thread" onMouseDown={keep} onClick={submit}><Icon name="arrow_forward" /></button>
             : <button type="button" className="icon-btn" disabled={!view.can} title="Create the thread (Enter)" aria-label="Create the thread" onMouseDown={keep} onClick={submit}><Icon name="check" /></button>}
         </div>
-        <div className={"help" + (view.bad ? " bad" : "")} role="status" hidden={!view.note}>{view.note}</div>
+        <div className={"help" + (view.bad ? " bad" : "") + (above ? " above" : "")} role="status" hidden={!view.note}>{view.note}</div>
       </div>
     </div>
   );
@@ -199,6 +215,8 @@ export function ChatRows({ rows, selected, onOpen, onInfo, onCloseDm, onShowQues
                 <div className="crow-l1"><span className="crow-name" title={name}>{name}</span><KindGlyph kind={kindOf(ct)} />{ct?.blocked ? <span className="crow-blocked">Blocked</span> : null}
                   {fold ? (
                     <button type="button" className={"crow-fold" + (fold.folded ? " folded" : "")} aria-expanded={!fold.folded} title={foldLabel(fold)} aria-label={foldLabel(fold)}
+                      // (a double click on the arrow is two clicks of the arrow, not also the row's double click)
+                      onDoubleClick={(e) => e.stopPropagation()}
                       onClick={(e) => { e.stopPropagation(); foldThreads(contact, !fold.folded); }}>
                       <Icon name={fold.folded ? "chevron_right" : "expand_more"} />{fold.folded && fold.hidden ? <span className="n">{fold.hidden}</span> : null}
                     </button>
