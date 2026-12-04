@@ -334,9 +334,12 @@ END;
     // to be told (`owed`); `stale` marks a row from before the hub's thread
     // news started over, until that hub names it again. Every saved hub
     // sorts the thread mail this device stored flat into its threads once
-    // (engine_threads `refile`).
+    // (engine_threads `refile`). `messages.thread_ids`: for a message
+    // queued in a thread, the hubs that held the thread then, each with its
+    // id of it (JSON `{"<hub>": "<id>"}`): it is sent only as that thread.
     r#"ALTER TABLE messages ADD COLUMN contact TEXT GENERATED ALWAYS AS
          (CASE WHEN instr(peer,'/')>0 THEN substr(peer,1,instr(peer,'/')-1) ELSE peer END) VIRTUAL;
+       ALTER TABLE messages ADD COLUMN thread_ids TEXT;
        CREATE INDEX messages_by_contact ON messages(contact, created_at);
        CREATE TABLE threads (
          hub        TEXT NOT NULL REFERENCES hubs(url) ON DELETE CASCADE,
@@ -921,10 +924,17 @@ impl Store {
         let mut free = (0..msg.attachments.len() + ready.len()).filter(|p| !ready.iter().any(|r| r.position == *p));
         self.with(|c| {
             let tx = c.transaction()?;
+            // a message in a thread keeps the thread it is written for: every hub that holds it now, with its
+            // id of it (`thread_ids`; review 2026-12-04, second batch, finding 2). The worker sends it only as
+            // that thread (`thread_send_ref`), whatever takes the name afterwards
+            let thread_ids: Option<String> = match crate::chat::split(&msg.peer) {
+                (contact, Some(thread)) => Some(store_threads::ids_json(&tx, contact, thread)?),
+                _ => None,
+            };
             tx.execute(
-                "INSERT INTO messages(id, peer, outgoing, body, kind, reply_to, sent_at, created_at, state, meta)
-                 VALUES(?,?,1,?,?,?,?,?,'queued',?)",
-                params![msg.id, msg.peer, msg.body, msg.kind, msg.reply_to, now, now, meta],
+                "INSERT INTO messages(id, peer, outgoing, body, kind, reply_to, sent_at, created_at, state, meta, thread_ids)
+                 VALUES(?,?,1,?,?,?,?,?,'queued',?,?)",
+                params![msg.id, msg.peer, msg.body, msg.kind, msg.reply_to, now, now, meta, thread_ids],
             )?;
             link_replies(&tx, &msg.id, &crate::questions::Meta::load(meta).replies)?;
             for (i, a) in msg.attachments.iter().enumerate() {
@@ -1717,7 +1727,19 @@ impl Store {
     // ------------------------------------------------------------ drafts
 
     pub fn set_draft(&self, peer: &str, body: &str) -> Result<()> {
+        self.set_draft_of(peer, body, None)
+    }
+
+    /// `set_draft` from a message box: `of` is the thread the box was opened on (`Thread.of`). A save that
+    /// comes after that thread went and another took its name keeps nothing and changes nothing: the text
+    /// was written for the thread that is gone (review 2026-12-04, second batch, finding 5).
+    pub fn set_draft_of(&self, peer: &str, body: &str, of: Option<&str>) -> Result<()> {
         self.with(|c| {
+            if let (Some(of), (contact, Some(thread))) = (of, crate::chat::split(peer)) {
+                if store_threads::of(c, contact, thread)?.is_some_and(|now| now != of) {
+                    return Ok(());
+                }
+            }
             // a thread this device does not have keeps no draft: the box of a thread that was just removed may
             // save once more, and that text must not wait under the name for a thread made later (what was
             // written is kept with what is left of the thread, store_threads.rs `dissolve`)
@@ -2895,5 +2917,5 @@ mod store_shortcuts;
 pub use store_shortcuts::ShortcutContact;
 #[path = "store_threads.rs"]
 mod store_threads;
-pub use store_threads::{Thread, ThreadOn};
+pub use store_threads::{SendRef, Thread, ThreadOn};
 pub(crate) use store_threads::{threads_cursor_key, threads_refile_key};

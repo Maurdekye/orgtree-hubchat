@@ -753,7 +753,7 @@ impl Shell {
                 unit(self.engine()?.send_with(msg, ReplyMeta { replies, answers }).await)
             }
             "hc_draft_answers" => out(self.store.draft_answers(&arg::<String>(args, "peer")?).map_err(s)?),
-            "hc_set_draft_answers" => unit(self.store.set_draft_answers(&arg::<String>(args, "peer")?, &arg(args, "answers")?)),
+            "hc_set_draft_answers" => unit(self.store.set_draft_answers_of(&arg::<String>(args, "peer")?, &arg(args, "answers")?, arg::<Option<String>>(args, "of")?.as_deref())),
             "hc_card_answers" => out(self.store.card_answers(&arg::<String>(args, "peer")?, &arg::<Vec<String>>(args, "ids")?).map_err(s)?),
             "hc_forward_check" => out(self.engine()?.forward_check(&arg::<Vec<String>>(args, "ids")?).map_err(s)?),
             "hc_forward" => unit(
@@ -785,7 +785,7 @@ impl Shell {
                 Ok(json!({ "this_device": e.device().0, "devices": e.devices().await }))
             }
             "hc_draft" => out(self.store.draft(&arg::<String>(args, "peer")?).map_err(s)?),
-            "hc_set_draft" => unit(self.store.set_draft(&arg::<String>(args, "peer")?, &arg::<String>(args, "body")?)),
+            "hc_set_draft" => unit(self.store.set_draft_of(&arg::<String>(args, "peer")?, &arg::<String>(args, "body")?, arg::<Option<String>>(args, "of")?.as_deref())),
             "hc_setup_status" => out(self.engine()?.setup_state(&arg::<String>(args, "org")?)),
             // ------------------- what belongs to an installed app: nothing here
             "hc_take_pending_chat" | "hc_take_pending_link" | "hc_app_update_check" | "hc_vpn_active" | "hc_app_installed" | "hc_clipboard_text" => Ok(Value::Null),

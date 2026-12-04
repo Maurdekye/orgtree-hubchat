@@ -428,3 +428,11 @@ export function forwardThreads(contact: string, threads: Thread[], q: string): T
   return threads.filter((t) => t.contact === contact && t.open && !isLeftover(t.thread) && (!q || t.thread.includes(q) || (!!asName && t.thread.includes(asName))))
     .sort((a, b) => (a.thread < b.thread ? -1 : a.thread > b.thread ? 1 : 0));
 }
+
+/** The hubs a thread's message can go through: those of `hubs` that hold the thread (`held`, `Thread.hubs`), and
+ *  among them the one the core says the next message takes (`via`, `SendRoute.next`), if it holds the thread. The
+ *  size limit a thread's chat shows is one of these hubs', never another hub of the contact's. */
+export function heldHubs<H extends { url: string }>(hubs: readonly H[], held: readonly string[], via?: string | null): { hubs: H[]; next: H | undefined } {
+  const mine = hubs.filter((h) => held.includes(h.url));
+  return { hubs: mine, next: via ? mine.find((h) => h.url === via) : undefined };
+}

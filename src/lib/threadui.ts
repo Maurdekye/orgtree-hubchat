@@ -4,7 +4,7 @@
 // Node (tools/threads-*.test.ts); this file keeps the state and makes the calls.
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { api, type Contact, type HubStatus, type Thread } from "../api";
-import { contactOf, threadOf } from "./chatkey";
+import { contactOf, isLeftover, threadOf } from "./chatkey";
 import { chatLink, chatLinkGo, type ChatLinkGo } from "./chatlink";
 import { openMenu, type MenuEntry, type MenuItem } from "./ctxmenu";
 import { markReadEntry } from "./markread";
@@ -153,15 +153,19 @@ export function threadOpenEntry(t: Thread): MenuItem {
   return t.open ? { label: "Close thread", icon: "check_circle", run: () => void setThreadOpen(t, false) }
     : { label: "Reopen thread", icon: "restart", run: () => void setThreadOpen(t, true) };
 }
-/** A thread row's menu: Open, Mark read (when unread), Copy link, Re-fetch, Close or Reopen (not for a thread no hub
+/** A thread row's menu: Open, Mark read (when unread), Copy link and Re-fetch (not for what is left of a removed
+ *  thread), Close or Reopen (not for a thread no hub
  *  holds any more). No Block and no Contact info: those are the contact's. */
 export function threadEntries(key: string, t: Thread | null | undefined, unread: number, onOpen: (key: string) => void): MenuEntry[] {
   const contact = contactOf(key), name = threadOf(key) ?? "";
   return [
     { label: "Open", icon: "forum", run: () => onOpen(key) },
     ...(unread > 0 ? [markReadEntry(key)] : []),
-    { label: "Copy link", icon: "link", run: () => void copyText(chatLink(contact, name), "Link copied") },
-    { label: REFETCH_LABEL, icon: "history", run: () => void refetchChat(key) },
+    // what is left of a removed thread is on no hub: it has no link to open and no history to fetch again
+    ...(isLeftover(name) ? [] : [
+      { label: "Copy link", icon: "link", run: () => void copyText(chatLink(contact, name), "Link copied") } as MenuEntry,
+      { label: REFETCH_LABEL, icon: "history", run: () => void refetchChat(key) } as MenuEntry,
+    ]),
     ...(t ? [threadOpenEntry(t)] : []),
   ];
 }

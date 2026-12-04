@@ -1,5 +1,6 @@
 // Who someone is, how to reach them and what state they are in, computed from
 // the directory and the hub statuses the core reports.
+import { heldHubs } from "./threads";
 import { lockedPresence } from "./lockdown";
 import type { Attachment, Contact, HubStatus, Message, MyStatus } from "../api";
 import { ago, bytes, ms } from "./format";
@@ -119,9 +120,17 @@ export function dmPresence(c: Contact | undefined, hubs: HubStatus[]): Omit<Pres
   return presence(c, hubs);
 }
 
-/** The per-message limit for a peer: the connected hub that reaches them,
- *  else the smallest limit among connected hubs (else among all hubs). */
-export function limitFor(c: Contact | undefined, hubs: HubStatus[]): { hub: HubStatus; bytes: number } | null {
+/** The per-message limit for a chat: the connected hub that reaches them,
+ *  else the smallest limit among connected hubs (else among all hubs).
+ *  `held`: for a thread, the hubs that hold it (`Thread.hubs`); a thread's message goes only through one of those,
+ *  so only they count, and `via` (the hub the core says the next message takes, `SendRoute.next`) first. A thread
+ *  no hub of ours holds has no limit to show (nothing can be sent in it). */
+export function limitFor(c: Contact | undefined, hubs: HubStatus[], held?: readonly string[] | null, via?: string | null): { hub: HubStatus; bytes: number } | null {
+  if (held) {
+    const of = heldHubs(hubs, held, via);
+    if (of.next) return { hub: of.next, bytes: of.next.max_attachment_bytes };
+    hubs = of.hubs;
+  }
   const v = viaHub(c, hubs);
   if (v) return { hub: v, bytes: v.max_attachment_bytes };
   const pool = hubs.filter((h) => h.state === "connected");

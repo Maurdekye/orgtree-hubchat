@@ -2466,13 +2466,14 @@ impl Engine {
         // row is then what is left of it, stopped) and another made under the same name. `m` is the row as it
         // was taken, so the name alone would pick the new thread's id (review 2026-12-04). No await lies
         // between this check and the id's lookup.
-        if thread.is_some() && !self.store.message(id)?.is_some_and(|now| now.peer == m.peer && now.state != "failed") {
-            return Ok(true);
-        }
+        // Row and destination are read TOGETHER, in one step of the store (a sync on another thread could
+        // change the catalog between two), and the id is the one the message was queued with: the hub must
+        // still hold THAT thread (second batch, finding 2).
         let thread_ref = match thread {
             None => None,
-            Some(t) => match self.store.thread_hubs(contact, t)?.into_iter().find(|h| h.hub == url) {
-                Some(on) if crate::chat::valid_thread(t) => Some(on.id),
+            Some(t) => match self.store.thread_send_ref(id, &m.peer, &url)? {
+                crate::store::SendRef::As(on) if crate::chat::valid_thread(t) => Some(on),
+                crate::store::SendRef::NotMine => return Ok(true),
                 _ => {
                     self.fail(&m.peer, id, if crate::chat::is_gone(t) { crate::chat::THREAD_GONE } else { "This hub no longer has this thread. The message was not sent anywhere else." })?;
                     return Ok(true);

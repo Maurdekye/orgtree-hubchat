@@ -298,6 +298,9 @@ export interface Thread {
   open: boolean;
   /** The hubs that hold it, by address. */
   hubs: string[];
+  /** Which thread this is, as an opaque word: a thread made later under the same name has another. What a chat's
+   *  window saves for a thread (its draft, its picked answers) says it, so a late save is not kept for the other. */
+  of: string;
   /** Whether the other side takes a new message in it now. Only a side that reports it has one (an org on Orgtree
    *  4.9): null for a person, an older Orgtree, or a report that lapsed. */
   listening: boolean | null;
@@ -661,7 +664,7 @@ export const makeApi = ({ invoke, listen, mediaUrl }: Transport) => ({
    *  copy (text, files, who wrote it): nothing but the three names comes from here. */
   forward: (id: string, peer: string, source: string) => invoke<void>("hc_forward", { id, peer, source }),
   draftAnswers: (peer: string) => invoke<DraftAnswers | null>("hc_draft_answers", { peer }),
-  setDraftAnswers: (peer: string, answers: DraftAnswers) => invoke<void>("hc_set_draft_answers", { peer, answers }),
+  setDraftAnswers: (peer: string, answers: DraftAnswers, of?: string) => invoke<void>("hc_set_draft_answers", { peer, answers, of: of ?? null }),
   /** Which of `ids` are question cards in this chat, each with the first
    *  answer to it, however far back (what settles them). */
   cardAnswers: (peer: string, ids: string[]) => invoke<Message[]>("hc_card_answers", { peer, ids }),
@@ -678,7 +681,8 @@ export const makeApi = ({ invoke, listen, mediaUrl }: Transport) => ({
   deleteMessage: (id: string) => invoke<void>("hc_delete_message", { id }),
   deleteChat: (peer: string) => invoke<void>("hc_delete_chat", { peer }),
   draft: (peer: string) => invoke<string | null>("hc_draft", { peer }),
-  setDraft: (peer: string, body: string) => invoke<void>("hc_set_draft", { peer, body }),
+  /** `of`: the thread the box is open on (`Thread.of`); a save for a thread that has gone is not kept. */
+  setDraft: (peer: string, body: string, of?: string) => invoke<void>("hc_set_draft", { peer, body, of: of ?? null }),
   fileInfo: (source: string) => invoke<{ name: string; bytes: number }>("hc_file_info", { source }),
   /** An image attachment's bytes for its preview (fetched from the hub once
    *  if this device hasn't got it; never into Downloads). */

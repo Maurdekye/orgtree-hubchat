@@ -11,7 +11,8 @@ import { pasteInto } from "../lib/ctxmenu";
 import { errText, pickFiles } from "../lib/native";
 import { displayName, kindOf, limitFor, msgTime, preview } from "../lib/peers";
 // `peer` is the chat's key (docs/threads.md): drafts, sends and typing go by it; who the chat is with is its contact
-import { contactOf } from "../lib/chatkey";
+import { contactOf, threadOf } from "../lib/chatkey";
+import { findThread } from "../lib/threads";
 import {
   activeMentionToken,
   completeMentionText,
@@ -52,6 +53,8 @@ interface Props {
    *  cleared from the replies and picks. */
   onSent: (m: NewOutgoing) => void;
   ref?: Ref<ComposerApi>;
+  /** For a thread: which thread the box is on (`Thread.of`; undefined until its hubs are known). */
+  of?: string;
   /** Why nothing can be sent here (no hub lists the address): shown instead of the box. */
   off?: string | null;
 }
@@ -103,7 +106,11 @@ function keepMentionItemInView(listEl: HTMLElement, activeEl: HTMLElement | null
   activeEl.scrollIntoView?.({ block: "nearest" });
 }
 
-export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos, onRemoveReply, onUnpick, onCancelReply, onSent, ref, off }: Props) {
+export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos, onRemoveReply, onUnpick, onCancelReply, onSent, ref, off, of }: Props) {
+  // which thread each chat this box showed was (a draft save says it: one that comes after that thread went and
+  // another took its name is not kept for the other; second review batch, finding 5)
+  const ofs = useRef(new Map<string, string>());
+  if (of) ofs.current.set(peer, of);
   const platform = usePlatform();
   const os = useOs();
   const web = useWeb() || isWeb;
@@ -182,7 +189,7 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
     const refreshed = retainedRefresh;
     if (refreshed) {
       setText(refreshed.text); setAtts(refreshed.atts); noteDraft(peer, refreshed.text);
-      void api.setDraft(peer, refreshed.text).catch(() => {});
+      void api.setDraft(peer, refreshed.text, ofs.current.get(peer)).catch(() => {});
     } else if (saved && saved.phase !== "queued") {
       const draft = saved.retainedDraft ?? saved.message;
       setText(draft.body); setAtts(draft.attachments ?? []);
@@ -192,7 +199,7 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
       live = false;
       // leaving the chat ends its typing
       composingRef.current(false, peer);
-      if (saveT.current) { clearTimeout(saveT.current); saveT.current = null; void api.setDraft(peer, textRef.current).catch(() => {}); }
+      if (saveT.current) { clearTimeout(saveT.current); saveT.current = null; void api.setDraft(peer, textRef.current, ofs.current.get(peer)).catch(() => {}); }
     };
   }, [peer]);
   // Queued messages empty the box. Legacy retained preparation state remains
@@ -222,7 +229,7 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
     setText(v); setErr(null);
     noteDraft(peer, v);
     if (saveT.current) clearTimeout(saveT.current);
-    saveT.current = setTimeout(() => { saveT.current = null; void api.setDraft(peer, v).catch(() => {}); }, 400);
+    saveT.current = setTimeout(() => { saveT.current = null; void api.setDraft(peer, v, ofs.current.get(peer)).catch(() => {}); }, 400);
   };
 
   const syncCaret = () => {
@@ -406,7 +413,8 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
     });
   };
 
-  const lim = limitFor(c, hubs);
+  // (a thread's message goes through a hub that holds the thread: that hub's limit)
+  const lim = limitFor(c, hubs, threadOf(peer) ? findThread(snap.threads, peer)?.hubs ?? [] : null);
   const total = utf8Len(text) + atts.reduce((n, a) => n + a.bytes, 0);
   const over = lim ? total > lim.bytes : false;
   const overNote = lim ? "This message is " + bytes(total) + ". Hub " + lim.hub.name + " takes up to " + bytes(lim.bytes) + " per message, text and files together." : "";

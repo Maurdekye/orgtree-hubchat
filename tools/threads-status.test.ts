@@ -46,7 +46,7 @@ test("a thread none of our hubs holds any more is history only: it reads Closed"
 });
 
 const thread = (contact: string, name: string, o: Partial<Thread> = {}): Thread => ({
-  key: contact + "/" + name, contact, thread: name, open: true, hubs: [], listening: null, active_now: false,
+  key: contact + "/" + name, contact, thread: name, open: true, hubs: [], of: "", listening: null, active_now: false,
   created_by: null, created_at: null, state_by: null, state_at: null, closed_dm: false, ...o });
 
 test("a chat key finds its thread in the catalog; a main conversation and an unknown thread find none", () => {

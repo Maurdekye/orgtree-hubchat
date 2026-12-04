@@ -938,8 +938,9 @@ pub fn hc_draft(peer: String) -> R<Option<String>> {
 }
 
 #[tauri::command]
-pub fn hc_set_draft(peer: String, body: String) -> R<()> {
-    core::get()?.store.set_draft(&peer, &body).map_err(s)
+pub fn hc_set_draft(peer: String, body: String, of: Option<String>) -> R<()> {
+    // `of`: the thread the box is open on; a save for a thread that has gone is not kept (docs/threads.md)
+    core::get()?.store.set_draft_of(&peer, &body, of.as_deref()).map_err(s)
 }
 
 /// A chat's unsent replies and picked options (they survive a restart).
@@ -949,8 +950,8 @@ pub fn hc_draft_answers(peer: String) -> R<Option<hubchat_core::store::DraftAnsw
 }
 
 #[tauri::command]
-pub fn hc_set_draft_answers(peer: String, answers: hubchat_core::store::DraftAnswers) -> R<()> {
-    core::get()?.store.set_draft_answers(&peer, &answers).map_err(s)
+pub fn hc_set_draft_answers(peer: String, answers: hubchat_core::store::DraftAnswers, of: Option<String>) -> R<()> {
+    core::get()?.store.set_draft_answers_of(&peer, &answers, of.as_deref()).map_err(s)
 }
 
 /// Question cards in a chat and the first answer to each, however far back

@@ -178,29 +178,28 @@ impl Engine {
         }
         let able = features.iter().any(|f| f == FEATURE);
         for (contact, thread, open, rev, id) in owed {
-            let done = if !able {
-                true
-            } else {
-                match client.set_thread_state(&self.me, &contact, &thread, open, rev, Some(&id)).await {
-                    Ok(t) => {
-                        self.store.put_thread(url, &t)?;
-                        // the thread changed on the hub since the choice was made here: the hub's state
-                        // stands, and the reader is told that theirs was not applied
-                        if t.open() != open {
-                            self.host.event(Event::ThreadKept { peer: crate::chat::key(&contact, Some(&thread)), open: t.open() });
-                        }
-                        true
+            // What comes back is about the thread with THIS id: the store applies it, and ends the debt, only
+            // while this device still holds that thread on this hub (`thread_state_told`). An answer that
+            // comes after another thread took the name changes nothing of the new one (second batch, finding 5).
+            if !able {
+                self.store.thread_state_told(url, &contact, &thread, &id, open, None)?;
+                continue;
+            }
+            match client.set_thread_state(&self.me, &contact, &thread, open, rev, Some(&id)).await {
+                Ok(t) => {
+                    // the thread changed on the hub since the choice was made here: the hub's state
+                    // stands, and the reader is told that theirs was not applied
+                    if self.store.thread_state_told(url, &contact, &thread, &id, open, Some(&t))? && t.open() != open {
+                        self.host.event(Event::ThreadKept { peer: crate::chat::key(&contact, Some(&thread)), open: t.open() });
                     }
-                    Err(e) => match e.status() {
-                        Some(400..=499) => true,
-                        Some(_) => false,
-                        None => return Err(e),
-                    },
                 }
-            };
-            // unless picked again meanwhile
-            if done && self.store.thread_hubs(&contact, &thread)?.iter().any(|h| h.hub == url && h.owed == Some(open)) {
-                self.store.set_thread_owed(url, &contact, &thread, None)?;
+                Err(e) => match e.status() {
+                    Some(400..=499) => {
+                        self.store.thread_state_told(url, &contact, &thread, &id, open, None)?;
+                    }
+                    Some(_) => {}
+                    None => return Err(e),
+                },
             }
         }
         self.host.event(Event::Threads);

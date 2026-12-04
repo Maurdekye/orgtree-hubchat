@@ -20,6 +20,10 @@ pub struct Thread {
     pub open: bool,
     /// The hubs that hold it, by address.
     pub hubs: Vec<String>,
+    /// Which thread this is, as an opaque word: the hubs that hold it with
+    /// their ids of it. A thread made later under the same name has
+    /// another. A message box says it with what it saves (`set_draft_of`).
+    pub of: String,
     /// Whether the other side takes a new message in it now: only a side
     /// that reports it (an org on Orgtree 4.9) has one. None: no status.
     pub listening: Option<bool>,
@@ -162,20 +166,54 @@ fn dissolve(tx: &rusqlite::Transaction<'_>, contact: &str, thread: &str) -> rusq
     Ok(())
 }
 
+/// The hubs that hold a thread, each with its id of it, as JSON `{"<hub>": "<id>"}`.
+pub(crate) fn ids_json(c: &rusqlite::Connection, contact: &str, thread: &str) -> rusqlite::Result<String> {
+    let mut st = c.prepare("SELECT hub, id FROM threads WHERE contact=? AND thread=? ORDER BY hub")?;
+    let rows = st.query_map([contact, thread], |r| Ok((r.get::<_, String>(0)?, serde_json::Value::String(r.get(1)?))))?;
+    let map: serde_json::Map<String, serde_json::Value> = rows.collect::<rusqlite::Result<_>>()?;
+    Ok(serde_json::Value::Object(map).to_string())
+}
+
+/// `Thread.of` for one thread (None: no hub holds it).
+pub(crate) fn of(c: &rusqlite::Connection, contact: &str, thread: &str) -> rusqlite::Result<Option<String>> {
+    let mut st = c.prepare("SELECT hub, id FROM threads WHERE contact=? AND thread=? ORDER BY hub")?;
+    let rows = st.query_map([contact, thread], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    let all: Vec<(String, String)> = rows.collect::<rusqlite::Result<_>>()?;
+    Ok((!all.is_empty()).then(|| of_word(all.iter().map(|(h, i)| (h.as_str(), i.as_str())))))
+}
+
+fn of_word<'a>(rows: impl Iterator<Item = (&'a str, &'a str)>) -> String {
+    rows.map(|(hub, id)| format!("{id}@{hub}")).collect::<Vec<_>>().join(" ")
+}
+
+/// What the send worker may do with a queued thread message on one hub (`Store::thread_send_ref`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum SendRef {
+    /// send it, as the thread with this id on that hub
+    As(String),
+    /// the row is no longer this chat's to send (deleted, or what is left of a removed thread): leave it
+    NotMine,
+    /// that hub does not hold the thread the message was written for
+    NotThere,
+}
+
 fn held_elsewhere(tx: &rusqlite::Transaction<'_>, hub: &str, contact: &str, thread: &str) -> rusqlite::Result<bool> {
     tx.query_row("SELECT EXISTS(SELECT 1 FROM threads WHERE contact=?1 AND thread=?2 AND hub<>?3)", [contact, thread, hub], |r| r.get(0))
 }
 
-fn put(tx: &rusqlite::Transaction<'_>, hub: &str, t: &HubThread) -> rusqlite::Result<()> {
+/// Returns whether an earlier thread of the name was dissolved (its history joined the main conversation).
+fn put(tx: &rusqlite::Transaction<'_>, hub: &str, t: &HubThread) -> rusqlite::Result<bool> {
     // the same name under another id is another thread: the old one went
     // while this device was away
     let old: Option<String> = tx
         .query_row("SELECT id FROM threads WHERE hub=? AND contact=? AND thread=?", [hub, &t.with, &t.thread], |r| r.get(0))
         .optional()?;
+    let mut dissolved = false;
     if old.as_deref().is_some_and(|id| id != t.id) {
         tx.execute("DELETE FROM threads WHERE hub=? AND contact=? AND thread=?", [hub, &t.with, &t.thread])?;
         if !held_elsewhere(tx, hub, &t.with, &t.thread)? {
             dissolve(tx, &t.with, &t.thread)?;
+            dissolved = true;
         }
     }
     tx.execute(
@@ -191,7 +229,7 @@ fn put(tx: &rusqlite::Transaction<'_>, hub: &str, t: &HubThread) -> rusqlite::Re
          WHERE excluded.rev >= threads.rev OR threads.stale=1",
         params![hub, t.with, t.thread, t.id, t.open(), t.rev, t.created_by, t.created_at, t.state_by, t.state_at],
     )?;
-    Ok(())
+    Ok(dissolved)
 }
 
 impl Store {
@@ -214,7 +252,11 @@ impl Store {
                         if !crate::chat::valid_thread(&t.thread) || t.with.is_empty() || t.with.contains('/') {
                             continue;
                         }
-                        put(&tx, hub, t)?;
+                        // another thread took the name: the earlier one's history joined the main
+                        // conversation, whose open view is told too (review 2026-12-04, HC-12)
+                        if put(&tx, hub, t)? {
+                            touched.insert(t.with.clone());
+                        }
                         touched.insert(crate::chat::key(&t.with, Some(&t.thread)));
                     }
                     ThreadChange::Gone { id, with, thread } => {
@@ -269,6 +311,51 @@ impl Store {
         })
     }
 
+    /// The answer to a close or reopen that was asked of `hub` for the thread with id `id` (`answer`: the
+    /// thread as the hub has it now; None: the hub refused, or cannot be asked). All of it applies only
+    /// while this device still holds THAT thread on that hub: an answer that comes after the thread went and
+    /// another took its name says nothing of the new one, and does not end a close or reopen picked for it
+    /// since (review 2026-12-04, second batch, finding 5). The debt ends unless another was picked
+    /// meanwhile. Returns whether it applied.
+    pub fn thread_state_told(&self, hub: &str, contact: &str, thread: &str, id: &str, open: bool, answer: Option<&HubThread>) -> Result<bool> {
+        self.with(|c| {
+            let tx = c.transaction()?;
+            let now: Option<String> = tx.query_row("SELECT id FROM threads WHERE hub=? AND contact=? AND thread=?", [hub, contact, thread], |r| r.get(0)).optional()?;
+            if now.as_deref() != Some(id) {
+                return Ok(false);
+            }
+            if let Some(t) = answer.filter(|t| t.id == id && t.with == contact && t.thread == thread) {
+                put(&tx, hub, t)?;
+            }
+            tx.execute("UPDATE threads SET owed=NULL, owed_rev=NULL WHERE hub=?1 AND contact=?2 AND thread=?3 AND id=?4 AND owed=?5", params![hub, contact, thread, id, open])?;
+            tx.commit()?;
+            Ok(true)
+        })
+    }
+
+    /// What the send worker may do with queued message `id` of chat `peer` (a thread's key) on `hub`, read in
+    /// ONE step: the row as it is now, the ids it was queued with (`messages.thread_ids`) and the id `hub`
+    /// has for the name now. It goes out only when the row is still this chat's and that hub still holds
+    /// the thread it was written for; the id to send it under is the one it was queued with.
+    pub fn thread_send_ref(&self, id: &str, peer: &str, hub: &str) -> Result<SendRef> {
+        let (contact, Some(thread)) = crate::chat::split(peer) else { return Ok(SendRef::NotMine) };
+        self.with(|c| {
+            let row: Option<(String, String, Option<String>)> = c.query_row("SELECT peer, state, thread_ids FROM messages WHERE id=?", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
+            let Some((now_peer, state, ids)) = row else { return Ok(SendRef::NotMine) };
+            if now_peer != peer || state == "failed" {
+                return Ok(SendRef::NotMine);
+            }
+            let queued: Option<String> = ids
+                .and_then(|j| serde_json::from_str::<serde_json::Value>(&j).ok())
+                .and_then(|v| v.get(hub).and_then(|x| x.as_str()).map(str::to_owned));
+            let held: Option<String> = c.query_row("SELECT id FROM threads WHERE hub=? AND contact=? AND thread=?", [hub, contact, thread], |r| r.get(0)).optional()?;
+            Ok(match (queued, held) {
+                (Some(q), Some(h)) if q == h && !q.is_empty() => SendRef::As(q),
+                _ => SendRef::NotThere,
+            })
+        })
+    }
+
     /// What the other side reports for our threads with it on `hub`, as an
     /// answer with the presence sets says it (`thread_status`): exactly
     /// these have a status now, every other thread there has none. True
@@ -301,7 +388,7 @@ impl Store {
         self.with(|c| {
             let mut st = c.prepare(
                 "SELECT contact, thread, hub, COALESCE(owed, open), listening, active_now, created_by, created_at, state_by, state_at,
-                        EXISTS(SELECT 1 FROM closed_dms d WHERE d.peer=threads.contact)
+                        EXISTS(SELECT 1 FROM closed_dms d WHERE d.peer=threads.contact), id
                  FROM threads ORDER BY contact, thread, hub",
             )?;
             let rows = st.query_map([], |r| {
@@ -317,14 +404,16 @@ impl Store {
                     r.get::<_, Option<String>>(8)?,
                     r.get::<_, Option<String>>(9)?,
                     r.get::<_, bool>(10)?,
+                    r.get::<_, String>(11)?,
                 ))
             })?;
             let mut out: Vec<Thread> = Vec::new();
             for row in rows {
-                let (contact, thread, hub, open, listening, active_now, created_by, created_at, state_by, state_at, closed_dm) = row?;
+                let (contact, thread, hub, open, listening, active_now, created_by, created_at, state_by, state_at, closed_dm, id) = row?;
                 match out.last_mut() {
                     Some(t) if t.contact == contact && t.thread == thread => {
                         t.open |= open;
+                        t.of = format!("{} {}", t.of, of_word(std::iter::once((hub.as_str(), id.as_str()))));
                         t.hubs.push(hub);
                         // listening on any hub is listening; a "no" counts only where none says yes
                         t.listening = match (t.listening, listening) {
@@ -348,6 +437,7 @@ impl Store {
                         contact,
                         thread,
                         open,
+                        of: of_word(std::iter::once((hub.as_str(), id.as_str()))),
                         hubs: vec![hub],
                         listening,
                         active_now: active_now.unwrap_or(false),
@@ -680,6 +770,77 @@ mod tests {
         // POSITIVE CONTROL: its own removal record does take it
         s.hear_threads(HUB, &[gone("2")], false).unwrap();
         assert!(s.message("q1").unwrap().unwrap().peer.starts_with("acme.111111/release-notes~"));
+    }
+
+    /// Review 2026-12-04, second batch, finding 2: the worker reads row and destination in one step, and the
+    /// id is the one the message was queued with.
+    #[test]
+    fn a_queued_thread_message_goes_only_as_the_thread_it_was_queued_for() {
+        let s = store();
+        let key = "acme.111111/release-notes";
+        s.hear_threads(HUB, &[is("1", "release-notes", "open", 1)], false).unwrap();
+        s.hear_threads(HUB2, &[is("5", "release-notes", "open", 1)], false).unwrap();
+        s.queue_outgoing(&NewOutgoing { id: "q1".into(), peer: key.into(), body: "for 1 and 5".into(), kind: None, reply_to: None, attachments: vec![] }, "2026-12-03T10:00:05.000Z").unwrap();
+        assert_eq!(s.thread_send_ref("q1", key, HUB).unwrap(), SendRef::As("1".into()), "POSITIVE CONTROL");
+        // another thread takes the name on one hub (the other still holds the first, so nothing is dissolved)
+        s.hear_threads(HUB, &[is("2", "release-notes", "open", 1)], false).unwrap();
+        assert_eq!(s.message("q1").unwrap().unwrap().peer, key);
+        assert_eq!(s.thread_send_ref("q1", key, HUB).unwrap(), SendRef::NotThere, "never as the thread made later under the name");
+        assert_eq!(s.thread_send_ref("q1", key, HUB2).unwrap(), SendRef::As("5".into()), "the hub that still holds its thread takes it");
+        // a message queued now is for what is there now
+        s.queue_outgoing(&NewOutgoing { id: "q2".into(), peer: key.into(), body: "for 2 and 5".into(), kind: None, reply_to: None, attachments: vec![] }, "2026-12-03T10:00:06.000Z").unwrap();
+        assert_eq!(s.thread_send_ref("q2", key, HUB).unwrap(), SendRef::As("2".into()));
+        // what is left of a removed thread, and a main conversation's message, are not a thread's to send
+        s.hear_threads(HUB, &[ThreadChange::Gone { id: "2".into(), with: ORG.into(), thread: "release-notes".into() }], false).unwrap();
+        s.hear_threads(HUB2, &[ThreadChange::Gone { id: "5".into(), with: ORG.into(), thread: "release-notes".into() }], false).unwrap();
+        assert_eq!(s.thread_send_ref("q1", key, HUB2).unwrap(), SendRef::NotMine);
+        assert_eq!(s.thread_send_ref("nope", key, HUB).unwrap(), SendRef::NotMine);
+    }
+
+    /// Second batch, finding 5: a late answer is about the thread it was asked for.
+    #[test]
+    fn a_late_answer_to_a_close_says_nothing_of_the_thread_made_since() {
+        let s = store();
+        s.hear_threads(HUB, &[is("1", "release-notes", "open", 1)], false).unwrap();
+        s.set_thread_owed(HUB, ORG, "release-notes", Some(false)).unwrap();
+        // the thread goes and another takes the name; a close is picked for the new one too
+        s.hear_threads(HUB, &[is("2", "release-notes", "open", 1)], false).unwrap();
+        s.set_thread_owed(HUB, ORG, "release-notes", Some(false)).unwrap();
+        let before = s.thread_hubs(ORG, "release-notes").unwrap();
+        // the hub's answer to the FIRST close arrives now
+        assert!(!s.thread_state_told(HUB, ORG, "release-notes", "1", false, Some(&t("1", "release-notes", "closed", 2))).unwrap());
+        assert_eq!(s.thread_hubs(ORG, "release-notes").unwrap(), before, "the new thread's row and its own pending close are as they were");
+        assert_eq!(s.threads_owed(HUB).unwrap().len(), 1);
+        // POSITIVE CONTROL: the answer for the thread held now applies and ends its debt
+        assert!(s.thread_state_told(HUB, ORG, "release-notes", "2", false, Some(&t("2", "release-notes", "closed", 2))).unwrap());
+        let now = s.thread_hubs(ORG, "release-notes").unwrap();
+        assert_eq!((now[0].id.as_str(), now[0].open, now[0].owed), ("2", false, None));
+    }
+
+    /// Second batch, finding 5: a box opened on a thread saves for that thread only.
+    #[test]
+    fn a_late_save_from_the_box_of_an_earlier_thread_keeps_nothing() {
+        let s = store();
+        let key = "acme.111111/release-notes";
+        s.hear_threads(HUB, &[is("1", "release-notes", "open", 1)], false).unwrap();
+        let first = s.threads().unwrap()[0].of.clone();
+        s.set_draft_of(key, "typed in the first", Some(&first)).unwrap();
+        assert_eq!(s.draft(key).unwrap().as_deref(), Some("typed in the first"), "POSITIVE CONTROL");
+        s.set_draft(key, "").unwrap();
+        // another thread takes the name, and something is being written in it
+        s.hear_threads(HUB, &[is("2", "release-notes", "open", 1)], false).unwrap();
+        let second = s.threads().unwrap()[0].of.clone();
+        assert_ne!(first, second);
+        s.set_draft_of(key, "typed in the second", Some(&second)).unwrap();
+        // the first box saves once more as it closes: nothing of it is kept, and the second's draft stays
+        s.set_draft_of(key, "typed in the first, late", Some(&first)).unwrap();
+        s.set_draft_of(key, "", Some(&first)).unwrap();
+        assert_eq!(s.draft(key).unwrap().as_deref(), Some("typed in the second"));
+        let picks = crate::store::DraftAnswers { replies: vec!["m1".into()], ..Default::default() };
+        s.set_draft_answers_of(key, &picks, Some(&first)).unwrap();
+        assert_eq!(s.draft_answers(key).unwrap(), None);
+        s.set_draft_answers_of(key, &picks, Some(&second)).unwrap();
+        assert!(s.draft_answers(key).unwrap().is_some());
     }
 
     #[test]

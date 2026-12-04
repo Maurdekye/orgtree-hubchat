@@ -20,7 +20,7 @@ import { ContactRow, isLinkWaiting, listed } from "./Directory";
 import { useResolve } from "./NewChat";
 import { Modal, ModalHead, pressKeys, usePlatform } from "./ui";
 import { chatKey, contactOf, threadOf } from "../lib/chatkey";
-import { forwardThreads } from "../lib/threads";
+import { findThread, forwardThreads } from "../lib/threads";
 
 interface Props {
   /** The messages, in timeline order. */
@@ -101,8 +101,8 @@ export function ForwardTo({ ids, from, onClose, onDone }: Props) {
   // (a chat's key names its contact, and its thread when it is one)
   const nameOf = (key: string) => { const a = contactOf(key), t = threadOf(key); return displayName(snap.byAddr.get(a), a) + (t ? " · " + t : ""); };
 
-  // the composer's size check, against the hub each picked chat goes through
-  const tooBig = plan ? picked.flatMap((a) => { const lim = limitFor(snap.byAddr.get(contactOf(a)), hubs); return lim && plan.largest > lim.bytes ? [nameOf(a) + " (hub " + lim.hub.name + " takes up to " + bytes(lim.bytes) + " per message)"] : []; }) : [];
+  // the composer's size check, against the hub each picked chat goes through (a thread's: one that holds it)
+  const tooBig = plan ? picked.flatMap((a) => { const lim = limitFor(snap.byAddr.get(contactOf(a)), hubs, threadOf(a) ? findThread(snap.threads, a)?.hubs ?? [] : null, routes[a]?.next); return lim && plan.largest > lim.bytes ? [nameOf(a) + " (hub " + lim.hub.name + " takes up to " + bytes(lim.bytes) + " per message)"] : []; }) : [];
   const can = !!plan && plan.ids.length > 0 && picked.length > 0 && !tooBig.length && !busy;
 
   // one forward at a time: a second Send or Ctrl+Enter before the first has set `busy` is ignored

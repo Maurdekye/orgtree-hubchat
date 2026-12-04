@@ -16,7 +16,7 @@ const at = (minute: number) => new Date(Date.UTC(2026, 11, 3, 10, minute)).toISO
 const chat = (peer: string, minute: number, unread = 0, needs_answer = 0): ChatSummary =>
   ({ peer, last: { id: peer + "@" + minute, peer, created_at: at(minute) } as Message, unread, needs_answer });
 const thread = (contact: string, name: string, o: Partial<Thread> = {}): Thread => ({
-  key: contact + "/" + name, contact, thread: name, open: true, hubs: ["https://hub.invalid"], listening: null, active_now: false,
+  key: contact + "/" + name, contact, thread: name, open: true, hubs: ["https://hub.invalid"], of: "1@https://hub.invalid", listening: null, active_now: false,
   created_by: null, created_at: at(0), state_by: null, state_at: null, closed_dm: false, ...o });
 
 interface In { chats?: ChatSummary[]; threads?: Thread[]; open?: string | null; folded?: string[]; draft?: string | null; filter?: ChatFilter; q?: string }
