@@ -29,10 +29,13 @@ clock skew between machines plays no part.
   most four typing-only answers a second, however many people write to it.
 - The core emits `Event::Typing { peer }` once per heartbeat. A message from
   the same peer in the same answer wins: its heartbeat is dropped.
-- The window (`src/lib/store.ts`) keeps when each peer's last heartbeat came
-  (`performance.now()`). The peer shows as typing while that is under
-  `TYPING_WINDOW_MS` (1000 ms) old. A timer ends the row a second after the
-  last heartbeat, and an `incoming` message from that peer ends it at once.
+- The window (`src/lib/typing.ts`, used by `src/lib/store.ts`) keeps when each
+  peer's last heartbeat came (`performance.now()`). The peer shows as typing
+  while that is under `TYPING_WINDOW_MS` (3000 ms; 1000 ms before 1.6.0) old.
+  A timer ends the row 3 s after the last heartbeat, and an `incoming` message
+  from that peer ends it at once. The tray's recent list uses the same 3 s
+  (`TYPING_WINDOW` in `src-tauri/src/tray_recent.rs`). Heartbeats come every
+  500 ms, so a steady writer never flickers.
 - Display: a row under the newest message, `role="status"` with
   `aria-live="polite"`: three dots and "<name> is typing…". The chat list's
   preview reads "typing…". **Never a notification**, sound or badge.
@@ -89,4 +92,6 @@ clock skew between machines plays no part.
 - Browser proof on the mock (`window.__hcTyping`): the composer's calls
   (first edit, throttle, clear, send, leaving the chat), the row staying up
   without a break while heartbeats come, the answer ending it, and the row
-  ending by itself about a second after heartbeats stop.
+  ending by itself about 3 s after heartbeats stop (1 s before 1.6.0).
+- Fake-timer unit test `tools/typing-window.test.ts`: shown 2.9 s after the last
+  heartbeat, gone at 3.1 s.

@@ -46,7 +46,10 @@ pub struct Recent { view: Mutex<View>, pending: AtomicBool }
 
 fn core() -> Result<&'static crate::core::Core, String> { crate::core::get() }
 
-fn typing_live(at: Instant, now: Instant) -> bool { now.saturating_duration_since(at) < Duration::from_secs(1) }
+/// How long a chat shows as typing after its last heartbeat, as in the window (src/lib/typing.ts TYPING_WINDOW_MS;
+/// USER 2026-12-04 m42450a542540 "from 1 second to 3 seconds").
+const TYPING_WINDOW: Duration = Duration::from_secs(3);
+fn typing_live(at: Instant, now: Instant) -> bool { now.saturating_duration_since(at) < TYPING_WINDOW }
 
 pub fn available(app: &AppHandle) -> bool {
     app.try_state::<Recent>().is_some_and(|r|r.view.lock().map(|v|v.available).unwrap_or(false))
@@ -171,7 +174,7 @@ pub fn event(app: &AppHandle, event: &Event) {
             refresh_view(app);
             let handle = app.clone(); let peer = peer.clone();
             c.rt.spawn(async move {
-                tokio::time::sleep(Duration::from_secs(1)).await;
+                tokio::time::sleep(TYPING_WINDOW).await;
                 if let Some(r) = handle.try_state::<Recent>() {
                     let mut v = r.view.lock().unwrap();
                     if v.owner != owner || v.typing.get(&peer) != Some(&at) { return; }

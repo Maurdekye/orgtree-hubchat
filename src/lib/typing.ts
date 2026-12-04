@@ -5,7 +5,7 @@
 
 /** How long the row stays after the last heartbeat (USER 2026-12-04 m42450a542540: "change the "typing..."
  *  indicator cool-off from 1 second to 3 seconds, it disappears mid-write too often"). */
-export const TYPING_WINDOW_MS = 1000;
+export const TYPING_WINDOW_MS = 3000;
 
 export type TypingTracker = {
   /** A heartbeat from `peer` came now. */
