@@ -205,7 +205,11 @@ impl Store {
                         touched.insert(crate::chat::key(&t.with, Some(&t.thread)));
                     }
                     ThreadChange::Gone { id, with, thread } => {
-                        let n = tx.execute("DELETE FROM threads WHERE hub=? AND contact=? AND thread=? AND (id=? OR stale=1)", [hub, with, thread, id])?;
+                        // by ITS id only: a removal record of an earlier thread of this name (a hub keeps
+                        // them) must not take the thread this device holds now, in a reset either, where
+                        // every row is stale until the hub names it again. What a reset does not name again
+                        // goes when its snapshot ends (`threads_snapshot_done`; review 2026-12-04)
+                        let n = tx.execute("DELETE FROM threads WHERE hub=? AND contact=? AND thread=? AND id=?", [hub, with, thread, id])?;
                         if n > 0 && !held_elsewhere(&tx, hub, with, thread)? {
                             dissolve(&tx, with, thread)?;
                             touched.insert(with.clone());
@@ -609,6 +613,31 @@ mod tests {
         s.hear_threads(HUB, &[is("2", "release-notes", "open", 1)], false).unwrap();
         assert_eq!(s.thread_hubs(ORG, "release-notes").unwrap()[0].id, "2");
         assert_eq!(s.message("m1").unwrap().unwrap().peer, ORG, "the old thread's mail is not the new thread's");
+    }
+
+    /// Review 2026-12-04: in a reset every row is stale until the hub names it again, and the hub's removal
+    /// record of an EARLIER thread of the name can come before the live one.
+    #[test]
+    fn a_removal_record_of_an_earlier_thread_does_not_take_the_one_held_now() {
+        let s = store();
+        let key = "acme.111111/release-notes";
+        let gone = |id: &str| ThreadChange::Gone { id: id.into(), with: ORG.into(), thread: "release-notes".into() };
+        s.hear_threads(HUB, &[is("2", "release-notes", "open", 1)], false).unwrap();
+        s.queue_outgoing(&NewOutgoing { id: "q1".into(), peer: key.into(), body: "unsent".into(), kind: None, reply_to: None, attachments: vec![] }, "2026-12-03T10:00:05.000Z").unwrap();
+        s.set_draft(key, "kept").unwrap();
+        // the first page of a snapshot names only the earlier thread's removal
+        s.hear_threads(HUB, &[gone("1")], true).unwrap();
+        let q1 = s.message("q1").unwrap().unwrap();
+        assert_eq!((q1.peer.as_str(), q1.state.as_str()), (key, "queued"), "the thread held now keeps its queued mail");
+        assert_eq!(s.draft(key).unwrap().as_deref(), Some("kept"));
+        // the live row comes, the snapshot ends: nothing was taken
+        s.hear_threads(HUB, &[is("2", "release-notes", "open", 1)], false).unwrap();
+        s.threads_snapshot_done(HUB).unwrap();
+        assert_eq!(s.thread_hubs(ORG, "release-notes").unwrap()[0].id, "2");
+        assert_eq!(s.message("q1").unwrap().unwrap().peer, key);
+        // POSITIVE CONTROL: its own removal record does take it
+        s.hear_threads(HUB, &[gone("2")], false).unwrap();
+        assert!(s.message("q1").unwrap().unwrap().peer.starts_with("acme.111111/release-notes~"));
     }
 
     #[test]
