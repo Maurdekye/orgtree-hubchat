@@ -11,7 +11,7 @@ import { useNavigationIntent } from "../lib/navigationIntent";
 import { chatLinkGo } from "../lib/chatlink";
 import { contactOf, isLeftover, threadOf } from "../lib/chatkey";
 import { findThread, leaveClosedThread, THREAD_NOT_HERE } from "../lib/threads";
-import { chatLinkHere, hasChat, newThreadEntry, setThreadOpen, useDraftStart } from "../lib/threadui";
+import { chatLinkHere, hasChat, newThreadEntry, setThreadOpen, useDraftStart, useThreadDraft } from "../lib/threadui";
 import { useLauncherTheme } from "../lib/shortcutAvatars";
 import { installKeyboardImages } from "../lib/keyboardImages";
 import { startTake, useActive, useForeground, useLastChat, useMessage, usePendingLink, useReadTracking } from "../lib/visibility";
@@ -72,6 +72,9 @@ export function Chats({ go, close, showQuestion }: { go: (s: Scr) => void; close
   const [q, setQ] = useState("");
   const [searching, setSearching] = useState(false);
   const { rows, total } = useFilteredChats(filter, q, null);
+  // a thread is being named in the list: New chat steps aside (review 2026-12-04, @threads-neon: with the draft
+  // row at the list's bottom edge the button lay over the row's own button)
+  const drafting = !!useThreadDraft();
   const f = (k: ChatFilter, label: string) => <button className={"fchip" + (filter === k ? " on" : "")} onClick={() => setFilter(k)}>{label}</button>;
   return (
     <>
@@ -98,7 +101,7 @@ export function Chats({ go, close, showQuestion }: { go: (s: Scr) => void; close
           : rows.length ? <><ChatRows rows={rows} selected={null} onOpen={(p) => go({ s: "conv", p })} onInfo={(p) => go({ s: "info", p })} onCloseDm={close} onShowQuestion={showQuestion} /><div style={{ height: 90 }} /></>
           : <div className="empty"><b>No chats match</b>To reach someone new, use New chat and type their address.</div>}
       </div>
-      <button className="fab" onClick={() => go({ s: "newchat" })} aria-label="New chat"><Icon name="new_chat" />New chat</button>
+      {drafting ? null : <button className="fab" onClick={() => go({ s: "newchat" })} aria-label="New chat"><Icon name="new_chat" />New chat</button>}
     </>
   );
 }
