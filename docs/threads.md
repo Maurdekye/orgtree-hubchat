@@ -28,15 +28,18 @@ Under a contact's row come its threads, indented, each with the thread mark, its
 its own unread count and "question waiting" mark. A click on the contact opens its main conversation; a click on a
 thread opens the thread.
 
-- Every open thread shows. A closed thread, or one no hub holds any more, shows only while it has unread mail or a
-  waiting question, or is the chat on screen; it is marked **Closed**.
+- Every open thread shows, and ONLY open threads do (user 2026-12-04: "closed threads should just disappear"; "a
+  thread should only be visible in hubchat if its open"). A closed thread, or one no hub holds any more, has no
+  row: not with unread mail, not while it is the chat on screen, not in a search; and what is in it is not
+  counted on its contact's row. Its chat still opens by name: "New thread…" with that name opens it, and sending
+  in it reopens it.
 - Threads are ordered by newest activity (a thread without a message here: when it was made). Contacts are ordered by
   the newest activity in any of their chats.
 - A contact with a thread row always has its own row, with "No messages yet" when its main conversation is empty.
 - An open thread shows with its contact even when no message was ever exchanged with them: a thread someone just
   made is there at once on both sides, on a new device too. Only a contact whose DM was closed on this device stays
   out with its threads until mail comes, it is opened or a search finds the thread (the core says which contacts
-  those are: `Thread.closed_dm`). A closed thread with nothing in it shows only in a search.
+  those are: `Thread.closed_dm`). A contact whose only chat is a closed thread's is not brought into the list by it.
 - What is left of a removed thread, **<name> (removed)**, always shows. See "A removed thread".
 
 ### Folding
@@ -49,9 +52,9 @@ shows its threads. "New thread…" unfolds its contact.
 
 ### Search and filters
 
-The search box matches a contact's name and address as before, and thread **names**: of every thread this device
-knows, open and closed, with or without messages here, whatever its contact. Typed words match as the name they
-would become ("Release notes" finds `release-notes`). A thread found shows under its contact though folded or closed.
+The search box matches a contact's name and address as before, and the **names** of open threads, with or without
+messages here, whatever their contact. Typed words match as the name they would become ("Release notes" finds
+`release-notes`). A thread found shows under its contact though folded. A closed thread is not found.
 All / Agents / People go by the contact, and the chips count contacts.
 
 ### Counts
@@ -85,8 +88,8 @@ header's menu (desktop: right-click on the avatar or name; Android: the menu she
 ### Close and reopen
 
 "Close thread" and "Reopen thread" are in the thread row's menu, in the conversation header (desktop: a button and
-the header's menu; Android: the menu sheet). Both act for both sides. A closed thread leaves the list once nothing in
-it waits and it is not on screen. Its message box stays, under one line: "This thread is closed. Sending a message
+the header's menu; Android: the menu sheet). Both act for both sides. A closed thread leaves the list at once. While
+its chat is still on screen its message box stays, under one line: "This thread is closed. Sending a message
 reopens it." "Close DM" keeps its meaning: it hides the contact with its threads on this device.
 
 A close or reopen is sent with the revision the thread had when it was picked. If the other side changed the thread
@@ -117,8 +120,8 @@ every thread, oldest first, a thread's file with the thread's name; "Show in cha
 
 ### Status
 
-A thread reads **Closed** beside its name, in the chat list and in its header, when it is closed or no hub holds it
-any more. An open thread reads nothing: there is no Active, Inactive or Active now (user 2026-12-04: "just remove
+A thread reads **Closed** beside its name in its header when it is closed or no hub holds it any more (a closed
+thread has no row in the chat list; what is left of a removed thread has one, and reads Closed there). An open thread reads nothing: there is no Active, Inactive or Active now (user 2026-12-04: "just remove
 the whole "active / active now" labels from threads generally, just keep the "last seen" info"). What the other
 side reports of a thread (`listening`, `active_now`) is still received and stored; nothing shows it.
 
@@ -159,7 +162,7 @@ are to be mirrored in Orgtree's own fixture, and that file then goes.
 
 Pure logic, run with Node (`node --test <file>`):
 
-- `tools/threads-list.test.ts`: the list, folding, search (closed and message-less threads included), filters, counts,
+- `tools/threads-list.test.ts`: the list (open threads only), folding, search (message-less threads included), filters, counts,
   a new thread of a contact with no messages, what is left of a removed thread, Forward to's thread rows.
 - `tools/threads-draft.test.ts`: the draft row: Enter, the checkmark, Escape, a click elsewhere, the window in the
   background, a name that is taken, refusals, and when the rule of a name shows.

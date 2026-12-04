@@ -127,27 +127,35 @@ const blank = (peer: string): ListChat => ({ peer, last: null, unread: 0, needs_
 const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
 /** The chat list's rows (plan, "The list", "Folding", "Counts", "Search"; user 2026-12-03: "a contact's threads are
- *  collapsible, and all threads of a given contact are searchable (incl. closed ones)").
+ *  collapsible, and all threads of a given contact are searchable").
+ *
+ *  ONLY OPEN THREADS ARE IN THE LIST (user 2026-12-04 13:44Z, alpha.1: "closed threads should just disappear"; "a
+ *  thread should only be visible in hubchat if its open"). A closed thread, and one no hub of ours holds any more,
+ *  has no row: not while it has unread mail, not while it is the chat on screen, not in a search; and what is in
+ *  it is not counted on its contact's row. (This replaces "a closed thread stays while something in it waits" and
+ *  "closed ones are searchable".) Its chat still opens by name: "New thread…" with a name that is taken opens that
+ *  thread, and sending in it reopens it. The one row that is not an open thread is what is left of a REMOVED
+ *  thread: it holds text that was never sent, and hiding it would lose that.
  *
  *  - A contact is in the list when the core lists one of its chats (it has messages here and its DM is not closed
  *    on this device), when one of its chats is on screen, or while its draft row is. Its row is its main
  *    conversation, also when that has no message yet.
- *  - Under it come its threads: every open one, and a closed one (or one no hub holds any more) only while it has
- *    unread mail or a waiting question, or is the chat on screen. Newest activity first: a thread's newest message,
- *    or when it was made while it has none here.
+ *  - Under it come its open threads. Newest activity first: a thread's newest message, or when it was made while
+ *    it has none here.
  *  - Folding a contact hides only its quiet threads: one with unread mail or a waiting question, and the one on
  *    screen, stay.
  *  - Contacts are ordered by their newest activity in any of their chats, as the tray orders them.
- *  - The filter and the name search go by the contact. A search also matches thread NAMES, of every thread this
- *    device knows (open and closed, with or without messages here, whatever its contact): a thread found shows
- *    under its contact though folded or closed. Typed words match as the name they would become too ("Release
- *    notes" finds `release-notes`).
+ *  - The filter and the name search go by the contact. A search also matches the NAMES of open threads (with or
+ *    without messages here, whatever their contact): a thread found shows under its contact though folded. Typed
+ *    words match as the name they would become too ("Release notes" finds `release-notes`).
  *
  *  An OPEN thread the catalog names shows with its contact even when the core lists no chat with them (nothing was
  *  ever written: someone just made the thread). The one exception is a contact whose DM was closed on this device
  *  ("Close DM" hides the contact and its threads until mail comes): the catalog says which those are
- *  (`Thread.closed_dm`). A closed thread with no chat still shows only in a search. */
+ *  (`Thread.closed_dm`). */
 export function chatList(i: ListInput): ChatList {
+  // a thread has a row only while it is open; what is left of a removed thread always has one
+  const visible = (t: Entry) => !!t.info?.open || isLeftover(t.name);
   const qq = i.q.trim().toLowerCase();
   const asName = qq ? slugify(qq) : "";
   const found = (thread: string) => !!qq && (thread.includes(qq) || (!!asName && thread.includes(asName)));
@@ -166,9 +174,9 @@ export function chatList(i: ListInput): ChatList {
   };
   i.chats.forEach((c, at) => {
     const g = group(contactOf(c.peer)), t = threadOf(c.peer);
-    g.listed = true;
     g.rank = Math.min(g.rank, at);
-    if (t === null) g.main = c; else entry(g, t, c.peer).chat = c;
+    // a main conversation lists its contact; a thread's chat does once the thread is known to be open (below)
+    if (t === null) { g.main = c; g.listed = true; } else entry(g, t, c.peer).chat = c;
   });
   for (const t of i.threads) {
     const g = group(t.contact);
@@ -177,6 +185,8 @@ export function chatList(i: ListInput): ChatList {
     // just made). Only "Close DM" on this device hides a contact, and the core says so (`closed_dm`)
     if (t.open && !t.closed_dm) g.listed = true;
   }
+  // a chat the core lists for a thread that has a row lists its contact too (a closed thread's chat does not)
+  for (const g of groups.values()) if ([...g.threads.values()].some((t) => !!t.chat && visible(t))) g.listed = true;
   if (i.open) {
     const g = group(contactOf(i.open)), t = threadOf(i.open);
     g.listed = true;
@@ -192,17 +202,15 @@ export function chatList(i: ListInput): ChatList {
     const drafting = g.contact === i.draft;
     const kind = i.filter === "all" || (i.filter === "agents") === agent;
     const named = !qq || i.name(g.contact).toLowerCase().includes(qq) || g.contact.includes(qq);
-    const all = [...g.threads.values()];
+    const all = [...g.threads.values()].filter(visible);
     const hits = qq && (kind || drafting) ? all.filter((t) => found(t.name)) : [];
     // the contact's own rows, as the list has them with nothing searched
     const own = drafting || (g.listed && kind && named);
     if (!own && !hits.length) continue;
 
     const loud = (t: Entry) => (!!t.chat && (t.chat.unread > 0 || t.chat.needs_answer > 0)) || t.key === i.open;
-    // what is left of a removed thread always stays: it holds text that was never sent
-    const stays = (t: Entry) => !!t.info?.open || loud(t) || isLeftover(t.name);
     const folded = i.folded.has(g.contact);
-    const base = own ? all.filter(stays) : [];
+    const base = own ? all : [];
     const rows = [...new Set([...(folded ? base.filter((t) => loud(t) || isLeftover(t.name)) : base), ...hits])];
     const when = (t: Entry) => (t.chat ? time(t.chat.last.created_at) : 0) || time(t.info?.created_at);
     rows.sort((a, b) => when(b) - when(a) || byText(a.name, b.name));

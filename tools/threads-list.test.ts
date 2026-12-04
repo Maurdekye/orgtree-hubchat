@@ -98,58 +98,54 @@ test("contacts are ordered by their newest activity in any thread; a contact's t
   assert.equal(row(fresh, CAROL).last, null);
 });
 
-test("a closed thread leaves the list once nothing in it waits; until then it stays, marked closed", () => {
+// user 2026-12-04 13:44Z (alpha.1): "closed threads should just disappear"; "a thread should only be visible in
+// hubchat if its open"
+test("a closed thread has no row: not with unread mail, not on screen, and it is not counted on its contact", () => {
   const closed = (name: string) => thread(ACME, name, { open: false });
   const input: In = {
-    chats: [chat(ACME, 50), chat(ACME + "/done", 40), chat(ACME + "/done-unread", 30, 1), chat(ACME + "/done-asks", 20, 0, 2), chat(ACME + "/gone", 15), chat(ACME + "/gone-unread", 12, 4)],
-    threads: [closed("done"), closed("done-unread"), closed("done-asks"), closed("never-used")],
+    chats: [chat(ACME, 50, 1), chat(ACME + "/live", 45, 2, 1), chat(ACME + "/done", 40), chat(ACME + "/done-unread", 30, 1), chat(ACME + "/done-asks", 20, 0, 2), chat(ACME + "/gone", 15), chat(ACME + "/gone-unread", 12, 4)],
+    threads: [thread(ACME, "live"), closed("done"), closed("done-unread"), closed("done-asks"), closed("never-used")],
   };
   const { rows } = list(input);
-  assert.deepEqual(keys(rows), [ACME, ACME + "/done-unread", ACME + "/done-asks", ACME + "/gone-unread"]);
-  assert.equal(row(rows, ACME + "/done-unread").closed, true);
-  assert.equal(row(rows, ACME + "/done-asks").closed, true);
-  // a thread no hub of ours holds any more (its hub was removed): history only, shown as closed
-  assert.equal(row(rows, ACME + "/gone-unread").closed, true);
-  assert.equal(row(rows, ACME + "/gone-unread").thread, null);
-  // the closed thread on screen stays while it is
-  assert.deepEqual(keys(list({ ...input, open: ACME + "/done" }).rows), [ACME, ACME + "/done", ACME + "/done-unread", ACME + "/done-asks", ACME + "/gone-unread"]);
-  assert.deepEqual(keys(list({ ...input, open: ACME + "/gone" }).rows), [ACME, ACME + "/done-unread", ACME + "/done-asks", ACME + "/gone", ACME + "/gone-unread"]);
-  // every one of them still counts on the collapsed list: each message once
-  assert.deepEqual(row(rows, ACME).all, { unread: 5, needs_answer: 2 });
+  assert.deepEqual(keys(rows), [ACME, ACME + "/live"], "POSITIVE CONTROL: the open thread is there; no closed one, and none a hub no longer holds");
+  // not while it is the chat on screen either
+  assert.deepEqual(keys(list({ ...input, open: ACME + "/done" }).rows), [ACME, ACME + "/live"]);
+  assert.deepEqual(keys(list({ ...input, open: ACME + "/gone-unread" }).rows), [ACME, ACME + "/live"]);
+  // what is in them is not counted on the contact: the badge counts what the list shows
+  assert.deepEqual(row(rows, ACME).all, { unread: 3, needs_answer: 1 });
+  // a contact whose only chat is a closed thread's is not brought into the list by it
+  assert.deepEqual(keys(list({ chats: [chat(BOB, 10), chat(CAROL + "/archive", 5, 2)], threads: [thread(CAROL, "archive", { open: false })] }).rows), [BOB]);
+  // reopened: it is back
+  assert.deepEqual(keys(list({ ...input, threads: [thread(ACME, "live"), thread(ACME, "done-unread")] }).rows), [ACME, ACME + "/live", ACME + "/done-unread"]);
 });
 
-test("the search finds a contact's threads by name: closed ones, folded ones and ones with no message here", () => {
+test("the search finds a contact's open threads by name: folded ones and ones with no message here; never a closed one", () => {
   const input: In = {
     chats: [chat(ACME, 50), chat(ACME + "/release-notes", 40), chat(ACME + "/billing", 30), chat(BOB, 20), chat(BOB + "/release-party", 10)],
     threads: [
-      thread(ACME, "release-notes", { open: false }), thread(ACME, "billing"), thread(ACME, "release-plan", { open: false }),
+      thread(ACME, "release-notes", { open: false }), thread(ACME, "billing"), thread(ACME, "release-plan"),
       thread(BOB, "release-party"), thread(BOB, "lunch"),
       // a contact the list does not have: its DM was closed on this device
-      thread(CAROL, "release-check", { open: false, closed_dm: true }), thread(CAROL, "other", { closed_dm: true }),
+      thread(CAROL, "release-check", { closed_dm: true }), thread(CAROL, "release-old", { open: false, closed_dm: true }),
     ],
     folded: [BOB],
   };
   // nothing searched: the closed and the folded ones are not there, nor Carol
-  assert.deepEqual(keys(list(input).rows), [ACME, ACME + "/billing", BOB]);
+  assert.deepEqual(keys(list(input).rows), [ACME, ACME + "/billing", ACME + "/release-plan", BOB]);
   const { rows } = list({ ...input, q: "release" });
-  assert.deepEqual(keys(rows), [ACME, ACME + "/release-notes", ACME + "/release-plan", BOB, BOB + "/release-party", CAROL, CAROL + "/release-check"]);
-  assert.equal(row(rows, ACME + "/release-notes").closed, true, "a closed match is marked closed");
-  assert.equal(row(rows, ACME + "/release-plan").closed, true);
-  assert.equal(row(rows, ACME + "/release-plan").last, null, "closed, and none of its messages is here");
+  assert.deepEqual(keys(rows), [ACME, ACME + "/release-plan", BOB, BOB + "/release-party", CAROL, CAROL + "/release-check"], "no closed thread is found, whoever its contact");
+  assert.equal(row(rows, ACME + "/release-plan").last, null, "found with none of its messages here");
   assert.equal(row(rows, BOB + "/release-party").closed, false, "found though its contact is folded");
   assert.equal(row(rows, CAROL).last, null, "its contact's row comes with it");
-  assert.equal(row(rows, CAROL + "/release-check").thread?.open, false);
   // typed as words: matched as the name they would become
-  assert.deepEqual(keys(list({ ...input, q: "Release Notes" }).rows), [ACME, ACME + "/release-notes"]);
+  assert.deepEqual(keys(list({ ...input, q: "Release Plan" }).rows), [ACME, ACME + "/release-plan"]);
+  assert.deepEqual(keys(list({ ...input, q: "Release Notes" }).rows), [], "the closed thread of that name is not found");
   assert.deepEqual(keys(list({ ...input, q: "  LUNCH " }).rows), [BOB, BOB + "/lunch"]);
   // a contact found by its own name keeps the rows it has unsearched; another contact's thread names still match
-  assert.deepEqual(keys(list({ ...input, q: "acme" }).rows), [ACME, ACME + "/billing"]);
-  assert.deepEqual(keys(list({ ...input, q: "b" }).rows), [ACME, ACME + "/billing", BOB]);
+  assert.deepEqual(keys(list({ ...input, q: "acme" }).rows), [ACME, ACME + "/billing", ACME + "/release-plan"]);
   assert.deepEqual(keys(list({ ...input, q: "nothing-like-it" }).rows), []);
-  // a thread no hub holds any more is found by its name too
-  const gone = list({ chats: [chat(ACME, 50), chat(ACME + "/old-plans", 5)], q: "plans" }).rows;
-  assert.deepEqual(keys(gone), [ACME, ACME + "/old-plans"]);
-  assert.equal(row(gone, ACME + "/old-plans").closed, true);
+  // a thread no hub holds any more is not found by its name
+  assert.deepEqual(keys(list({ chats: [chat(ACME, 50), chat(ACME + "/old-plans", 5)], q: "plans" }).rows), []);
 });
 
 test("All, Agents and People go by the contact, and the chips count contacts", () => {
@@ -174,12 +170,12 @@ test("the collapsed list is one row per contact, and its badge counts every mess
   });
   const rail = rows.filter((r) => !isThreadRow(r));
   assert.deepEqual(keys(rail), [ACME, BOB, CAROL]);
-  assert.deepEqual(row(rail, ACME).all, { unread: 6, needs_answer: 2 }, "main conversation and every thread, shown or folded away");
+  assert.deepEqual(row(rail, ACME).all, { unread: 5, needs_answer: 1 }, "main conversation and every open thread, shown or folded away; a closed thread's are left out");
   assert.equal(row(rail, ACME).unread, 2, "the row itself still counts the main conversation only");
   assert.deepEqual(row(rail, BOB).all, { unread: 4, needs_answer: 0 });
   assert.deepEqual(row(rail, CAROL).all, { unread: 7, needs_answer: 0 }, "a contact with only a thread");
-  // the sum over the contacts is the sum over the chats: nothing counted twice, nothing left out
-  assert.equal(rail.reduce((n, r) => n + (r.all?.unread ?? 0), 0), 2 + 3 + 1 + 0 + 4 + 7);
+  // the sum over the contacts is the sum over the chats that have a row: nothing counted twice
+  assert.equal(rail.reduce((n, r) => n + (r.all?.unread ?? 0), 0), 2 + 3 + 0 + 4 + 7);
 });
 
 test("a new open thread shows with its contact even when no message was ever exchanged with them", () => {
@@ -213,8 +209,9 @@ test("a contact whose DM was closed here stays out of the list with its threads 
   assert.deepEqual(list(input).counts, { all: 1, agents: 0, people: 1 });
   // opened (an explicit open brings a closed DM back): its row and its open threads, placed by when the open one was made
   assert.deepEqual(keys(list({ ...input, open: CAROL }).rows), [BOB, CAROL, CAROL + "/plans"]);
-  assert.deepEqual(keys(list({ ...input, open: CAROL + "/archive" }).rows), [BOB, CAROL, CAROL + "/archive", CAROL + "/plans"]);
-  assert.deepEqual(keys(list({ ...input, q: "archive" }).rows), [CAROL, CAROL + "/archive"]);
+  assert.deepEqual(keys(list({ ...input, open: CAROL + "/archive" }).rows), [BOB, CAROL, CAROL + "/plans"], "its closed thread on screen brings the contact, not a row for the thread");
+  assert.deepEqual(keys(list({ ...input, q: "archive" }).rows), [], "a closed thread is not found");
+  assert.deepEqual(keys(list({ ...input, q: "plans" }).rows), [CAROL, CAROL + "/plans"], "POSITIVE CONTROL: its open thread is");
 });
 
 test("the contact a draft row is under shows whatever the filter and the search say", () => {
