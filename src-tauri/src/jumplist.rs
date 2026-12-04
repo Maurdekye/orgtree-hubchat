@@ -235,8 +235,11 @@ pub fn changed(app: &AppHandle) {
                 c.tray_with_identity(Some(&owner), |_| {
                     let directory = c.store.directory().map_err(|e|e.to_string())?;
                     Ok(c.store.pending_questions(ASKING_MAX).map_err(|e|e.to_string())?.into_iter().map(|q| {
-                        let name = directory.iter().find(|d|d.address == q.peer).map(|d| if !d.org_name.is_empty() { d.org_name.clone() } else if !d.username.is_empty() { d.username.clone() } else { d.address.clone() })
-                            .unwrap_or_else(|| q.peer.clone());
+                        // the question may be in a thread: its contact's name, then the thread's
+                        let (contact, thread) = hubchat_core::chat::split(&q.peer);
+                        let name = directory.iter().find(|d|d.address == contact).map(|d| if !d.org_name.is_empty() { d.org_name.clone() } else if !d.username.is_empty() { d.username.clone() } else { d.address.clone() })
+                            .unwrap_or_else(|| contact.to_owned());
+                        let name = hubchat_core::chat::titled(&name, thread);
                         (q.id, q.peer, attention_title(&name, &q.body))
                     }).collect())
                 }).unwrap_or_default()

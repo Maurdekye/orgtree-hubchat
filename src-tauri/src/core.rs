@@ -368,8 +368,10 @@ impl ShellHost {
 impl Host for ShellHost {
     fn transfer_failed(&self, notice: &hubchat_core::store::TransferFailure) -> std::io::Result<()> {
         let settings = self.notify_settings_now();
-        let name = self.store.display_name(&notice.peer).ok().flatten()
-            .unwrap_or_else(|| notice.peer.clone());
+        // the chat may be a thread: its contact's name, then the thread's ("Acme · release-notes")
+        let (contact, thread) = hubchat_core::chat::split(&notice.peer);
+        let name = self.store.display_name(contact).ok().flatten().unwrap_or_else(|| contact.to_owned());
+        let name = hubchat_core::chat::titled(&name, thread);
         if let Some((title, body, sound)) = failure_notice(settings, &name, notice) {
             self.platform.notify_transfer(notice, &title, body, sound)?;
         }

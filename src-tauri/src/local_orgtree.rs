@@ -269,6 +269,14 @@ fn seg(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
+/// A hub address as a thread reference writes it (the pattern of src/lib/orgtreeRefs.ts): up to 128 lowercase
+/// letters, digits, `.`, `_` and `-`, the first a letter or a digit.
+fn address(s: &str) -> bool {
+    s.len() <= 128
+        && s.bytes().next().is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-'))
+}
+
 /// A node id: a segment, perhaps with `@<generation>` (Orgtree's grammar).
 fn node(s: &str) -> bool {
     match s.split_once('@') {
@@ -294,6 +302,8 @@ pub fn link_url(org: &str, token: Option<&str>) -> Option<String> {
         ("agent" | "project", [name]) => node(name),
         ("mail", [mailbox, id]) => (*mailbox == "user" || *mailbox == "org") && seg(id),
         ("mail", ["node", name, id]) => node(name) && seg(id),
+        // a thread an org has with a contact (Orgtree 4.9.0): the contact's hub address, the thread's name
+        ("thread", [contact, name]) => address(contact) && hubchat_core::chat::valid_thread(name),
         _ => false,
     };
     shaped.then(|| format!("orgtree://{kind}/{path}"))
@@ -738,6 +748,7 @@ mod tests {
             ("@mail:alpha/user/ab12", "orgtree://mail/alpha/user/ab12"),
             ("@mail:alpha/org/ab12", "orgtree://mail/alpha/org/ab12"),
             ("@mail:alpha/node/luna@4/ab12", "orgtree://mail/alpha/node/luna@4/ab12"),
+            ("@thread:alpha/acme.3f9c2a/release-notes", "orgtree://thread/alpha/acme.3f9c2a/release-notes"),
         ] {
             assert_eq!(link_url("alpha", Some(token)).as_deref(), Some(url), "{token}");
         }
@@ -747,6 +758,9 @@ mod tests {
             ("alpha", Some("@item:alpha/x@4")), ("alpha", Some("@agent:alpha/x@b")), ("alpha", Some("@mail:alpha/box/x")),
             ("alpha", Some("@mail:alpha/node/x")), ("alpha", Some("@note:alpha/x")), ("alpha", Some("@item:alpha/x\" --inspect")),
             ("alpha", Some(" @item:alpha/x")), ("alpha", Some("@item:alpha/")), ("alpha", Some("")), ("alpha", Some("item:alpha/x")),
+            ("alpha", Some("@thread:alpha/acme.3f9c2a")), ("alpha", Some("@thread:alpha/.acme/release-notes")), ("alpha", Some("@thread:alpha/acme.3f9c2a/Release")),
+            ("alpha", Some("@thread:alpha/acme.3f9c2a/a/b")), ("alpha", Some("@thread:alpha/Acme.3f9c2a/x")), ("alpha", Some("@thread:beta/acme.3f9c2a/x")),
+            ("alpha", Some("@thread:alpha/acme.3f9c2a/a--b")), ("alpha", Some("@thread:alpha/acme.3f9c2a/x\" --inspect")),
             ("Alpha", None), ("al pha", None), ("-alpha", None), ("", None), ("alpha\" --inspect", None),
         ] {
             assert_eq!(link_url(org, token), None, "{org:?} {token:?}");
