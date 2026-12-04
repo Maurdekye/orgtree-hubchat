@@ -65,7 +65,11 @@
 .crow.thread.draft { align-items: flex-start; }
 .crow.thread.draft .crow-tmark { margin-top: 6px; }
 .crow.thread.draft .crow-l1 .input { flex: 1; min-width: 0; height: 44px; }
-.crow.thread.draft .help { white-space: normal; overflow-wrap: anywhere; }
+/* the draft's note is drawn over what lies below the row, never as a line of its own: the list does not move */
+.crow.thread.draft .crow-main { position: relative; }
+.crow.thread.draft .help { position: absolute; z-index: 6; top: calc(100% + 4px); left: 0; right: 0; white-space: normal; overflow-wrap: anywhere;
+  padding: 6px 10px; border-radius: var(--r-md); border: 1px solid var(--line); background: var(--panel-2); box-shadow: 0 6px 18px rgba(0, 0, 0, .35); }
+.crow.thread.draft .help[hidden] { display: none; }
 /* a thread's name in its conversation's app bar, after the contact's */
 .tname { display: inline-flex; align-items: center; gap: 3px; min-width: 0; margin-left: 6px; font-weight: 600; }
 .tname .ic { width: 16px; height: 16px; flex: none; color: var(--dim); }

@@ -32,6 +32,16 @@ export function threadStatus(t: Pick<Thread, "open" | "listening" | "active_now"
   return null;
 }
 
+/** What a thread's ROW in the chat list reads beside its name (user 2026-12-04 12:48Z, alpha.1: "remove the
+ *  "active" and "active now" annotations from the thread in the chats list, keep them only in the thread's
+ *  header"). Closed and Inactive stay: they say why a thread is quiet. A turn that still runs on a thread that
+ *  no longer listens reads Inactive here, with its "active now" left to the header. */
+export function rowStatus(t: Pick<Thread, "open" | "listening" | "active_now"> | null | undefined): ThreadStatus | null {
+  const st = threadStatus(t);
+  if (!st || st.kind === "closed" || st.kind === "inactive") return st;
+  return t?.listening === false ? { text: THREAD_INACTIVE, kind: "inactive" } : null;
+}
+
 /** The thread a chat key names, as this device's hubs know it; undefined when none holds it (or it is a main
  *  conversation). */
 export const findThread = (threads: readonly Thread[], key: string): Thread | undefined => threads.find((t) => t.key === key);
@@ -315,6 +325,9 @@ export function draftKey(key: string, composing = false): "submit" | "escape" | 
   return key === "Enter" ? "submit" : key === "Escape" ? "escape" : null;
 }
 
+/** The rule of a thread's name. Not a standing line under the field: it shows only while what was typed holds
+ *  something a name cannot have (user 2026-12-04 12:47Z, alpha.1: "remove this text on thread creation, only show
+ *  an annotation that renders overtop when an invalid character is entered"). */
 export const DRAFT_HINT = "Lowercase letters, numbers and “-”, up to " + THREAD_NAME_MAX + " characters.";
 export const DRAFT_EMPTY = "Type a name for the thread.";
 export const DRAFT_UNUSABLE = "Nothing of this name can be kept. Use letters a–z or numbers.";
@@ -347,9 +360,11 @@ export function draftView(d: ThreadDraft, threads: readonly Thread[]): DraftView
   if (d.busy) return { name, note: DRAFT_ASKING, bad: false, exists, can };
   if (d.error) return { name, note: d.error, bad: true, exists, can };
   if (exists) return { name, note: "A thread named " + name + (exists.open ? " already exists." : " exists and is closed."), bad: false, exists, can };
-  if (!typed) return { name, note: DRAFT_HINT, bad: false, exists, can };
+  // nothing typed, or a name typed as it will be made: nothing is said
+  if (!typed) return { name, note: "", bad: false, exists, can };
   if (!name) return { name, note: DRAFT_UNUSABLE, bad: true, exists, can };
-  return { name, note: name === typed ? DRAFT_HINT : "It will be named " + name + ".", bad: false, exists, can };
+  // something in it cannot be part of a name: the rule, and the name it will get
+  return { name, note: name === typed ? "" : DRAFT_HINT + " It will be named " + name + ".", bad: false, exists, can };
 }
 
 /** What Enter, or the checkmark, came to. */

@@ -14,7 +14,7 @@ import { needsAnswerLabel, rowClick } from "../lib/asks";
 import { markReadEntry } from "../lib/markread";
 import { REFETCH_LABEL, refetchChat } from "../lib/refetch";
 import { THREAD_NAME_MAX, contactOf, shownThread, threadOf } from "../lib/chatkey";
-import { chatList, draftKey, draftView, isThreadRow, threadStatus, type DraftResult, type ListRow, type ThreadDraft } from "../lib/threads";
+import { chatList, draftKey, draftView, isThreadRow, rowStatus, type DraftResult, type ListRow, type ThreadDraft } from "../lib/threads";
 import { draftTell, foldThreads, newThreadEntry, openDraftThread, submitThreadDraft, threadMenu, useDraftStarts, useFolded, useThreadDraft } from "../lib/threadui";
 import { Addr, KindGlyph, PeerAvatar, Tick, pressKeys, usePlatform } from "./ui";
 
@@ -86,9 +86,11 @@ const foldLabel = (f: { folded: boolean; hidden: number }) =>
   !f.folded ? "Hide quiet threads" : f.hidden ? "Show " + f.hidden + (f.hidden === 1 ? " more thread" : " more threads") : "Show threads";
 
 /** The draft row under a contact (user 2026-12-03 19:59Z): a field for the new thread's name; Enter or the checkmark
- *  makes the thread, Escape, the × or leaving the EMPTY field discards it. What it says under the field, and when
- *  the checkmark is on, is `draftView` (tools/threads-draft.test.ts); the field and its line are Onboarding's id
- *  field's (`.input.bad`, `.help.bad`). */
+ *  makes the thread, Escape or leaving the EMPTY field discards it. There is no × (user 2026-12-04 13:05Z: "remove
+ *  the X to close the new thread draft, since clikcing off of pressing esc already closes it"). What it says, and
+ *  when the checkmark is on, is `draftView` (tools/threads-draft.test.ts); the field and its note are Onboarding's
+ *  id field's (`.input.bad`, `.help.bad`). The note is no standing line: it is drawn only when there is something
+ *  to say, OVER what lies below the row, so the list does not move (user 2026-12-04 12:47Z). */
 function DraftRow({ draft, onOpen }: { draft: ThreadDraft; onOpen: (key: string) => void }) {
   const threads = useSnap().threads;
   const view = draftView(draft, threads);
@@ -123,9 +125,8 @@ function DraftRow({ draft, onOpen }: { draft: ThreadDraft; onOpen: (key: string)
               onBlur={() => draftTell({ type: "blur" })} />
           </label>
           <button type="button" className="icon-btn" disabled={!view.can} title="Create the thread (Enter)" aria-label="Create the thread" onMouseDown={keep} onClick={submit}><Icon name="check" /></button>
-          <button type="button" className="icon-btn" disabled={draft.busy} title="Discard (Esc)" aria-label="Discard the new thread" onMouseDown={keep} onClick={() => draftTell({ type: "discard" })}><Icon name="close" /></button>
         </div>
-        <div className={"help" + (view.bad ? " bad" : "")} role="status">{view.note}{view.exists && !draft.busy ? <> <button type="button" className="link" onMouseDown={keep} onClick={() => void openDraftThread().then(opened)}>{view.exists.open ? "Open" : "Reopen"}</button></> : null}</div>
+        <div className={"help" + (view.bad ? " bad" : "")} role="status" hidden={!view.note}>{view.note}{view.exists && !draft.busy ? <> <button type="button" className="link" onMouseDown={keep} onClick={() => void openDraftThread().then(opened)}>{view.exists.open ? "Open" : "Reopen"}</button></> : null}</div>
       </div>
     </div>
   );
@@ -159,8 +160,9 @@ export function ChatRows({ rows, selected, onOpen, onInfo, onCloseDm, onShowQues
         const line2 = <div className="crow-l2"><span className="crow-prev">{prev}</span>{c.needs_answer ? <span className="badge asks-badge" title={needsAnswerLabel(c.needs_answer)} role="img" aria-label={needsAnswerLabel(c.needs_answer)}>?</span> : null}{c.unread ? <span className="badge" title={unreadLabel(c.unread)} role="img" aria-label={unreadLabel(c.unread)}>{c.unread}</span> : null}</div>;
         const when = <span className="crow-time">{m ? shortWhen(msgTime(m)) : ""}</span>;
         if (thread !== null) {
-          // Closed, Active, Inactive, Active now (lib/threads.ts `threadStatus`); the presence dot stays on the contact
-          const st = c.thread === undefined ? null : threadStatus(c.thread);
+          // Closed or Inactive only (lib/threads.ts `rowStatus`): Active and Active now are the header's (user
+          // 2026-12-04); the presence dot stays on the contact
+          const st = c.thread === undefined ? null : rowStatus(c.thread);
           return (
             <div key={c.peer} data-chat={c.peer} className={"crow thread" + cls + (c.closed ? " closed" : "")} onClick={click} role="button" tabIndex={0}
               onContextMenu={(e) => { if (platform === "android") pressedAt.current = Date.now(); threadMenu(e, c.peer, c.thread, c.unread, onOpen); }}
@@ -178,6 +180,9 @@ export function ChatRows({ rows, selected, onOpen, onInfo, onCloseDm, onShowQues
         return (
           <Fragment key={c.peer}>
             <div data-chat={c.peer} className={"crow" + cls} onClick={click} role="button" tabIndex={0}
+              // a double click on a contact that has threads folds or unfolds them, as its chevron does (user
+              // 2026-12-04 13:13Z: "add double-click the main hubchat entry to expand or collapse its threads")
+              onDoubleClick={fold ? () => foldThreads(contact, !fold.folded) : undefined}
               onContextMenu={(e) => { if (platform === "android") pressedAt.current = Date.now(); chatMenu(e, c.peer, onOpen, onInfo, "Open", onCloseDm, c.unread); }}
               onKeyDown={pressKeys(() => onOpen(c.peer))}>
               <PeerAvatar address={contact} c={ct} hubs={hubs} size={platform === "android" ? 52 : 44} dm />

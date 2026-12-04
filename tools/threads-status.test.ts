@@ -6,7 +6,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   THREAD_ACTIVE, THREAD_ACTIVE_NOW, THREAD_CLOSED, THREAD_CLOSED_NOTE, THREAD_GONE_NOTE, THREAD_INACTIVE, THREAD_INACTIVE_NOW, THREAD_NOT_HERE,
-  chatLabel, findThread, newThreadOff, threadNames, threadStatus,
+  chatLabel, findThread, newThreadOff, rowStatus, threadNames, threadStatus,
 } from "../src/lib/threads.ts";
 import type { Thread } from "../src/api";
 
@@ -34,6 +34,21 @@ test("a side that reports nothing has no word at all: a person, an older Orgtree
   assert.equal(said(true, null, false), null);
   // not listening is `false`, never `null`: a turn with no report to go with it says nothing either
   assert.equal(said(true, null, true), null);
+});
+
+// user 2026-12-04 12:48Z (alpha.1): "remove the "active" and "active now" annotations from the thread in the chats
+// list, keep them only in the thread's header"
+test("a thread's row in the chat list never reads Active or Active now; the header still does", () => {
+  const row = (open: boolean, listening: boolean | null, active_now: boolean) => rowStatus({ open, listening, active_now });
+  assert.equal(row(true, true, false), null, "Active is not in the list");
+  assert.equal(row(true, true, true), null, "nor Active now");
+  assert.deepEqual([said(true, true, false)?.text, said(true, true, true)?.text], ["Active", "Active now"], "POSITIVE CONTROL: the header's words are unchanged");
+  // what says why a thread is quiet stays
+  assert.deepEqual(row(true, false, false), { text: "Inactive", kind: "inactive" });
+  assert.deepEqual(row(true, false, true), { text: "Inactive", kind: "inactive" }, "a turn still running is the header's to say");
+  assert.deepEqual(row(false, true, true), { text: "Closed", kind: "closed" });
+  assert.deepEqual(rowStatus(null), { text: "Closed", kind: "closed" });
+  assert.equal(row(true, null, false), null);
 });
 
 test("a closed thread reads Closed and no status, whatever was last reported for it", () => {

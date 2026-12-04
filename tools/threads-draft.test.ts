@@ -36,7 +36,8 @@ test("New thread… puts an empty draft row under the contact, and nothing is as
   const r = draftRow();
   assert.deepEqual(r.get(), { contact: ACME, text: "", busy: false, error: null, exists: null });
   const v = draftView(r.need(), []);
-  assert.deepEqual([v.name, v.note, v.bad, v.exists, v.can], ["", DRAFT_HINT, false, null, false]);
+  // no standing hint under an empty field (user 2026-12-04: the rule shows only for a character a name cannot have)
+  assert.deepEqual([v.name, v.note, v.bad, v.exists, v.can], ["", "", false, null, false]);
   // again on the same contact: what was typed stays; on another contact: a new row there
   r.type("Rel");
   r.tell({ type: "start", contact: ACME });
@@ -215,16 +216,22 @@ test("a refusal keeps the draft with its reason; editing the name clears it and 
   assert.deepEqual([v.note, v.bad, v.exists?.open], ["the hub refused", true, false]);
 });
 
-test("the row shows the name the thread will get when it differs from what was typed", () => {
+test("the rule shows only while what was typed holds something a name cannot have, with the name it will get", () => {
   const note = (text: string) => { const r = draftRow(); r.type(text); const v = draftView(r.need(), []); return [v.name, v.note, v.bad]; };
-  assert.deepEqual(note("Release notes!"), ["release-notes", "It will be named release-notes.", false]);
-  assert.deepEqual(note("Q4 / 2026 -- plan"), ["q4-2026-plan", "It will be named q4-2026-plan.", false]);
-  assert.deepEqual(note("Café déjà vu"), ["cafe-deja-vu", "It will be named cafe-deja-vu.", false]);
-  // typed as the name it gets: nothing to add
-  assert.deepEqual(note("release-notes"), ["release-notes", DRAFT_HINT, false]);
-  assert.deepEqual(note("  release-notes "), ["release-notes", DRAFT_HINT, false], "spaces around it are not part of it");
-  // cut to the longest name a hub takes
-  assert.deepEqual(note("a".repeat(70)), ["a".repeat(64), "It will be named " + "a".repeat(64) + ".", false]);
+  const rule = (name: string) => DRAFT_HINT + " It will be named " + name + ".";
+  assert.deepEqual(note("Release notes!"), ["release-notes", rule("release-notes"), false]);
+  assert.deepEqual(note("Q4 / 2026 -- plan"), ["q4-2026-plan", rule("q4-2026-plan"), false]);
+  assert.deepEqual(note("Café déjà vu"), ["cafe-deja-vu", rule("cafe-deja-vu"), false]);
+  // typed as the name it gets: nothing is said, and the note goes again once the name is valid
+  assert.deepEqual(note("release-notes"), ["release-notes", "", false]);
+  assert.deepEqual(note("  release-notes "), ["release-notes", "", false], "spaces around it are not part of it");
+  const r = draftRow();
+  r.type("release notes");
+  assert.equal(draftView(r.need(), []).note, rule("release-notes"), "POSITIVE CONTROL: a space brings the rule");
+  r.type("release-notes");
+  assert.equal(draftView(r.need(), []).note, "", "and a valid name takes it away");
+  // longer than the longest name a hub takes
+  assert.deepEqual(note("a".repeat(70)), ["a".repeat(64), rule("a".repeat(64)), false]);
   assert.deepEqual(note("???"), ["", DRAFT_UNUSABLE, true]);
 });
 

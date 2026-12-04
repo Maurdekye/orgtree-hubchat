@@ -42,7 +42,8 @@ thread opens the thread.
 ### Folding
 
 A contact with thread rows has a fold arrow on its row. Folding hides only the quiet threads: one with unread mail or
-a waiting question, and the one on screen, stay. The folded arrow says how many it hides. The state is kept per
+a waiting question, and the one on screen, stay. A double click on the contact's row does what the arrow does. The
+folded arrow says how many it hides. The state is kept per
 contact on this device (`localStorage`, key `hubchat.threads.folded`, a JSON list of addresses); a contact not in it
 shows its threads. "New thread…" unfolds its contact.
 
@@ -66,13 +67,15 @@ header's menu (desktop: right-click on the avatar or name; Android: the menu she
 **draft row** under the contact in the chat list, with the cursor in a name field. Nothing goes to a hub yet.
 
 - **Enter** or the **checkmark** makes the thread, and its chat opens.
-- **Escape**, the row's **x**, or leaving the field while it is **empty** discards the draft. Leaving a field with
-  text keeps it.
-- The line under the field says the name the thread will get when that differs from what was typed, or that nothing
-  of it can be kept. Names are lowercase letters and digits in groups joined by single hyphens, up to 64 characters.
+- **Escape**, or leaving the field while it is **empty**, discards the draft. Leaving a field with text keeps it.
+  The row has no x (user 2026-12-04).
+- The field has no standing hint. A note appears only when there is something to say, drawn over what lies below
+  the row so the list does not move: the rule of a name with the name the thread will get, while what was typed
+  holds something a name cannot have; or that nothing of it can be kept. It goes again once the name is valid.
+  Names are lowercase letters and digits in groups joined by single hyphens, up to 64 characters.
 - A name already taken with this contact makes nothing: the row offers **Open**, or **Reopen** for a closed thread.
   That is checked against the threads this device knows and again by the hub's own answer.
-- A hub's refusal is shown under the field and the draft stays.
+- A hub's refusal is shown in the same note and the draft stays.
 - The entry is off, with the reason, when the contact is on none of our hubs or none of the hubs that list it has
   threads.
 
@@ -122,6 +125,10 @@ every thread, oldest first, a thread's file with the thread's name; "Show in cha
 
 The presence dot stays on the contact.
 
+These are the words of the thread's **header**. A thread's row in the chat list shows only **Closed** or
+**Inactive** (`rowStatus`): Active and Active now are not in the list (user 2026-12-04), and a turn that still runs
+on a thread that no longer listens reads Inactive there.
+
 ### Links and notifications
 
 - `hubchat://chat?to=<address>&thread=<name>` names a thread (`chatLink(address, thread)`). The chat's key in `to` is
@@ -159,8 +166,9 @@ Pure logic, run with Node (`node --test <file>`):
 
 - `tools/threads-list.test.ts`: the list, folding, search (closed and message-less threads included), filters, counts,
   a new thread of a contact with no messages, what is left of a removed thread, Forward to's thread rows.
-- `tools/threads-draft.test.ts`: the draft row: Enter, the checkmark, Escape, the x, blur, duplicates, refusals.
-- `tools/threads-status.test.ts`: the status wording.
+- `tools/threads-draft.test.ts`: the draft row: Enter, the checkmark, Escape, blur, duplicates, refusals, and when
+  the rule of a name shows.
+- `tools/threads-status.test.ts`: the status wording, in the header and in the list.
 - `tools/chatlink-threads.test.ts`: links and the Hubchat Web address.
 - `tools/orgtree-thread-tokens.test.ts`: the `@thread:` grammar and the own-thread decision.
 - `tools/forward.test.ts`: a forwarded message's header in a thread.
