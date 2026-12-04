@@ -1021,6 +1021,17 @@ mod tests {
         assert!(s.message(late).unwrap().is_none());
         // POSITIVE CONTROL: the main conversation takes a reply as it always did
         assert!(s.queue_notification_reply(me, late, ORG, "plain").unwrap());
+        // A notification is of one conversation: its reply, typed after that thread went and another took the
+        // name, is refused (review 2026-12-04). A notification of the new thread is answered in the new one.
+        let (old, new) = ("dd05866b-b96c-46c0-ae3f-236b3dd65fa4", "ee05866b-b96c-46c0-ae3f-236b3dd65fa5");
+        s.hear_threads(HUB, &[is("3", "release-notes", "open", 1)], false).unwrap();
+        s.note_notice_thread(key).unwrap();
+        s.hear_threads(HUB, &[is("4", "release-notes", "open", 1)], false).unwrap();
+        assert!(s.queue_notification_reply(me, old, key, "for thread 3").is_err());
+        assert!(s.message(old).unwrap().is_none());
+        s.note_notice_thread(key).unwrap();
+        assert!(s.queue_notification_reply(me, new, key, "for thread 4").unwrap());
+        assert_eq!(s.thread_send_ref(new, key, HUB).unwrap(), SendRef::As("4".into()));
     }
 
     /// HC-18: what the hub is being asked shows until its answer, whatever was picked and taken back meanwhile.

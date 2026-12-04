@@ -34,6 +34,10 @@ pub struct IncomingNotice {
 
 pub fn incoming_notice(event: &Event, store: &Store, preview: bool) -> Option<IncomingNotice> {
     let Event::Incoming { owner, peer, preview: body, .. } = event else { return None };
+    // which conversation this notification is of, kept for the reply typed on it (`queue_notification_reply`)
+    if let Err(e) = store.note_notice_thread(peer) {
+        tracing::warn!(error = %e, "the notification's thread was not noted; its reply is checked by the thread's hubs only");
+    }
     Some(IncomingNotice {
         owner: owner.clone(),
         peer: peer.clone(),

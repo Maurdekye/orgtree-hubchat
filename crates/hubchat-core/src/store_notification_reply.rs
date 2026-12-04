@@ -25,6 +25,20 @@ impl Store {
             _ => Err(Error::Invalid("Notification reply target changed".into())),
         }
     }
+    /// A notification of chat `peer` is being shown: for a thread, which conversation it is of (`Thread.of`) is
+    /// kept, so a reply typed on it later goes only into that conversation. A newer notification of the same
+    /// chat takes its place, as it does on screen.
+    pub fn note_notice_thread(&self, peer: &str) -> Result<()> {
+        let (contact, Some(thread)) = crate::chat::split(peer) else { return Ok(()) };
+        self.with(|c| {
+            let key = format!("notice.of.{peer}");
+            match super::store_threads::of(c, contact, thread)? {
+                Some(of) => c.execute("INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)", params![key, of]).map(|_| ()),
+                None => c.execute("DELETE FROM meta WHERE key=?", [key]).map(|_| ()),
+            }
+        })
+    }
+
     pub(crate) fn queue_notification_reply(&self, owner: &str, id: &str, peer: &str, body: &str) -> Result<bool> {
         if owner.is_empty() || peer.is_empty() || owner == peer || body.trim().is_empty()
             || uuid::Uuid::parse_str(id).is_err() {
@@ -49,6 +63,16 @@ impl Store {
                     let ids = if crate::chat::valid_thread(thread) { super::store_threads::ids_json(&tx, contact, thread).map_err(db)? } else { "{}".to_owned() };
                     if ids == "{}" {
                         return Err(Error::Invalid(crate::chat::THREAD_GONE.into()));
+                    }
+                    // ...and only into the conversation the notification was of: the reply is typed later, and
+                    // the thread may have gone and another taken its name meanwhile (review 2026-12-04). The
+                    // shells carry only the chat's key, so the word is the one kept when the notification of
+                    // this chat was last shown (`note_notice_thread`).
+                    let shown: Option<String> = tx.query_row("SELECT value FROM meta WHERE key=?", [format!("notice.of.{peer}")], |r| r.get(0)).optional().map_err(db)?;
+                    if let Some(shown) = shown {
+                        if super::store_threads::of(&tx, contact, thread).map_err(db)?.as_deref() != Some(shown.as_str()) {
+                            return Err(Error::Invalid(crate::chat::THREAD_CHANGED.into()));
+                        }
                     }
                     Some(ids)
                 }
