@@ -690,8 +690,8 @@ pub async fn hc_create_thread(contact: String, thread: String) -> R<hubchat_core
 /// Close (`open` false) or reopen a thread, for both sides: shown at once,
 /// told to every hub that holds it.
 #[tauri::command]
-pub fn hc_set_thread_open(contact: String, thread: String, open: bool) -> R<()> {
-    engine()?.set_thread_open(&contact, &thread, open).map_err(s)
+pub fn hc_set_thread_open(contact: String, thread: String, open: bool, of: Option<String>) -> R<()> {
+    engine()?.set_thread_open_of(&contact, &thread, open, of.as_deref()).map_err(s)
 }
 
 #[tauri::command]

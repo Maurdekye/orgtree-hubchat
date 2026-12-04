@@ -580,9 +580,18 @@ impl Engine {
                 let _ = HubClient::new(address).unregister(&self.me).await;
             }
         }
-        self.store.remove_hub(url)?;
+        let touched = self.store.remove_hub(url)?;
         self.host.event(Event::Hub { url: url.into() });
         self.host.event(Event::Directory);
+        // its threads went with it: the list of threads, and each chat whose rows moved (a thread no other hub
+        // held leaves its mail in the main conversation and what was unsent in a chat of its own), are read
+        // again now, not at the next restart (review 2026-12-04, HC-21)
+        if !touched.is_empty() {
+            self.host.event(Event::Threads);
+            for key in touched {
+                self.host.event(Event::ChatFilled { peer: key });
+            }
+        }
         // a chat pinned to it is on Automatic now: its waiting messages can go
         self.queue_changed.notify_one();
         Ok(())

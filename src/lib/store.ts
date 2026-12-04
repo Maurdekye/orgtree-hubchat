@@ -427,12 +427,18 @@ const restores = new Map<string, NewOutgoing>();
 const restoreSubs = new Set<() => void>();
 const subscribeRestore = (f: () => void) => { restoreSubs.add(f); return () => { restoreSubs.delete(f); }; };
 /** The words when a failed message of a thread that has gone is discarded: it stays, to read and copy. */
-export const DISCARD_OTHER_THREAD = "This was written in a thread that is gone. It stays here so you can copy what you need; it cannot go back into the message box.";
+export const DISCARD_OTHER_THREAD = "This was written in a thread that is gone, so it cannot go back into the message box. Copy what you need, then choose Discard again to remove it.";
+const warnedDiscards = new Set<string>();
 export function discardLocal(id: string) {
   // A message written in a thread that has gone (another has its name now, or none) is not put into the box of
-  // the thread that is there: it stays where it is (review 2026-12-04: the replacement's empty box took it).
+  // the thread that is there (review 2026-12-04: the replacement's empty box took it). It can never be sent, so
+  // it must still be removable: the first Discard says why it is not restored, the second removes it (review
+  // 2026-12-04, HC-22: it stayed for good).
   const held = outgoing.find(id);
-  if (held?.of && threadOf(held.peer) && getSnap().threads.find((t) => t.key === held.peer)?.of !== held.of) { toast(DISCARD_OTHER_THREAD); return; }
+  if (held?.of && threadOf(held.peer) && getSnap().threads.find((t) => t.key === held.peer)?.of !== held.of) {
+    if (warnedDiscards.has(id)) { warnedDiscards.delete(id); outgoing.discard(id); return; }
+    warnedDiscards.add(id); toast(DISCARD_OTHER_THREAD); return;
+  }
   const m = outgoing.discard(id);
   if (!m) return;
   restores.set(m.peer, m); restoreSubs.forEach((f) => f());

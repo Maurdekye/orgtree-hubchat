@@ -178,19 +178,24 @@ fn dissolve(tx: &rusqlite::Transaction<'_>, contact: &str, thread: &str) -> rusq
 /// dissolved as when its hub removes it (history joins the main conversation, what was never sent stays under
 /// what is left of it, and the conversation's word ends, so a thread made later under the name is another).
 /// Called before the hub's row is deleted, which would only drop the rows (review 2026-12-04, HC-20).
-pub(crate) fn forget_hub(tx: &rusqlite::Transaction<'_>, url: &str) -> rusqlite::Result<()> {
+/// Returns the chats whose rows changed (a dissolved thread's own chat and its contact's main conversation), for
+/// the window to read again (review 2026-12-04, HC-21).
+pub(crate) fn forget_hub(tx: &rusqlite::Transaction<'_>, url: &str) -> rusqlite::Result<Vec<String>> {
     let held: Vec<(String, String)> = {
         let mut st = tx.prepare("SELECT contact, thread FROM threads WHERE hub=?")?;
         let rows = st.query_map([url], |r| Ok((r.get(0)?, r.get(1)?)))?;
         rows.collect::<rusqlite::Result<_>>()?
     };
     tx.execute("DELETE FROM threads WHERE hub=?", [url])?;
+    let mut touched = std::collections::BTreeSet::new();
     for (contact, thread) in held {
         if !held_elsewhere(tx, url, &contact, &thread)? {
             dissolve(tx, &contact, &thread)?;
+            touched.insert(contact.clone());
         }
+        touched.insert(crate::chat::key(&contact, Some(&thread)));
     }
-    Ok(())
+    Ok(touched.into_iter().collect())
 }
 
 /// The hubs that hold a thread, each with its id of it, as JSON `{"<hub>": "<id>"}`.
@@ -214,6 +219,17 @@ pub(crate) fn of(c: &rusqlite::Connection, contact: &str, thread: &str) -> rusql
     }
     let word: Option<String> = c.query_row("SELECT value FROM meta WHERE key=?", [of_key(contact, thread)], |r| r.get(0)).optional()?;
     Ok(Some(word.unwrap_or_default()))
+}
+
+/// What `Store::pick_thread_open` did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Picked {
+    /// recorded for the thread's hubs
+    Owed,
+    /// no hub holds a thread of that name
+    Gone,
+    /// the thread there now is not the conversation the choice was made on
+    Other,
 }
 
 /// A thread as a send was admitted for it (`Store::thread_admitted`): which conversation (`Thread.of`) and
@@ -572,6 +588,30 @@ impl Store {
             let mut st = c.prepare("SELECT hub, id, open, rev, owed, telling FROM threads WHERE contact=? AND thread=? ORDER BY hub")?;
             let rows = st.query_map([contact, thread], |r| Ok(ThreadOn { hub: r.get(0)?, id: r.get(1)?, open: r.get(2)?, rev: r.get(3)?, owed: r.get(4)?, telling: r.get(5)? }))?;
             rows.collect()
+        })
+    }
+
+    /// A Close (`open` false) or Reopen picked in the window, recorded in ONE step: the thread is read and the
+    /// choice written in the same transaction, so a row of a thread that went cannot have its choice recorded
+    /// against the thread that took the name between the two (review 2026-12-04). `of`: the conversation
+    /// (`Thread.of`) of the row the choice was made on; None (a choice by name: the draft row's Reopen) takes
+    /// the thread that is there. Each hub that does not already say so is owed the choice; one that is being
+    /// asked right now counts as having said what it is asked (`telling`).
+    pub fn pick_thread_open(&self, contact: &str, thread: &str, open: bool, of: Option<&str>) -> Result<Picked> {
+        self.with(|c| {
+            let tx = c.transaction()?;
+            let Some(word) = self::of(&tx, contact, thread)? else { return Ok(Picked::Gone) };
+            if of.is_some_and(|o| o != word) {
+                return Ok(Picked::Other);
+            }
+            tx.execute(
+                "UPDATE threads SET owed_rev=CASE WHEN COALESCE(telling, open)=?1 THEN NULL WHEN owed IS NULL THEN rev ELSE owed_rev END,
+                                    owed=CASE WHEN COALESCE(telling, open)=?1 THEN NULL ELSE ?1 END
+                  WHERE contact=?2 AND thread=?3",
+                params![open, contact, thread],
+            )?;
+            tx.commit()?;
+            Ok(Picked::Owed)
         })
     }
 
@@ -962,8 +1002,7 @@ mod tests {
         let name = "release-notes";
         // what Engine::set_thread_open decides for one hub's copy
         let pick = |s: &Store, open: bool| {
-            let on = s.thread_hubs(ORG, name).unwrap().remove(0);
-            s.set_thread_owed(HUB, ORG, name, (on.telling.unwrap_or(on.open) != open).then_some(open)).unwrap();
+            assert_eq!(s.pick_thread_open(ORG, name, open, None).unwrap(), Picked::Owed);
         };
         s.hear_threads(HUB, &[is("1", name, "open", 1)], false).unwrap();
         pick(&s, false);
@@ -1040,8 +1079,7 @@ mod tests {
         let s = store();
         let name = "release-notes";
         let pick = |s: &Store, open: bool| {
-            let on = s.thread_hubs(ORG, name).unwrap().remove(0);
-            s.set_thread_owed(HUB, ORG, name, (on.telling.unwrap_or(on.open) != open).then_some(open)).unwrap();
+            assert_eq!(s.pick_thread_open(ORG, name, open, None).unwrap(), Picked::Owed);
         };
         s.hear_threads(HUB, &[is("1", name, "open", 1)], false).unwrap();
         assert!(s.threads().unwrap()[0].open, "POSITIVE CONTROL");
@@ -1054,6 +1092,28 @@ mod tests {
         assert!(!s.threads().unwrap()[0].open, "and the window reads closed, not the state the hub last told");
     }
 
+    /// A Close picked on the row of a thread that went is not recorded against the thread that has its name now
+    /// (review 2026-12-04): the row's conversation is compared in the step that records the choice.
+    #[test]
+    fn a_close_picked_on_a_thread_that_went_does_not_close_its_replacement() {
+        let s = store();
+        let name = "release-notes";
+        s.hear_threads(HUB, &[is("1", name, "open", 1)], false).unwrap();
+        let old = s.thread_of(ORG, name).unwrap().expect("POSITIVE CONTROL: the thread has its conversation word");
+        // the thread goes and another takes its name while the window still shows the old row
+        s.hear_threads(HUB, &[is("2", name, "open", 1)], false).unwrap();
+        let new = s.thread_of(ORG, name).unwrap().unwrap();
+        assert_ne!(old, new, "POSITIVE CONTROL: another conversation");
+        assert_eq!(s.pick_thread_open(ORG, name, false, Some(&old)).unwrap(), Picked::Other);
+        assert_eq!(s.thread_hubs(ORG, name).unwrap()[0].owed, None, "nothing is owed for the replacement");
+        assert!(s.threads().unwrap()[0].open, "and it reads open");
+        // POSITIVE CONTROL: picked on the row that is there, it is recorded
+        assert_eq!(s.pick_thread_open(ORG, name, false, Some(&new)).unwrap(), Picked::Owed);
+        assert_eq!(s.thread_hubs(ORG, name).unwrap()[0].owed, Some(false));
+        // no thread of the name at all
+        assert_eq!(s.pick_thread_open(ORG, "no-such", false, None).unwrap(), Picked::Gone);
+    }
+
     /// HC-20: a hub removed from this device takes its threads the way a removal does.
     #[test]
     fn removing_a_hub_dissolves_the_threads_only_it_held() {
@@ -1064,7 +1124,8 @@ mod tests {
         s.queue_outgoing(&out("q1", "acme.111111/only-here"), "2026-12-03T10:00:05.000Z").unwrap();
         s.queue_outgoing(&out("q2", "acme.111111/on-both"), "2026-12-03T10:00:06.000Z").unwrap();
         let (first, both) = (s.thread_of(ORG, "only-here").unwrap().unwrap(), s.thread_of(ORG, "on-both").unwrap().unwrap());
-        s.remove_hub(HUB).unwrap();
+        // the chats the window must read again: the main conversation and both thread chats (review HC-21)
+        assert_eq!(s.remove_hub(HUB).unwrap(), vec![ORG.to_owned(), "acme.111111/on-both".to_owned(), "acme.111111/only-here".to_owned()]);
         assert_eq!(s.thread_of(ORG, "only-here").unwrap(), None);
         assert!(s.message("q1").unwrap().unwrap().peer.starts_with("acme.111111/only-here~"), "what was never sent stays with what is left of it");
         // the thread the other hub still holds is the same conversation, with its queued mail

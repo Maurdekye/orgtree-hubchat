@@ -822,9 +822,10 @@ export const mockApi: Api = {
     emit({ type: "threads" });
     return { thread: clone(made), existed: false };
   },
-  setThreadOpen: async (contact, thread, open) => {
+  setThreadOpen: async (contact, thread, open, of) => {
     const t = mockThreads.find((x) => x.contact === contact && x.thread === thread);
     if (!t) throw "None of your hubs has this thread any more.";
+    if (of !== undefined && t.of !== of) throw "This thread was removed, and another one has its name now. Nothing was changed.";
     t.open = open; t.state_by = st.me?.address ?? null; t.state_at = new Date().toISOString();
     emit({ type: "threads" });
   },

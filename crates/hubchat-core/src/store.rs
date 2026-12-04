@@ -632,7 +632,8 @@ impl Store {
         })
     }
 
-    pub fn remove_hub(&self, url: &str) -> Result<()> {
+    /// Returns the chats whose rows changed because a thread only this hub held went with it.
+    pub fn remove_hub(&self, url: &str) -> Result<Vec<String>> {
         self.with(|c| {
             let tx = c.transaction()?;
             tx.execute("DELETE FROM message_hubs WHERE hub=?", [url])?;
@@ -640,9 +641,10 @@ impl Store {
             tx.execute("DELETE FROM meta WHERE substr(key, 1, length(?1)) = ?1", [format!("refetch.resume.{url} ")])?;
             relabel(&tx, url)?;
             forget_hub_sync(&tx, url)?;
-            store_threads::forget_hub(&tx, url)?;
+            let touched = store_threads::forget_hub(&tx, url)?;
             tx.execute("DELETE FROM hubs WHERE url=?", [url])?;
-            tx.commit()
+            tx.commit()?;
+            Ok(touched)
         })
     }
 
@@ -2938,5 +2940,5 @@ mod store_shortcuts;
 pub use store_shortcuts::ShortcutContact;
 #[path = "store_threads.rs"]
 mod store_threads;
-pub use store_threads::{Admitted, SendRef, Thread, ThreadOn};
+pub use store_threads::{Admitted, Picked, SendRef, Thread, ThreadOn};
 pub(crate) use store_threads::{threads_cursor_key, threads_refile_key};

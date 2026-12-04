@@ -727,7 +727,7 @@ impl Shell {
             "hc_chats" => out(self.store.chats().map_err(s)?),
             "hc_threads" => out(self.store.threads().map_err(s)?),
             "hc_create_thread" => out(self.engine()?.create_thread(&arg::<String>(args, "contact")?, &arg::<String>(args, "thread")?).await.map_err(s)?),
-            "hc_set_thread_open" => unit(self.engine()?.set_thread_open(&arg::<String>(args, "contact")?, &arg::<String>(args, "thread")?, arg::<bool>(args, "open")?)),
+            "hc_set_thread_open" => unit(self.engine()?.set_thread_open_of(&arg::<String>(args, "contact")?, &arg::<String>(args, "thread")?, arg::<bool>(args, "open")?, arg::<Option<String>>(args, "of")?.as_deref())),
             "hc_close_dm" => unit(self.engine()?.close_dm(&arg::<String>(args, "peer")?)),
             "hc_open_dm" => unit(self.engine()?.open_dm(&arg::<String>(args, "peer")?)),
             "hc_chat" => {

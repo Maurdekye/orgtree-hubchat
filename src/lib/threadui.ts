@@ -142,9 +142,9 @@ export function newThreadEntry(contact: string, c: Contact | undefined, hubs: Hu
 }
 
 /** Close or reopen a thread, for both sides; a refusal is said in a toast. */
-export async function setThreadOpen(t: Pick<Thread, "contact" | "thread">, open: boolean): Promise<void> {
+export async function setThreadOpen(t: Pick<Thread, "contact" | "thread" | "of">, open: boolean): Promise<void> {
   try {
-    await api.setThreadOpen(t.contact, t.thread, open);
+    await api.setThreadOpen(t.contact, t.thread, open, t.of);
     await refreshThreads();
   } catch (e) { toast(errText(e)); }
 }

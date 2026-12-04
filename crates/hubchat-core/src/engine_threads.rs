@@ -152,16 +152,23 @@ impl Engine {
     /// Close (`open` false) or reopen a thread, for both sides: owed to
     /// every hub that holds it, shown at once, told by each hub's sync.
     pub fn set_thread_open(&self, contact: &str, name: &str, open: bool) -> Result<()> {
-        let on = self.store.thread_hubs(contact, name)?;
-        if on.is_empty() {
-            return Err(Error::Invalid("None of your hubs has this thread any more.".into()));
-        }
-        for h in on {
-            // a hub that already says so is owed nothing. A close or reopen that is being asked of the hub
-            // right now counts as said: picked again the other way before its answer, the new choice is owed
-            // (it is told after the answer, on the answer's revision; `thread_state_told`)
-            let owed = (h.telling.unwrap_or(h.open) != open).then_some(open);
-            self.store.set_thread_owed(&h.hub, contact, name, owed)?;
+        self.set_thread_open_of(contact, name, open, None)
+    }
+
+    /// `set_thread_open` for the row the user picked it on: `of` is that row's `Thread.of`. When the thread
+    /// went and another has its name, nothing is recorded and the user is told (review 2026-12-04).
+    pub fn set_thread_open_of(&self, contact: &str, name: &str, open: bool, of: Option<&str>) -> Result<()> {
+        // a hub that already says so is owed nothing. A close or reopen that is being asked of the hub
+        // right now counts as said: picked again the other way before its answer, the new choice is owed
+        // (it is told after the answer, on the answer's revision; `thread_state_told`)
+        match self.store.pick_thread_open(contact, name, open, of)? {
+            crate::store::Picked::Owed => {}
+            crate::store::Picked::Gone => return Err(Error::Invalid("None of your hubs has this thread any more.".into())),
+            crate::store::Picked::Other => {
+                // the window's list is behind: it reads the threads again
+                self.host.event(Event::Threads);
+                return Err(Error::Invalid(crate::chat::THREAD_REPLACED.into()));
+            }
         }
         self.host.event(Event::Threads);
         self.status_wake.notify_waiters();

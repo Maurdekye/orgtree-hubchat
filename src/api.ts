@@ -647,7 +647,8 @@ export const makeApi = ({ invoke, listen, mediaUrl }: Transport) => ({
    *  nothing was made (offer to open or reopen it). Rejects with the reason when no hub can. */
   createThread: (contact: string, thread: string) => invoke<{ thread: Thread; existed: boolean }>("hc_create_thread", { contact, thread }),
   /** Close (`open` false) or reopen a thread, for both sides: shown at once, told to every hub that holds it. */
-  setThreadOpen: (contact: string, thread: string, open: boolean) => invoke<void>("hc_set_thread_open", { contact, thread, open }),
+  /** `of`: the `Thread.of` of the row it was picked on, so a thread that took the name since is not changed. */
+  setThreadOpen: (contact: string, thread: string, open: boolean, of?: string) => invoke<void>("hc_set_thread_open", { contact, thread, open, of: of ?? null }),
   /** Hide a DM from the chat list, keeping every message and file. */
   closeDm: (peer: string) => invoke<void>("hc_close_dm", { peer }),
   /** Explicitly opening a DM restores its chat-list entry. */
