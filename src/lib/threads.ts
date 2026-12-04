@@ -287,12 +287,14 @@ export interface ThreadDraft {
 }
 
 /** What happens to the draft row. `asking`, `refused`, `exists` and `done` come from `submitDraft` and
- *  `openExisting` and name the draft they are about: one that was discarded or replaced meanwhile ignores them. */
+ *  the hub's answer and name the draft they are about: one that was discarded or replaced meanwhile ignores them. */
 export type DraftEvent =
   | { type: "start"; contact: string }
   | { type: "input"; text: string }
   | { type: "escape" }
   | { type: "blur" }
+  /** A click, a tap or the keyboard took the cursor out of the draft row, to somewhere else in the window. */
+  | { type: "outside" }
   | { type: "discard" }
   | { type: "asking"; contact: string }
   | { type: "refused"; contact: string; reason: string }
@@ -301,15 +303,17 @@ export type DraftEvent =
   | { type: "exists"; contact: string; thread: string; open: boolean; of?: string }
   | { type: "done"; contact: string };
 
-/** The draft row's state after an event. Escape and the row's × discard it; leaving an EMPTY field discards it,
- *  leaving one with text keeps it (an unfinished draft); while a hub is asked nothing changes it. "New thread…"
+/** The draft row's state after an event. Escape discards it, and so does going elsewhere in the window (`outside`:
+ *  a click or a tap off the row; user 2026-12-04 13:05Z: "clikcing off of pressing esc already closes it"), with or
+ *  without text. `blur` is the field losing the cursor for any other reason (the whole window went to the
+ *  background): an EMPTY draft goes, one with text stays. While a hub is asked nothing changes it. "New thread…"
  *  again on the same contact keeps what was typed. */
 export function draftReduce(s: ThreadDraft | null, e: DraftEvent): ThreadDraft | null {
   if (e.type === "start") return s && s.contact === e.contact ? s : { contact: e.contact, text: "", busy: false, error: null, exists: null };
   if (!s) return null;
   switch (e.type) {
     case "input": return s.busy ? s : { ...s, text: e.text, error: null, exists: null };
-    case "escape": case "discard": return s.busy ? s : null;
+    case "escape": case "discard": case "outside": return s.busy ? s : null;
     case "blur": return !s.busy && !s.text.trim() ? null : s;
     case "asking": return e.contact === s.contact ? { ...s, busy: true, error: null, exists: null } : s;
     case "refused": return e.contact === s.contact ? { ...s, busy: false, error: e.reason } : s;
@@ -340,9 +344,12 @@ export interface DraftView {
   note: string;
   /** That line is a complaint: the field shows it, as Onboarding's id field does. */
   bad: boolean;
-  /** A thread of that name is there with this contact already: the row offers Open, or Reopen when it is closed. */
+  /** A thread of that name is there with this contact already: Enter opens it, nothing is made and nothing is said
+   *  about it; the row's button shows an arrow in place of the checkmark (user 2026-12-04 13:26Z: "remove this
+   *  annotation when naming an existing thread, and when attempting to create a thread with said existing name,
+   *  just open the existing thread. and change the checkmark to an arrow (to denote "open")"). */
   exists: { thread: string; key: string; open: boolean; of?: string } | null;
-  /** Enter and the checkmark would ask a hub now. */
+  /** Enter and the row's button do something now: make the thread, or open the one that is there. */
   can: boolean;
 }
 
@@ -356,10 +363,11 @@ export function draftView(d: ThreadDraft, threads: readonly Thread[]): DraftView
   const withOf = (of: string | undefined) => (of !== undefined ? { of } : {});
   const exists = known ? { thread: name, key: known.key, open: known.open, ...withOf(known.of) }
     : name && d.exists?.thread === name ? { thread: name, key: chatKey(d.contact, name), open: d.exists.open, ...withOf(d.exists.of) } : null;
-  const can = !d.busy && !!name && !exists;
+  const can = !d.busy && !!name;
   if (d.busy) return { name, note: DRAFT_ASKING, bad: false, exists, can };
   if (d.error) return { name, note: d.error, bad: true, exists, can };
-  if (exists) return { name, note: "A thread named " + name + (exists.open ? " already exists." : " exists and is closed."), bad: false, exists, can };
+  // a name that is taken says nothing: Enter opens that thread
+  if (exists) return { name, note: "", bad: false, exists, can };
   // nothing typed, or a name typed as it will be made: nothing is said
   if (!typed) return { name, note: "", bad: false, exists, can };
   if (!name) return { name, note: DRAFT_UNUSABLE, bad: true, exists, can };
@@ -371,9 +379,7 @@ export function draftView(d: ThreadDraft, threads: readonly Thread[]): DraftView
 export type DraftResult =
   /** No name, or none that can be kept: no hub was asked. */
   | { did: "nothing" }
-  /** A thread of that name is there with this contact: nothing was made, the row offers it. */
-  | { did: "exists"; key: string; open: boolean }
-  /** The thread was made (or, from `openExisting`, is open): the draft row goes and this chat opens. */
+  /** The thread was made, or one of that name was there already: the draft row goes and this chat opens. */
   | { did: "open"; key: string }
   /** A hub said no (or none could be asked): the draft stays, with the reason. */
   | { did: "refused"; reason: string };
@@ -382,9 +388,11 @@ export type DraftResult =
  *  not import). */
 const why = (e: unknown): string => (typeof e === "string" ? e : e instanceof Error ? e.message : String(e));
 
-/** Enter or the checkmark on the draft row. An empty or unusable name asks no hub; neither does a name this device
- *  already knows with the contact. Otherwise `create` (the core's `createThread`) is asked once: its `existed`
- *  offers the thread instead, its refusal keeps the draft with the reason. `tell` gets what the row is to show. */
+/** Enter or the row's button. An empty or unusable name asks no hub. A name this device already knows with the
+ *  contact asks none either: that thread's chat opens, open or closed as it is (a closed thread's chat says that
+ *  sending reopens it; nothing is reopened here). Otherwise `create` (the core's `createThread`) is asked once:
+ *  the thread it made, or the one it says was there already (`existed`), opens; its refusal keeps the draft with
+ *  the reason. `tell` gets what the row is to show. */
 export async function submitDraft(
   d: ThreadDraft,
   threads: readonly Thread[],
@@ -398,16 +406,13 @@ export async function submitDraft(
     return { did: "nothing" };
   }
   if (v.exists) {
-    tell({ type: "exists", contact, thread: v.exists.thread, open: v.exists.open, ...(v.exists.of !== undefined ? { of: v.exists.of } : {}) });
-    return { did: "exists", key: v.exists.key, open: v.exists.open };
+    tell({ type: "done", contact });
+    return { did: "open", key: v.exists.key };
   }
   tell({ type: "asking", contact });
   try {
     const r = await create(contact, v.name);
-    if (r.existed) {
-      tell({ type: "exists", contact, thread: r.thread.thread, open: r.thread.open, ...(r.thread.of !== undefined ? { of: r.thread.of } : {}) });
-      return { did: "exists", key: r.thread.key, open: r.thread.open };
-    }
+    // made now, or there already (this device had not heard of it): either way that thread opens
     tell({ type: "done", contact });
     return { did: "open", key: r.thread.key };
   } catch (e) {
@@ -415,29 +420,6 @@ export async function submitDraft(
     tell({ type: "refused", contact, reason });
     return { did: "refused", reason };
   }
-}
-
-/** The draft row's Open or Reopen, for a name that is taken: an open thread opens as it is; a closed one is
- *  reopened first, for both sides (`setOpen` is the core's `setThreadOpen`), and a refusal keeps the draft. */
-export async function openExisting(
-  d: ThreadDraft,
-  exists: { thread: string; key: string; open: boolean },
-  setOpen: (contact: string, thread: string, open: boolean) => Promise<void>,
-  tell: (e: DraftEvent) => void,
-): Promise<DraftResult> {
-  if (d.busy) return { did: "nothing" };
-  const contact = d.contact;
-  if (!exists.open) {
-    tell({ type: "asking", contact });
-    try { await setOpen(contact, exists.thread, true); }
-    catch (e) {
-      const reason = why(e);
-      tell({ type: "refused", contact, reason });
-      return { did: "refused", reason };
-    }
-  }
-  tell({ type: "done", contact });
-  return { did: "open", key: exists.key };
 }
 
 /** The OPEN threads of a contact that messages can be forwarded into, by name; with `q`, the ones it names (typed

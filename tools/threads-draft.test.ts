@@ -8,7 +8,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  DRAFT_ASKING, DRAFT_EMPTY, DRAFT_HINT, DRAFT_UNUSABLE, draftKey, draftReduce, draftView, openExisting, submitDraft,
+  DRAFT_ASKING, DRAFT_EMPTY, DRAFT_HINT, DRAFT_UNUSABLE, draftKey, draftReduce, draftView, submitDraft,
   type DraftEvent, type ThreadDraft,
 } from "../src/lib/threads.ts";
 import type { Thread } from "../src/api";
@@ -60,7 +60,7 @@ test("Enter creates the thread: the hub is asked once, the row goes and the new 
   for (const k of ["a", "Tab", " ", "ArrowDown", "Backspace"]) assert.equal(draftKey(k), null, k);
 });
 
-test("the checkmark creates the thread: it is on exactly when a hub would be asked", async () => {
+test("the row's button is on exactly when Enter does something: makes the thread, or opens the one of that name", async () => {
   const r = draftRow(), hub = core();
   const can = () => draftView(r.need(), [thread(ACME, "billing")]).can;
   assert.equal(can(), false, "nothing typed");
@@ -69,7 +69,8 @@ test("the checkmark creates the thread: it is on exactly when a hub would be ask
   r.type("!!!");
   assert.equal(can(), false, "nothing of it can be kept");
   r.type("Billing");
-  assert.equal(can(), false, "that name is taken with this contact");
+  assert.equal(can(), true, "that name is taken with this contact: the button (an arrow then) opens that thread");
+  assert.equal(draftView(r.need(), [thread(ACME, "billing")]).exists?.thread, "billing");
   r.type("q4 plan");
   assert.equal(can(), true);
   const got = await submitDraft(r.need(), [thread(ACME, "billing")], hub.create, r.tell);
@@ -78,7 +79,7 @@ test("the checkmark creates the thread: it is on exactly when a hub would be ask
   assert.equal(r.get(), null);
 });
 
-test("Escape discards the draft row, with or without text; so does the row's ×", () => {
+test("Escape discards the draft row, with or without text; so does a click or tap elsewhere in the window", () => {
   assert.equal(draftKey("Escape"), "escape");
   const empty = draftRow();
   empty.tell({ type: "escape" });
@@ -87,16 +88,20 @@ test("Escape discards the draft row, with or without text; so does the row's ×"
   typed.type("half a name");
   typed.tell({ type: "escape" });
   assert.equal(typed.get(), null);
-  const crossed = draftRow();
-  crossed.type("half a name");
-  crossed.tell({ type: "discard" });
-  assert.equal(crossed.get(), null);
+  // user 2026-12-04 13:05Z: "clikcing off of pressing esc already closes it" (there is no x on the row)
+  const left = draftRow();
+  left.type("half a name");
+  left.tell({ type: "outside" });
+  assert.equal(left.get(), null, "a click or tap off the row discards a draft with text too");
+  const emptyLeft = draftRow();
+  emptyLeft.tell({ type: "outside" });
+  assert.equal(emptyLeft.get(), null);
   // nothing is left to act on
   assert.equal(draftReduce(null, { type: "input", text: "x" }), null);
   assert.equal(draftReduce(null, { type: "blur" }), null);
 });
 
-test("leaving an empty field discards the draft row; leaving one with text keeps it", () => {
+test("the window going to the background discards an empty draft row and keeps one with text", () => {
   const empty = draftRow();
   empty.tell({ type: "blur" });
   assert.equal(empty.get(), null);
@@ -129,59 +134,46 @@ test("an empty name, and one of which nothing can be kept, creates nothing", asy
   }
 });
 
-test("a name that exists with this contact creates nothing: the row offers Open, or Reopen for a closed thread", async () => {
+// user 2026-12-04 13:26Z: "remove this annotation when naming an existing thread, and when attempting to create a
+// thread with said existing name, just open the existing thread. and change the checkmark to an arrow"
+test("a name that exists with this contact says nothing and makes nothing: Enter opens that thread", async () => {
   const known = [thread(ACME, "release-notes", true), thread(ACME, "billing", false), thread(BOB, "plans", true)];
-  // said as it is typed, before any Enter
   const r = draftRow(), hub = core();
   r.type("Release Notes");
-  let v = draftView(r.need(), known);
-  assert.deepEqual([v.exists, v.can, v.bad], [{ thread: "release-notes", key: ACME + "/release-notes", open: true, of: "1@https://hub.invalid" }, false, false]);
-  assert.equal(v.note, "A thread named release-notes already exists.");
-  assert.deepEqual(await submitDraft(r.need(), known, hub.create, r.tell), { did: "exists", key: ACME + "/release-notes", open: true });
+  const v = draftView(r.need(), known);
+  // the row knows it (its button shows the arrow), says nothing of it, and Enter is on
+  assert.deepEqual([v.exists, v.can, v.bad, v.note], [{ thread: "release-notes", key: ACME + "/release-notes", open: true, of: "1@https://hub.invalid" }, true, false, ""]);
+  assert.deepEqual(await submitDraft(r.need(), known, hub.create, r.tell), { did: "open", key: ACME + "/release-notes" });
   assert.deepEqual(hub.asked, [], "no hub is asked for a name this device already knows");
-  assert.equal(r.need().text, "Release Notes", "the draft stays");
-  // Open: the open thread, as it is
-  const opened: unknown[] = [];
-  const setOpen = async (contact: string, name: string, open: boolean) => { opened.push([contact, name, open]); };
-  assert.deepEqual(await openExisting(r.need(), draftView(r.need(), known).exists!, setOpen, r.tell), { did: "open", key: ACME + "/release-notes" });
-  assert.deepEqual(opened, [], "an open thread is not reopened");
   assert.equal(r.get(), null, "the draft row goes");
 
-  // a closed one: Reopen, for both sides, then it opens
+  // a closed one opens as it is: nothing is reopened from here (its chat says that sending reopens it)
   const c = draftRow();
   c.type("billing");
-  v = draftView(c.need(), known);
-  assert.deepEqual([v.exists, v.note], [{ thread: "billing", key: ACME + "/billing", open: false, of: "1@https://hub.invalid" }, "A thread named billing exists and is closed."]);
-  assert.deepEqual(await submitDraft(c.need(), known, hub.create, c.tell), { did: "exists", key: ACME + "/billing", open: false });
-  assert.deepEqual(await openExisting(c.need(), v.exists!, setOpen, c.tell), { did: "open", key: ACME + "/billing" });
-  assert.deepEqual(opened, [[ACME, "billing", true]]);
+  const closed = draftView(c.need(), known);
+  assert.deepEqual([closed.exists?.open, closed.note, closed.can], [false, "", true]);
+  assert.deepEqual(await submitDraft(c.need(), known, hub.create, c.tell), { did: "open", key: ACME + "/billing" });
   assert.equal(c.get(), null);
-  assert.deepEqual(hub.asked, [], "nothing was made");
+  assert.deepEqual(hub.asked, [], "nothing was made and no hub was asked");
 
-  // the same name with ANOTHER contact is no duplicate
+  // POSITIVE CONTROL: another contact's thread of that name is not this contact's
   const other = draftRow();
   other.type("plans");
   assert.equal(draftView(other.need(), known).exists, null);
   assert.equal(draftView(other.need(), known).can, true);
+  assert.deepEqual(await submitDraft(other.need(), known, hub.create, other.tell), { did: "open", key: ACME + "/plans" });
+  assert.deepEqual(hub.asked, [[ACME, "plans"]], "POSITIVE CONTROL: a free name asks the hub");
 });
 
-test("a hub that already had the name says so: nothing is made, and the row offers the thread it named", async () => {
+test("a hub that already had the name says so: nothing is made, and that thread opens", async () => {
   // this device had not heard of it: the core's answer says `existed`
   for (const open of [true, false]) {
     const r = draftRow(), hub = core((c, n) => ({ thread: thread(c, n, open), existed: true }));
     r.type("release-notes");
     const got = await submitDraft(r.need(), [], hub.create, r.tell);
     assert.deepEqual(hub.asked, [[ACME, "release-notes"]]);
-    assert.deepEqual(got, { did: "exists", key: ACME + "/release-notes", open });
-    assert.deepEqual(r.need(), { contact: ACME, text: "release-notes", busy: false, error: null, exists: { thread: "release-notes", open, of: "1@https://hub.invalid" } }, "with the conversation the hub named: a Reopen is for that one");
-    const v = draftView(r.need(), []);
-    assert.deepEqual([v.exists, v.can], [{ thread: "release-notes", key: ACME + "/release-notes", open, of: "1@https://hub.invalid" }, false]);
-    // a second Enter asks nothing more
-    assert.deepEqual(await submitDraft(r.need(), [], hub.create, r.tell), { did: "exists", key: ACME + "/release-notes", open });
-    assert.equal(hub.asked.length, 1);
-    // another name: the offer goes with the edit
-    r.type("release-notes-2");
-    assert.equal(draftView(r.need(), []).exists, null);
+    assert.deepEqual(got, { did: "open", key: ACME + "/release-notes" });
+    assert.equal(r.get(), null, "the draft row goes");
   }
 });
 
@@ -206,14 +198,6 @@ test("a refusal keeps the draft with its reason; editing the name clears it and 
     assert.deepEqual(await submitDraft(r.need(), [], again.create, r.tell), { did: "open", key: ACME + "/release-notes-2" });
     assert.equal(r.get(), null);
   }
-  // Reopen refused: the draft and its offer stay, with the reason
-  const r = draftRow();
-  r.type("billing");
-  const known = [thread(ACME, "billing", false)];
-  const got = await openExisting(r.need(), draftView(r.need(), known).exists!, async () => { throw "the hub refused"; }, r.tell);
-  assert.deepEqual(got, { did: "refused", reason: "the hub refused" });
-  const v = draftView(r.need(), known);
-  assert.deepEqual([v.note, v.bad, v.exists?.open], ["the hub refused", true, false]);
 });
 
 test("the rule shows only while what was typed holds something a name cannot have, with the name it will get", () => {

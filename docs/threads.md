@@ -67,14 +67,17 @@ header's menu (desktop: right-click on the avatar or name; Android: the menu she
 **draft row** under the contact in the chat list, with the cursor in a name field. Nothing goes to a hub yet.
 
 - **Enter** or the **checkmark** makes the thread, and its chat opens.
-- **Escape**, or leaving the field while it is **empty**, discards the draft. Leaving a field with text keeps it.
-  The row has no x (user 2026-12-04).
+- **Escape**, or a click or tap anywhere else in the window, discards the draft, with or without text. When the
+  whole window goes to the background, an empty draft goes and one with text stays. The row has no x (user
+  2026-12-04).
 - The field has no standing hint. A note appears only when there is something to say, drawn over what lies below
   the row so the list does not move: the rule of a name with the name the thread will get, while what was typed
   holds something a name cannot have; or that nothing of it can be kept. It goes again once the name is valid.
   Names are lowercase letters and digits in groups joined by single hyphens, up to 64 characters.
-- A name already taken with this contact makes nothing: the row offers **Open**, or **Reopen** for a closed thread.
-  That is checked against the threads this device knows and again by the hub's own answer.
+- A name already taken with this contact makes nothing and says nothing: the row's button shows an **arrow** in
+  place of the checkmark, and Enter or the arrow opens that thread, open or closed as it is (user 2026-12-04). A
+  closed thread is not reopened from here: its chat says that sending reopens it. A name this device had not heard
+  of but a hub has is opened the same way, on the hub's own answer.
 - A hub's refusal is shown in the same note and the draft stays.
 - The entry is off, with the reason, when the contact is on none of our hubs or none of the hubs that list it has
   threads.
@@ -166,8 +169,8 @@ Pure logic, run with Node (`node --test <file>`):
 
 - `tools/threads-list.test.ts`: the list, folding, search (closed and message-less threads included), filters, counts,
   a new thread of a contact with no messages, what is left of a removed thread, Forward to's thread rows.
-- `tools/threads-draft.test.ts`: the draft row: Enter, the checkmark, Escape, blur, duplicates, refusals, and when
-  the rule of a name shows.
+- `tools/threads-draft.test.ts`: the draft row: Enter, the checkmark, Escape, a click elsewhere, the window in the
+  background, a name that is taken, refusals, and when the rule of a name shows.
 - `tools/threads-status.test.ts`: the status wording, in the header and in the list.
 - `tools/chatlink-threads.test.ts`: links and the Hubchat Web address.
 - `tools/orgtree-thread-tokens.test.ts`: the `@thread:` grammar and the own-thread decision.

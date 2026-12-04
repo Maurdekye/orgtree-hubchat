@@ -15,7 +15,7 @@ import { markReadEntry } from "../lib/markread";
 import { REFETCH_LABEL, refetchChat } from "../lib/refetch";
 import { THREAD_NAME_MAX, contactOf, shownThread, threadOf } from "../lib/chatkey";
 import { chatList, draftKey, draftView, isThreadRow, rowStatus, type DraftResult, type ListRow, type ThreadDraft } from "../lib/threads";
-import { draftTell, foldThreads, newThreadEntry, openDraftThread, submitThreadDraft, threadMenu, useDraftStarts, useFolded, useThreadDraft } from "../lib/threadui";
+import { draftTell, foldThreads, newThreadEntry, submitThreadDraft, threadMenu, useDraftStarts, useFolded, useThreadDraft } from "../lib/threadui";
 import { Addr, KindGlyph, PeerAvatar, Tick, pressKeys, usePlatform } from "./ui";
 
 export type ChatFilter = "all" | "agents" | "people";
@@ -86,10 +86,11 @@ const foldLabel = (f: { folded: boolean; hidden: number }) =>
   !f.folded ? "Hide quiet threads" : f.hidden ? "Show " + f.hidden + (f.hidden === 1 ? " more thread" : " more threads") : "Show threads";
 
 /** The draft row under a contact (user 2026-12-03 19:59Z): a field for the new thread's name; Enter or the checkmark
- *  makes the thread, Escape or leaving the EMPTY field discards it. There is no × (user 2026-12-04 13:05Z: "remove
- *  the X to close the new thread draft, since clikcing off of pressing esc already closes it"). What it says, and
- *  when the checkmark is on, is `draftView` (tools/threads-draft.test.ts); the field and its note are Onboarding's
- *  id field's (`.input.bad`, `.help.bad`). The note is no standing line: it is drawn only when there is something
+ *  makes the thread, Escape or a click or tap anywhere else discards it. There is no × (user 2026-12-04 13:05Z:
+ *  "remove the X to close the new thread draft, since clikcing off of pressing esc already closes it"). A name that
+ *  is taken says nothing: Enter opens that thread, and the button shows an arrow in place of the checkmark (user
+ *  2026-12-04 13:26Z). What it says, and when the button is on, is `draftView` (tools/threads-draft.test.ts); the
+ *  field and its note are Onboarding's id field's (`.input.bad`, `.help.bad`). The note is no standing line: it is drawn only when there is something
  *  to say, OVER what lies below the row, so the list does not move (user 2026-12-04 12:47Z). */
 function DraftRow({ draft, onOpen }: { draft: ThreadDraft; onOpen: (key: string) => void }) {
   const threads = useSnap().threads;
@@ -122,11 +123,19 @@ function DraftRow({ draft, onOpen }: { draft: ThreadDraft; onOpen: (key: string)
                 e.preventDefault(); e.stopPropagation();
                 if (k === "submit") submit(); else draftTell({ type: "escape" });
               }}
-              onBlur={() => draftTell({ type: "blur" })} />
+              onBlur={(e) => {
+                // the cursor went to the row's own button (the keyboard): the draft is still being written
+                const row = e.currentTarget.closest(".crow");
+                if (row && e.relatedTarget instanceof Node && row.contains(e.relatedTarget)) return;
+                // somewhere else in this window: the draft goes. The whole window in the background: it stays
+                draftTell({ type: document.hasFocus() ? "outside" : "blur" });
+              }} />
           </label>
-          <button type="button" className="icon-btn" disabled={!view.can} title="Create the thread (Enter)" aria-label="Create the thread" onMouseDown={keep} onClick={submit}><Icon name="check" /></button>
+          {view.exists
+            ? <button type="button" className="icon-btn" disabled={!view.can} title="Open the thread (Enter)" aria-label="Open the thread" onMouseDown={keep} onClick={submit}><Icon name="arrow_forward" /></button>
+            : <button type="button" className="icon-btn" disabled={!view.can} title="Create the thread (Enter)" aria-label="Create the thread" onMouseDown={keep} onClick={submit}><Icon name="check" /></button>}
         </div>
-        <div className={"help" + (view.bad ? " bad" : "")} role="status" hidden={!view.note}>{view.note}{view.exists && !draft.busy ? <> <button type="button" className="link" onMouseDown={keep} onClick={() => void openDraftThread().then(opened)}>{view.exists.open ? "Open" : "Reopen"}</button></> : null}</div>
+        <div className={"help" + (view.bad ? " bad" : "")} role="status" hidden={!view.note}>{view.note}</div>
       </div>
     </div>
   );

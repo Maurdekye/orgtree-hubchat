@@ -12,7 +12,7 @@ import { copyText, errText } from "./native";
 import { displayName, notOnYourHubs, peerHubs } from "./peers";
 import { REFETCH_LABEL, refetchChat } from "./refetch";
 import { getSnap, refreshThreads, subscribeSnap } from "./store";
-import { draftReduce, draftView, FOLD_KEY, newThreadOff, openExisting, readFolded, setFolded, submitDraft, writeFolded, type DraftEvent, type DraftResult, type ThreadDraft } from "./threads";
+import { draftReduce, FOLD_KEY, newThreadOff, readFolded, setFolded, submitDraft, writeFolded, type DraftEvent, type DraftResult, type ThreadDraft } from "./threads";
 import { toast } from "./toast";
 
 const subscriber = (subs: Set<() => void>) => (f: () => void) => { subs.add(f); return () => { subs.delete(f); }; };
@@ -97,21 +97,6 @@ export async function submitThreadDraft(): Promise<DraftResult> {
   }, draftTell);
   return me() === mine ? r : { did: "nothing" };
 }
-/** The draft row's Open or Reopen, for a name that is taken. */
-export async function openDraftThread(): Promise<DraftResult> {
-  const d = draft, mine = me();
-  const exists = d ? draftView(d, getSnap().threads).exists : null;
-  if (!d || !exists) return { did: "nothing" };
-  // the thread the row shows: its Reopen is for that conversation, not for one that takes the name meanwhile.
-  // From the list when the thread is there, else as the hub's "already exists" answer gave it (`draftView`).
-  const of = exists.of;
-  const r = await openExisting(d, exists, async (contact, thread, open) => {
-    await api.setThreadOpen(contact, thread, open, of);
-    await refreshThreads();
-  }, draftTell);
-  return me() === mine ? r : { did: "nothing" };
-}
-
 // --------------------------------------------------------------- chat links
 
 /** A thread is here when a hub of ours holds it, or this device has messages of it. */
