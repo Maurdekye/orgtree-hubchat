@@ -149,12 +149,24 @@ impl Engine {
     /// is nowhere any more is left out (`forward_check` names it beforehand).
     /// Nothing is queued unless all of it can go.
     pub async fn forward(&self, id: &str, peer: &str, source: &str) -> Result<()> {
+        self.forward_of(id, peer, source, None).await
+    }
+
+    /// `forward` from the Forward window: `of` is the conversation (`Thread.of`) of the thread the user picked
+    /// there. A thread that went since, with another under its name, takes nothing (review 2026-12-04: the
+    /// window sent by the chat's key alone, so what was picked for one thread went into the next of its name).
+    pub async fn forward_of(&self, id: &str, peer: &str, source: &str, of: Option<&str>) -> Result<()> {
         if crate::chat::contact(peer) == self.me.address() {
             return Err(Error::Invalid("that's you".into()));
         }
         // the thread it is forwarded INTO, as it is now: before any file is looked at, copied or downloaded
         // (review 2026-12-04; `Engine::admission`)
         let admitted = self.admission(peer)?;
+        if let (Some(a), Some(of)) = (admitted.as_ref(), of) {
+            if a.of != of {
+                return Err(Error::Invalid(crate::chat::THREAD_CHANGED.into()));
+            }
+        }
         let m = self.store.message(source)?.ok_or_else(|| Error::Invalid(GONE.into()))?;
         if let Some(why) = refusal(&m, self.store.body_whole(source)?) {
             return Err(Error::Invalid(why.into()));

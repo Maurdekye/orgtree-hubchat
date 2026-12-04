@@ -668,7 +668,8 @@ export const makeApi = ({ invoke, listen, mediaUrl }: Transport) => ({
   forwardCheck: (ids: string[]) => invoke<ForwardCheck[]>("hc_forward_check", { ids }),
   /** Forward the stored message `source` to `peer` as the new message `id`. The core builds it from its own
    *  copy (text, files, who wrote it): nothing but the three names comes from here. */
-  forward: (id: string, peer: string, source: string) => invoke<void>("hc_forward", { id, peer, source }),
+  /** `of`: for a thread, the `Thread.of` it had when it was picked in the Forward window. */
+  forward: (id: string, peer: string, source: string, of?: string) => invoke<void>("hc_forward", { id, peer, source, of: of ?? null }),
   draftAnswers: (peer: string) => invoke<DraftAnswers | null>("hc_draft_answers", { peer }),
   setDraftAnswers: (peer: string, answers: DraftAnswers, of?: string) => invoke<void>("hc_set_draft_answers", { peer, answers, of: of ?? null }),
   /** Which of `ids` are question cards in this chat, each with the first

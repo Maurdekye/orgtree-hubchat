@@ -821,13 +821,13 @@ pub async fn hc_forward_check(ids: Vec<String>) -> R<Vec<hubchat_core::forward::
 /// Forward the stored message `source` to `peer` as the new message `id`.
 /// The core builds it from its own row: no text and no path comes from the UI.
 #[tauri::command]
-pub async fn hc_forward(id: String, peer: String, source: String) -> R<()> {
+pub async fn hc_forward(id: String, peer: String, source: String, of: Option<String>) -> R<()> {
     let c=core::get()?;
     // its files are copied, and one that is only on a hub is downloaded first
     let _admission=c.file_admission(true);
     let e=engine()?;
     // Own preparation even if the invoking view/command goes away.
-    c.rt.spawn(async move { let _admission=_admission; e.forward(&id, &peer, &source).await.map_err(s) }).await.map_err(s)?
+    c.rt.spawn(async move { let _admission=_admission; e.forward_of(&id, &peer, &source, of.as_deref()).await.map_err(s) }).await.map_err(s)?
 }
 
 #[tauri::command]

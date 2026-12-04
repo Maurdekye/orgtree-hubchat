@@ -96,6 +96,9 @@ export function ForwardTo({ ids, from, onClose, onDone }: Props) {
   /** Picks a chat by its key: a contact's address, or `<address>/<thread>`. */
   const toggle = (key: string) => {
     if (busy) return;
+    // a thread is picked as the conversation it is NOW (`Thread.of`): everything forwarded to it, and the note,
+    // goes into that one only, also when the thread goes and another takes its name while files are prepared
+    if (threadOf(key) && !picked.includes(key)) ofs.current.set(key, findThread(snap.threads, key)?.of);
     setPicked((p) => (p.includes(key) ? p.filter((x) => x !== key) : [...p, key]));
   };
   // (a chat's key names its contact, and its thread when it is one)
@@ -107,6 +110,7 @@ export function ForwardTo({ ids, from, onClose, onDone }: Props) {
 
   // one forward at a time: a second Send or Ctrl+Enter before the first has set `busy` is ignored
   const sending = useRef(false);
+  const ofs = useRef(new Map<string, string | undefined>());
   const send = async () => {
     if (!can || !plan || sending.current) return;
     sending.current = true;
@@ -128,10 +132,10 @@ export function ForwardTo({ ids, from, onClose, onDone }: Props) {
         for (const source of plan.ids) {
           setBusy("Forwarding " + ++step + " of " + total + "…");
           const id = newId();
-          await api.forward(id, peer, source);
+          await api.forward(id, peer, source, ofs.current.get(peer));
           at ??= id;
         }
-        if (text) await api.send({ id: newId(), peer, body: text, kind: null, reply_to: null, attachments: [] });
+        if (text) await api.send({ id: newId(), peer, body: text, kind: null, reply_to: null, attachments: [], of: ofs.current.get(peer) });
         went++;
         if (!first && at) first = { peer, id: at };
       } catch (e) {

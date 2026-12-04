@@ -761,7 +761,7 @@ impl Shell {
             "hc_forward_check" => out(self.engine()?.forward_check(&arg::<Vec<String>>(args, "ids")?).map_err(s)?),
             "hc_forward" => unit(
                 self.engine()?
-                    .forward(&arg::<String>(args, "id")?, &arg::<String>(args, "peer")?, &arg::<String>(args, "source")?)
+                    .forward_of(&arg::<String>(args, "id")?, &arg::<String>(args, "peer")?, &arg::<String>(args, "source")?, arg::<Option<String>>(args, "of")?.as_deref())
                     .await,
             ),
             "hc_retry" => unit(self.engine()?.retry(&arg::<String>(args, "id")?)),
