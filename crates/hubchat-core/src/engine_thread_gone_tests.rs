@@ -130,7 +130,9 @@ async fn a_queued_thread_message_stops_when_its_thread_goes_and_is_never_sent_pl
     assert!(e.retry("late").is_err(), "and it cannot be retried into anything");
     assert_eq!(store.message("live").unwrap().unwrap().peer, PAT, "what was sent is the contact's main conversation again");
     assert_eq!(store.draft(PAT).unwrap().as_deref(), Some("for the main conversation"), "the main draft is its own");
-    assert_eq!((store.draft(&key).unwrap(), store.draft(&left).unwrap().as_deref()), (None, Some("still writing")), "the thread's draft is kept with what is left of it");
+    assert_eq!((store.draft(&key).unwrap(), store.draft(&left).unwrap()), (None, None));
+    let kept: Vec<_> = store.chat(&left, None, None, 50).unwrap().into_iter().filter(|m| m.body == "still writing").collect();
+    assert_eq!(kept.iter().map(|m| (m.state.as_str(), m.error.as_deref())).collect::<Vec<_>>(), [("failed", Some(crate::chat::THREAD_GONE))], "the thread's draft is kept with what is left of it, as an unsent message");
 
     // a thread made later under the same name takes neither the message nor the draft
     store.put_thread(&hub.url, &thread("2")).unwrap();

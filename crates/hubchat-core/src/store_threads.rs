@@ -136,7 +136,20 @@ fn dissolve(tx: &rusqlite::Transaction<'_>, contact: &str, thread: &str) -> rusq
               WHERE peer=?1 AND outgoing=1 AND state IN ('queued','sending','failed')",
             params![key, left, crate::chat::THREAD_GONE],
         )?;
-        tx.execute("UPDATE drafts SET peer=?2 WHERE peer=?1", [key.as_str(), left.as_str()])?;
+        // The draft becomes an unsent message of what is left, stopped like the others. A draft alone has no
+        // chat to show it in (the list is made of messages) and the box that would show it is not there for
+        // what is left of a thread: as a message it is found, read and copied, after a restart too (review
+        // 2026-12-04). Its draft row goes, so no box can bring it back.
+        let draft: Option<String> = tx.query_row("SELECT body FROM drafts WHERE peer=?", [key.as_str()], |r| r.get(0)).optional()?;
+        if let Some(body) = draft.filter(|b| !b.trim().is_empty()) {
+            let now = crate::engine::now();
+            tx.execute(
+                "INSERT INTO messages(id, peer, outgoing, body, kind, reply_to, sent_at, created_at, state, error)
+                 VALUES(?,?,1,?,NULL,NULL,?,?,'failed',?)",
+                params![uuid::Uuid::new_v4().to_string(), left, body, now, now, crate::chat::THREAD_GONE],
+            )?;
+        }
+        tx.execute("DELETE FROM drafts WHERE peer=?", [key.as_str()])?;
         tx.execute("UPDATE draft_answers SET peer=?2 WHERE peer=?1", [key.as_str(), left.as_str()])?;
     }
     tx.execute("UPDATE messages SET peer=?2 WHERE peer=?1", [key.as_str(), contact])?;
@@ -586,8 +599,10 @@ mod tests {
         assert_eq!((q1.peer.as_str(), q1.state.as_str(), q1.error.as_deref()), (left, "failed", Some(crate::chat::THREAD_GONE)));
         assert_eq!((q2.peer.as_str(), q2.state.as_str(), q2.error.as_deref()), (left, "failed", Some("the hub was away")));
         assert!(s.queued().unwrap().is_empty(), "nothing of it is left for the queue");
-        // the thread's draft goes with what is left of it; the main conversation's is its own
-        assert_eq!(s.draft(left).unwrap().as_deref(), Some("half a thought"));
+        // the thread's draft goes with what is left of it, as an unsent message; the main conversation's is its own
+        let kept: Vec<_> = s.chat(left, None, None, 50).unwrap().into_iter().filter(|m| m.body == "half a thought").collect();
+        assert_eq!(kept.iter().map(|m| (m.outgoing, m.state.as_str(), m.error.as_deref())).collect::<Vec<_>>(), [(true, "failed", Some(crate::chat::THREAD_GONE))]);
+        assert_eq!(s.draft(left).unwrap(), None);
         assert_eq!(s.draft(ORG).unwrap().as_deref(), Some("for the main conversation"));
         assert_eq!(s.draft(key).unwrap(), None);
         // a thread made later under the same name starts with none of it
@@ -615,6 +630,31 @@ mod tests {
         s.hear_threads(HUB, &[is("2", "release-notes", "open", 1)], false).unwrap();
         assert_eq!(s.thread_hubs(ORG, "release-notes").unwrap()[0].id, "2");
         assert_eq!(s.message("m1").unwrap().unwrap().peer, ORG, "the old thread's mail is not the new thread's");
+    }
+
+    /// Review 2026-12-04: a thread with nothing unsent but a draft.
+    #[test]
+    fn a_removed_threads_draft_alone_is_kept_where_it_is_found_and_no_late_save_brings_it_back() {
+        let s = store();
+        let key = "acme.111111/release-notes";
+        let left = "acme.111111/release-notes~1";
+        s.hear_threads(HUB, &[is("1", "release-notes", "open", 1)], false).unwrap();
+        s.set_draft(key, "only a draft").unwrap();
+        assert_eq!(s.draft(key).unwrap().as_deref(), Some("only a draft"), "POSITIVE CONTROL: a thread this device has keeps its draft");
+        s.hear_threads(HUB, &[ThreadChange::Gone { id: "1".into(), with: ORG.into(), thread: "release-notes".into() }], false).unwrap();
+        // it has a chat of its own, so the list shows it, with the text as an unsent message
+        assert!(s.chats().unwrap().iter().any(|c| c.peer == left), "what is left is listed");
+        let rows = s.chat(left, None, None, 50).unwrap();
+        assert_eq!(rows.iter().map(|m| (m.body.as_str(), m.state.as_str(), m.error.as_deref())).collect::<Vec<_>>(), [("only a draft", "failed", Some(crate::chat::THREAD_GONE))]);
+        assert!(s.queued().unwrap().is_empty());
+        // the box that was open on the thread saves once more, late: the thread is not there, nothing is kept
+        s.set_draft(key, "only a draft, late").unwrap();
+        assert_eq!(s.draft(key).unwrap(), None);
+        // a thread made later under the name starts empty and keeps its own draft
+        s.hear_threads(HUB, &[is("2", "release-notes", "open", 1)], false).unwrap();
+        assert_eq!(s.draft(key).unwrap(), None);
+        s.set_draft(key, "new words").unwrap();
+        assert_eq!(s.draft(key).unwrap().as_deref(), Some("new words"));
     }
 
     /// Review 2026-12-04: in a reset every row is stale until the hub names it again, and the hub's removal

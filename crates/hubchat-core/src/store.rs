@@ -1718,6 +1718,15 @@ impl Store {
 
     pub fn set_draft(&self, peer: &str, body: &str) -> Result<()> {
         self.with(|c| {
+            // a thread this device does not have keeps no draft: the box of a thread that was just removed may
+            // save once more, and that text must not wait under the name for a thread made later (what was
+            // written is kept with what is left of the thread, store_threads.rs `dissolve`)
+            if let (contact, Some(thread)) = crate::chat::split(peer) {
+                let held: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM threads WHERE contact=? AND thread=?)", [contact, thread], |r| r.get(0))?;
+                if !held {
+                    return c.execute("DELETE FROM drafts WHERE peer=?", [peer]).map(|_| ());
+                }
+            }
             if body.is_empty() {
                 c.execute("DELETE FROM drafts WHERE peer=?", [peer]).map(|_| ())
             } else {

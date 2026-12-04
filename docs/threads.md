@@ -93,8 +93,10 @@ When no hub has a thread any more (its contact's address went to another owner, 
 contact's main conversation as history. What was NEVER SENT in it does not: a queued or failed message and the draft
 stay the thread's own, under **<name> (removed)** in the list (key `<address>/<name>~<n>`; `~` is in no thread name).
 A queued message there is marked failed with "This thread is no longer on the hub." and cannot be retried; nothing in
-it is ever sent to the main conversation or to a thread made later under the same name. In place of the message box
-the conversation says so and offers the draft to copy. A message in a thread is sent with the thread's own id
+it is ever sent to the main conversation or to a thread made later under the same name. The draft is kept there as
+an unsent message too, so it is found and can be copied after a restart, and a late save of the box that was open on
+the thread keeps nothing (a thread this device does not have keeps no draft). In place of the message box the
+conversation says that nothing can be sent from here. A message in a thread is sent with the thread's own id
 (`thread_ref`), so a hub never files it in another thread of the same name.
 
 ### Inside a thread

@@ -624,11 +624,10 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onContactInfo, 
   // A thread none of our hubs holds any more cannot be written in: the bar says so in place of the box. A closed
   // thread keeps its box, under one line that says sending reopens it (the hub does that): nothing is disabled.
   const threadBar = (text: string) => <div className="block-bar lock" role="status" data-thread-note={threadGone ? "gone" : "closed"}><Icon name="thread" /><span>{text}</span></div>;
-  // what is left of a removed thread: its note, and the draft that was being written in it, to copy (it is never
-  // put into another conversation's box)
+  // what is left of a removed thread: its note in place of the box. The draft that was being written in it is
+  // there as an unsent message (the core keeps it so, store_threads.rs `dissolve`), to read and copy
   const leftover = !!threadName && isLeftover(threadName);
-  const keptDraft = leftover ? snap.drafts[peer] : "";
-  const leftBar = <>{threadBar(THREAD_LEFT_NOTE)}{keptDraft ? <div className="thread-kept-draft"><span className="t" dir="auto">{keptDraft}</span><button className="btn" onClick={() => void copyText(keptDraft, "Draft copied")}>Copy draft</button></div> : null}</>;
+  const leftBar = threadBar(THREAD_LEFT_NOTE);
   const bottom = blockBar ?? (leftover ? leftBar : threadGone ? threadBar(THREAD_GONE_NOTE) : threadInfo && !threadInfo.open ? <>{threadBar(THREAD_CLOSED_NOTE)}{composer}</> : composer);
   const jumpBtn = <button className={"jump" + (far ? "" : " hide")} onClick={toBottom} title="Jump to the newest message" aria-label="Jump to the newest message"><Icon name="arrow_down" /></button>;
   const copyAddr = () => copyText("@net:" + contact, "Address copied");
