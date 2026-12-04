@@ -62,7 +62,8 @@ export function ForwardTo({ ids, from, onClose, onDone }: Props) {
   const [routes, setRoutes] = useState<Record<string, SendRoute>>({});
   useEffect(() => {
     let live = true;
-    for (const p of picked) if (!routes[p]) api.sendRoute(contactOf(p)).then((r) => { if (live) setRoutes((all) => ({ ...all, [p]: r })); }, () => {});
+    // (by the chat's own key: for a thread the core answers with the hubs that hold that thread)
+    for (const p of picked) if (!routes[p]) api.sendRoute(p).then((r) => { if (live) setRoutes((all) => ({ ...all, [p]: r })); }, () => {});
     return () => { live = false; };
   }, [picked, routes]);
   const pickedHubs = useMemo(() => picked.map((p) => forwardHubs(routes[p])), [picked, routes]);
@@ -79,7 +80,7 @@ export function ForwardTo({ ids, from, onClose, onDone }: Props) {
     // what the New chat field would find for the typed text (an id, an address), beside the names that match
     const resolved = found ? [...(found.exact ? [found.exact] : []), ...found.matches] : [];
     const rest = [...resolved, ...listed(snap.directory, me)].filter((c) => !isLinkWaiting(c) && c.address !== me && !seen.has(c.address) && (seen.add(c.address), true));
-    return { chats: open.filter((c) => match(c) || forwardThreads(c.address, snap.threads, qq).length > 0), contacts: rest.filter((c) => match(c) || resolved.includes(c)) };
+    return { chats: open.filter((c) => match(c) || forwardThreads(c.address, snap.threads, qq).length > 0), contacts: rest.filter((c) => match(c) || resolved.includes(c) || forwardThreads(c.address, snap.threads, qq).length > 0) };
   }, [snap.chats, snap.threads, snap.byAddr, snap.directory, me, qq, found]);
 
   /** Why a row cannot be picked: the words the chat itself shows in place of its message box. */
