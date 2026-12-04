@@ -2029,8 +2029,12 @@ impl Engine {
         if contact == self.me.address() {
             return Err(Error::Invalid("that's you".into()));
         }
-        if let (Some(t), Some(of)) = (thread, of.as_deref()) {
-            if self.store.thread_of(contact, t)?.as_deref() != Some(of) {
+        // ONE admission, taken here and carried to the queue: the conversation and its hubs' ids as they are
+        // now, checked against the one the window sent the message from. Nothing reads them again later
+        // (review 2026-12-04: a second read in `admit_with` could see another thread).
+        let admitted = self.admission(&msg.peer)?;
+        if let (Some(a), Some(of)) = (admitted.as_ref(), of.as_deref()) {
+            if a.of != of {
                 return Err(Error::Invalid(crate::chat::THREAD_CHANGED.into()));
             }
         }
@@ -2067,7 +2071,16 @@ impl Engine {
             return Err(Error::Invalid("This message answers too much at once. Send it as two messages.".into()));
         }
         let meta = crate::questions::Meta { replies: reply.replies, answers: reply.answers, ..Default::default() }.stored();
-        self.admit(msg, meta).await
+        self.admit_for(msg, meta, &[], admitted).await
+    }
+
+    /// The thread a send or a forward to chat `peer` is admitted for, as it is now (None: a main conversation).
+    /// Taken ONCE, at the start of the send, and carried to the queue (`admit_for`).
+    pub(super) fn admission(&self, peer: &str) -> Result<Option<crate::store::Admitted>> {
+        match crate::chat::split(peer) {
+            (contact, Some(thread)) => Ok(Some(self.store.thread_admitted(contact, thread)?.ok_or_else(|| Error::Invalid("None of your hubs has this thread any more.".into()))?)),
+            _ => Ok(None),
+        }
     }
 
     /// `now()` for a message queued here, never the millisecond of the one
@@ -2085,22 +2098,19 @@ impl Engine {
         humantime::format_rfc3339_millis(SystemTime::UNIX_EPOCH + Duration::from_millis(ms)).to_string()
     }
 
-    /// Take a message into the outgoing queue with what it keeps as `meta`:
-    /// its files copied first, then one transaction.
-    async fn admit(&self, msg: NewOutgoing, meta: Option<String>) -> Result<()> {
-        self.admit_with(msg, meta, &[]).await
+    /// Take a message into the outgoing queue with what it keeps as `meta` and files that are on a hub already
+    /// (`ReadyFile`), admitted now (tests; a send and a forward take their admission at their start).
+    #[cfg(test)]
+    async fn admit_with(&self, msg: NewOutgoing, meta: Option<String>, ready: &[crate::store::ReadyFile]) -> Result<()> {
+        let of = self.admission(&msg.peer)?;
+        self.admit_for(msg, meta, ready, of).await
     }
 
-    /// `admit`, with files that are on a hub already (`ReadyFile`).
-    async fn admit_with(&self, msg: NewOutgoing, meta: Option<String>, ready: &[crate::store::ReadyFile]) -> Result<()> {
-        // Which conversation a thread message is admitted for, read BEFORE its files are copied (no await lies
-        // between the caller's checks and this): the queueing transaction takes it only while the thread is
-        // still that conversation, so a send never lands in a thread made under the name meanwhile (review
-        // 2026-12-04, second batch; a forward is admitted here too).
-        let of = match crate::chat::split(&msg.peer) {
-            (contact, Some(thread)) => Some(self.store.thread_admitted(contact, thread)?.ok_or_else(|| Error::Invalid("None of your hubs has this thread any more.".into()))?),
-            _ => None,
-        };
+    /// Take a message into the outgoing queue: its files copied first, then one transaction. `of` is the
+    /// admission its send or forward took at its start (`admission`): the queueing transaction takes the
+    /// message only while the thread is still that conversation, and with the hub ids of that moment, so a
+    /// send never lands in a thread made under the name meanwhile (review 2026-12-04, second batch).
+    pub(super) async fn admit_for(&self, msg: NewOutgoing, meta: Option<String>, ready: &[crate::store::ReadyFile], of: Option<crate::store::Admitted>) -> Result<()> {
         // Copy/hash on the blocking pool; no network and no SQLite lock during I/O.
         // Admission and ownership of the snapshot then commit without an await.
         let prepared = crate::staging::prepare_task(self.host.clone(), msg).await?;

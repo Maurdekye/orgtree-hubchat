@@ -175,7 +175,7 @@ impl Engine {
     /// waits for the next turn; a network failure ends the session.
     pub(super) async fn tell_threads(&self, client: &HubClient, url: &str, features: &[String]) -> Result<()> {
         // nothing is being asked of this hub while its sync is here (a turn that broke off left its mark)
-        self.store.set_thread_telling(url, None)?;
+        self.store.clear_thread_telling(url)?;
         let owed = self.store.threads_owed(url)?;
         if owed.is_empty() {
             return Ok(());
@@ -189,7 +189,11 @@ impl Engine {
                 self.store.thread_state_told(url, &contact, &thread, &id, open, None)?;
                 continue;
             }
-            self.store.set_thread_telling(url, Some((&contact, &thread, &id, open)))?;
+            // only while this very decision is still the one owed: the list above was read before the requests
+            // of the threads before this one, and the choice may have been taken back since
+            if !self.store.claim_thread_telling(url, &contact, &thread, &id, open, rev)? {
+                continue;
+            }
             match client.set_thread_state(&self.me, &contact, &thread, open, rev, Some(&id)).await {
                 Ok(t) => {
                     // the thread changed on the hub since the choice was made here: the hub's state
@@ -202,9 +206,9 @@ impl Engine {
                     Some(400..=499) => {
                         self.store.thread_state_told(url, &contact, &thread, &id, open, None)?;
                     }
-                    Some(_) => self.store.set_thread_telling(url, None)?,
+                    Some(_) => self.store.clear_thread_telling(url)?,
                     None => {
-                        self.store.set_thread_telling(url, None)?;
+                        self.store.clear_thread_telling(url)?;
                         return Err(e);
                     }
                 },

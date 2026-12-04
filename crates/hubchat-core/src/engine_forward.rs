@@ -152,6 +152,9 @@ impl Engine {
         if crate::chat::contact(peer) == self.me.address() {
             return Err(Error::Invalid("that's you".into()));
         }
+        // the thread it is forwarded INTO, as it is now: before any file is looked at, copied or downloaded
+        // (review 2026-12-04; `Engine::admission`)
+        let admitted = self.admission(peer)?;
         let m = self.store.message(source)?.ok_or_else(|| Error::Invalid(GONE.into()))?;
         if let Some(why) = refusal(&m, self.store.body_whole(source)?) {
             return Err(Error::Invalid(why.into()));
@@ -202,6 +205,6 @@ impl Engine {
         // a forward answers nothing and is no card: no reply_to, no kind
         let msg = NewOutgoing { id: id.into(), peer: peer.into(), body, kind: None, reply_to: None, attachments };
         // the queue has its own copy of what passed through before `passing` removes the folder
-        self.admit_with(msg, meta, &ready).await
+        self.admit_for(msg, meta, &ready, admitted).await
     }
 }

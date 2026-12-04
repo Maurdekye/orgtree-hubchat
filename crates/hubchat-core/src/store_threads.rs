@@ -357,16 +357,24 @@ impl Store {
         })
     }
 
-    /// `hub` is being asked now to close (false) or reopen (true) the thread with id `id`; None: nothing is
-    /// being asked of that hub (its sync starts a turn). Until the answer is here, a choice made in the window
-    /// is weighed against what is being asked, not against the state the hub last told (`set_thread_open`).
-    pub fn set_thread_telling(&self, hub: &str, told: Option<(&str, &str, &str, bool)>) -> Result<()> {
+    /// Nothing is being asked of `hub` (its sync starts a turn, or a request ended without an answer).
+    pub fn clear_thread_telling(&self, hub: &str) -> Result<()> {
+        self.with(|c| c.execute("UPDATE threads SET telling=NULL WHERE hub=? AND telling IS NOT NULL", [hub]).map(|_| ()))
+    }
+
+    /// Take the close (false) or reopen (true) that `hub` is owed for the thread with id `id`, to ask it now:
+    /// true only while THAT decision is still the one owed (the same choice, made at the same revision, for the
+    /// same thread). One that was taken back or changed since the list of what is owed was read is not asked
+    /// (review 2026-12-04: a cancelled second close was still sent). The row then says what is being asked
+    /// (`telling`): until the answer is here, a choice made in the window is weighed against it, not against
+    /// the state the hub last told (`Engine::set_thread_open`).
+    pub fn claim_thread_telling(&self, hub: &str, contact: &str, thread: &str, id: &str, open: bool, rev: Option<i64>) -> Result<bool> {
         self.with(|c| {
-            match told {
-                None => c.execute("UPDATE threads SET telling=NULL WHERE hub=? AND telling IS NOT NULL", [hub]),
-                Some((contact, thread, id, open)) => c.execute("UPDATE threads SET telling=?5 WHERE hub=?1 AND contact=?2 AND thread=?3 AND id=?4", params![hub, contact, thread, id, open]),
-            }
-            .map(|_| ())
+            c.execute(
+                "UPDATE threads SET telling=?5 WHERE hub=?1 AND contact=?2 AND thread=?3 AND id=?4 AND owed=?5 AND owed_rev IS ?6",
+                params![hub, contact, thread, id, open, rev],
+            )
+            .map(|n| n == 1)
         })
     }
 
@@ -939,7 +947,7 @@ mod tests {
         s.hear_threads(HUB, &[is("1", name, "open", 1)], false).unwrap();
         pick(&s, false);
         // the hub is being asked to close it; before its answer, Reopen is picked
-        s.set_thread_telling(HUB, Some((ORG, name, "1", false))).unwrap();
+        assert!(s.claim_thread_telling(HUB, ORG, name, "1", false, Some(1)).unwrap(), "POSITIVE CONTROL: what is owed is taken");
         pick(&s, true);
         assert_eq!(s.thread_hubs(ORG, name).unwrap()[0].owed, Some(true), "the later choice is owed");
         // the hub answers the Close
@@ -955,10 +963,22 @@ mod tests {
         assert!(s.threads_owed(HUB).unwrap().is_empty());
         // a refusal of what was asked leaves a later choice that asks for what the hub has owed nothing
         pick(&s, false);
-        s.set_thread_telling(HUB, Some((ORG, name, "1", false))).unwrap();
+        assert!(s.claim_thread_telling(HUB, ORG, name, "1", false, Some(3)).unwrap());
         pick(&s, true);
         assert!(s.thread_state_told(HUB, ORG, name, "1", false, None).unwrap());
         assert!(s.threads_owed(HUB).unwrap().is_empty(), "the hub kept it open, which is what was picked last");
+        // A decision taken back, or made anew, after the list of what is owed was read is not asked: the list
+        // says (close, revision 3); meanwhile the close is taken back
+        pick(&s, false);
+        let listed = s.threads_owed(HUB).unwrap();
+        assert_eq!(listed, [(ORG.to_owned(), name.to_owned(), false, Some(3), "1".to_owned())]);
+        pick(&s, true);
+        assert!(!s.claim_thread_telling(HUB, ORG, name, "1", false, Some(3)).unwrap(), "the cancelled close is not sent");
+        assert_eq!(s.thread_hubs(ORG, name).unwrap()[0].telling, None);
+        // nor is one listed for a thread that another has replaced since
+        pick(&s, false);
+        s.hear_threads(HUB, &[is("2", name, "open", 1)], false).unwrap();
+        assert!(!s.claim_thread_telling(HUB, ORG, name, "1", false, Some(3)).unwrap());
     }
 
     /// Second batch, finding 5: a late answer is about the thread it was asked for.
