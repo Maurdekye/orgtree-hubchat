@@ -51,6 +51,30 @@ export async function refreshState(): Promise<void> {
 export async function refreshChats(): Promise<void> {
   if (!snap.state?.me) return;
   try { set({ chats: await api.chats(), chatsReady: true }); } catch (e) { console.warn("hc_chats", e); }
+  void releaseGone();
+}
+/** A thread went: what this window still shows for it as a local row, and the core now keeps under what is left of
+ *  that thread, is shown there and not under a thread that took the name (known issue 6; lib/outgoing.ts
+ *  `dropMoved`). Asked whenever the threads or the chats were read again; with no such row it asks the core nothing.
+ *  The core keeps a row when it holds that message under another chat, or, for a send it rejected (never stored),
+ *  when what is left of the thread holds a message of ours with the same text: the draft saved before the send,
+ *  which the core parks there when it dissolves the thread (`store_threads.rs dissolve`). */
+function releaseGone(): Promise<string[]> {
+  if (!snap.threadsReady) return Promise.resolve([]);
+  const threads = snap.threads;
+  return outgoing.dropMoved(
+    (m) => !!m.of && !!threadOf(m.peer) && threads.find((t) => t.key === m.peer)?.of !== m.of,
+    async (m) => {
+      const stored = await api.message(m.id);
+      if (stored) return stored.peer !== m.peer;
+      const left = m.peer + "~";
+      for (const c of await api.chats()) {
+        if (!c.peer.startsWith(left)) continue;
+        if ((await api.chat(c.peer, { limit: 50 })).some((x) => x.outgoing && x.body === m.body)) return true;
+      }
+      return false;
+    },
+  );
 }
 export async function refreshDirectory(): Promise<void> {
   if (!snap.state?.me) return;
@@ -67,12 +91,7 @@ export async function refreshThreads(): Promise<void> {
     const threads = await api.threads();
     if (snap.threadsReady && JSON.stringify(threads) === JSON.stringify(snap.threads)) return;
     set({ threads, threadsReady: true });
-    // a thread went: a failed message this window still shows for it, which the core now keeps under what is left
-    // of that thread, is shown there and not under a thread that took the name (known issue 6)
-    void outgoing.dropMoved(
-      (m) => !!m.of && !!threadOf(m.peer) && threads.find((t) => t.key === m.peer)?.of !== m.of,
-      async (id) => (await api.message(id))?.peer ?? null,
-    );
+    void releaseGone();
   } catch (e) { console.warn("hc_threads", e); }
 }
 export async function refreshAll(): Promise<void> {

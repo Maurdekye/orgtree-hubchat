@@ -109,22 +109,26 @@ export class Outgoing {
     return null;
   }
 
-  /** A failed message whose conversation is GONE (`gone`: the thread it was written in was removed; another may
-   *  have its name now) and which the core keeps somewhere else (`kept`: the chat it holds that message under, or
-   *  null) leaves this window's rows: it is read, copied and removed where the core keeps it, in what is left of
-   *  the removed thread, and must not stay under the thread that took the name (known issue 6). One the core does
-   *  not hold stays here, so its text is never lost: Discard removes it (store.ts `discardLocal`). Returns the ids
-   *  that went. */
-  async dropMoved(gone: (m: NewOutgoing) => boolean, kept: (id: string) => Promise<string | null>): Promise<string[]> {
+  /** A row whose conversation is GONE (`gone`: the thread it was written in was removed; another may have its name
+   *  now) leaves this window's rows once THE CORE KEEPS WHAT IT HOLDS (`kept`), because then it is read, copied and
+   *  removed where the core keeps it, in what is left of the removed thread, and must not show under the thread
+   *  that took the name (known issue 6; review 2026-12-04, @threads-neon HC-A3-1). Two kinds of row are asked about:
+   *   - a FAILED one. The core rejected the send, so it never stored the message; but the message was saved as the
+   *     thread's draft before the send, and the core parks that draft under what is left of the thread;
+   *   - one the core HAS (`sent`) that no read settled before the thread went: the stored message moved, and the
+   *     row here would wait for a read of the new thread for good, with no Retry and no Discard.
+   *  A send still on its way (not failed, not yet sent) is left alone. A row the core does not keep stays, so its
+   *  text is never lost: Discard removes it (store.ts `discardLocal`). Returns the ids that went. */
+  async dropMoved(gone: (m: NewOutgoing) => boolean, kept: (m: NewOutgoing) => Promise<boolean>): Promise<string[]> {
+    const asked = (r: Local) => (r.phase === "failed" || r.sent) && gone(r.msg);
     const went: string[] = [];
-    const held = [...this.byPeer.values()].flat().filter((r) => r.phase === "failed" && gone(r.msg)).map((r) => r.msg);
-    for (const m of held) {
-      let where: string | null = null;
-      try { where = await kept(m.id); } catch { continue; }
-      if (!where || where === m.peer) continue;
-      // still held and still failed: a Retry or a Discard in the meantime has the last word
+    for (const m of [...this.byPeer.values()].flat().filter(asked).map((r) => r.msg)) {
+      let has = false;
+      try { has = await kept(m); } catch { continue; }
+      if (!has) continue;
+      // still held, and still a row that is asked about: a Retry or a Discard in the meantime has the last word
       const rows = this.rows(m.peer);
-      if (!rows.some((r) => r.msg.id === m.id && r.phase === "failed")) continue;
+      if (!rows.some((r) => r.msg.id === m.id && asked(r))) continue;
       this.runs.delete(m.id);
       this.set(m.peer, rows.filter((r) => r.msg.id !== m.id));
       went.push(m.id);

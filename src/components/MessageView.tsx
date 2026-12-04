@@ -27,7 +27,7 @@ import { AttImage } from "./AttImage";
 import { AttMedia } from "./AttMedia";
 import { useMentionMarks } from "./MentionMark";
 import { pressKeys, useIsWindowsDesktop, usePlatform } from "./ui";
-import { chatKey, contactOf } from "../lib/chatkey";
+import { chatKey, contactOf, isLeftover, threadOf } from "../lib/chatkey";
 
 function metaHTML(m: Message): string {
   // the clock; its hover and spoken label carry the full date and time (a message with no time keeps a plain clock)
@@ -412,8 +412,11 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
       {failed ? (
         <div className="failed-line">
           <Icon name="error" />
-          <span>Not sent{m.error ? ": " + m.error : ""}.</span>
-          <button className="link" onClick={() => (local ? retryLocal(m.id) : void api.retry(m.id).catch((e) => toast(errText(e))))}>Retry</button>
+          {/* the reason is a sentence of its own and may end with its period (review 2026-12-04: "sent..") */}
+          <span>Not sent{m.error ? ": " + m.error.replace(/[.\s]+$/, "") : ""}.</span>
+          {/* what is left of a removed thread takes no mail: nothing there can be sent again */}
+          {isLeftover(threadOf(m.peer) ?? "") ? null
+            : <button className="link" onClick={() => (local ? retryLocal(m.id) : void api.retry(m.id).catch((e) => toast(errText(e))))}>Retry</button>}
           <button className="link" onClick={() => (local ? discardLocal(m.id) : onDelete(m))}>{local ? "Discard" : "Delete"}</button>
         </div>
       ) : null}
