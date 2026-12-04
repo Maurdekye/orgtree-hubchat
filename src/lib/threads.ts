@@ -381,15 +381,19 @@ export type DraftResult =
 const why = (e: unknown): string => (typeof e === "string" ? e : e instanceof Error ? e.message : String(e));
 
 /** Enter or the row's button. An empty or unusable name asks no hub. A name this device already knows with the
- *  contact asks none either: that thread's chat opens, open or closed as it is (a closed thread's chat says that
- *  sending reopens it; nothing is reopened here). Otherwise `create` (the core's `createThread`) is asked once:
- *  the thread it made, or the one it says was there already (`existed`), opens; its refusal keeps the draft with
- *  the reason. `tell` gets what the row is to show. */
+ *  contact makes nothing: that thread's chat opens, and when the thread is CLOSED it is reopened first, for both
+ *  sides (user 2026-12-04 13:58Z: "the initial reopen after entering the threads name should open it immediately;
+ *  if its visible on hubchat, its open, if its not open, it isnt visible"). `reopen` is the core's
+ *  `setThreadOpen(.., true)` for exactly that conversation (`of`), never for a thread that takes the name
+ *  meanwhile. Otherwise `create` (the core's `createThread`) is asked once: the thread it made opens, and so does
+ *  the one it says was there already (`existed`), reopened first when it is closed. A refusal, of the create or of
+ *  the reopen, keeps the draft with the reason. `tell` gets what the row is to show. */
 export async function submitDraft(
   d: ThreadDraft,
   threads: readonly Thread[],
   create: (contact: string, thread: string) => Promise<{ thread: Thread; existed: boolean }>,
   tell: (e: DraftEvent) => void,
+  reopen: (contact: string, thread: string, of?: string) => Promise<void>,
 ): Promise<DraftResult> {
   if (d.busy) return { did: "nothing" };
   const v = draftView(d, threads), contact = d.contact;
@@ -398,13 +402,25 @@ export async function submitDraft(
     return { did: "nothing" };
   }
   if (v.exists) {
+    if (!v.exists.open) {
+      // closed: reopened before it opens, so nothing that shows is closed
+      tell({ type: "asking", contact });
+      try { await reopen(contact, v.exists.thread, v.exists.of); }
+      catch (e) {
+        const reason = why(e);
+        tell({ type: "refused", contact, reason });
+        return { did: "refused", reason };
+      }
+    }
     tell({ type: "done", contact });
     return { did: "open", key: v.exists.key };
   }
   tell({ type: "asking", contact });
   try {
     const r = await create(contact, v.name);
-    // made now, or there already (this device had not heard of it): either way that thread opens
+    // made now, or there already (this device had not heard of it): either way that thread opens, reopened first
+    // when the one that was there is closed
+    if (r.existed && !r.thread.open) await reopen(contact, r.thread.thread, r.thread.of);
     tell({ type: "done", contact });
     return { did: "open", key: r.thread.key };
   } catch (e) {

@@ -94,7 +94,11 @@ export async function submitThreadDraft(): Promise<DraftResult> {
     const made = await api.createThread(contact, thread);
     await refreshThreads();
     return made;
-  }, draftTell);
+  }, draftTell, async (contact, thread, of) => {
+    // a name that is taken by a closed thread: reopened for both sides, then it opens
+    await api.setThreadOpen(contact, thread, true, of);
+    await refreshThreads();
+  });
   return me() === mine ? r : { did: "nothing" };
 }
 // --------------------------------------------------------------- chat links

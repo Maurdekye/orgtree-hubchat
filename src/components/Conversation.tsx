@@ -77,6 +77,11 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onContactInfo, 
   const threadGone = !!threadName && snap.threadsReady && !threadInfo;
   // Closed, or nothing (lib/threads.ts): beside the thread's name; the presence and "last seen" stay the contact's
   const tstatus = threadName && (threadInfo || snap.threadsReady) ? threadStatus(threadInfo) : null;
+  // Only open threads show (user 2026-12-04: "if its visible on hubchat, its open, if its not open, it isnt
+  // visible"): a thread that is closed while it is on screen, or that a link opened closed, gives way to its
+  // contact's main conversation. (A thread no hub holds any more is history, not a closed thread: it stays.)
+  const closedNow = !!threadName && !!threadInfo && !threadInfo.open;
+  useEffect(() => { if (closedNow) onOpenAddr?.(contact); }, [closedNow, contact, onOpenAddr]);
   // `@thread:` chips (lib/orgtreeRefs.ts): who is reading, and which threads this device has with this contact. One
   // object for the rows until a thread's NAME joins or leaves: a status that moves must not re-render every row.
   const myAddress = snap.state?.me?.address ?? "";

@@ -31,8 +31,8 @@ thread opens the thread.
 - Every open thread shows, and ONLY open threads do (user 2026-12-04: "closed threads should just disappear"; "a
   thread should only be visible in hubchat if its open"). A closed thread, or one no hub holds any more, has no
   row: not with unread mail, not while it is the chat on screen, not in a search; and what is in it is not
-  counted on its contact's row. Its chat still opens by name: "New thread…" with that name opens it, and sending
-  in it reopens it.
+  counted on its contact's row. "New thread…" with that name reopens it and opens it. A thread that is closed
+  while its chat is on screen gives way to its contact's main conversation.
 - Threads are ordered by newest activity (a thread without a message here: when it was made). Contacts are ordered by
   the newest activity in any of their chats.
 - A contact with a thread row always has its own row, with "No messages yet" when its main conversation is empty.
@@ -78,9 +78,10 @@ header's menu (desktop: right-click on the avatar or name; Android: the menu she
   holds something a name cannot have; or that nothing of it can be kept. It goes again once the name is valid.
   Names are lowercase letters and digits in groups joined by single hyphens, up to 64 characters.
 - A name already taken with this contact makes nothing and says nothing: the row's button shows an **arrow** in
-  place of the checkmark, and Enter or the arrow opens that thread, open or closed as it is (user 2026-12-04). A
-  closed thread is not reopened from here: its chat says that sending reopens it. A name this device had not heard
-  of but a hub has is opened the same way, on the hub's own answer.
+  place of the checkmark, and Enter or the arrow opens that thread (user 2026-12-04). A CLOSED thread is reopened
+  first, for both sides, and then opens: what the window shows is open ("if its visible on hubchat, its open, if
+  its not open, it isnt visible"). A name this device had not heard of but a hub has is opened the same way, on
+  the hub's own answer. A refused reopen keeps the draft with the reason.
 - A hub's refusal is shown in the same note and the draft stays.
 - The entry is off, with the reason, when the contact is on none of our hubs or none of the hubs that list it has
   threads.
@@ -88,9 +89,10 @@ header's menu (desktop: right-click on the avatar or name; Android: the menu she
 ### Close and reopen
 
 "Close thread" and "Reopen thread" are in the thread row's menu, in the conversation header (desktop: a button and
-the header's menu; Android: the menu sheet). Both act for both sides. A closed thread leaves the list at once. While
-its chat is still on screen its message box stays, under one line: "This thread is closed. Sending a message
-reopens it." "Close DM" keeps its meaning: it hides the contact with its threads on this device.
+the header's menu; Android: the menu sheet). Both act for both sides. A closed thread leaves the list at once, and
+its chat leaves the screen for the contact's main conversation. (The closed-thread line over the message box is
+still there for a chat that shows a closed thread for a moment: "This thread is closed. Sending a message
+reopens it.") "Close DM" keeps its meaning: it hides the contact with its threads on this device.
 
 A close or reopen is sent with the revision the thread had when it was picked. If the other side changed the thread
 in the meantime the hub refuses it, the thread keeps the state it has, and the app says so once ("The thread … was
