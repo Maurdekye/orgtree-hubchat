@@ -31,24 +31,47 @@ pub struct IncomingNotice {
     /// which conversation it is of: a thread's `Thread.of`, empty for a plain chat. A shell whose notifications
     /// can be answered carries it with the reply (`admit`), so the reply goes into that conversation only
     pub of: String,
+    /// whether a reply may be offered on it (`can_reply`)
+    reply: bool,
     pub title: String,
     pub body: String,
 }
 
-pub fn incoming_notice(event: &Event, store: &Store, preview: bool) -> Option<IncomingNotice> {
-    let Event::Incoming { owner, peer, preview: body, .. } = event else { return None };
-    // which conversation this notification is of, kept for the reply typed on it (`queue_notification_reply`)
-    if let Err(e) = store.note_notice_thread(peer) {
-        tracing::warn!(error = %e, "the notification's thread was not noted; its reply is checked by the thread's hubs only");
+impl IncomingNotice {
+    /// Whether a reply typed on this notification can be admitted, so whether the shell may offer one: always
+    /// for a plain chat that the message is still in; for a thread only while the message is still in the
+    /// thread's chat and the thread is still the conversation the message was accepted into.
+    pub fn can_reply(&self) -> bool {
+        self.reply
     }
-    let of = match crate::chat::split(peer) {
-        (contact, Some(thread)) => store.thread_of(contact, thread).ok().flatten().unwrap_or_default(),
-        _ => String::new(),
+}
+
+pub fn incoming_notice(event: &Event, store: &Store, preview: bool) -> Option<IncomingNotice> {
+    let Event::Incoming { owner, peer: came, id, of: accepted, preview: body, .. } = event else { return None };
+    // A NOTIFICATION CAN BE SHOWN LATER THAN ITS MESSAGE CAME (it waits for a translation), and a thread can go
+    // and another take its name meanwhile. The chat the message lies in NOW and the conversation that chat is
+    // of are read together (`Store::notice_target`) and compared with what the message was accepted into: a
+    // thread's notification offers a reply only when both still hold. Otherwise it is of the chat the message
+    // lies in now, with no reply and no conversation word (review 2026-12-04: the word was read by the chat's
+    // key at display time, so a held notification got the replacement's).
+    let thread = crate::chat::split(came).1.is_some();
+    let (peer, of, reply) = match store.notice_target(id, came) {
+        Ok((now, word)) if now == *came => {
+            let same = !thread || (!accepted.is_empty() && word == *accepted);
+            (now, if same && thread { word } else { String::new() }, same)
+        }
+        Ok((now, _)) => (now, String::new(), false),
+        Err(e) => {
+            tracing::warn!(error = %e, "the notification's conversation could not be read; it can be opened but not answered");
+            (came.clone(), String::new(), !thread)
+        }
     };
+    let peer = &peer;
     Some(IncomingNotice {
         owner: owner.clone(),
         peer: peer.clone(),
         of,
+        reply,
         title: {
             // the contact, and for a thread its name: "Acme · release-notes"
             let (contact, thread) = crate::chat::split(peer);
@@ -94,7 +117,7 @@ mod tests {
         let owner_a = a.address();
         store.set_meta("identity.address", &owner_a).unwrap();
         let engine_a = engine(store.clone(), a);
-        let ev = engine_a.incoming_event(PEER.into(), "incoming-id".into(), "hello".into(), false);
+        let ev = engine_a.incoming_event(PEER.into(), "incoming-id".into(), String::new(), "hello".into(), false);
         let entered = Arc::new(Barrier::new(2));
         let resume = Arc::new(Barrier::new(2));
         let (e, r, s) = (entered.clone(), resume.clone(), store.clone());

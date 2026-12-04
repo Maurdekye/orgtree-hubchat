@@ -124,6 +124,12 @@ pub enum Event {
         owner: String,
         peer: String,
         id: String,
+        /// The conversation the message was accepted into: a thread's `Thread.of`, read together with the
+        /// message's chat when it was accepted (`Store::notice_target`). Empty for a plain chat, and for a
+        /// thread's message whose conversation could not be proven then. It stays with the message while its
+        /// notification waits (a translation), so a reply is never tied to a thread that took the name since.
+        #[serde(skip_serializing_if = "String::is_empty")]
+        of: String,
         preview: String,
         /// Another of our devices was in use when it came (user 23:50Z):
         /// no notification here.
@@ -1092,7 +1098,7 @@ impl Engine {
                         Some(_) => crate::forward::notice(&crate::text::plain_preview(&text, 140)),
                         None => crate::text::plain_preview(&m.body, 140),
                     };
-                    self.host.event(self.incoming_event(m.from.clone(), m.id.clone(), preview, false));
+                    self.host.event(self.incoming_event(m.from.clone(), m.id.clone(), String::new(), preview, false));
                 }
                 self.host.event(Event::Chat {
                     peer: m.from.clone(),

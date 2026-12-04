@@ -156,8 +156,11 @@ class ConnectionService : Service() {
       val token = java.util.UUID.randomUUID().toString()
       val nm = ctx.getSystemService(NotificationManager::class.java)
       val previous = nm.activeNotifications.firstOrNull { it.id == MESSAGE_ID && it.tag == peer }?.notification
+      // an episode is one conversation's: a notification of a thread that took the name starts a new one, so a
+      // reply to the thread before can neither update nor dismiss it
+      val sameConversation = (previous?.extras?.getString(NotificationReplies.OF) ?: "") == of
       val actionToken = replyActionToken(owner, previous?.extras?.getString(NotificationReplies.OWNER),
-        previous?.extras?.getString(NotificationReplies.ACTION_TOKEN), token)
+        if (sameConversation) previous?.extras?.getString(NotificationReplies.ACTION_TOKEN) else null, token)
       val builder = NotificationCompat.Builder(ctx, CHANNEL_MESSAGES)
         .setSmallIcon(R.drawable.ic_stat_hubchat)
         .setContentTitle(title)
@@ -174,6 +177,7 @@ class ConnectionService : Service() {
           putString(NotificationReplies.TOKEN, token)
           putString(NotificationReplies.ACTION_TOKEN, actionToken)
           putString(NotificationReplies.OWNER, owner)
+          putString(NotificationReplies.OF, of)
         })
         // the reply action carries which conversation this notification is of: a thread can go and another take
         // its name before the reply is typed or its saved work runs

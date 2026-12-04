@@ -1051,15 +1051,26 @@ mod tests {
         let key = "acme.111111/release-notes";
         let (live, late) = ("bb05866b-b96c-46c0-ae3f-236b3dd65fa2", "cc05866b-b96c-46c0-ae3f-236b3dd65fa3");
         s.hear_threads(HUB, &[is("1", "release-notes", "open", 1)], false).unwrap();
-        // (a thread's reply with no conversation named at all is not admitted)
+        // (a thread's reply with no conversation named is not admitted, whatever was shown before)
         assert!(s.queue_notification_reply(me, "aa05866b-b96c-46c0-ae3f-236b3dd65fa1", key, "of nothing").is_err());
-        s.note_notice_thread(key).unwrap();
-        assert!(s.queue_notification_reply(me, live, key, "from the notification").unwrap());
+        assert!(s.queue_notification_reply_of(me, "aa05866b-b96c-46c0-ae3f-236b3dd65fa8", key, "of nothing", Some("")).is_err());
+        let one = s.thread_of(ORG, "release-notes").unwrap().unwrap();
+        assert!(s.queue_notification_reply_of(me, live, key, "from the notification", Some(&one)).unwrap());
+        // a notification of a message in the thread is of this chat and this conversation
+        assert_eq!(s.notice_target(live, key).unwrap(), (key.to_owned(), one.clone()));
+        // what the shell is given for a message accepted into conversation `of` of chat `key`
+        let notice = |s: &Store, id: &str, of: &str| {
+            let ev = crate::engine::Event::Incoming { owner: me.into(), peer: key.into(), id: id.into(), of: of.into(), preview: "hello".into(), quiet: false };
+            let n = crate::notification_reply::incoming_notice(&ev, s, true).unwrap();
+            (n.peer.clone(), n.of.clone(), n.can_reply())
+        };
+        assert_eq!(notice(&s, live, &one), (key.to_owned(), one.clone(), true), "POSITIVE CONTROL: it can be answered, in its thread");
+        assert_eq!(notice(&s, live, ""), (key.to_owned(), String::new(), false), "a thread's message with no conversation proven: no reply");
         assert_eq!(s.thread_send_hubs(live).unwrap(), vec![HUB.to_owned()], "the worker has a hub to send it through");
         assert_eq!(s.thread_send_ref(live, key, HUB).unwrap(), SendRef::As("1".into()));
         // the thread goes: a reply to an old notification of it is refused, and nothing is queued
         s.hear_threads(HUB, &[ThreadChange::Gone { id: "1".into(), with: ORG.into(), thread: "release-notes".into() }], false).unwrap();
-        assert!(s.queue_notification_reply(me, late, key, "too late").is_err());
+        assert!(s.queue_notification_reply_of(me, late, key, "too late", Some(&one)).is_err());
         assert!(s.message(late).unwrap().is_none());
         // POSITIVE CONTROL: the main conversation takes a reply as it always did
         assert!(s.queue_notification_reply(me, late, ORG, "plain").unwrap());
@@ -1067,19 +1078,32 @@ mod tests {
         // name, is refused (review 2026-12-04). A notification of the new thread is answered in the new one.
         let (old, new) = ("dd05866b-b96c-46c0-ae3f-236b3dd65fa4", "ee05866b-b96c-46c0-ae3f-236b3dd65fa5");
         s.hear_threads(HUB, &[is("3", "release-notes", "open", 1)], false).unwrap();
-        s.note_notice_thread(key).unwrap();
+        let three = s.thread_of(ORG, "release-notes").unwrap().unwrap();
         s.hear_threads(HUB, &[is("4", "release-notes", "open", 1)], false).unwrap();
-        assert!(s.queue_notification_reply(me, old, key, "for thread 3").is_err());
+        assert!(s.queue_notification_reply_of(me, old, key, "for thread 3", Some(&three)).is_err());
         assert!(s.message(old).unwrap().is_none());
-        s.note_notice_thread(key).unwrap();
-        assert!(s.queue_notification_reply(me, new, key, "for thread 4").unwrap());
+        let four = s.thread_of(ORG, "release-notes").unwrap().unwrap();
+        assert!(s.queue_notification_reply_of(me, new, key, "for thread 4", Some(&four)).unwrap());
         assert_eq!(s.thread_send_ref(new, key, HUB).unwrap(), SendRef::As("4".into()));
+        // A NOTIFICATION SHOWN LATE (held for a translation) follows its message: the message of thread 1 left
+        // the thread's chat when that thread went, so its notification is not of the thread that has the name
+        // now and carries no word of it (review 2026-12-04)
+        let (chat, word) = s.notice_target(live, key).unwrap();
+        assert_ne!(chat, key, "the message is not in the thread's chat any more");
+        assert_ne!(word, four, "and its notification does not get the replacement's word");
+        assert_eq!(s.notice_target(new, key).unwrap(), (key.to_owned(), four.clone()), "POSITIVE CONTROL: a message of the thread that is there");
+        // ...so the notification of the old message, released now, offers no reply and names no conversation,
+        // whichever word it is released with; the new thread's own message can be answered there
+        assert_eq!(notice(&s, live, &one), (chat.clone(), String::new(), false));
+        assert_eq!(notice(&s, live, &four), (chat.clone(), String::new(), false));
+        assert_eq!(notice(&s, new, &four), (key.to_owned(), four.clone(), true), "POSITIVE CONTROL");
+        // a message accepted into the thread before (word `three`) that somehow still lay in the chat would not
+        // be answered into the thread that is there
+        assert_eq!(notice(&s, new, &three), (key.to_owned(), String::new(), false));
         // ANDROID carries the word from the notification that was answered through its saved work: a reply
         // saved for thread 4 that runs after thread 5 took the name, and after a notification of thread 5 was
         // shown, is still refused; one that carries thread 5's word is taken (review 2026-12-04, finding 1)
-        let four = s.thread_of(ORG, "release-notes").unwrap().unwrap();
         s.hear_threads(HUB, &[is("5", "release-notes", "open", 1)], false).unwrap();
-        s.note_notice_thread(key).unwrap();
         let five = s.thread_of(ORG, "release-notes").unwrap().unwrap();
         assert_ne!(four, five, "POSITIVE CONTROL: another conversation");
         let (saved, fresh) = ("ff05866b-b96c-46c0-ae3f-236b3dd65fa6", "ab05866b-b96c-46c0-ae3f-236b3dd65fa7");

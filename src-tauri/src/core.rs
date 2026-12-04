@@ -391,7 +391,10 @@ impl Host for ShellHost {
             let now = self.notify_settings_now();
             if !showing && !quiet && now.enabled {
                 if let Some(n) = hubchat_core::notification_reply::incoming_notice(&ev, &self.store, now.preview) {
-                    self.platform.notify_incoming(&n.owner, &n.title, &n.body, &n.peer, &n.of, now.sound);
+                    // a notification that cannot be answered (a thread's, without its conversation proven) goes
+                    // out as a plain one: with no owner the platform attaches no reply action
+                    let owner = if n.can_reply() { n.owner.as_str() } else { "" };
+                    self.platform.notify_incoming(owner, &n.title, &n.body, &n.peer, &n.of, now.sound);
                 }
             }
         }

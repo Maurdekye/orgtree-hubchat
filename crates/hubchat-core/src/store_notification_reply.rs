@@ -25,27 +25,33 @@ impl Store {
             _ => Err(Error::Invalid("Notification reply target changed".into())),
         }
     }
-    /// A notification of chat `peer` is being shown: for a thread, which conversation it is of (`Thread.of`) is
-    /// kept, so a reply typed on it later goes only into that conversation. A newer notification of the same
-    /// chat takes its place, as it does on screen.
-    pub fn note_notice_thread(&self, peer: &str) -> Result<()> {
-        let (contact, Some(thread)) = crate::chat::split(peer) else { return Ok(()) };
+    /// Where a notification of message `id` belongs, read in ONE step when it is about to be shown: the chat the
+    /// message lies in now, and for a thread the conversation it is of (`Thread.of`; empty for a plain chat).
+    /// `peer` is the chat the message came into. A notification can be shown later than its message came (it
+    /// waits for a translation): if the thread went meanwhile, the message has moved to the main conversation,
+    /// and its notification is of that chat, never of a thread that took the name since (review 2026-12-04:
+    /// the word was read by the chat's key at display time). A message in a thread's chat belongs to the thread
+    /// that is there: when a thread goes, its messages leave that chat in the same transaction.
+    pub fn notice_target(&self, id: &str, peer: &str) -> Result<(String, String)> {
         self.with(|c| {
-            let key = format!("notice.of.{peer}");
-            match super::store_threads::of(c, contact, thread)? {
-                Some(of) => c.execute("INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)", params![key, of]).map(|_| ()),
-                None => c.execute("DELETE FROM meta WHERE key=?", [key]).map(|_| ()),
-            }
+            let now: Option<String> = c.query_row("SELECT peer FROM messages WHERE id=?", [id], |r| r.get(0)).optional()?;
+            // (a message that is not here any more: no conversation can be proven for it)
+            let Some(now) = now else { return Ok((peer.to_owned(), String::new())) };
+            let of = match crate::chat::split(&now) {
+                (contact, Some(thread)) => super::store_threads::of(c, contact, thread)?.unwrap_or_default(),
+                _ => String::new(),
+            };
+            Ok((now, of))
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn queue_notification_reply(&self, owner: &str, id: &str, peer: &str, body: &str) -> Result<bool> {
         self.queue_notification_reply_of(owner, id, peer, body, None)
     }
 
-    /// `of`: the conversation the answered notification was of, carried by the shell from the notification
-    /// itself through its saved work (Android). None: the shell did not carry it, and the word kept when this
-    /// chat's notification was last shown stands in for it.
+    /// `of`: the conversation the answered notification was of (`notice_target`), carried by the shell from the
+    /// notification itself through its saved work (Android). A thread's reply without it is refused.
     pub(crate) fn queue_notification_reply_of(&self, owner: &str, id: &str, peer: &str, body: &str, of: Option<&str>) -> Result<bool> {
         if owner.is_empty() || peer.is_empty() || owner == peer || body.trim().is_empty()
             || uuid::Uuid::parse_str(id).is_err() {
@@ -74,14 +80,9 @@ impl Store {
                     // ...and only into the conversation the notification was of: the reply is typed later, and
                     // its saved work may run later still; the thread may have gone and another taken its name
                     // meanwhile (review 2026-12-04). The shell carries the word from the notification that was
-                    // answered (`of`). Without it, the word kept when this chat's notification was last shown
-                    // stands in (`note_notice_thread`). A thread's reply with neither is not admitted: nothing
-                    // says which conversation it was written for.
-                    let shown: Option<String> = match of {
-                        Some(o) => Some(o.to_owned()),
-                        None => tx.query_row("SELECT value FROM meta WHERE key=?", [format!("notice.of.{peer}")], |r| r.get(0)).optional().map_err(db)?,
-                    };
-                    if shown.is_none() || super::store_threads::of(&tx, contact, thread).map_err(db)?.as_deref() != shown.as_deref() {
+                    // answered (`of`). A thread's reply without one is not admitted: nothing proves which
+                    // conversation it was written for, and no guess stands in for it.
+                    if of.is_none_or(|o| o.is_empty()) || super::store_threads::of(&tx, contact, thread).map_err(db)?.as_deref() != of {
                         return Err(Error::Invalid(crate::chat::THREAD_CHANGED.into()));
                     }
                     Some(ids)

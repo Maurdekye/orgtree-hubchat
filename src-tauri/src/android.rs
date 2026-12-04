@@ -368,12 +368,13 @@ fn notification_reply(mut env: JNIEnv, owner: JString, id: JString, peer: JStrin
         let id = env.get_string(&id).map(String::from).map_err(|_| ())?;
         let peer = env.get_string(&peer).map(String::from).map_err(|_| ())?;
         let body = env.get_string(&body).map(String::from).map_err(|_| ())?;
-        // the conversation the answered notification was of (empty: a plain chat)
+        // the conversation the answered notification was of. Passed on as it came, empty too: the core takes an
+        // empty one for a plain chat only, and never guesses one for a thread
         let of = env.get_string(&of).map(String::from).map_err(|_| ())?;
         let c = crate::core::get().ok();
         let e = c.and_then(|c| c.engine().ok());
         let _admission = c.map(|c| c.file_admission(body.len() as u64 > hubchat_core::engine::BODY_INLINE_MAX));
-        Ok(hubchat_core::notification_reply::admit(e.as_deref(), &owner, &id, &peer, &body, Some(of.as_str()).filter(|o| !o.is_empty())))
+        Ok(hubchat_core::notification_reply::admit(e.as_deref(), &owner, &id, &peer, &body, Some(of.as_str())))
     })().unwrap_or("retry");
     env.new_string(result).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
 }

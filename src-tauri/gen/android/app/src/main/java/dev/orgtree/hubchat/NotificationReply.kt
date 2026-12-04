@@ -106,6 +106,7 @@ internal object NotificationReplies {
   const val TOKEN = "hubchat_reply_token"
   const val ACTION_TOKEN = "hubchat_reply_action_token"
   const val OWNER = "hubchat_reply_owner"
+  const val OF = "hubchat_reply_of"
   private const val DIRECTORY = "notification-replies"
 
   fun target(uri: Uri?): ReplyTarget? {
@@ -135,6 +136,8 @@ internal object NotificationReplies {
     val manager = context.getSystemService(NotificationManager::class.java)
     val current = manager.activeNotifications.firstOrNull { it.id == 2 && it.tag == action.peer }?.notification
       ?: return action // preserve a reply even if its notice was just dismissed
+    // the notification shown now is of another conversation (a thread that took the name): the reply keeps its own
+    if ((current.extras.getString(OF) ?: "") != action.of) return action
     val owner = current.extras.getString(OWNER)
     val episode = current.extras.getString(ACTION_TOKEN) ?: current.extras.getString(TOKEN)
     val version = captureReplyVersion(action.owner, owner, action.action, episode, current.extras.getString(TOKEN))
@@ -145,6 +148,8 @@ internal object NotificationReplies {
   private fun sameEpisode(target: ReplyTarget, notification: android.app.Notification): Boolean {
     val owner = notification.extras.getString(OWNER)
     val action = notification.extras.getString(ACTION_TOKEN) ?: notification.extras.getString(TOKEN)
+    // (the notification of a thread that took the name is another conversation's, whatever its tokens)
+    if ((notification.extras.getString(OF) ?: "") != target.of) return false
     return (owner == target.owner && action == target.action) ||
       (owner == null && notification.extras.getString(TOKEN) == target.token)
   }

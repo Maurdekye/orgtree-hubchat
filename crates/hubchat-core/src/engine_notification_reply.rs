@@ -14,8 +14,17 @@ impl Engine {
             crate::rt::time::sleep(std::time::Duration::from_millis(100)).await;
         }
     }
-    pub fn incoming_event(&self, peer: String, id: String, preview: String, quiet: bool) -> Event {
-        Event::Incoming { owner: self.me().address(), peer, id, preview, quiet }
+    pub fn incoming_event(&self, peer: String, id: String, of: String, preview: String, quiet: bool) -> Event {
+        Event::Incoming { owner: self.me().address(), peer, id, of, preview, quiet }
+    }
+    /// The conversation a message just accepted into chat `peer` belongs to (`Event::Incoming::of`): read in
+    /// one step with the chat the message lies in. Empty for a plain chat, and when the message is already
+    /// somewhere else or the read fails: nothing is proven then, and its notification offers no reply.
+    pub(super) fn accepted_of(&self, peer: &str, id: &str) -> String {
+        match self.store.notice_target(id, peer) {
+            Ok((now, of)) if now == peer => of,
+            _ => String::new(),
+        }
     }
     /// The account was captured when the notification was posted, never at send time.
     /// Admission is local; routing, delivery and retries remain the sender's job.
