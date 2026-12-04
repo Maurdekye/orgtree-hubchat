@@ -316,6 +316,11 @@ pub struct Outgoing {
     pub kind: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thread_id: Option<String>,
+    /// `/api/threads/send` only: the hub's id of the thread this was
+    /// written for. A thread made later under the same name has another id
+    /// and does not take the message (422 `unknown_thread`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thread_ref: Option<String>,
     /// Only sent to hubs that list "reply_to" in /healthz features.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<String>,

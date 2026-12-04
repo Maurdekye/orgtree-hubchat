@@ -188,9 +188,16 @@ impl HubClient {
     }
 
     /// Close or reopen a thread, for both sides. Asking for the state it
-    /// already has changes nothing and is no error.
-    pub async fn set_thread_state(&self, me: &Identity, with: &str, thread: &str, open: bool) -> Result<HubThread> {
-        let body = serde_json::json!({ "with": with, "thread": thread, "state": if open { "open" } else { "closed" } });
+    /// already has changes nothing and is no error. `if_rev`: the revision
+    /// the choice was made at; the hub applies the change only to that
+    /// revision and otherwise answers with the thread as it is now, which
+    /// comes back here unchanged (the caller sees that its state is not the
+    /// one it asked for).
+    pub async fn set_thread_state(&self, me: &Identity, with: &str, thread: &str, open: bool, if_rev: Option<i64>) -> Result<HubThread> {
+        let mut body = serde_json::json!({ "with": with, "thread": thread, "state": if open { "open" } else { "closed" } });
+        if let Some(rev) = if_rev {
+            body["if_rev"] = rev.into();
+        }
         match self.thread_post(me, "/api/threads/state", &body).await {
             Ok(t) => Ok(t),
             Err(Refused::Exists(t)) => Ok(*t),

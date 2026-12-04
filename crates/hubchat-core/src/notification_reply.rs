@@ -41,10 +41,7 @@ pub fn incoming_notice(event: &Event, store: &Store, preview: bool) -> Option<In
             // the contact, and for a thread its name: "Acme · release-notes"
             let (contact, thread) = crate::chat::split(peer);
             let name = store.display_name(contact).ok().flatten().unwrap_or_else(|| contact.to_owned());
-            match thread {
-                Some(t) => format!("{name} \u{b7} {t}"),
-                None => name,
-            }
+            crate::chat::titled(&name, thread)
         },
         body: if preview { body.clone() } else { "New message".into() },
     })

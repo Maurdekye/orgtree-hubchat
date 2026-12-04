@@ -177,13 +177,18 @@ impl Engine {
             return Ok(());
         }
         let able = features.iter().any(|f| f == FEATURE);
-        for (contact, thread, open) in owed {
+        for (contact, thread, open, rev) in owed {
             let done = if !able {
                 true
             } else {
-                match client.set_thread_state(&self.me, &contact, &thread, open).await {
+                match client.set_thread_state(&self.me, &contact, &thread, open, rev).await {
                     Ok(t) => {
                         self.store.put_thread(url, &t)?;
+                        // the thread changed on the hub since the choice was made here: the hub's state
+                        // stands, and the reader is told that theirs was not applied
+                        if t.open() != open {
+                            self.host.event(Event::ThreadKept { peer: crate::chat::key(&contact, Some(&thread)), open: t.open() });
+                        }
                         true
                     }
                     Err(e) => match e.status() {

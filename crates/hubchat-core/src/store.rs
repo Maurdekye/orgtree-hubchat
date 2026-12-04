@@ -352,6 +352,7 @@ END;
          listening  INTEGER,
          active_now INTEGER,
          owed       INTEGER,
+         owed_rev   INTEGER,
          stale      INTEGER NOT NULL DEFAULT 0,
          PRIMARY KEY (hub, contact, thread)
        );

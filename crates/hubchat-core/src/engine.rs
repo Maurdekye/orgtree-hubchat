@@ -148,6 +148,10 @@ pub enum Event {
     /// thread was made, closed, reopened or removed, or what the other side
     /// reports for one moved. The shell re-reads the threads.
     Threads,
+    /// A close or reopen picked on this device was not applied: the thread
+    /// had changed on the hub since (`open` is the state it has). The shell
+    /// says so once.
+    ThreadKept { peer: String, open: bool },
     /// Local immutable-copy preparation, before queue admission.
     Preparing {
         message_id: String,
@@ -2162,6 +2166,11 @@ impl Engine {
                     "only failed outgoing messages can be retried".into(),
                 ));
             }
+            // what is left of a removed thread goes nowhere: not into the main conversation, and not
+            // into a thread made later under the same name
+            if crate::chat::thread(&m.peer).is_some_and(crate::chat::is_gone) {
+                return Err(Error::Invalid(crate::chat::THREAD_GONE.into()));
+            }
             self.store.retry_send(id)?;
             drop(writers);
             self.host.file_work_changed();
@@ -2450,6 +2459,19 @@ impl Engine {
         // a message in a thread names it and takes the thread route, which
         // only a hub with threads has: it can never go out as a plain one
         let (contact, thread) = crate::chat::split(&m.peer);
+        // the hub's id of that thread goes with the message, so a thread made later under the same name
+        // never takes it; a thread this hub no longer holds, or what is left of a removed one, takes
+        // nothing at all (it stops here, before any request)
+        let thread_ref = match thread {
+            None => None,
+            Some(t) => match self.store.thread_hubs(contact, t)?.into_iter().find(|h| h.hub == url) {
+                Some(on) if crate::chat::valid_thread(t) => Some(on.id),
+                _ => {
+                    self.fail(&m.peer, id, if crate::chat::is_gone(t) { crate::chat::THREAD_GONE } else { "This hub no longer has this thread. The message was not sent anywhere else." })?;
+                    return Ok(true);
+                }
+            },
+        };
         let out = Outgoing {
             id: m.id.clone(),
             to: contact.to_owned(),
@@ -2462,6 +2484,7 @@ impl Engine {
             },
             kind: m.kind.clone(),
             thread_id: thread.map(str::to_owned),
+            thread_ref,
             sent_at: m.sent_at.clone(),
             attachments: hub_ids,
             meta,
@@ -3266,6 +3289,10 @@ mod status_tests;
 #[cfg(test)]
 #[path = "engine_webpush_tests.rs"]
 mod webpush_tests;
+
+#[cfg(test)]
+#[path = "engine_thread_gone_tests.rs"]
+mod thread_gone_tests;
 
 #[cfg(test)]
 #[path = "engine_leave_tests.rs"]

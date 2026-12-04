@@ -41,6 +41,16 @@ pub fn split(key: &str) -> (&str, Option<&str>) {
 }
 
 /// The contact a chat is with.
+/// What a chat is called where one line names it (a notification, the
+/// Jump List): the contact's name, and for a thread its name after it,
+/// "Acme · release-notes".
+pub fn titled(name: &str, thread: Option<&str>) -> String {
+    match thread {
+        Some(t) => format!("{name} \u{b7} {t}"),
+        None => name.to_owned(),
+    }
+}
+
 pub fn contact(key: &str) -> &str {
     split(key).0
 }
@@ -50,6 +60,22 @@ pub fn thread(key: &str) -> Option<&str> {
     split(key).1
 }
 
+/// What is said of a message whose thread was removed before it was sent.
+pub const THREAD_GONE: &str = "This thread was removed before the message was sent. It was not sent anywhere else: copy what you still need into another conversation.";
+
+/// The name under which what was never sent of a removed thread is kept (its
+/// unsent messages and its draft): `<thread>~<n>`. That is no thread name,
+/// so nothing kept there can be sent, and a thread made later under the same
+/// name starts empty.
+pub fn gone(thread: &str, n: i64) -> String {
+    format!("{thread}~{n}")
+}
+
+/// Whether a chat's thread part names what is left of a removed thread.
+pub fn is_gone(thread: &str) -> bool {
+    thread.contains('~')
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -57,6 +83,9 @@ mod tests {
     #[test]
     fn a_key_is_the_address_or_the_address_and_the_thread() {
         assert_eq!(key("alex.3f9c2a", None), "alex.3f9c2a");
+        // what is left of a removed thread is no thread: nothing is sent there
+        assert!(is_gone(&gone("plans", 1)) && !valid_thread(&gone("plans", 1)) && !is_gone("plans"));
+        assert_eq!(split(&key("alex.3f9c2a", Some(&gone("plans", 2)))), ("alex.3f9c2a", Some("plans~2")));
         assert_eq!(key("alex.3f9c2a", Some("")), "alex.3f9c2a");
         assert_eq!(key("alex.3f9c2a", Some("release-notes")), "alex.3f9c2a/release-notes");
         assert_eq!(split("alex.3f9c2a"), ("alex.3f9c2a", None));

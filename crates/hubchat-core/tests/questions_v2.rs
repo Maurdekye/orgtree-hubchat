@@ -84,6 +84,7 @@ fn card(id: &str, to: &str, question: &str, options: &[&str], multiple: bool) ->
         body,
         kind: Some("question".into()),
         thread_id: None,
+        thread_ref: None,
         reply_to: None,
         sent_at: None,
         attachments: vec![],
