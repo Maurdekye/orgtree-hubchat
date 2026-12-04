@@ -173,7 +173,7 @@ Pure logic, run with Node (`node --test <file>`):
 - `tools/orgtree-thread-tokens.test.ts`: the `@thread:` grammar and the own-thread decision.
 - `tools/forward.test.ts`: a forwarded message's header in a thread.
 
-There is no mounted proof of the components yet.
+Synthetic mounted checks cover selected desktop and Android renderer interactions. Those checks exercise the browser layouts and component behavior.
 
 ## Limits
 
@@ -184,7 +184,7 @@ There is no mounted proof of the components yet.
 
 ## Rules for changes
 
-Moved here from AGENTS.md (2026-12-04) to keep it under its 60,000-byte gate; the text is unchanged.
+Moved here from AGENTS.md on 2026-12-04. The window rules below reflect the final 1.6.0 behavior.
 
 - 2026-12-04: Threads, review round 1. (1) A thread no hub has any more
   (`store_threads.rs` `dissolve`) gives only its SENT history to the main
@@ -212,23 +212,22 @@ Moved here from AGENTS.md (2026-12-04) to keep it under its 60,000-byte gate; th
   picture, presence, blocks, mention, Contact info, Close DM): never look a
   key up in `byAddr`. What the list shows is decided in `lib/threads.ts`
   (`chatList`), which keeps no DOM, no store and no import but
-  `./chatkey.ts`, because Node runs it: threads under their contact; a
-  closed or hub-less thread only while unread, asked or on screen; folding
-  (per contact, `localStorage` `hubchat.threads.folded`) hides only quiet
-  threads; search matches the names of every thread known, closed ones
-  too; a contact's row counts its main conversation, the rail its total.
+  `./chatkey.ts`, because Node runs it: open threads under their contact; closed
+  threads stay out of the list and search. Folding (per contact,
+  `localStorage` `hubchat.threads.folded`) hides only quiet threads. Search
+  matches open thread names. Open threads show no activity label.
   "New thread…" opens ONE draft row in the list (`lib/threadui.ts`):
-  nothing goes to a hub before Enter or the checkmark; Escape, the x or
-  leaving the empty field discards it. A link, a notification or a
+  Enter or the row action submits the name. Entering an existing open
+  name opens its thread. Entering a closed name reopens it, then opens
+  the conversation. Escape, the × or a click elsewhere discards the draft. A link, a notification or a
   `@thread:` chip naming a thread this device does not have never opens
   the main conversation in its place. A message row's `ownThreads` is one
   memoized object and MessageView still never reads the store.
   `ChatRows`/`RailRows` take the old row shape too (proofs mount them with
-  plain summaries). [user 2026-12-03 "a contact's threads are collapsible,
-  and all threads of a given contact are searchable (incl. closed ones)";
-  19:59Z the inline draft row; tests: tools/threads-list.test.ts,
+  plain summaries). [user 2026-12-03, superseded for closed threads by
+  the user on 2026-12-04; tests: tools/threads-list.test.ts,
   threads-draft.test.ts, threads-status.test.ts, chatlink-threads.test.ts,
-  orgtree-thread-tokens.test.ts; the components are not proven mounted yet]
+  orgtree-thread-tokens.test.ts]
 - 2026-12-03: Threads in the core (Hubchat 1.6.0; mail hub feature
   `threads`, 2.7.0). A chat KEY is the contact's address or
   `<address>/<thread>` (`chat.rs`; addresses never contain `/`).
