@@ -416,6 +416,9 @@ export interface NewOutgoing {
   /** Options picked on question cards; each card is also in `replies`. */
   answers?: Answer[];
   attachments?: NewAttachment[];
+  /** For a thread: the conversation it was written in (`Thread.of`), as the window held it when Send was pressed.
+   *  The core queues it only while the thread is still that conversation. */
+  of?: string;
 }
 
 /** A question card's preset options: pick one, or (multiple) one or more. */

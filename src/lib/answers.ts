@@ -23,8 +23,11 @@ export function useDraftAnswers(peer: string): DraftAnswers {
 export async function loadDraftAnswers(peer: string): Promise<void> {
   if (cache.has(peer)) return;
   const mine = generation;
+  // ...and one a thread started is dropped when another thread has the name by the time it lands (review
+  // 2026-12-04, second batch: an old thread's reply targets came back into its replacement)
+  const of = threadOf.get(peer);
   const d = await api.draftAnswers(peer).catch(() => null);
-  if (mine !== generation || cache.has(peer) || !d || (!d.replies.length && !Object.keys(d.picks).length)) return;
+  if (mine !== generation || of !== threadOf.get(peer) || cache.has(peer) || !d || (!d.replies.length && !Object.keys(d.picks).length)) return;
   cache.set(peer, { replies: d.replies, picks: d.picks }); changed();
 }
 

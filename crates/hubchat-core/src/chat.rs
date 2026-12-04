@@ -61,6 +61,8 @@ pub fn thread(key: &str) -> Option<&str> {
 }
 
 /// What is said of a message whose thread was removed before it was sent.
+/// A send whose thread went, and another took its name, between the user's Send and the queue.
+pub const THREAD_CHANGED: &str = "This thread is not the one this was written in any more. It was not sent anywhere: copy what you still need into another conversation.";
 pub const THREAD_GONE: &str = "This thread was removed before the message was sent. It was not sent anywhere else: copy what you still need into another conversation.";
 
 /// The name under which what was never sent of a removed thread is kept (its

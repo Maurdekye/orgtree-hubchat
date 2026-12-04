@@ -387,13 +387,14 @@ export async function prepareSend(message: NewOutgoing, retainedDraft?: Preparat
   const gen = generation;
   const mine = () => gen === generation && preparations.get(message.peer)?.message.id === message.id;
   try {
-    await api.setDraft(message.peer, retainedDraft?.body ?? message.body);
+    // (every draft save and clear of a send says which thread the send was written in: `message.of`)
+    await api.setDraft(message.peer, retainedDraft?.body ?? message.body, message.of);
     if (!mine()) return;
     await api.send(message);
     if (!mine()) return;
     if (!retainedDraft) {
       noteDraft(message.peer, "");
-      await api.setDraft(message.peer, "").catch(() => {});
+      await api.setDraft(message.peer, "", message.of).catch(() => {});
       if (!mine()) return;
     }
     preparations.set(message.peer, { ...p, phase: "queued" });
@@ -409,9 +410,9 @@ export async function prepareSend(message: NewOutgoing, retainedDraft?: Preparat
 // Enter shows the bubble at once from a local row (lib/outgoing.ts); the core calls run after it, and the stored row replaces it.
 const localSubs = new Set<() => void>();
 const outgoing = new Outgoing({
-  saveDraft: (peer, body) => api.setDraft(peer, body),
+  saveDraft: (m) => api.setDraft(m.peer, m.body, m.of),
   send: (m) => api.send(m),
-  sentOk: async (m) => { noteDraft(m.peer, ""); await api.setDraft(m.peer, "").catch(() => {}); void refreshChats(); },
+  sentOk: async (m) => { noteDraft(m.peer, ""); await api.setDraft(m.peer, "", m.of).catch(() => {}); void refreshChats(); },
   now: () => new Date().toISOString(),
   changed: () => localSubs.forEach((f) => f()),
 });

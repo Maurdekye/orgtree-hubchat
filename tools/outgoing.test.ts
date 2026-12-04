@@ -21,7 +21,7 @@ function rig() {
   const changes = { n: 0 };
   const events: string[] = [];
   const deps: Deps = {
-    saveDraft: async (_p, body) => { events.push("draft"); drafts.push(body); },
+    saveDraft: async (m) => { events.push("draft"); drafts.push(m.body); },
     send: (m) => { events.push("send"); sends.push(m.id); const g = gate(); gates.push(g); return g.promise; },
     sentOk: async () => {},
     now: () => "2026-11-06T16:00:00Z",

@@ -921,9 +921,22 @@ impl Store {
     /// copy on this device. The message's own files take the other places
     /// in their order.
     pub(crate) fn queue_prepared_with(&self, msg: &NewOutgoing, now: &str, digests: &[String], paths: &[String], meta: Option<&str>, ready: &[ReadyFile]) -> Result<()> {
+        self.queue_prepared_for(msg, now, digests, paths, meta, ready, None).map(|_| ())
+    }
+
+    /// `queue_prepared_with` for a message admitted for one conversation: `of` is the thread's word
+    /// (`Thread.of`) when the send was taken, before its files were copied. In the queueing transaction the
+    /// thread must still be that conversation; a thread that went meanwhile, with or without another under its
+    /// name, queues nothing (false). Review 2026-12-04, second batch.
+    pub(crate) fn queue_prepared_for(&self, msg: &NewOutgoing, now: &str, digests: &[String], paths: &[String], meta: Option<&str>, ready: &[ReadyFile], of: Option<&str>) -> Result<bool> {
         let mut free = (0..msg.attachments.len() + ready.len()).filter(|p| !ready.iter().any(|r| r.position == *p));
         self.with(|c| {
             let tx = c.transaction()?;
+            if let (Some(of), (contact, Some(thread))) = (of, crate::chat::split(&msg.peer)) {
+                if store_threads::of(&tx, contact, thread)?.as_deref() != Some(of) {
+                    return Ok(false);
+                }
+            }
             // a message in a thread keeps the thread it is written for: every hub that holds it now, with its
             // id of it (`thread_ids`; review 2026-12-04, second batch, finding 2). The worker sends it only as
             // that thread (`thread_send_ref`), whatever takes the name afterwards
@@ -953,7 +966,8 @@ impl Store {
                 )?;
             }
             show_local_outgoing(&tx, &msg.peer, now)?;
-            tx.commit()
+            tx.commit()?;
+            Ok(true)
         })
     }
 

@@ -196,6 +196,9 @@ struct SendRequest {
     replies: Vec<String>,
     #[serde(default)]
     answers: Vec<Answer>,
+    /// the thread the message was written in (`Thread.of`), as the window held it at Send
+    #[serde(default)]
+    of: Option<String>,
 }
 
 impl Shell {
@@ -749,8 +752,8 @@ impl Shell {
             "hc_refetch_chat" => out(self.engine()?.refetch_chat(&arg::<String>(args, "peer")?).await.map_err(s)?),
             "hc_message" => out(self.store.message(&arg::<String>(args, "id")?).map_err(s)?),
             "hc_send" => {
-                let SendRequest { msg, replies, answers } = arg(args, "msg")?;
-                unit(self.engine()?.send_with(msg, ReplyMeta { replies, answers }).await)
+                let SendRequest { msg, replies, answers, of } = arg(args, "msg")?;
+                unit(self.engine()?.send_from(msg, ReplyMeta { replies, answers }, of).await)
             }
             "hc_draft_answers" => out(self.store.draft_answers(&arg::<String>(args, "peer")?).map_err(s)?),
             "hc_set_draft_answers" => unit(self.store.set_draft_answers_of(&arg::<String>(args, "peer")?, &arg(args, "answers")?, arg::<Option<String>>(args, "of")?.as_deref())),

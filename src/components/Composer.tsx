@@ -482,7 +482,7 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
     all.sort((a, b) => (pos.get(a.id) ?? -1) - (pos.get(b.id) ?? -1) || msgTime(a) - msgTime(b));
     const ids = all.map((r) => r.id), prev = preparation?.retainedDraft ? undefined : preparation?.message;
     const message: NewOutgoing = {
-      id: newId(), peer, body: text.trim(), attachments: atts,
+      id: newId(), peer, body: text.trim(), attachments: atts, of: ofs.current.get(peer),
       reply_to: ids[0] ?? prev?.reply_to ?? null,
       replies: ids.length > 1 ? ids : ids.length ? undefined : prev?.replies,
       answers: picked.length ? picked.map((p) => ({ question: p.card.id, picked: p.labels })) : ids.length ? undefined : prev?.answers,

@@ -18,7 +18,8 @@ export interface Local {
 
 export interface Deps {
   /** crash recovery: the draft is saved before the send, as before */
-  saveDraft(peer: string, body: string): Promise<void>;
+  /** (the whole message: a thread's draft save says which thread it was written in, `m.of`) */
+  saveDraft(m: NewOutgoing): Promise<void>;
   send(m: NewOutgoing): Promise<void>;
   /** after the core has it: clear the draft, refresh the chat list */
   sentOk(m: NewOutgoing): Promise<void> | void;
@@ -69,7 +70,7 @@ export class Outgoing {
     this.runs.set(m.id, token);
     const live = () => this.runs.get(m.id) === token && this.isLocal(m.id);
     try {
-      await this.d.saveDraft(m.peer, m.body);
+      await this.d.saveDraft(m);
       if (!live()) return;
       await this.d.send(m);
       if (!live()) return;

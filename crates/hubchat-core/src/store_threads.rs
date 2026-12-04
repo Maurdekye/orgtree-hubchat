@@ -311,6 +311,11 @@ impl Store {
         })
     }
 
+    /// `Thread.of` of one thread: which conversation it is now (None: no hub holds it).
+    pub fn thread_of(&self, contact: &str, thread: &str) -> Result<Option<String>> {
+        self.with(|c| of(c, contact, thread))
+    }
+
     /// One thread as `hub` just told it (the answer to a create, a close or
     /// a reopen).
     pub fn put_thread(&self, hub: &str, t: &HubThread) -> Result<()> {
@@ -805,6 +810,26 @@ mod tests {
         s.hear_threads(HUB2, &[ThreadChange::Gone { id: "5".into(), with: ORG.into(), thread: "release-notes".into() }], false).unwrap();
         assert_eq!(s.thread_send_ref("q1", key, HUB2).unwrap(), SendRef::NotMine);
         assert_eq!(s.thread_send_ref("nope", key, HUB).unwrap(), SendRef::NotMine);
+    }
+
+    /// Second batch (07:49Z): a send is admitted for one conversation, and its files are copied before it is
+    /// queued. A thread that went meanwhile, with another under its name, queues nothing.
+    #[test]
+    fn a_send_admitted_for_one_thread_is_not_queued_in_the_one_made_meanwhile() {
+        let s = store();
+        let key = "acme.111111/release-notes";
+        let out = |id: &str| NewOutgoing { id: id.into(), peer: key.into(), body: "written in the first".into(), kind: None, reply_to: None, attachments: vec![] };
+        s.hear_threads(HUB, &[is("1", "release-notes", "open", 1)], false).unwrap();
+        let first = s.thread_of(ORG, "release-notes").unwrap().expect("held");
+        assert!(s.queue_prepared_for(&out("ok"), "2026-12-03T10:00:05.000Z", &[], &[], None, &[], Some(&first)).unwrap(), "POSITIVE CONTROL");
+        // while the next one's files were being copied, another thread took the name
+        s.hear_threads(HUB, &[is("2", "release-notes", "open", 1)], false).unwrap();
+        assert!(!s.queue_prepared_for(&out("late"), "2026-12-03T10:00:06.000Z", &[], &[], None, &[], Some(&first)).unwrap());
+        assert!(s.message("late").unwrap().is_none(), "nothing was queued");
+        // or the thread simply went
+        s.hear_threads(HUB, &[ThreadChange::Gone { id: "2".into(), with: ORG.into(), thread: "release-notes".into() }], false).unwrap();
+        assert!(!s.queue_prepared_for(&out("gone"), "2026-12-03T10:00:07.000Z", &[], &[], None, &[], Some(&first)).unwrap());
+        assert_eq!(s.thread_of(ORG, "release-notes").unwrap(), None);
     }
 
     /// Second batch, finding 5: a late answer is about the thread it was asked for.
