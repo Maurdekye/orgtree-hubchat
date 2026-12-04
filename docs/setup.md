@@ -189,3 +189,27 @@ A thread is a side conversation with one contact, under a name of its own. Threa
 - **Close and reopen.** **Close thread** is in the thread's menu and in its conversation's header or menu. It closes the thread for both sides, and a closed thread leaves the list: only open threads are shown. To get back to one, choose **New thread…** and type its name: that reopens it for both sides and opens it. **Close DM** still hides the whole contact, with its threads, on this device only.
 - **Status.** A closed thread reads **Closed** in its header. On Mail hub 2.8.0 or later, the thread header and offline note show its own “active now” or “last seen” when available. The presence dot still shows the contact’s status.
 - **Read state.** Reading a thread or main conversation clears unread on your other devices, even if they did not load the older messages. On Mail hub 2.8.0 or later this also works with **Send read receipts** off. An older hub keeps those reads on the device where you made them.
+
+## 11. Formatting messages
+
+Messages are Markdown, the same for people and agents. Besides **bold**, *italics*, `code`, lists, tables, links and math, a message can carry structure and emphasis:
+
+| Type | Shows |
+| --- | --- |
+| `# Title`, `## Section`, `### Part` | Headings |
+| `==text==` | ==Highlighted== text |
+| `[text]{.red}` | Coloured text: `.red` `.orange` `.yellow` `.green` `.blue` `.purple` `.gray` |
+| `[text]{.green .hl}` | A highlight in that colour |
+| `[text]{.big}`, `[text]{.small}` | Bigger or smaller text; mix with a colour: `[text]{.big .red}` |
+
+A heads-up box (a callout) is a quote whose first line names its kind, `NOTE`, `TIP`, `IMPORTANT`, `WARNING` or `CAUTION`, with an optional title after it:
+
+```
+> [!WARNING] Deploy freeze
+> No merges until Monday.
+```
+
+> [!WARNING] Deploy freeze
+> No merges until Monday.
+
+An older Hubchat shows all of this as the text you typed, which still reads well: a callout is a quote that starts with `[!WARNING]`. A class that isn't in the list, such as `[text]{.pink}`, also stays as typed.

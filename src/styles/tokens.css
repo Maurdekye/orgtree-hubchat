@@ -31,6 +31,8 @@
   --warn-soft: rgba(229, 192, 123, .13);
   --bad-soft: rgba(241, 76, 76, .13);
   --sky-soft: rgba(124, 192, 255, .13);
+  --orange: #f0a35e;      /* rich messages: [text]{.orange}, and .purple / Important callouts */
+  --purple: #c3a0ff;
   --in: #2c2c2f;          /* incoming bubble */
   --in-ink: #e8e8e8;
   --out: #55322a;         /* outgoing bubble: deep terracotta */
@@ -74,6 +76,8 @@
   --warn-soft: rgba(128, 91, 11, .10);
   --bad-soft: rgba(191, 41, 41, .09);
   --sky-soft: rgba(35, 103, 158, .10);
+  --orange: #9a4a08;
+  --purple: #6f3fb0;
   --in: #ffffff;
   --in-ink: #161b22;
   --out: #f9dccf;
@@ -100,6 +104,13 @@
    2026-10-31): a switch is this one line. On every theme scope, so it follows
    that scope's --bad. */
 :root, .theme-dark, .theme-light { --dnd: var(--bad); }
+/* Rich messages (docs/rich-messages.md): the colours a message may name, and the callout
+   accents (GitHub's: note blue, tip green, important purple, warning amber, caution red). On every
+   theme scope so each follows that scope's status colours. */
+:root, .theme-dark, .theme-light {
+  --rx-red: var(--bad); --rx-orange: var(--orange); --rx-yellow: var(--warn); --rx-green: var(--ok);
+  --rx-blue: var(--sky); --rx-purple: var(--purple); --rx-gray: var(--dim);
+}
 :root {
   --font: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
   --font-display: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;

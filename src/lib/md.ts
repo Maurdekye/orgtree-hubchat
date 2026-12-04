@@ -18,6 +18,7 @@ import "katex/dist/katex.min.css";
 import "katex/contrib/copy-tex";
 import { mathBlockStart, mathInlineStart, mathToken, type MathToken } from "./math";
 import { resolveMentionTarget } from "./mentions";
+import { CALLOUT_LABEL, calloutAt, calloutStart, highlightAt, highlightStart, spanAt, spanClassName, spanStart, type Callout } from "./rich";
 import { chipHtml, nextOref, nodeChip, nodeNameAtStart, NO_OREF_CONTEXT, orefAtStart, parseOref, tokenChip, type OrefContext } from "./orgtreeRefs";
 
 // The message being rendered: what its Orgtree mention chips may do (lib/orgtreeRefs.ts).
@@ -64,6 +65,15 @@ function codeBlock(text: string, lang: string): string {
     '<button class="code-copy" data-act="copy-code" title="Copy code">' + COPY_SVG + "<span>Copy</span></button></div>" +
     "<pre><code>" + lines + "</code></pre></div>";
 }
+
+// Callout icons (rich messages, lib/rich.ts): Material's info, lightbulb, feedback, warning, report.
+const CALLOUT_ICON: Record<Callout, string> = {
+  note: "M11 7h2v2h-2zm0 4h2v6h-2zm1-9C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8z",
+  tip: "M9 21c0 .55.45 1 1 1h4c.55 0 1-.45 1-1v-1H9v1zm3-19C8.14 2 5 5.14 5 9c0 2.38 1.19 4.47 3 5.74V17c0 .55.45 1 1 1h6c.55 0 1-.45 1-1v-2.26c1.81-1.27 3-3.36 3-5.74 0-3.86-3.14-7-7-7zm2.85 11.1l-.85.6V16h-4v-2.3l-.85-.6C7.8 12.16 7 10.63 7 9c0-2.76 2.24-5 5-5s5 2.24 5 5c0 1.63-.8 3.16-2.15 4.1z",
+  important: "M20 2H4c-1.1 0-1.99.9-1.99 2L2 22l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm0 14H5.17L4 17.17V4h16v12zM11 5h2v6h-2zm0 8h2v2h-2z",
+  warning: "M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z",
+  caution: "M15.73 3H8.27L3 8.27v7.46L8.27 21h7.46L21 15.73V8.27L15.73 3zM19 14.9L14.9 19H9.1L5 14.9V9.1L9.1 5h5.8L19 9.1v5.8zM11 7h2v6h-2zm0 8h2v2h-2z",
+};
 
 const link = (href: string, inner: string) => {
   const u = safeUrl(href);
@@ -112,6 +122,47 @@ const marked = new Marked({
     start: (s: string) => mathInlineStart(s),
     tokenizer: (src: string) => mathToken(src, false),
     renderer: (t: Tokens.Generic) => renderMath(t as MathToken),
+  }, {
+    // A callout (rich messages): `> [!WARNING] title` and the quoted lines under it. Before
+    // marked's blockquote, which would read it as a quote whose first words are "[!WARNING]".
+    name: "callout",
+    level: "block",
+    start: (s: string) => calloutStart(s),
+    tokenizer(src: string) {
+      const c = calloutAt(src);
+      if (!c) return undefined;
+      return { type: "callout", raw: c.raw, kind: c.kind, title: this.lexer.inlineTokens(c.title), tokens: this.lexer.blockTokens(c.body, []) };
+    },
+    renderer(t: Tokens.Generic) {
+      const kind = t.kind as Callout;
+      const title = (t.title as Token[]).length ? this.parser.parseInline(t.title as Token[]) : esc(CALLOUT_LABEL[kind]);
+      return '<div class="callout co-' + kind + '"><div class="callout-h"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="' +
+        CALLOUT_ICON[kind] + '"/></svg><span>' + title + "</span></div>" + this.parser.parse(t.tokens as Token[]) + "</div>";
+    },
+  }, {
+    // ==highlight== (rich messages)
+    name: "highlight",
+    level: "inline",
+    start: (s: string) => highlightStart(s),
+    tokenizer(src: string) {
+      const h = highlightAt(src);
+      return h ? { type: "highlight", raw: h.raw, tokens: this.lexer.inlineTokens(h.text) } : undefined;
+    },
+    renderer(t: Tokens.Generic) { return '<mark class="rx rx-hl">' + this.parser.parseInline(t.tokens as Token[]) + "</mark>"; },
+  }, {
+    // [text]{.red .big} (rich messages): only the classes lib/rich.ts lists, else plain text
+    name: "rspan",
+    level: "inline",
+    start: (s: string) => spanStart(s),
+    tokenizer(src: string) {
+      const m = spanAt(src);
+      return m ? { type: "rspan", raw: m.raw, classes: m.classes, tokens: this.lexer.inlineTokens(m.text) } : undefined;
+    },
+    renderer(t: Tokens.Generic) {
+      const classes = t.classes as string[];
+      const tag = classes.includes("hl") ? "mark" : "span";
+      return "<" + tag + ' class="' + spanClassName(classes) + '">' + this.parser.parseInline(t.tokens as Token[]) + "</" + tag + ">";
+    },
   }, {
     // An Orgtree mention token (`@item:org/slug` and its kin): a chip, before the
     // contact mentions so `@app:…` never reads as a contact named "app".
@@ -201,7 +252,7 @@ const inMath = (n: Element) => !!n.closest?.(".katex");
 
 const PURIFY = {
   ALLOWED_TAGS: [
-    "p", "br", "hr", "strong", "em", "del", "code", "pre", "a", "span", "div", "button",
+    "p", "br", "hr", "strong", "em", "del", "mark", "code", "pre", "a", "span", "div", "button",
     "ul", "ol", "li", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6",
     "table", "thead", "tbody", "tr", "th", "td", "svg", "path",
     // KaTeX's output, kept only inside its .katex root (the hook below)
@@ -273,6 +324,13 @@ function flat(ts: Token[] | undefined): string {
     // a formula reads as its source, delimiters and all
     if (tok.type === "mathInline") { out += tok.raw; continue; }
     if (tok.type === "mathBlock") { out += " " + tok.raw + " "; continue; }
+    // a callout reads as its label (or title), then its words
+    if (tok.type === "callout") {
+      const g = tok as Tokens.Generic;
+      const title = flat(g.title as Token[]).trim();
+      out += " " + (title || CALLOUT_LABEL[g.kind as Callout]) + ": " + flat(g.tokens) + " ";
+      continue;
+    }
     const t = tok as MarkedToken;
     switch (t.type) {
       case "code": out += " [code] "; break;
