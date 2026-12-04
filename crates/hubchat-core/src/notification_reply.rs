@@ -51,15 +51,19 @@ pub fn incoming_notice(event: &Event, store: &Store, preview: bool) -> Option<In
     // A NOTIFICATION CAN BE SHOWN LATER THAN ITS MESSAGE CAME (it waits for a translation), and a thread can go
     // and another take its name meanwhile. The chat the message lies in NOW and the conversation that chat is
     // of are read together (`Store::notice_target`) and compared with what the message was accepted into: a
-    // thread's notification offers a reply only when both still hold. Otherwise it is of the chat the message
-    // lies in now, with no reply and no conversation word (review 2026-12-04: the word was read by the chat's
-    // key at display time, so a held notification got the replacement's).
+    // thread's notification offers a reply only when both still hold (review 2026-12-04: the word was read by
+    // the chat's key at display time, so a held notification got the replacement's).
     let thread = crate::chat::split(came).1.is_some();
     let (peer, of, reply) = match store.notice_target(id, came) {
         Ok((now, word)) if now == *came => {
             let same = !thread || (!accepted.is_empty() && word == *accepted);
             (now, if same && thread { word } else { String::new() }, same)
         }
+        // A thread's message that has left the thread's chat: its thread went. Plan section 3: a thread's
+        // notification never falls back to the main conversation, so none is shown (review 2026-12-04: it was
+        // shown for the contact's main chat). The message is in the main conversation, unread, as its other
+        // mail is.
+        Ok(_) if thread => return None,
         Ok((now, _)) => (now, String::new(), false),
         Err(e) => {
             tracing::warn!(error = %e, "the notification's conversation could not be read; it can be opened but not answered");

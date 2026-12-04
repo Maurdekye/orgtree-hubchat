@@ -1061,11 +1061,10 @@ mod tests {
         // what the shell is given for a message accepted into conversation `of` of chat `key`
         let notice = |s: &Store, id: &str, of: &str| {
             let ev = crate::engine::Event::Incoming { owner: me.into(), peer: key.into(), id: id.into(), of: of.into(), preview: "hello".into(), quiet: false };
-            let n = crate::notification_reply::incoming_notice(&ev, s, true).unwrap();
-            (n.peer.clone(), n.of.clone(), n.can_reply())
+            crate::notification_reply::incoming_notice(&ev, s, true).map(|n| (n.peer.clone(), n.of.clone(), n.can_reply()))
         };
-        assert_eq!(notice(&s, live, &one), (key.to_owned(), one.clone(), true), "POSITIVE CONTROL: it can be answered, in its thread");
-        assert_eq!(notice(&s, live, ""), (key.to_owned(), String::new(), false), "a thread's message with no conversation proven: no reply");
+        assert_eq!(notice(&s, live, &one), Some((key.to_owned(), one.clone(), true)), "POSITIVE CONTROL: it can be answered, in its thread");
+        assert_eq!(notice(&s, live, ""), Some((key.to_owned(), String::new(), false)), "a thread's message with no conversation proven: no reply");
         assert_eq!(s.thread_send_hubs(live).unwrap(), vec![HUB.to_owned()], "the worker has a hub to send it through");
         assert_eq!(s.thread_send_ref(live, key, HUB).unwrap(), SendRef::As("1".into()));
         // the thread goes: a reply to an old notification of it is refused, and nothing is queued
@@ -1092,14 +1091,15 @@ mod tests {
         assert_ne!(chat, key, "the message is not in the thread's chat any more");
         assert_ne!(word, four, "and its notification does not get the replacement's word");
         assert_eq!(s.notice_target(new, key).unwrap(), (key.to_owned(), four.clone()), "POSITIVE CONTROL: a message of the thread that is there");
-        // ...so the notification of the old message, released now, offers no reply and names no conversation,
-        // whichever word it is released with; the new thread's own message can be answered there
-        assert_eq!(notice(&s, live, &one), (chat.clone(), String::new(), false));
-        assert_eq!(notice(&s, live, &four), (chat.clone(), String::new(), false));
-        assert_eq!(notice(&s, new, &four), (key.to_owned(), four.clone(), true), "POSITIVE CONTROL");
+        // ...so no notification is shown for the old message when it is released now, whichever word it is
+        // released with: a thread's notification never falls back to another chat (plan section 3). The new
+        // thread's own message can be answered there
+        assert_eq!(notice(&s, live, &one), None);
+        assert_eq!(notice(&s, live, &four), None);
+        assert_eq!(notice(&s, new, &four), Some((key.to_owned(), four.clone(), true)), "POSITIVE CONTROL");
         // a message accepted into the thread before (word `three`) that somehow still lay in the chat would not
         // be answered into the thread that is there
-        assert_eq!(notice(&s, new, &three), (key.to_owned(), String::new(), false));
+        assert_eq!(notice(&s, new, &three), Some((key.to_owned(), String::new(), false)));
         // ANDROID carries the word from the notification that was answered through its saved work: a reply
         // saved for thread 4 that runs after thread 5 took the name, and after a notification of thread 5 was
         // shown, is still refused; one that carries thread 5's word is taken (review 2026-12-04, finding 1)

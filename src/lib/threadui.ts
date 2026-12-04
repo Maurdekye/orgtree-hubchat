@@ -102,8 +102,9 @@ export async function openDraftThread(): Promise<DraftResult> {
   const d = draft, mine = me();
   const exists = d ? draftView(d, getSnap().threads).exists : null;
   if (!d || !exists) return { did: "nothing" };
-  // the thread the row shows now: its Reopen is for that conversation, not for one that takes the name meanwhile
-  const of = getSnap().threads.find((t) => t.key === exists.key)?.of;
+  // the thread the row shows: its Reopen is for that conversation, not for one that takes the name meanwhile.
+  // From the list when the thread is there, else as the hub's "already exists" answer gave it (`draftView`).
+  const of = exists.of;
   const r = await openExisting(d, exists, async (contact, thread, open) => {
     await api.setThreadOpen(contact, thread, open, of);
     await refreshThreads();

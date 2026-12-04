@@ -273,7 +273,7 @@ export interface ThreadDraft {
   error: string | null;
   /** The hub's own word that a thread of this name is there with this contact, when this device had not heard of
    *  it: the row offers to open or reopen it. */
-  exists: { thread: string; open: boolean } | null;
+  exists: { thread: string; open: boolean; of?: string } | null;
 }
 
 /** What happens to the draft row. `asking`, `refused`, `exists` and `done` come from `submitDraft` and
@@ -286,7 +286,9 @@ export type DraftEvent =
   | { type: "discard" }
   | { type: "asking"; contact: string }
   | { type: "refused"; contact: string; reason: string }
-  | { type: "exists"; contact: string; thread: string; open: boolean }
+  /** `of`: which conversation that thread is (`Thread.of`), when it is known: a Reopen offered for it is for
+   *  that one, never for a thread that takes the name later. */
+  | { type: "exists"; contact: string; thread: string; open: boolean; of?: string }
   | { type: "done"; contact: string };
 
 /** The draft row's state after an event. Escape and the row's × discard it; leaving an EMPTY field discards it,
@@ -301,7 +303,7 @@ export function draftReduce(s: ThreadDraft | null, e: DraftEvent): ThreadDraft |
     case "blur": return !s.busy && !s.text.trim() ? null : s;
     case "asking": return e.contact === s.contact ? { ...s, busy: true, error: null, exists: null } : s;
     case "refused": return e.contact === s.contact ? { ...s, busy: false, error: e.reason } : s;
-    case "exists": return e.contact === s.contact ? { ...s, busy: false, error: null, exists: { thread: e.thread, open: e.open } } : s;
+    case "exists": return e.contact === s.contact ? { ...s, busy: false, error: null, exists: { thread: e.thread, open: e.open, ...(e.of !== undefined ? { of: e.of } : {}) } } : s;
     case "done": return e.contact === s.contact ? null : s;
   }
 }
@@ -326,7 +328,7 @@ export interface DraftView {
   /** That line is a complaint: the field shows it, as Onboarding's id field does. */
   bad: boolean;
   /** A thread of that name is there with this contact already: the row offers Open, or Reopen when it is closed. */
-  exists: { thread: string; key: string; open: boolean } | null;
+  exists: { thread: string; key: string; open: boolean; of?: string } | null;
   /** Enter and the checkmark would ask a hub now. */
   can: boolean;
 }
@@ -337,8 +339,10 @@ export interface DraftView {
 export function draftView(d: ThreadDraft, threads: readonly Thread[]): DraftView {
   const typed = d.text.trim(), name = slugify(d.text);
   const known = name ? threads.find((t) => t.contact === d.contact && t.thread === name) : undefined;
-  const exists = known ? { thread: name, key: known.key, open: known.open }
-    : name && d.exists?.thread === name ? { thread: name, key: chatKey(d.contact, name), open: d.exists.open } : null;
+  // (with the conversation it is, when known: from the list, else as the hub's answer gave it)
+  const withOf = (of: string | undefined) => (of !== undefined ? { of } : {});
+  const exists = known ? { thread: name, key: known.key, open: known.open, ...withOf(known.of) }
+    : name && d.exists?.thread === name ? { thread: name, key: chatKey(d.contact, name), open: d.exists.open, ...withOf(d.exists.of) } : null;
   const can = !d.busy && !!name && !exists;
   if (d.busy) return { name, note: DRAFT_ASKING, bad: false, exists, can };
   if (d.error) return { name, note: d.error, bad: true, exists, can };
@@ -379,14 +383,14 @@ export async function submitDraft(
     return { did: "nothing" };
   }
   if (v.exists) {
-    tell({ type: "exists", contact, thread: v.exists.thread, open: v.exists.open });
+    tell({ type: "exists", contact, thread: v.exists.thread, open: v.exists.open, ...(v.exists.of !== undefined ? { of: v.exists.of } : {}) });
     return { did: "exists", key: v.exists.key, open: v.exists.open };
   }
   tell({ type: "asking", contact });
   try {
     const r = await create(contact, v.name);
     if (r.existed) {
-      tell({ type: "exists", contact, thread: r.thread.thread, open: r.thread.open });
+      tell({ type: "exists", contact, thread: r.thread.thread, open: r.thread.open, ...(r.thread.of !== undefined ? { of: r.thread.of } : {}) });
       return { did: "exists", key: r.thread.key, open: r.thread.open };
     }
     tell({ type: "done", contact });

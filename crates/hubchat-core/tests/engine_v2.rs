@@ -181,14 +181,25 @@ async fn every_device_gets_everything() {
     .await;
     assert!(m.store().message(&m1).unwrap().is_some());
 
-    // A third device starting fresh gets the history, without notifications.
+    // A third device starting fresh gets the history, without notifications. On a hub with lazy history
+    // (mail hub 2.0.1 and later) it starts at "now" with each chat's newest message, and older mail comes when
+    // the chat is paged back; this test waited for the older message without asking for a page and so failed
+    // against every such hub (measured 2026-12-04 for Hubchat v1.5.1 against mail hub v2.6.1 too). A hub
+    // without lazy history sends everything at once, and the paging below finds nothing more to do.
     let (c, hc) = device(&alex, "alex-tablet", dir.path());
     c.start().unwrap();
     c.add_hub(&hub).unwrap();
-    until("C gets history", 20, || {
-        c.store().message(&a1).unwrap().is_some() && c.store().message(&m2).unwrap().is_some()
+    until("C gets the newest message", 20, || {
+        c.store().message(&m2).unwrap().is_some()
     })
     .await;
+    for _ in 0..20 {
+        if c.store().message(&a1).unwrap().is_some() {
+            break;
+        }
+        c.load_older(&maya.address()).await.unwrap();
+    }
+    assert!(c.store().message(&a1).unwrap().is_some(), "C gets history");
     assert!(
         c.store().message(&m1).unwrap().is_none(),
         "deleted stays deleted"

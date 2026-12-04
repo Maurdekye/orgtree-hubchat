@@ -134,7 +134,7 @@ test("a name that exists with this contact creates nothing: the row offers Open,
   const r = draftRow(), hub = core();
   r.type("Release Notes");
   let v = draftView(r.need(), known);
-  assert.deepEqual([v.exists, v.can, v.bad], [{ thread: "release-notes", key: ACME + "/release-notes", open: true }, false, false]);
+  assert.deepEqual([v.exists, v.can, v.bad], [{ thread: "release-notes", key: ACME + "/release-notes", open: true, of: "1@https://hub.invalid" }, false, false]);
   assert.equal(v.note, "A thread named release-notes already exists.");
   assert.deepEqual(await submitDraft(r.need(), known, hub.create, r.tell), { did: "exists", key: ACME + "/release-notes", open: true });
   assert.deepEqual(hub.asked, [], "no hub is asked for a name this device already knows");
@@ -150,7 +150,7 @@ test("a name that exists with this contact creates nothing: the row offers Open,
   const c = draftRow();
   c.type("billing");
   v = draftView(c.need(), known);
-  assert.deepEqual([v.exists, v.note], [{ thread: "billing", key: ACME + "/billing", open: false }, "A thread named billing exists and is closed."]);
+  assert.deepEqual([v.exists, v.note], [{ thread: "billing", key: ACME + "/billing", open: false, of: "1@https://hub.invalid" }, "A thread named billing exists and is closed."]);
   assert.deepEqual(await submitDraft(c.need(), known, hub.create, c.tell), { did: "exists", key: ACME + "/billing", open: false });
   assert.deepEqual(await openExisting(c.need(), v.exists!, setOpen, c.tell), { did: "open", key: ACME + "/billing" });
   assert.deepEqual(opened, [[ACME, "billing", true]]);
@@ -172,9 +172,9 @@ test("a hub that already had the name says so: nothing is made, and the row offe
     const got = await submitDraft(r.need(), [], hub.create, r.tell);
     assert.deepEqual(hub.asked, [[ACME, "release-notes"]]);
     assert.deepEqual(got, { did: "exists", key: ACME + "/release-notes", open });
-    assert.deepEqual(r.need(), { contact: ACME, text: "release-notes", busy: false, error: null, exists: { thread: "release-notes", open } });
+    assert.deepEqual(r.need(), { contact: ACME, text: "release-notes", busy: false, error: null, exists: { thread: "release-notes", open, of: "1@https://hub.invalid" } }, "with the conversation the hub named: a Reopen is for that one");
     const v = draftView(r.need(), []);
-    assert.deepEqual([v.exists, v.can], [{ thread: "release-notes", key: ACME + "/release-notes", open }, false]);
+    assert.deepEqual([v.exists, v.can], [{ thread: "release-notes", key: ACME + "/release-notes", open, of: "1@https://hub.invalid" }, false]);
     // a second Enter asks nothing more
     assert.deepEqual(await submitDraft(r.need(), [], hub.create, r.tell), { did: "exists", key: ACME + "/release-notes", open });
     assert.equal(hub.asked.length, 1);
