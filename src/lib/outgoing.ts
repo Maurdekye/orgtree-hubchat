@@ -109,6 +109,29 @@ export class Outgoing {
     return null;
   }
 
+  /** A failed message whose conversation is GONE (`gone`: the thread it was written in was removed; another may
+   *  have its name now) and which the core keeps somewhere else (`kept`: the chat it holds that message under, or
+   *  null) leaves this window's rows: it is read, copied and removed where the core keeps it, in what is left of
+   *  the removed thread, and must not stay under the thread that took the name (known issue 6). One the core does
+   *  not hold stays here, so its text is never lost: Discard removes it (store.ts `discardLocal`). Returns the ids
+   *  that went. */
+  async dropMoved(gone: (m: NewOutgoing) => boolean, kept: (id: string) => Promise<string | null>): Promise<string[]> {
+    const went: string[] = [];
+    const held = [...this.byPeer.values()].flat().filter((r) => r.phase === "failed" && gone(r.msg)).map((r) => r.msg);
+    for (const m of held) {
+      let where: string | null = null;
+      try { where = await kept(m.id); } catch { continue; }
+      if (!where || where === m.peer) continue;
+      // still held and still failed: a Retry or a Discard in the meantime has the last word
+      const rows = this.rows(m.peer);
+      if (!rows.some((r) => r.msg.id === m.id && r.phase === "failed")) continue;
+      this.runs.delete(m.id);
+      this.set(m.peer, rows.filter((r) => r.msg.id !== m.id));
+      went.push(m.id);
+    }
+    return went;
+  }
+
   /** A read returned these stored ids: their local rows go (the stored row replaces the local one in place). */
   settle(peer: string, stored: Iterable<string>): void {
     const ids = new Set(stored);

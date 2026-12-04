@@ -168,3 +168,38 @@ test("OB10 while a local row holds a message, the recovery draft that is that sa
   o.discard("m13");
   assert.equal(o.holdsBody("p.abc", "again"), false);
 });
+
+// Known issue 6 (Low): a failed message held in the window stayed visible under a thread that took the name of the
+// thread it was written in. The core moves a removed thread's unsent messages to what is left of it (`<name>~<n>`):
+// a held row the core keeps there leaves the window's rows; one the core does not hold stays, so no text is lost.
+test("a failed message of a removed thread leaves the window once the core keeps it elsewhere", async () => {
+  const r = rig();
+  const KEY = "acme.111111/plans";
+  r.o.submit(out("moved", { peer: KEY, of: "old" }));
+  r.o.submit(out("only-here", { peer: KEY, of: "old" }));
+  r.o.submit(out("current", { peer: KEY, of: "new" }));
+  r.o.submit(out("main", { peer: "acme.111111" }));
+  await Promise.resolve(); await Promise.resolve();
+  r.gates.forEach((g) => g.reject(new Error("the hub refused")));
+  await new Promise((f) => setTimeout(f, 0));
+  assert.deepEqual(r.o.rows(KEY).map((l) => [l.msg.id, l.phase]), [["moved", "failed"], ["only-here", "failed"], ["current", "failed"]], "POSITIVE CONTROL: three failed rows under the thread's key");
+  // the thread under that name is now the one whose word is `new`
+  const gone = (m: NewOutgoing) => !!m.of && m.peer.includes("/") && m.of !== "new";
+  const asked: string[] = [];
+  const kept = async (id: string) => { asked.push(id); return id === "moved" ? "acme.111111/plans~1" : null; };
+  assert.deepEqual(await r.o.dropMoved(gone, kept), ["moved"]);
+  assert.deepEqual(asked, ["moved", "only-here"], "only failed rows of a thread that is gone are asked about");
+  assert.deepEqual(r.o.rows(KEY).map((l) => l.msg.id), ["only-here", "current"], "the one the core does not hold stays, to copy and discard");
+  assert.deepEqual(r.o.rows("acme.111111").map((l) => l.msg.id), ["main"], "the main conversation is not touched");
+  // the core still has it under the same key (nothing moved), or cannot say: it stays
+  assert.deepEqual(await r.o.dropMoved(gone, async () => KEY), []);
+  assert.deepEqual(await r.o.dropMoved(gone, async () => { throw new Error("offline"); }), []);
+  assert.deepEqual(r.o.rows(KEY).map((l) => l.msg.id), ["only-here", "current"]);
+  // a Retry while the core is asked has the last word: the row is sending again and stays
+  const slow = gate();
+  const p = r.o.dropMoved(gone, async () => { await slow.promise; return "acme.111111/plans~1"; });
+  r.o.retry("only-here");
+  slow.resolve();
+  assert.deepEqual(await p, []);
+  assert.deepEqual(r.o.rows(KEY).map((l) => [l.msg.id, l.phase]), [["only-here", "sending"], ["current", "failed"]]);
+});

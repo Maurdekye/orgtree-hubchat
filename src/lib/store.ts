@@ -67,6 +67,12 @@ export async function refreshThreads(): Promise<void> {
     const threads = await api.threads();
     if (snap.threadsReady && JSON.stringify(threads) === JSON.stringify(snap.threads)) return;
     set({ threads, threadsReady: true });
+    // a thread went: a failed message this window still shows for it, which the core now keeps under what is left
+    // of that thread, is shown there and not under a thread that took the name (known issue 6)
+    void outgoing.dropMoved(
+      (m) => !!m.of && !!threadOf(m.peer) && threads.find((t) => t.key === m.peer)?.of !== m.of,
+      async (id) => (await api.message(id))?.peer ?? null,
+    );
   } catch (e) { console.warn("hc_threads", e); }
 }
 export async function refreshAll(): Promise<void> {
