@@ -1,9 +1,25 @@
 //! Taskbar attention uses persisted chat state, independent of loaded UI pages.
 use super::*;
 
-const ATTENTION_SQL: &str = "SELECT EXISTS(SELECT 1 FROM messages WHERE outgoing=0 AND seen=0)
-    OR EXISTS(SELECT 1 FROM history_marks WHERE old_unread>0)
-    OR EXISTS(SELECT 1 FROM taskbar_questions WHERE pending=1)";
+/// Whether the chat `peer` (an SQL expression: a chat's key) is one the totals count. The window shows a thread
+/// only while it is open (user 2026-12-04: "closed threads should just disappear"; "a thread should only be
+/// visible in hubchat if its open"), so the tray, the taskbar and their dots must not count what is in a thread
+/// that is closed, or that no hub of ours holds: the badge would point at nothing that can be opened. A main
+/// conversation (a key with no `/`) always counts; a thread counts while a hub holds it open.
+pub(crate) fn counted(peer: &str) -> String {
+    format!("(instr({peer}, '/') = 0 OR EXISTS (SELECT 1 FROM threads tc WHERE tc.open = 1 AND tc.contact || '/' || tc.thread = {peer}))")
+}
+
+fn attention_sql() -> String {
+    format!(
+        "SELECT EXISTS(SELECT 1 FROM messages WHERE outgoing=0 AND seen=0 AND {})
+            OR EXISTS(SELECT 1 FROM history_marks WHERE old_unread>0 AND {})
+            OR EXISTS(SELECT 1 FROM taskbar_questions WHERE pending=1 AND {})",
+        counted("messages.peer"),
+        counted("history_marks.peer"),
+        counted("taskbar_questions.peer")
+    )
+}
 
 /// One incoming question card still waiting for an answer (the Jump List's "Needs attention" entries).
 #[derive(Debug, Clone, PartialEq)]
@@ -27,13 +43,19 @@ impl Store {
         })
     }
 
-    /// What the taskbar dot says: (unread messages including history-only unread, unanswered incoming questions).
+    /// What the taskbar dot says: (unread messages including history-only unread, unanswered incoming questions),
+    /// of the chats the window shows (`counted`: not of a closed thread).
     pub fn taskbar_counts(&self) -> Result<(u64, u64)> {
         self.with(|c| {
             c.query_row(
-                "SELECT (SELECT COUNT(*) FROM messages WHERE outgoing=0 AND seen=0)
-                      + (SELECT COALESCE(SUM(old_unread), 0) FROM history_marks WHERE old_unread>0),
-                        (SELECT COUNT(*) FROM taskbar_questions WHERE pending=1)",
+                &format!(
+                    "SELECT (SELECT COUNT(*) FROM messages WHERE outgoing=0 AND seen=0 AND {})
+                          + (SELECT COALESCE(SUM(old_unread), 0) FROM history_marks WHERE old_unread>0 AND {}),
+                            (SELECT COUNT(*) FROM taskbar_questions WHERE pending=1 AND {})",
+                    counted("messages.peer"),
+                    counted("history_marks.peer"),
+                    counted("taskbar_questions.peer")
+                ),
                 [],
                 |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64)),
             )
@@ -41,7 +63,7 @@ impl Store {
     }
 
     pub fn taskbar_attention(&self) -> Result<bool> {
-        self.with(|c| c.query_row(ATTENTION_SQL, [], |r| r.get(0)))
+        self.with(|c| c.query_row(&attention_sql(), [], |r| r.get(0)))
     }
 }
 
@@ -187,7 +209,7 @@ mod tests {
     fn taskbar_reads_only_active_reason_indexes_without_loading_history() {
         let s = store();
         let plan: Vec<String> = s.with(|c| {
-            let mut q = c.prepare(&format!("EXPLAIN QUERY PLAN {ATTENTION_SQL}"))?;
+            let mut q = c.prepare(&format!("EXPLAIN QUERY PLAN {}", attention_sql()))?;
             let rows = q.query_map([], |r| r.get(3))?.collect();
             rows
         }).unwrap();

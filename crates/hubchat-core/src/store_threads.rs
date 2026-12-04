@@ -1258,6 +1258,7 @@ mod tests {
     #[test]
     fn a_thread_counts_for_its_contact_in_the_tray_and_a_closed_contact_hides_its_threads() {
         let s = store();
+        s.hear_threads(HUB, &[is("1", "release-notes", "open", 1)], false).unwrap();
         s.upsert_synced(HUB, ME, &msg("m1", ORG, None, "2026-12-03T10:00:00.000Z")).unwrap();
         s.upsert_synced(HUB, ME, &msg("m2", ORG, Some("release-notes"), "2026-12-03T10:00:01.000Z")).unwrap();
         let (rows, any) = s.tray_overview().unwrap();
@@ -1270,6 +1271,45 @@ mod tests {
         // new mail in a thread brings the contact back
         s.upsert_live_synced_at(HUB, ME, &msg("m3", ORG, Some("release-notes"), "2026-12-03T10:00:02.000Z"), 0).unwrap();
         assert_eq!(s.chats().unwrap().len(), 2);
+    }
+
+    /// User 2026-12-04: "closed threads should just disappear"; "a thread should only be visible in hubchat if its
+    /// open". The window has no row for a closed thread, so the totals must not count what is in one: an unread
+    /// badge or a dot would point at nothing that can be opened (coordinator-opus 2026-12-04).
+    #[test]
+    fn what_is_in_a_closed_thread_is_not_counted_by_the_tray_or_the_taskbar() {
+        let s = store();
+        s.hear_threads(HUB, &[is("1", "release-notes", "open", 1), is("2", "billing", "open", 1)], false).unwrap();
+        s.upsert_synced(HUB, ME, &msg("m1", ORG, None, "2026-12-03T10:00:00.000Z")).unwrap();
+        s.upsert_synced(HUB, ME, &msg("m2", ORG, Some("release-notes"), "2026-12-03T10:00:01.000Z")).unwrap();
+        s.upsert_synced(HUB, ME, &msg("m3", ORG, Some("billing"), "2026-12-03T10:00:02.000Z")).unwrap();
+        let mut q = msg("q1", ORG, Some("billing"), "2026-12-03T10:00:03.000Z");
+        q.env.kind = Some("question".into());
+        s.upsert_synced(HUB, ME, &q).unwrap();
+        let tray = |s: &Store| { let (rows, any) = s.tray_overview().unwrap(); (rows.iter().map(|r| (r.peer.clone(), r.unread)).collect::<Vec<_>>(), any) };
+        assert_eq!(tray(&s), (vec![(ORG.to_string(), 4)], true), "POSITIVE CONTROL: open threads count with their contact");
+        assert_eq!(s.taskbar_counts().unwrap(), (4, 1), "POSITIVE CONTROL");
+        assert!(s.taskbar_attention().unwrap());
+        // billing is closed: its two unread messages and its question leave every total
+        s.hear_threads(HUB, &[is("2", "billing", "closed", 2)], false).unwrap();
+        assert_eq!(tray(&s), (vec![(ORG.to_string(), 2)], true));
+        assert_eq!(s.taskbar_counts().unwrap(), (2, 0));
+        // the other thread too: only the main conversation's message is left
+        s.hear_threads(HUB, &[is("1", "release-notes", "closed", 2)], false).unwrap();
+        assert_eq!(tray(&s), (vec![(ORG.to_string(), 1)], true));
+        assert_eq!(s.taskbar_counts().unwrap(), (1, 0));
+        // nothing but closed threads has anything unread: no dot at all
+        s.with(|c| { c.execute("UPDATE messages SET seen=1 WHERE id='m1'", [])?; Ok(()) }).unwrap();
+        assert_eq!(tray(&s), (vec![(ORG.to_string(), 0)], false), "a closed thread's unread mail lights no dot");
+        assert_eq!(s.taskbar_counts().unwrap(), (0, 0));
+        assert!(!s.taskbar_attention().unwrap());
+        // reopened: what was in it counts again
+        s.hear_threads(HUB, &[is("2", "billing", "open", 3)], false).unwrap();
+        assert_eq!(tray(&s), (vec![(ORG.to_string(), 2)], true));
+        assert_eq!(s.taskbar_counts().unwrap(), (2, 1));
+        assert!(s.taskbar_attention().unwrap());
+        // the chats themselves are still listed for the window to judge: this is about the totals only
+        assert_eq!(s.chats().unwrap().len(), 3);
     }
 
     #[test]
