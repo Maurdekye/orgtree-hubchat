@@ -2462,6 +2462,13 @@ impl Engine {
         // the hub's id of that thread goes with the message, so a thread made later under the same name
         // never takes it; a thread this hub no longer holds, or what is left of a removed one, takes
         // nothing at all (it stops here, before any request)
+        // The row is read again first: while its files were on their way the thread may have been removed (the
+        // row is then what is left of it, stopped) and another made under the same name. `m` is the row as it
+        // was taken, so the name alone would pick the new thread's id (review 2026-12-04). No await lies
+        // between this check and the id's lookup.
+        if thread.is_some() && !self.store.message(id)?.is_some_and(|now| now.peer == m.peer && now.state != "failed") {
+            return Ok(true);
+        }
         let thread_ref = match thread {
             None => None,
             Some(t) => match self.store.thread_hubs(contact, t)?.into_iter().find(|h| h.hub == url) {

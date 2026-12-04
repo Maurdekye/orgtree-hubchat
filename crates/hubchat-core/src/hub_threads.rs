@@ -193,10 +193,15 @@ impl HubClient {
     /// revision and otherwise answers with the thread as it is now, which
     /// comes back here unchanged (the caller sees that its state is not the
     /// one it asked for).
-    pub async fn set_thread_state(&self, me: &Identity, with: &str, thread: &str, open: bool, if_rev: Option<i64>) -> Result<HubThread> {
+    pub async fn set_thread_state(&self, me: &Identity, with: &str, thread: &str, open: bool, if_rev: Option<i64>, thread_ref: Option<&str>) -> Result<HubThread> {
         let mut body = serde_json::json!({ "with": with, "thread": thread, "state": if open { "open" } else { "closed" } });
         if let Some(rev) = if_rev {
             body["if_rev"] = rev.into();
+        }
+        // the id of the thread the choice was made about: a thread made later under the same name starts at
+        // the same revision, and is another thread (the hub refuses it as unknown, 422)
+        if let Some(id) = thread_ref {
+            body["thread_ref"] = id.into();
         }
         match self.thread_post(me, "/api/threads/state", &body).await {
             Ok(t) => Ok(t),

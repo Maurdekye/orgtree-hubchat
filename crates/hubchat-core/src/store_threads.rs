@@ -377,11 +377,13 @@ impl Store {
     }
 
     /// What `hub` is still to be told: (contact, thread, open, the revision
-    /// the choice was made at).
-    pub fn threads_owed(&self, hub: &str) -> Result<Vec<(String, String, bool, Option<i64>)>> {
+    /// the choice was made at, the hub's id of the thread it was made
+    /// about). The id is the row's own: a thread of the name under another
+    /// id replaces the row, and the choice goes with the old one (`put`).
+    pub fn threads_owed(&self, hub: &str) -> Result<Vec<(String, String, bool, Option<i64>, String)>> {
         self.with(|c| {
-            let mut st = c.prepare("SELECT contact, thread, owed, owed_rev FROM threads WHERE hub=? AND owed IS NOT NULL ORDER BY contact, thread")?;
-            let rows = st.query_map([hub], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+            let mut st = c.prepare("SELECT contact, thread, owed, owed_rev, id FROM threads WHERE hub=? AND owed IS NOT NULL ORDER BY contact, thread")?;
+            let rows = st.query_map([hub], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?;
             rows.collect()
         })
     }
@@ -462,7 +464,7 @@ mod tests {
         s.hear_threads(HUB, &[is("1", "release-notes", "open", 1)], false).unwrap();
         s.set_thread_owed(HUB, ORG, "release-notes", Some(false)).unwrap();
         assert!(!s.threads().unwrap()[0].open, "closed for the window before the hub took it");
-        assert_eq!(s.threads_owed(HUB).unwrap(), [(ORG.to_owned(), "release-notes".to_owned(), false, Some(1))], "with the revision it was picked at");
+        assert_eq!(s.threads_owed(HUB).unwrap(), [(ORG.to_owned(), "release-notes".to_owned(), false, Some(1), "1".to_owned())], "with the revision it was picked at and the thread's id");
         // the hub's word that it is closed ends the debt
         s.hear_threads(HUB, &[is("1", "release-notes", "closed", 2)], false).unwrap();
         assert!(s.threads_owed(HUB).unwrap().is_empty());
@@ -477,7 +479,7 @@ mod tests {
         // the other side closed it and reopened it while this device was away: the news moves the row's
         // revision, never the choice's, so the hub can tell the choice is older than what it has
         s.hear_threads(HUB, &[is("1", "release-notes", "open", 5)], false).unwrap();
-        assert_eq!(s.threads_owed(HUB).unwrap(), [(ORG.to_owned(), "release-notes".to_owned(), false, Some(3))]);
+        assert_eq!(s.threads_owed(HUB).unwrap(), [(ORG.to_owned(), "release-notes".to_owned(), false, Some(3), "1".to_owned())]);
         assert_eq!(s.thread_hubs(ORG, "release-notes").unwrap()[0].rev, 5);
         // picked again before it is told: still the first one's revision
         s.set_thread_owed(HUB, ORG, "release-notes", Some(true)).unwrap();

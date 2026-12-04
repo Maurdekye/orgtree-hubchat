@@ -332,7 +332,7 @@ async fn a_new_device_knows_every_thread_closed_ones_too_and_pages_each_by_itsel
     }
     send_in(&bc, &bob, &alex_at, "closed-one", "said before it closed").await;
     send_plain(&bc, &bob, &alex_at, "main").await;
-    bc.set_thread_state(&bob, &alex_at, "closed-one", false, None).await.unwrap();
+    bc.set_thread_state(&bob, &alex_at, "closed-one", false, None, None).await.unwrap();
     let _ = ac;
 
     // a device new to the hub: it starts from now (lazy history), yet knows
@@ -387,7 +387,7 @@ async fn the_same_thread_on_two_hubs_is_one_row_and_a_close_goes_to_both() {
     assert_eq!(a.threads().unwrap().len(), 1);
 
     // closed on one hub only: the row is open while any hub holds it open
-    b1.set_thread_state(&bob, &alex_at, "release-notes", false, None).await.unwrap();
+    b1.set_thread_state(&bob, &alex_at, "release-notes", false, None, None).await.unwrap();
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert_eq!(thread_open(&a, &bob_at, "release-notes"), Some(true));
     // closing it here goes to every hub that holds it
