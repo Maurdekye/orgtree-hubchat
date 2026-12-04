@@ -10,7 +10,7 @@ import { closeDm, openDm } from "../lib/dm";
 import { useNavigationIntent } from "../lib/navigationIntent";
 import { chatLinkGo } from "../lib/chatlink";
 import { contactOf, isLeftover, threadOf } from "../lib/chatkey";
-import { findThread, THREAD_NOT_HERE } from "../lib/threads";
+import { findThread, leaveClosedThread, THREAD_NOT_HERE } from "../lib/threads";
 import { chatLinkHere, hasChat, newThreadEntry, setThreadOpen, useDraftStart } from "../lib/threadui";
 import { useLauncherTheme } from "../lib/shortcutAvatars";
 import { installKeyboardImages } from "../lib/keyboardImages";
@@ -400,6 +400,27 @@ export function Android() {
     setFileJump(first);
   }, [intent, closeMenu, commitStack]);
 
+  // A closed thread on top gives way to its contact's main conversation, which TAKES ITS PLACE in the stack (review
+  // 2026-12-04, @threads-neon HC-A2-6): pushed on top, Back returned to the closed thread, which pushed it again.
+  // The same for a link or a mention that opened a closed thread. lib/threads.ts `leaveClosedThread` decides.
+  const leaveClosed = useCallback((thread: string, contact: string) => {
+    const main: Scr = { s: "conv", p: contact };
+    const leave = () => {
+      const how = leaveClosedThread(stackRef.current, thread, main);
+      if (how.did === "back") back();
+      else if (how.did === "replace") {
+        intent.invalidate();
+        closeMenu();
+        setFileJump(null);
+        history.replaceState({ hc: how.stack.length }, "");
+        setDir("back");
+        commitStack(how.stack);
+      }
+    };
+    // the main conversation is opened first, as every chat is (`go`); a refusal still leaves the closed thread
+    void openDm(contact).then(leave, leave);
+  }, [back, intent, closeMenu, commitStack]);
+
   let screen;
   switch (top.s) {
     case "chats": screen = <Chats go={go} close={close} showQuestion={(p, id) => { go({ s: "conv", p }); setFileJump({ peer: p, id }); }} />; break;
@@ -408,7 +429,7 @@ export function Android() {
       const contact = () => go({ s: "info", p });
       return (
         <Shell dir={dir} k={"conv:" + p}>
-          <Conversation key={p} peer={p} showMessage={fileJump?.peer === p ? fileJump : null} onBack={back} onInfo={onInfo} onOpenAddr={openChat} onContact={contact} onMenu={() => openMenu(p)} onForward={onForward} />
+          <Conversation key={p} peer={p} showMessage={fileJump?.peer === p ? fileJump : null} onBack={back} onInfo={onInfo} onOpenAddr={openChat} onLeaveClosed={leaveClosed} onContact={contact} onMenu={() => openMenu(p)} onForward={onForward} />
           {menu === p ? <ConvMenu peer={p} onContact={contact} onClose={closeMenu} onCloseDm={() => close(p)} /> : null}
         </Shell>
       );

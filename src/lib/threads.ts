@@ -22,6 +22,27 @@ export interface ThreadStatus { text: string; kind: "closed" }
  *  (`listening`, `active_now`) is still received and kept; nothing shows it. The contact's own presence line
  *  ("last seen ...") stays where it was, on the contact. `t` null: no hub of ours holds the thread any more
  *  (history only), which reads as closed. */
+/** The boxes that scroll a chat list, as `closest` finds the one around a draft row (ChatList.tsx: a note that
+ *  would be cut off under the list's last contact is drawn above its row): `.clist` and `.scroll` in the desktop
+ *  and web windows, `.scr-body` on Android (review 2026-12-04, @threads-neon HC-A2-5: Android's was missing, so
+ *  the note was cut off there). */
+export const DRAFT_NOTE_SCROLLERS = ".clist, .scroll, .scr-body";
+
+/** HOW A SCREEN STACK LEAVES A CLOSED THREAD (Android; review 2026-12-04, @threads-neon HC-A2-6). A closed thread
+ *  does not stay on screen: its chat gives way to its contact's main conversation. On a stack that must TAKE THE
+ *  THREAD'S PLACE, never go on top of it: with the thread still underneath, Back returned to it, it gave way again,
+ *  and the user was held in the main conversation for good.
+ *   - `back`: the screen under the thread is already that main conversation, so the thread's screen just goes;
+ *   - `replace`: the thread's screen becomes the main conversation's (`stack` is the stack to show);
+ *   - `none`: the thread is not the screen on top (it was left meanwhile), so nothing moves. */
+export function leaveClosedThread<S extends { s: string; p?: string }>(stack: readonly S[], thread: string, main: S):
+  { did: "none" } | { did: "back" } | { did: "replace"; stack: S[] } {
+  const top = stack[stack.length - 1], under = stack[stack.length - 2];
+  if (!top || top.s !== "conv" || top.p !== thread) return { did: "none" };
+  if (under && under.s === "conv" && under.p === main.p) return { did: "back" };
+  return { did: "replace", stack: [...stack.slice(0, -1), main] };
+}
+
 export function threadStatus(t: Pick<Thread, "open"> | null | undefined): ThreadStatus | null {
   return !t || !t.open ? { text: THREAD_CLOSED, kind: "closed" } : null;
 }

@@ -14,7 +14,7 @@ import { needsAnswerLabel, rowClick } from "../lib/asks";
 import { markReadEntry } from "../lib/markread";
 import { REFETCH_LABEL, refetchChat } from "../lib/refetch";
 import { THREAD_NAME_MAX, contactOf, shownThread, threadOf } from "../lib/chatkey";
-import { chatList, draftKey, draftView, isThreadRow, threadStatus, type DraftResult, type ListRow, type ThreadDraft } from "../lib/threads";
+import { DRAFT_NOTE_SCROLLERS, chatList, draftKey, draftView, isThreadRow, threadStatus, type DraftResult, type ListRow, type ThreadDraft } from "../lib/threads";
 import { draftTell, foldThreads, newThreadEntry, submitThreadDraft, threadMenu, useDraftStarts, useFolded, useThreadDraft } from "../lib/threadui";
 import { Addr, KindGlyph, PeerAvatar, Tick, pressKeys, usePlatform } from "./ui";
 
@@ -114,7 +114,9 @@ function DraftRow({ draft, onOpen }: { draft: ThreadDraft; onOpen: (key: string)
   const row = useRef<HTMLDivElement>(null);
   const [above, setAbove] = useState(false);
   useLayoutEffect(() => {
-    const el = row.current, list = el?.closest(".clist, .scroll");
+    // the box that scrolls the list: `.clist`/`.scroll` in the desktop and web windows, `.scr-body` on Android
+    // (review 2026-12-04, @threads-neon HC-A2-5: without it the note was cut off under the last contact there)
+    const el = row.current, list = el?.closest(DRAFT_NOTE_SCROLLERS);
     if (!el || !list || !view.note) return;
     setAbove(list.getBoundingClientRect().bottom - el.getBoundingClientRect().bottom < 76);
   }, [view.note, draft.contact]);

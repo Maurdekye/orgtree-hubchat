@@ -5,7 +5,7 @@
 //   node --test tools/threads-list.test.ts
 import test from "node:test";
 import assert from "node:assert/strict";
-import { FOLD_KEY, chatList, forwardThreads, isThreadRow, readFolded, setFolded, writeFolded, type ChatFilter, type ListRow } from "../src/lib/threads.ts";
+import { DRAFT_NOTE_SCROLLERS, FOLD_KEY, leaveClosedThread, chatList, forwardThreads, isThreadRow, readFolded, setFolded, writeFolded, type ChatFilter, type ListRow } from "../src/lib/threads.ts";
 import type { ChatSummary, Message, Thread } from "../src/api";
 
 const ACME = "acme.ann.111111", BOB = "bob.222222", CAROL = "carol.333333", DOCS = "docs.dan.444444";
@@ -261,4 +261,39 @@ test("Forward to offers a contact's open threads, and a search names them as the
   assert.deepEqual(names(""), ["plans", "release-notes"], "open ones by name: no closed one, nothing left of a removed one, no other contact's");
   assert.deepEqual(names("release notes"), ["release-notes"]);
   assert.deepEqual(names("zzz"), []);
+});
+
+// Review 2026-12-04 (@threads-neon HC-A2-6, High): on Android a closed thread gave way to its contact's main
+// conversation by OPENING it, which put it on top of the closed thread. Back returned to the closed thread, which
+// opened the main conversation again: two Back taps measured, both held in the main conversation.
+test("a closed thread leaves a screen stack by giving up its place, never by going under another screen", () => {
+  type Scr = { s: string; p?: string };
+  const THREAD = ACME + "/billing", main: Scr = { s: "conv", p: ACME };
+  // from the chat list: the thread's screen becomes the main conversation's, and Back goes to the list
+  assert.deepEqual(leaveClosedThread<Scr>([{ s: "chats" }, { s: "conv", p: THREAD }], THREAD, main),
+    { did: "replace", stack: [{ s: "chats" }, { s: "conv", p: ACME }] });
+  // a link in another contact's chat opened it: Back goes to that chat
+  assert.deepEqual(leaveClosedThread<Scr>([{ s: "chats" }, { s: "conv", p: BOB }, { s: "conv", p: THREAD }], THREAD, main),
+    { did: "replace", stack: [{ s: "chats" }, { s: "conv", p: BOB }, { s: "conv", p: ACME }] });
+  // a link in the contact's own main conversation opened it: that conversation is not shown twice
+  assert.deepEqual(leaveClosedThread<Scr>([{ s: "chats" }, { s: "conv", p: ACME }, { s: "conv", p: THREAD }], THREAD, main), { did: "back" });
+  // THE LOOP: whichever way it left, the closed thread is in no stack that results, so Back cannot return to it
+  for (const stack of [[{ s: "chats" }, { s: "conv", p: THREAD }], [{ s: "chats" }, { s: "conv", p: BOB }, { s: "conv", p: THREAD }]] as Scr[][]) {
+    const how = leaveClosedThread<Scr>(stack, THREAD, main);
+    assert.equal(how.did, "replace");
+    if (how.did === "replace") {
+      assert.equal(how.stack.length, stack.length, "nothing is put on top");
+      assert.ok(!how.stack.some((f) => f.p === THREAD));
+    }
+  }
+  // POSITIVE CONTROL for "none": the thread was left meanwhile (another screen is on top, or another thread)
+  assert.deepEqual(leaveClosedThread<Scr>([{ s: "chats" }, { s: "conv", p: THREAD }, { s: "info", p: THREAD }], THREAD, main), { did: "none" });
+  assert.deepEqual(leaveClosedThread<Scr>([{ s: "chats" }, { s: "conv", p: ACME + "/other" }], THREAD, main), { did: "none" });
+  assert.deepEqual(leaveClosedThread<Scr>([{ s: "chats" }], THREAD, main), { did: "none" });
+});
+
+// HC-A2-5 (Medium): the draft row's note looks for the box that scrolls its list to know whether it would be cut
+// off. Android's list scrolls in `.scr-body`, which the search did not name.
+test("the draft note finds the list's scroll box in every window, Android's too", () => {
+  assert.deepEqual(DRAFT_NOTE_SCROLLERS.split(", "), [".clist", ".scroll", ".scr-body"]);
 });

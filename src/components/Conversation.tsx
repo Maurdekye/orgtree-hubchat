@@ -44,6 +44,11 @@ interface Props {
   onBack?: () => void;
   onInfo: (m: Message) => void;
   onOpenAddr: (address: string) => void;
+  /** This chat (`thread`, its key) is a thread that is closed: show its contact's main conversation (`contact`) IN
+   *  ITS PLACE. A window with a screen stack gives it (Android.tsx): opening the main conversation on top would
+   *  leave the closed thread under it for Back to return to. Without it the contact's conversation is opened as any
+   *  other is. */
+  onLeaveClosed?: (thread: string, contact: string) => void;
   /** Desktop: an address in a message offers that contact's Contact info. */
   onContactInfo?: (address: string) => void;
   /** Contact info: desktop toggles the panel, Android opens the screen. */
@@ -62,7 +67,7 @@ interface Props {
   showMessage?: { id: string } | null;
 }
 
-export function Conversation({ peer, onBack, onInfo, onOpenAddr, onContactInfo, onContact, infoOn, onMenu, onCloseDm, onForward, showMessage }: Props) {
+export function Conversation({ peer, onBack, onInfo, onOpenAddr, onLeaveClosed, onContactInfo, onContact, infoOn, onMenu, onCloseDm, onForward, showMessage }: Props) {
   const platform = usePlatform();
   const isWin = useIsWindowsDesktop();
   const snap = useSnap();
@@ -81,7 +86,10 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onContactInfo, 
   // visible"): a thread that is closed while it is on screen, or that a link opened closed, gives way to its
   // contact's main conversation. (A thread no hub holds any more is history, not a closed thread: it stays.)
   const closedNow = !!threadName && !!threadInfo && !threadInfo.open;
-  useEffect(() => { if (closedNow) onOpenAddr?.(contact); }, [closedNow, contact, onOpenAddr]);
+  useEffect(() => {
+    if (!closedNow) return;
+    if (onLeaveClosed) onLeaveClosed(peer, contact); else onOpenAddr?.(contact);
+  }, [closedNow, peer, contact, onOpenAddr, onLeaveClosed]);
   // `@thread:` chips (lib/orgtreeRefs.ts): who is reading, and which threads this device has with this contact. One
   // object for the rows until a thread's NAME joins or leaves: a status that moves must not re-render every row.
   const myAddress = snap.state?.me?.address ?? "";
