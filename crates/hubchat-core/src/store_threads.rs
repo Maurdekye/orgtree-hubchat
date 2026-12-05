@@ -1344,4 +1344,45 @@ mod tests {
         s.upsert_synced(HUB, ME, &msg("a2", ME, Some("release-notes"), "2026-12-03T10:00:06.000Z")).unwrap();
         assert_eq!(s.chats().unwrap().iter().find(|c| c.peer == "acme.111111/release-notes").unwrap().needs_answer, 0);
     }
+
+    #[test]
+    fn thread_active_at_merge_normalizes_hub_clock_offsets() {
+        let s = store();
+        let hub_fast = "https://a-fast.example";
+        let hub_true = "https://b-true.example";
+        let hub_slow = "https://c-slow.example";
+        s.add_hub(hub_fast, "t0").unwrap();
+        s.add_hub(hub_true, "t0").unwrap();
+        s.add_hub(hub_slow, "t0").unwrap();
+        s.set_meta(&crate::store::clock_key(hub_fast), "600000").unwrap(); // +10m fast
+        s.set_meta(&crate::store::clock_key(hub_true), "0").unwrap();      // on time
+        s.set_meta(&crate::store::clock_key(hub_slow), "-600000").unwrap(); // -10m slow
+
+        let mut on_fast = t("1", "skew", "open", 1);
+        // Real time 12:00:00Z -> fast hub (+10m) reports 12:10:00Z
+        on_fast.active_at = Some("2026-12-05T12:10:00.000Z".into());
+        let mut on_true = t("2", "skew", "open", 1);
+        // Real time 12:05:00Z (5m NEWER) -> true hub (0m) reports 12:05:00Z
+        on_true.active_at = Some("2026-12-05T12:05:00.000Z".into());
+
+        s.hear_threads(hub_fast, &[ThreadChange::Is(on_fast)], false).unwrap();
+        s.hear_threads(hub_true, &[ThreadChange::Is(on_true)], false).unwrap();
+        let row = s.threads().unwrap().into_iter().find(|t| t.thread == "skew").unwrap();
+        assert_eq!(
+            (row.active_at.as_deref(), row.active_hub.as_deref()),
+            (Some("2026-12-05T12:05:00.000Z"), Some(hub_true)),
+            "true hub's genuinely newer event must outrank +10m fast hub's raw string"
+        );
+
+        // Now a -10m slow hub reports 11:58:00Z (real time 12:08:00Z, newest of all!)
+        let mut on_slow = t("3", "skew", "open", 1);
+        on_slow.active_at = Some("2026-12-05T11:58:00.000Z".into());
+        s.hear_threads(hub_slow, &[ThreadChange::Is(on_slow)], false).unwrap();
+        let row2 = s.threads().unwrap().into_iter().find(|t| t.thread == "skew").unwrap();
+        assert_eq!(
+            (row2.active_at.as_deref(), row2.active_hub.as_deref()),
+            (Some("2026-12-05T11:58:00.000Z"), Some(hub_slow)),
+            "slow hub's genuinely newest event must win and keep its original timestamp + hub"
+        );
+    }
 }
