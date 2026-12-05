@@ -324,3 +324,116 @@ async fn hub_upgrading_to_client_kinds_triggers_one_directory_refresh() {
     assert_eq!(dir[0].kind, "agent/org", "stored legacy kind must upgrade to canonical kind");
     assert!(s.meta(&directory_refresh_key(&url)).unwrap().is_none(), "refresh flag clears once done");
 }
+
+#[test]
+fn set_hub_client_kinds_atomically_sets_refresh_intent_for_synced_hub() {
+    let (_, _, s) = engine_with(&[A, B]);
+    // Hub A already has a saved sync cursor (simulates pre-2.8 hub upgraded to 2.8)
+    s.set_meta(&cursor_key(A), "1-0-0000000000000000").unwrap();
+    assert!(s.meta(&directory_refresh_key(A)).unwrap().is_none());
+
+    // Calling set_hub_client_kinds alone must atomically persist BOTH the
+    // capability and the pending directory refresh intent in one transaction.
+    assert!(s.set_hub_client_kinds(A, true).unwrap());
+    assert_eq!(
+        s.meta(&directory_refresh_key(A)).unwrap().as_deref(),
+        Some("yes"),
+        "capability upgrade on a synced hub must atomically mark directory refresh due"
+    );
+
+    // After refresh completes and clears the flag, a repeated true call must not re-arm it.
+    s.delete_meta(&directory_refresh_key(A)).unwrap();
+    assert!(!s.set_hub_client_kinds(A, true).unwrap());
+    assert!(s.meta(&directory_refresh_key(A)).unwrap().is_none());
+
+    // Hub B has no saved cursor (first sync sends whole roster): do not arm refresh.
+    assert!(s.set_hub_client_kinds(B, true).unwrap());
+    assert!(s.meta(&directory_refresh_key(B)).unwrap().is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn directory_refresh_keeps_pending_flag_on_503_and_retries() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_srv = calls.clone();
+    let task = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let calls = calls_srv.clone();
+            tokio::spawn(async move {
+                let (mut buf, mut chunk) = (Vec::new(), [0u8; 4096]);
+                loop {
+                    let n = stream.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let head = String::from_utf8_lossy(&buf);
+                let target = head.split(' ').nth(1).unwrap_or("");
+                let attempt = calls.fetch_add(1, Ordering::SeqCst);
+                let (code, json) = match attempt {
+                    // Attempt 0: transient 503 — must keep pending flag and return Err
+                    0 => (503, r#"{"detail":"temporarily unavailable"}"#.to_string()),
+                    // Attempt 1: succeeds with canonical kind — clears flag
+                    1 => {
+                        let kind = if target.contains("client_kinds=1") { "agent/org" } else { "org" };
+                        (200, format!(r#"{{"roster":[{{"slug":"acme.111111","kind":"{kind}","kind_at":500,"org_name":"Acme"}}]}}"#))
+                    }
+                    // Attempt 2: permanent 404 — clears flag and returns Ok
+                    _ => (404, r#"{"detail":"not found"}"#.to_string()),
+                };
+                let resp = format!(
+                    "HTTP/1.1 {code} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{json}",
+                    json.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let (e, _, s) = engine_with(&[&url]);
+    s.set_meta(&cursor_key(&url), "1-0-0000000000000000").unwrap();
+    s.set_meta(&directory_refresh_key(&url), "yes").unwrap();
+    let old_entry: crate::hub::RosterEntry = serde_json::from_value(serde_json::json!({
+        "slug": "acme.111111", "kind": "org", "org_name": "Acme"
+    }))
+    .unwrap();
+    s.set_roster(&url, &[old_entry]).unwrap();
+
+    let client = HubClient::new(HubAddress::parse(&url).unwrap());
+    let health: crate::hub::Health = serde_json::from_value(serde_json::json!({
+        "ok": true,
+        "name": "ck-retry",
+        "version": "2.8.0",
+        "features": ["sync", "client_kinds"]
+    }))
+    .unwrap();
+
+    // First attempt hits 503: must fail (retryable) and preserve pending refresh flag
+    let err = e.refresh_directory_once(&client, &url, &health).await;
+    assert!(err.is_err(), "HTTP 503 during directory refresh must return Err to retry");
+    assert_eq!(
+        s.meta(&directory_refresh_key(&url)).unwrap().as_deref(),
+        Some("yes"),
+        "HTTP 503 must not discard the pending directory refresh flag"
+    );
+    assert_eq!(s.directory().unwrap()[0].kind, "org");
+
+    // Second attempt succeeds with 200: upgrades kind and clears flag
+    e.refresh_directory_once(&client, &url, &health).await.unwrap();
+    assert_eq!(s.directory().unwrap()[0].kind, "agent/org");
+    assert!(s.meta(&directory_refresh_key(&url)).unwrap().is_none(), "refresh flag clears once succeeded");
+
+    // Permanent 404 control: does not loop forever; clears flag and returns Ok
+    s.set_meta(&directory_refresh_key(&url), "yes").unwrap();
+    e.refresh_directory_once(&client, &url, &health).await.unwrap();
+    assert!(s.meta(&directory_refresh_key(&url)).unwrap().is_none(), "permanent 404 clears refresh flag");
+
+    task.abort();
+}
