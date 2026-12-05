@@ -46,7 +46,7 @@ const two = (n: number) => String(n).padStart(2, "0");
 /** `sketch-YYYYMMDD-HHMMSS.png`, or `<picture>-drawn.png` for lines over a picture. */
 export function sketchName(over: string | null, when: Date): string {
   // (plain letters only: the name travels in a request header)
-  if (over) return (over.replace(/\.[^.]*$/, "").replace(/-drawn$/, "").replace(/[^\x20-\x7e]+/g, "").trim() || "picture") + "-drawn.png";
+  if (over) return (over.replace(/\.[^.]*$/, "").replace(/-drawn$/, "").replace(/[^\x20-\x7e]+/g, "").trim().slice(0, 100) || "picture") + "-drawn.png";
   return "sketch-" + when.getFullYear() + two(when.getMonth() + 1) + two(when.getDate()) + "-" + two(when.getHours()) + two(when.getMinutes()) + two(when.getSeconds()) + ".png";
 }
 

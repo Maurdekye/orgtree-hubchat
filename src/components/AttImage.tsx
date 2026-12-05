@@ -9,7 +9,7 @@ import { bytes } from "../lib/format";
 import { Icon } from "../lib/icons";
 import { attachmentMenu } from "../lib/attachmentActions";
 import { closeMenu, menuIsOpen, openMenu } from "../lib/ctxmenu";
-import { closeImage, openImage, usePreview, useShownImage } from "../lib/images";
+import { closeImage, imageType, openImage, usePreview, useShownImage } from "../lib/images";
 import { errText, openAttachment, openFile } from "../lib/native";
 import { attView } from "../lib/peers";
 import { onChatChange, useTransfer } from "../lib/store";
@@ -158,8 +158,10 @@ function Viewer({ m, a }: { m: Message; a: Attachment }) {
   const box = useHasBox(m.peer);
   const draw = () => {
     if (!url) return;
-    // (a copy of the picture: the preview cache may revoke its own URL while the page is open)
-    void fetch(url).then((r) => r.blob()).then((b) => {
+    // (its own copy of the picture: the preview cache may revoke its URL while the page is open; read from the app,
+    // not by fetching the blob URL, which the web version's content policy refuses)
+    void api.attachmentPreview(m.id, a.local_id).then((buf) => {
+      const b = new Blob([buf], { type: imageType(a.name) });
       const ask = () => requestSketch({ peer: m.peer, url: URL.createObjectURL(b), name: a.name, reply: m.id });
       // Android: the viewer's history entry comes off first, then the page opens with its own
       if (platform === "android") window.addEventListener("popstate", () => setTimeout(ask, 0), { once: true });

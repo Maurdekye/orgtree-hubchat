@@ -11,13 +11,15 @@ const TOOLS: [Tool, string][] = [["pen", "Pen"], ["line", "Line"], ["arrow", "Ar
 const WIDTHS: [number, string][] = [[1, "Thin"], [2.2, "Medium"], [5, "Thick"]];
 
 interface Props {
+  /** The chat is preparing a send: it cannot take the drawing yet. */
+  busy?: boolean;
   /** A picture to draw over; none for a blank page. */
   over?: { url: string; name: string } | null;
   onDone: (png: File) => void;
   onClose: () => void;
 }
 
-export function Sketch({ over, onDone, onClose }: Props) {
+export function Sketch({ over, busy, onDone, onClose }: Props) {
   const android = usePlatform() === "android";
   const canvas = useRef<HTMLCanvasElement>(null);
   const [size, setSize] = useState<{ w: number; h: number } | null>(() =>
@@ -57,13 +59,20 @@ export function Sketch({ over, onDone, onClose }: Props) {
   }, [size, strokes, live]);
 
   // closing with lines on the page takes a second press
-  const close = () => { if (strokes.length && !asked) setAsked(true); else onClose(); };
-  useBackCloses(android, onClose);
+  const close = () => { if (strokes.length && !asked) { setAsked(true); return false; } onClose(); return true; };
+  const closeRef = useRef(close);
+  closeRef.current = close;
+  useBackCloses(android, close);
+  const sent = useRef(false);
   const undo = () => { setAsked(false); setStrokes((s) => s.slice(0, -1)); };
   useEffect(() => {
-    const key = (e: KeyboardEvent) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") { e.preventDefault(); undo(); } };
-    window.addEventListener("keydown", key);
-    return () => window.removeEventListener("keydown", key);
+    const key = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") { e.preventDefault(); undo(); }
+      // Escape is the sheet's: nothing behind it closes
+      else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeRef.current(); }
+    };
+    window.addEventListener("keydown", key, true);
+    return () => window.removeEventListener("keydown", key, true);
   }, []);
 
   const at = (e: ReactPointerEvent): Pt => {
@@ -93,8 +102,11 @@ export function Sketch({ over, onDone, onClose }: Props) {
 
   const done = () => {
     const name = sketchName(over?.name ?? null, new Date());
+    // one press, one drawing
+    if (sent.current) return;
+    sent.current = true;
     canvas.current!.toBlob((blob) => {
-      if (!blob) { setErr("Couldn't make the picture"); return; }
+      if (!blob) { sent.current = false; setErr("Couldn't make the picture"); return; }
       onDone(new File([blob], name, { type: "image/png" }));
     }, "image/png");
   };
@@ -121,7 +133,7 @@ export function Sketch({ over, onDone, onClose }: Props) {
       {err ? <div className="sk-err" role="alert">{err}</div> : null}
       <div className="sk-foot">
         <button className="sk-btn" onClick={close}>{asked ? "Discard drawing?" : "Cancel"}</button>
-        <button className="sk-btn primary" disabled={!size || (!!over && !strokes.length)} onClick={done}>Attach to message</button>
+        <button className="sk-btn primary" disabled={busy || !size || (!!over && !strokes.length)} onClick={done}>Attach to message</button>
       </div>
     </Modal>
   );

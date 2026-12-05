@@ -1,4 +1,7 @@
 /* Fork: the drawing sheet */
+/* (the phone layout has no scrim styles of its own, and the sheet sits inside the message box's markup) */
+.scrim:has(> .modal.sketch) { position: fixed; inset: 0; z-index: 80; display: flex; align-items: center; justify-content: center; padding: 0; background: rgba(0, 0, 0, .6); }
+.modal.sketch { background: var(--panel); overflow: hidden; }
 .modal.sketch { width: min(1100px, 96vw); max-width: 96vw; height: 92vh; max-height: 92vh; display: flex; flex-direction: column; }
 [data-platform=android] .modal.sketch { width: 100vw; max-width: 100vw; height: 100dvh; max-height: 100dvh; border-radius: 0; padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); }
 .sk-tools { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; padding: 8px 12px; }

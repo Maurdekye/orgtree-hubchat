@@ -450,7 +450,7 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
     }
     setAtts(next);
   };
-  useImperativeHandle(ref, () => ({ addFiles: (sources) => void addFiles(sources), focus: () => ta.current?.focus(), busy: () => sending }));
+  useImperativeHandle(ref, () => ({ addFiles: (sources) => { if (!document.querySelector(".modal.sketch")) void addFiles(sources); }, focus: () => ta.current?.focus(), busy: () => sending }));
   // a file pasted into the box joins the attachments, an image since user 23:40Z and any file now (symmetry audit
   // ux10 S4, as Orgtree's composer); text still pastes as text. A file is read into memory to hand it to the app, so
   // one over MAX_PASTED_BYTES is refused with a pointer to the picker.
@@ -469,6 +469,7 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
   };
   // drawings (fork): a blank page from the box's own button, or lines over a picture asked for by the viewer
   const [blank, setBlank] = useState<string | null>(null);
+  useEffect(() => setBlank(null), [peer]);
   const asked = useSketchRequest(peer);
   useEffect(() => (off ? undefined : registerBox(peer)), [peer, off]);
   const drawing = asked ? { over: asked } : blank === peer ? { over: null } : null;
@@ -618,7 +619,7 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
       </div> : sending ? <div className="comp-preparing" role="status">Queuing message...</div> : null}
       {err || preparation?.error ? <div className="comp-err" role="alert"><Icon name="error" />{err || preparation?.error}</div> : null}
       {!below ? mentionList : null}
-      {drawing ? <Sketch over={drawing.over} onDone={drawn} onClose={endDrawing} /> : null}
+      {drawing ? <Sketch over={drawing.over} busy={sending} onDone={drawn} onClose={endDrawing} /> : null}
     </>
   );
   const meta = over

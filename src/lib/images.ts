@@ -19,6 +19,9 @@ export const previewable = (a: Attachment) => isImage(a.name) && a.bytes <= PREV
 const urls = new Map<string, Promise<string>>();
 const KEEP = 80;
 
+/** The picture type a file name says it is. */
+export const imageType = (name: string): string | undefined => MIME[ext(name)];
+
 function previewUrl(m: Message, a: Attachment): Promise<string> {
   const k = m.id + "/" + a.local_id;
   let p = urls.get(k);

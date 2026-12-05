@@ -119,7 +119,7 @@ let seq = 0;
 /** Android: the sheet holds a history entry of its own, so the system back
  *  button closes it and the screen below stays; closed any other way, it
  *  takes that entry back off without the screens seeing it. */
-export function useBackCloses(on: boolean, close: () => void) {
+export function useBackCloses(on: boolean, close: () => void | boolean) {
   const [id] = useState(() => ++seq);
   const closeRef = useRef(close);
   closeRef.current = close;
@@ -131,7 +131,8 @@ export function useBackCloses(on: boolean, close: () => void) {
     const pop = (e: PopStateEvent) => {
       if (history.state?.hubhelp === id) return;
       e.stopImmediatePropagation();
-      closeRef.current();
+      // false: it stays open (it asked something first), so its entry goes back on
+      if (closeRef.current() === false) history.pushState({ ...(history.state ?? {}), hubhelp: id }, "");
     };
     window.addEventListener("popstate", pop, true);
     return () => {
