@@ -291,9 +291,10 @@ pub struct Engine {
     /// This device is in use (focused, recently touched): our other devices
     /// keep quiet while it is (user 23:50Z).
     active: std::sync::atomic::AtomicBool,
-    /// The foreground thread open in the window, if any (`(contact, thread)`),
-    /// reported to hubs with `client_kinds` on `/api/devices/active`.
-    open_thread: Mutex<Option<(String, String)>>,
+    /// The foreground thread open in the window, if any
+    /// (`(contact, thread, orig_of)`), reported with each hub's originating
+    /// `thread_ref` to hubs with `client_kinds` on `/api/devices/active`.
+    open_thread: Mutex<Option<(String, String, Option<String>)>>,
     /// The drafts our user is writing now, for typing heartbeats
     /// (`engine_typing`; memory only).
     composing: engine_typing::Composing,
@@ -431,7 +432,10 @@ impl Engine {
             .and_then(|(contact, thread)| {
                 thread
                     .filter(|t| !contact.is_empty() && crate::chat::valid_thread(t))
-                    .map(|t| (contact.to_owned(), t.to_owned()))
+                    .map(|t| {
+                        let of = self.store.thread_of(contact, t).ok().flatten();
+                        (contact.to_owned(), t.to_owned(), of)
+                    })
             });
         let changed = {
             let mut cur = self.open_thread.lock().unwrap();
@@ -450,20 +454,50 @@ impl Engine {
 
     /// Tell each hub with the "active" feature (best effort: a hub that
     /// misses it lets the last word expire after 90 s). Hubs with
-    /// `client_kinds` also get the open foreground thread while active.
+    /// `client_kinds` also get the open foreground thread with that hub's
+    /// originating `thread_ref` while active (skipped on hubs that do not hold
+    /// that thread or after the conversation was dissolved and recreated).
     async fn report_active(&self, on: bool) {
         let (device_id, _) = self.device();
         let thread = if on { self.open_thread.lock().unwrap().clone() } else { None };
-        let clients: Vec<(HubClient, bool)> = self
+        let hub_refs: HashMap<String, String> = match &thread {
+            Some((w, t, orig_of)) => {
+                let cur_of = self.store.thread_of(w, t).ok().flatten();
+                let same_conv = match (orig_of.as_deref(), cur_of.as_deref()) {
+                    (Some(a), Some(b)) => a == b,
+                    (Some(_), None) => false,
+                    (None, _) => true,
+                };
+                if same_conv {
+                    self.store
+                        .thread_hubs(w, t)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|on_hub| !on_hub.id.is_empty())
+                        .map(|on_hub| (on_hub.hub, on_hub.id))
+                        .collect()
+                } else {
+                    HashMap::new()
+                }
+            }
+            None => HashMap::new(),
+        };
+        let clients: Vec<(String, HubClient, bool)> = self
             .hubs
             .lock()
             .unwrap()
-            .values()
-            .filter(|h| h.status.features.iter().any(|f| f == "active"))
-            .map(|h| (h.client.clone(), h.status.features.iter().any(|f| f == "client_kinds")))
+            .iter()
+            .filter(|(_, h)| h.status.features.iter().any(|f| f == "active"))
+            .map(|(url, h)| (url.clone(), h.client.clone(), h.status.features.iter().any(|f| f == "client_kinds")))
             .collect();
-        for (c, ck) in clients {
-            let pair = if ck { thread.as_ref().map(|(w, t)| (w.as_str(), t.as_str())) } else { None };
+        for (url, c, ck) in clients {
+            let pair = if ck {
+                thread.as_ref().and_then(|(w, t, _)| {
+                    hub_refs.get(&url).map(|id| (w.as_str(), t.as_str(), Some(id.as_str())))
+                })
+            } else {
+                None
+            };
             let _ = c.set_active_in(&self.me, &device_id, on, pair).await;
         }
     }

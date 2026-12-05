@@ -472,19 +472,23 @@ impl HubClient {
         self.set_active_in(me, device_id, active, None).await
     }
 
-    /// `set_active`, optionally naming the foreground `(with, thread)` for a
-    /// hub with `client_kinds` (Mail hub 2.8.0).
+    /// `set_active`, optionally naming the foreground `(with, thread, thread_ref)`
+    /// for a hub with `client_kinds` (Mail hub 2.8.0).
     pub async fn set_active_in(
         &self,
         me: &Identity,
         device_id: &str,
         active: bool,
-        thread: Option<(&str, &str)>,
+        thread: Option<(&str, &str, Option<&str>)>,
     ) -> Result<()> {
         self.session_work(async {
         let mut body = serde_json::json!({ "device_id": device_id, "active": active });
-        if let Some((with, name)) = thread {
-            body["thread"] = serde_json::json!({ "with": with, "thread": name });
+        if let Some((with, name, thread_ref)) = thread {
+            let mut obj = serde_json::json!({ "with": with, "thread": name });
+            if let Some(r) = thread_ref {
+                obj["thread_ref"] = serde_json::json!(r);
+            }
+            body["thread"] = obj;
         }
         let _: serde_json::Value = self
             .post_json(me, "/api/devices/active", &body, Duration::from_secs(20))
