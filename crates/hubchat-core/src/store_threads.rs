@@ -522,7 +522,8 @@ impl Store {
                 // close on its way reads closed also after a reopen was picked and taken back (HC-18)
                 "SELECT contact, thread, hub, COALESCE(owed, telling, open), active_now, active_at, created_by, created_at, state_by, state_at,
                         EXISTS(SELECT 1 FROM closed_dms d WHERE d.peer=threads.contact),
-                        COALESCE((SELECT value FROM meta WHERE key='threads.of.' || threads.contact || '/' || threads.thread), '')
+                        COALESCE((SELECT value FROM meta WHERE key='threads.of.' || threads.contact || '/' || threads.thread), ''),
+                        COALESCE((SELECT CAST(value AS INTEGER) FROM meta WHERE key='hub.clock_offset_ms.' || threads.hub), 0)
                  FROM threads ORDER BY contact, thread, hub",
             )?;
             let rows = st.query_map([], |r| {
@@ -539,19 +540,32 @@ impl Store {
                     r.get::<_, Option<String>>(9)?,
                     r.get::<_, bool>(10)?,
                     r.get::<_, String>(11)?,
+                    r.get::<_, i64>(12)?,
                 ))
             })?;
             let mut out: Vec<Thread> = Vec::new();
+            let mut best_adj: Option<i64> = None;
+            let adjusted = |at: Option<&str>, offset_ms: i64| -> Option<i64> {
+                at.and_then(history_ms).map(|ms| ms.saturating_sub(offset_ms))
+            };
             for row in rows {
-                let (contact, thread, hub, open, active, active_at, created_by, created_at, state_by, state_at, closed_dm, of) = row?;
+                let (contact, thread, hub, open, active, active_at, created_by, created_at, state_by, state_at, closed_dm, of, offset_ms) = row?;
                 let active = active.unwrap_or(false);
+                let cand_adj = adjusted(active_at.as_deref(), offset_ms);
                 match out.last_mut() {
                     Some(t) if t.contact == contact && t.thread == thread => {
                         t.open |= open;
                         t.active |= active;
-                        if active_at > t.active_at {
+                        let wins = match (cand_adj, best_adj) {
+                            (Some(c), Some(b)) => c > b,
+                            (Some(_), None) => true,
+                            (None, Some(_)) => false,
+                            (None, None) => active_at > t.active_at,
+                        };
+                        if wins {
                             t.active_at = active_at;
                             t.active_hub = Some(hub.clone());
+                            best_adj = cand_adj;
                         }
                         t.hubs.push(hub);
                         // the latest word on who changed it
@@ -566,6 +580,7 @@ impl Store {
                     }
                     _ => {
                         let active_hub = active_at.as_ref().map(|_| hub.clone());
+                        best_adj = cand_adj;
                         out.push(Thread {
                             key: crate::chat::key(&contact, Some(&thread)),
                             contact,
