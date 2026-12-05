@@ -4,7 +4,7 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { Icon, Logo } from "../lib/icons";
 import { shortWhen } from "../lib/format";
-import { displayName, isAgent, kindOf, msgTime, preview } from "../lib/peers";
+import { displayName, isAgent, kindCategory, kindOf, msgTime, preview } from "../lib/peers";
 import { getSnap, useSnap, useTypingPeers } from "../lib/store";
 import { blockEntry } from "./Block";
 import { openMenu, type MenuEntry, type MenuItem } from "../lib/ctxmenu";
@@ -14,11 +14,11 @@ import { needsAnswerLabel, rowClick } from "../lib/asks";
 import { markReadEntry } from "../lib/markread";
 import { REFETCH_LABEL, refetchChat } from "../lib/refetch";
 import { THREAD_NAME_MAX, contactOf, shownThread, threadOf } from "../lib/chatkey";
-import { DRAFT_NOTE_SCROLLERS, chatList, draftKey, draftView, isThreadRow, threadStatus, type DraftResult, type ListRow, type ThreadDraft } from "../lib/threads";
+import { DRAFT_NOTE_SCROLLERS, chatList, draftKey, draftView, isThreadRow, threadStatus, type ChatFilter, type DraftResult, type ListRow, type ThreadDraft } from "../lib/threads";
 import { draftTell, foldThreads, newThreadEntry, submitThreadDraft, threadMenu, useDraftStarts, useFolded, useThreadDraft } from "../lib/threadui";
 import { Addr, KindGlyph, PeerAvatar, Tick, pressKeys, usePlatform } from "./ui";
 
-export type ChatFilter = "all" | "agents" | "people";
+export type { ChatFilter };
 
 /** The list's rows: each contact's row, then its thread rows (lib/threads.ts `chatList`). `open` is the chat on
  *  screen, by its key. A row is the core's chat summary with what the list adds, all of it optional. */
@@ -31,6 +31,7 @@ export function useFilteredChats(filter: ChatFilter, q: string, open: string | n
     chats, threads, open, folded, draft: drafting, filter, q,
     name: (a) => displayName(byAddr.get(a), a),
     agent: (a) => isAgent(byAddr.get(a)),
+    category: (a) => kindCategory(byAddr.get(a)),
   }), [chats, threads, byAddr, open, folded, drafting, filter, q]);
   return { rows: list.rows, counts: list.counts, total: chats.length };
 }

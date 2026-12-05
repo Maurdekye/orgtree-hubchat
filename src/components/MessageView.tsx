@@ -8,7 +8,7 @@ import { Icon, iconHTML } from "../lib/icons";
 import { fullWhen, isLong, ms, num, time } from "../lib/format";
 import { esc, md } from "../lib/md";
 import { copyText, errText, openAttachment, openFile, openLink } from "../lib/native";
-import { attView, displayName, msgTime, preview, tickInfo, type Kind } from "../lib/peers";
+import { attView, displayName, kindBase, kindInfo, msgTime, preview, tickInfo, type Kind } from "../lib/peers";
 import { contactEntries, copyMentionEntry } from "./ChatList";
 import { foldAt, replyIds } from "../lib/replies";
 import { cardOf, type AnswerNote, type CardState } from "../lib/questions";
@@ -211,7 +211,7 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
   const quoteEl = (q: Message | null | undefined, id: string) => {
     if (q === null) return <div className="quote missing" key={id}>Original message is not on this device{noteEl(id)}</div>;
     if (!q) return null;
-    const kc = q.outgoing ? "k-me" : peerKind === "person" ? "" : "k-" + peerKind;
+    const kc = q.outgoing ? "k-me" : kindBase(peerKind) === "person" ? "" : kindInfo(peerKind).cls;
     return (
       <div className={"quote " + kc} key={id} onClick={(e) => { e.stopPropagation(); onJump(q.id); }} title="Show the original message" role="button" tabIndex={0} onKeyDown={pressKeys(() => onJump(q.id))}>
         <span className="q-who">{q.outgoing ? "You" : peerName}</span>

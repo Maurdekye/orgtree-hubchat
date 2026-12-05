@@ -816,7 +816,7 @@ export const mockApi: Api = {
     if (!hub) throw "This contact's hub has no threads yet (it needs Mail hub 2.7.0 or later).";
     const had = mockThreads.find((t) => t.contact === contact && t.thread === thread);
     if (had) return { thread: clone(had), existed: true };
-    const made: Thread = { key: contact + "/" + thread, contact, thread, open: true, hubs: [hub.url], of: Date.now() + "@" + hub.url, listening: c?.kind === "org" ? true : null, active_now: false,
+    const made: Thread = { key: contact + "/" + thread, contact, thread, open: true, hubs: [hub.url], of: Date.now() + "@" + hub.url, active: false, active_at: null, active_hub: null,
       created_by: st.me?.address ?? null, created_at: new Date().toISOString(), state_by: null, state_at: null, closed_dm: false };
     mockThreads.push(made);
     emit({ type: "threads" });

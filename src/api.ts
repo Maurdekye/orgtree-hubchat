@@ -303,11 +303,12 @@ export interface Thread {
    *  chat's window saves for a thread (its draft, its picked answers) says it, so a late save is not kept for
    *  the other. */
   of: string;
-  /** Whether the other side takes a new message in it now. Only a side that reports it has one (an org on Orgtree
-   *  4.9): null for a person, an older Orgtree, or a report that lapsed. */
-  listening: boolean | null;
-  /** The agent that handles it is in a turn right now. */
-  active_now: boolean;
+  /** The other side is active in this thread right now on any hub that holds it (Mail hub 2.8.0, `client_kinds`). */
+  active: boolean;
+  /** When the other side was last active in this thread (Mail hub 2.8.0, `client_kinds`). */
+  active_at: string | null;
+  /** The hub that said `active_at`: the time is on its clock (worded against its clock offset). */
+  active_hub?: string | null;
   created_by: string | null;
   created_at: string | null;
   state_by: string | null;
@@ -331,7 +332,7 @@ export interface ChatSummary {
 /** A directory row: one address merged across every hub that lists it. */
 export interface Contact {
   address: string;
-  /** org | chat | person ("" if unknown) */
+  /** person | agent | agent/org | subtype (<base>/<X>) | custom string ("" if unknown) */
   kind: string;
   org_name: string;
   username: string;

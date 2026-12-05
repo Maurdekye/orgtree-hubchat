@@ -2,7 +2,7 @@
 import type { Message } from "../api";
 import { Icon } from "../lib/icons";
 import { dayLabel, ms, timeSec } from "../lib/format";
-import { displayName, hubName, isAgent } from "../lib/peers";
+import { displayName, hubName, isAgent, isOrg } from "../lib/peers";
 import { forwardHead } from "../lib/forward";
 import { contactOf } from "../lib/chatkey";
 import { useSnap } from "../lib/store";
@@ -56,6 +56,7 @@ export function MessageInfoBody({ m }: { m: Message }) {
   const hubs = snap.state?.hubs || [];
   // (the message's `peer` is its chat's key: who it is with is the key's contact, lib/chatkey.ts)
   const c = snap.byAddr.get(contactOf(m.peer));
+  const org = isOrg(c);
   const agent = isAgent(c);
   const hub = hubName(hubs, m.hub);
   const when = (s: string | null) => { const t = ms(s); return t ? timeSec(t) + " · " + dayLabel(t) : null; };
@@ -78,7 +79,7 @@ export function MessageInfoBody({ m }: { m: Message }) {
   const steps = [
     { label: "Written on this device", at: m.created_at, note: "Your clock" },
     { label: "Sent: hub " + (hub || "") + " has it", at: m.received_at || (m.state === "sent" ? m.sent_at : null), note: "Hub clock: orders the conversation" },
-    { label: "Delivered", at: m.delivered_at, note: agent ? "In its org mailbox" : "On their device" },
+    { label: "Delivered", at: m.delivered_at, note: org ? "In its org mailbox" : agent ? "Delivered to the agent" : "On their device" },
     { label: "Read", at: m.read_at, note: agent ? "An agent or a person opened it" : "They opened the chat" },
   ];
   return (

@@ -51,17 +51,20 @@ export function installRecent(host: HTMLElement, invoke: MenuInvoke) {
       const slot = doc.createElement("span"); slot.className = "recent-activity";
       if (row.typing) { slot.innerHTML = spinner; slot.setAttribute("role", "img"); slot.setAttribute("aria-label", "Typing"); }
       else if (row.unread > 0) { const badge = doc.createElement("b"); badge.className = "recent-badge"; badge.textContent = row.unread > 99 ? "99+" : String(row.unread); slot.append(badge); }
-      const avatar = doc.createElement("span"); avatar.className = "recent-avatar k-" + (row.kind === "chat" ? "chat" : row.kind === "org" ? "org" : "person");
-      avatar.textContent = row.kind === "chat" ? ">_" : initials(row.name);
+      const isAgent = row.kind === "chat" || row.kind === "agent";
+      const avatarCls = isAgent ? "chat" : row.kind === "org" ? "org" : row.kind === "custom" ? "custom" : "person";
+      const fallbackText = isAgent ? ">_" : initials(row.name);
+      const avatar = doc.createElement("span"); avatar.className = "recent-avatar k-" + avatarCls;
+      avatar.textContent = fallbackText;
       const imageKey = row.peer + "\n" + row.pictureKey;
       const putPicture = (data: string | null | undefined, target = avatar) => {
-        if (!data || row.kind === "chat" || !/^[A-Za-z0-9+/=]+$/.test(data)) return;
+        if (!data || !/^[A-Za-z0-9+/=]+$/.test(data)) return;
         const img = doc.createElement("img"); img.alt = ""; img.src = "data:image/png;base64," + data;
-        img.addEventListener("error", () => { target.replaceChildren(); target.textContent = initials(row.name); }, { once: true });
+        img.addEventListener("error", () => { target.replaceChildren(); target.textContent = fallbackText; }, { once: true });
         target.replaceChildren(img);
       };
       putPicture(row.picture || images.get(imageKey));
-      if (!row.picture && row.pictureKey && !images.has(imageKey) && row.kind !== "chat") {
+      if (!row.picture && row.pictureKey && !images.has(imageKey)) {
         images.set(imageKey, null); const generation = next.generation;
         void run("hc_tray_recent_picture", { peer: row.peer, key: row.pictureKey }).then(data => {
           if (view?.generation !== generation || typeof data !== "string") return;

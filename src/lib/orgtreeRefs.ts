@@ -138,12 +138,17 @@ export interface OrefContext {
  *    orgtree:// links.
  *  `peer` is the chat's CONTACT (a thread's messages have its contact's org). `me` and `threads` (the names of the
  *  threads this device knows with that contact) make a `@thread:` reference to one of them the reader's own. */
+export function isOrgKind(raw: string): boolean {
+  const low = (raw || "").trim().toLowerCase();
+  return low === "org" || low.startsWith("org/") || low === "agent/org" || low.startsWith("agent/org/");
+}
+
 export function orefContext(o: {
   peer: string; peerKind: string; peerName: string; outgoing: boolean;
   desktop: boolean; links: boolean; orgs: readonly LocalOrg[]; windows?: boolean;
   me?: string; threads?: (thread: string) => boolean;
 }): OrefContext {
-  const org = o.peerKind === "org";
+  const org = isOrgKind(o.peerKind);
   const local = org ? o.orgs.find((x) => x.address === o.peer) ?? null : null;
   const thisPc = !!local || (o.outgoing && !org);
   const slugs = new Set(o.orgs.map((x) => x.slug));

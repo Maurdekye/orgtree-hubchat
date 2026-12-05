@@ -22,19 +22,20 @@ import type { PictureMeta } from "../api";
 import { avatarFallback } from "../lib/avatarFallback";
 import { Icon } from "../lib/icons";
 import { mentionReach } from "../lib/mentions";
-import { kindOf, type Kind } from "../lib/peers";
+import { kindBase, kindOf, type Kind } from "../lib/peers";
 import { usePicture } from "../lib/pictures";
 import { useSnap } from "../lib/store";
 
 /** The DM list's avatar at text size: the same picture, kind colours and shape. */
 function MarkAvatar({ kind, name, address, picture }: { kind: Kind | "me"; name: string; address: string; picture: PictureMeta | null | undefined }) {
   const fallback = avatarFallback(kind, name);
-  const src = usePicture(kind === "chat" ? undefined : address, picture);
+  const isAgentTerminal = kind !== "me" && kindBase(kind) === "agent";
+  const src = usePicture(address, picture);
   const [failed, setFailed] = useState<string | null>(null);
   const shown = src && src !== failed ? src : null;
   return (
-    <span className={"mmark av " + fallback.cls} aria-hidden="true" data-initials={shown || kind === "chat" ? undefined : fallback.text}>
-      {shown ? <img src={shown} alt="" onError={() => setFailed(shown)} /> : kind === "chat" ? <Icon name="terminal" /> : null}
+    <span className={"mmark av " + fallback.cls} aria-hidden="true" data-initials={shown || isAgentTerminal ? undefined : fallback.text}>
+      {shown ? <img src={shown} alt="" onError={() => setFailed(shown)} /> : isAgentTerminal ? <Icon name="terminal" /> : null}
     </span>
   );
 }

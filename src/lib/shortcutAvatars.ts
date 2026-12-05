@@ -2,7 +2,7 @@ import { useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { isTauri } from "../api";
 import { avatarPng } from "./avatarFallback";
-import { displayName, kindOf } from "./peers";
+import { displayName, kindBase } from "./peers";
 import { useSnap } from "./store";
 import { contactOf } from "./chatkey";
 
@@ -38,13 +38,13 @@ export function useShortcutAvatars() {
         for (const peer of new Set(snap.chats.map((row) => contactOf(row.peer)))) {
           if (!live) break;
           const contact = snap.byAddr.get(peer);
-          if (kindOf(contact) === "chat") continue;
           const name = displayName(contact, peer);
+          const kind = kindBase(contact);
           const background = !!contact?.picture?.sha256;
-          const png = avatarPng(kindOf(contact), name, background);
+          const png = avatarPng(kind, name, background);
           if (sent.get(peer) === png) continue;
           try {
-            await invoke("hc_shortcut_avatar", { owner, peer, name, kind: kindOf(contact), png, background });
+            await invoke("hc_shortcut_avatar", { owner, peer, name, kind, png, background });
             sent.set(peer, png);
           } catch { /* A closed DM or changed identity is no longer eligible. */ }
         }

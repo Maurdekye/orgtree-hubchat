@@ -89,6 +89,8 @@ const P = {
     folder: 'M20 6h-8l-2-2H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm0 12H4V8h16v10z',
     // a thread (Hubchat 1.6.0, docs/threads.md): Material "tag", the same path as a `@thread:` chip's mark (lib/orgtreeRefs.ts)
     thread: 'M20 10V8h-4V4h-2v4h-4V4H8v4H4v2h4v4H4v2h4v4h2v-4h4v4h2v-4h4v-2h-4v-4h4zm-6 4h-4v-4h4v4z',
+    // custom client kinds (Mail hub 2.8.0, feature `client_kinds`): Material "label"
+    label: 'M17.63 5.84C17.27 5.33 16.67 5 16 5L5 5.01C3.9 5.01 3 5.9 3 7v10c0 1.1.9 1.99 2 1.99L16 19c.67 0 1.27-.33 1.63-.84L22 12l-4.37-6.16z',
 };
 
 export type IconName = keyof typeof P;

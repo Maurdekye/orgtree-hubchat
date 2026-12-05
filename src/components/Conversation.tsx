@@ -11,7 +11,7 @@ import { bytes, dayLabel, dayStart, MAX_FILES } from "../lib/format";
 import { copyText, errText } from "../lib/native";
 import { openMenu } from "../lib/ctxmenu";
 import { mentionWireToken } from "../lib/mentions";
-import { displayName, hubByUrl, hubName, hubStatusText, kindInfo, kindOf, lastSeen, limitFor, msgTime, notOnYourHubs, offlineNote, peerHubs, dmPresence, preview, viaHub } from "../lib/peers";
+import { displayName, hubByUrl, hubName, hubStatusText, kindInfo, kindOf, limitFor, msgTime, notOnYourHubs, offlineNote, peerHubs, dmPresence, preview, threadLastSeen, viaHub } from "../lib/peers";
 import { scanSetup } from "../lib/setup";
 import { getSnap, isLocalId, refreshChats, useMessages, useSendRoute, useSnap, useTyping } from "../lib/store";
 import { FORWARD_MAX_MESSAGES } from "../lib/forward";
@@ -560,10 +560,10 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onLeaveClosed, 
   }, [msgs, newId, name, kind, byId, extra, quoteLists, cards, pending.picks, notes, platform, sel, hl, reply, canForwardHere, forwardOne, toggleSel, onPick, info, del, jump, onOpenAddr, onContactInfo, setup, isWin, closed, ownThreads]);
   rows.push(...msgRows);
   if (setup && (!setup.outcome || !msgs.some((m) => m.id === setup.reply_id))) rows.push(setupNote(setup, platform, isWin));
-  const p = dmPresence(c, hubs);
+  const p = dmPresence(c, hubs, threadInfo);
   useSeenTick(p.ticks);
   if (p.state === "offline" && msgs.some((m) => m.outgoing && m.state === "sent")) {
-    rows.push(<div className="sysnote" key="pend"><Icon name="schedule" />{offlineNote(name, lastSeen(c, hubs))}. Your message waits on hub {via?.name} and is delivered when they reconnect.</div>);
+    rows.push(<div className="sysnote" key="pend"><Icon name="schedule" />{offlineNote(name, threadLastSeen(c, threadInfo, hubs))}. Your message waits on hub {via?.name} and is delivered when they reconnect.</div>);
   }
   const waiting = msgs.some((m) => m.outgoing && (m.state === "queued" || m.state === "sending"));
   if (waiting && route?.pinned && !route.next) {
@@ -690,7 +690,7 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onLeaveClosed, 
           <div className="appbar">
             <button className="icon-btn" onClick={onBack} aria-label="Back"><Icon name="back" /></button>
             <div className="who" onClick={onContact} role="button" tabIndex={0} title="Contact info" onKeyDown={onContact ? pressKeys(onContact) : undefined}>
-              <PeerAvatar address={contact} c={c} hubs={hubs} size={40} dm />
+              <PeerAvatar address={contact} c={c} hubs={hubs} size={40} dm thread={threadInfo} />
               <div className="t">
                 <span className="n"><span className="ell">{name}</span> <KindGlyph kind={kind} />{threadName ? <span className="tname" title={"Thread " + shownThread(threadName)}><Icon name="thread" /><span className="ell">{shownThread(threadName)}</span></span> : null}</span>
                 <span className="s">{p.state === "disconnected" ? <Icon name="cloud_off" /> : null}{p.short}{tstatus ? " · " + tstatus.text : ""}{viaLabel && hubs.length > 1 ? " · " + viaLabel : ""}</span>
@@ -718,13 +718,13 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onLeaveClosed, 
   return (
     <section className="conv" role="main" ref={conv} onKeyDown={keys}>
       <div className="conv-head">
-        <span className="conv-av" onClick={onContact} onContextMenu={headMenu} title="Contact info"><PeerAvatar address={contact} c={c} hubs={hubs} size={40} dm /></span>
+        <span className="conv-av" onClick={onContact} onContextMenu={headMenu} title="Contact info"><PeerAvatar address={contact} c={c} hubs={hubs} size={40} dm thread={threadInfo} /></span>
         <div className="who" onClick={onContact} onContextMenu={headMenu} title="Contact info">
           <div className="n1"><span className="name">{name}</span>{c ? <KindChip kind={kind} /> : null}
             {threadName ? <span className="tname" title={"Thread " + shownThread(threadName)}><Icon name="thread" /><span className="ell">{shownThread(threadName)}</span></span> : null}
             {tstatus ? <span className={"crow-tstat " + tstatus.kind}>{tstatus.text}</span> : null}</div>
           <div className="n2" ref={line}>
-            <PresText c={c} hubs={hubs} dm />
+            <PresText c={c} hubs={hubs} dm thread={threadInfo} />
             <span className={"sep" + gone(parts.addr)} />
             <span className={"mono ell" + gone(parts.addr)}><Addr a={contact} net /></span>
             {routed ? <><span className={"sep" + gone(parts.hub)} /><HubChip peer={peer} route={route} who={name} /></>

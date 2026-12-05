@@ -12,7 +12,7 @@
 import { api, type ChatSummary, type Contact, type HubStatus, type Message } from "../api";
 import { useEffect, useMemo, useState } from "react";
 import { ms } from "./format";
-import { displayName, kindOf, msgTime, notOnYourHubs, peerHubs, presence, type Kind } from "./peers";
+import { displayName, isOrg, kindBase, kindOf, msgTime, notOnYourHubs, parseKind, peerHubs, presence, type KindBase } from "./peers";
 import { getSnap, type Snap } from "./store";
 import { contactOf } from "./chatkey";
 
@@ -29,9 +29,9 @@ export interface MentionToken {
   end: number;
   /** Text after any prefix, lowercased: the word filter within `kind`. */
   query: string;
-  /** The `@org:` / `@person:` / `@chat:` kind filter, or null for every kind
+  /** The `@org:` / `@person:` / `@agent:` / legacy `@chat:` kind filter, or null for every kind
    *  (plain `@` and `@net:`). A filter word only; never inserted or sent. */
-  kind: Kind | null;
+  kind: KindBase | null;
 }
 
 /** Replace fenced code blocks and inline code spans with spaces so mentions inside code are ignored. */
@@ -319,17 +319,17 @@ export function activeMentionToken(text: string, caret: number): MentionToken | 
   if (at < 0) return null;
   if (at > 0 && /[0-9A-Za-z._%+-]/.test(before[at - 1]!)) return null;
   const raw = before.slice(at + 1);
-  const m = /^(?:(net|org|person|chat):)?([A-Za-z0-9._-]*)$/i.exec(raw);
+  const m = /^(?:(net|org|person|agent|chat):)?([A-Za-z0-9._-]*)$/i.exec(raw);
   if (!m) return null;
   const prefix = m[1]?.toLowerCase();
-  const kind: Kind | null = prefix === "org" || prefix === "person" || prefix === "chat" ? prefix : null;
+  const kind: KindBase | null = prefix === "org" ? "org" : prefix === "person" ? "person" : prefix === "agent" || prefix === "chat" ? "agent" : null;
   return { start: at, end: pos, query: m[2]!.toLowerCase(), kind };
 }
 
 /** Filter and rank contacts for the `@` hint list (best match at index 0; caller reverses for bottom-up display):
- *  - Kind filtering: `kindFilter` (from an `@org:` / `@person:` / `@chat:` token, or the
- *    same prefix at the start of `query`) keeps only contacts of that kind, by the same
- *    `kindOf` every other surface shows; `net:` and no prefix keep every kind.
+ *  - Kind filtering: `kindFilter` (from an `@org:` / `@person:` / `@agent:` / legacy `@chat:` token, or the
+ *    same prefix at the start of `query`) keeps only contacts of that base kind, by the same
+ *    `kindBase` every other surface shows; `net:` and no prefix keep every kind.
  *  - Word-substring filtering on `/[-_./\s]+/` (typing narrows and never reorders).
  *  - Bucket 1 (`inTranscript`): contacts mentioned in the open chat (`recency`), newest first (`b.seq - a.seq`).
  *  - Bucket 2 (`rest`): remaining contacts ordered by `max(lastChatted, lastMentionedByMe)` descending,
@@ -341,13 +341,22 @@ export function filterMentionContacts(
   query: string,
   recency?: ReadonlyMap<string, number>,
   mentioned?: ReadonlyMap<string, number>,
-  kindFilter?: Kind | null,
+  kindFilter?: string | null,
 ): Contact[] {
   let q = query.trim().toLowerCase();
-  let kindWanted: Kind | null = kindFilter ?? null;
-  const pm = /^(net|org|person|chat):/.exec(q);
+  const normFilter = (f: string | null | undefined): KindBase | null => {
+    if (!f) return null;
+    const low = f.toLowerCase();
+    if (low === "org") return "org";
+    if (low === "person") return "person";
+    if (low === "agent" || low === "chat") return "agent";
+    if (low === "custom") return "custom";
+    return null;
+  };
+  let kindWanted: KindBase | null = normFilter(kindFilter);
+  const pm = /^(net|org|person|agent|chat):/.exec(q);
   if (pm) {
-    if (kindFilter === undefined && pm[1] !== "net") kindWanted = pm[1] as Kind;
+    if (kindFilter === undefined && pm[1] !== "net") kindWanted = normFilter(pm[1]);
     q = q.slice(pm[0].length);
   }
   const words = q.split(/[-_./\s]+/).filter(Boolean);
@@ -372,7 +381,7 @@ export function filterMentionContacts(
 
   for (const c of contacts) {
     const kind = kindOf(c);
-    if (kindWanted && kind !== kindWanted) continue;
+    if (kindWanted && kindBase(c) !== kindWanted) continue;
     const addr = c.address.toLowerCase();
     const name = displayName(c, c.address).toLowerCase();
     const org = (c.org_name || "").toLowerCase();
@@ -409,10 +418,10 @@ export function filterMentionContacts(
 }
 
 /** Canonical wire token inserted when completing a contact mention.
- *  A kind filter word (`org:` / `person:` / `chat:`) on a string form is
+ *  A kind filter word (`org:` / `person:` / `agent:` / `chat:`) on a string form is
  *  stripped like `net:`: filter words are never inserted or sent. */
 export function mentionWireToken(contact: Contact | string): string {
-  const addr = (typeof contact === "string" ? contact : contact.address).trim().replace(/^@?(?:net|org|person|chat):/i, "");
+  const addr = (typeof contact === "string" ? contact : contact.address).trim().replace(/^@?(?:net|org|person|agent|chat):/i, "");
   return "@net:" + addr;
 }
 
@@ -430,9 +439,14 @@ export function completeMentionText(
   return { text: next, caret: token.start + inserted.length };
 }
 
-/** A contact's type in the user's words, as Orgtree's hover names it
- *  (Orgtree netmentions.tsx, USER 2026-10-29 "(org, person, independent chat)"). */
-const TYPE_WORD = { org: "org", person: "person", chat: "independent chat" } as const;
+/** A contact's type word for hover tooltips (bare base uses concise word; subtypes and custom show exact string). */
+function mentionTypeWord(rawKind: string): string {
+  const { base, subtype, raw } = parseKind(rawKind);
+  if (base === "custom" || subtype) return raw;
+  if (base === "org") return "org";
+  if (base === "agent") return "agent";
+  return "person";
+}
 const PRESENCE_WORD = { online: "Online", busy: "Busy", dnd: "Do not disturb", offline: "Offline", disconnected: "Status unknown", locked: "In lockdown", blocked: "Blocked" } as const;
 
 /** How a mention of `address` shows (user 2026-10-29, docket
@@ -458,7 +472,7 @@ export function mentionReach(address: string, snap: Snap = getSnap()): MentionRe
   const listed = !!contact && peerHubs(contact, hubs).some((h) => h.state !== "disabled");
   const state = mine || listed ? "on" : snap.directory.length ? "off" : "unknown";
   const named = mine ? !!me!.name : !!(contact && (contact.org_name || contact.username));
-  const status = mine ? "You" : listed ? PRESENCE_WORD[presence(contact, hubs).state] + " · " + TYPE_WORD[kindOf(contact)] : null;
+  const status = mine ? "You" : listed ? PRESENCE_WORD[presence(contact, hubs).state] + " · " + mentionTypeWord(kindOf(contact)) : null;
   const title = state === "off" ? notOnYourHubs(name)
     : status ? [status, named ? name : null, mine ? null : contact?.blurb, named ? "@net:" + address : null, "Open chat"].filter(Boolean).join("\n")
     : "@net:" + address;
@@ -485,7 +499,7 @@ export function resolveMentionTarget(
       const addr = c.address.toLowerCase();
       return (
         addr === target ||
-        (c.kind === "org" && (addr.startsWith(target + ".") || c.org_name.toLowerCase() === target))
+        (isOrg(c) && (addr.startsWith(target + ".") || c.org_name.toLowerCase() === target))
       );
     });
     const slug = found ? found.address : target;

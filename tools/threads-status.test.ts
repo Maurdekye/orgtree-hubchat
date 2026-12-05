@@ -9,18 +9,17 @@ import {
 } from "../src/lib/threads.ts";
 import type { Thread } from "../src/api";
 
-const said = (open: boolean, listening: boolean | null, active_now: boolean) => threadStatus({ open, listening, active_now });
+const said = (open: boolean) => threadStatus({ open });
 
-// user 2026-12-04 13:34Z (alpha.1): "just remove the whole "active / active now" labels from threads generally, just
-// keep the "last seen" info"; 13:35Z: "doesn't make sense for threads with people"
-test("an open thread reads nothing, whatever the other side reports of it: no Active, Inactive or Active now", () => {
-  for (const listening of [true, false, null]) for (const now of [true, false]) assert.equal(said(true, listening, now), null, `${listening} ${now}`);
+// user 2026-12-04 13:34Z (alpha.1) & 2026-12-05 (client_kinds): legacy thread_status
+// (`listening` / Active / Inactive) is retired; open threads show no status pill.
+test("an open thread reads nothing: no Active, Inactive or Active now pill", () => {
+  assert.equal(said(true), null);
   assert.equal(THREAD_CLOSED, "Closed");
 });
 
-test("a closed thread reads Closed, whatever was last reported for it", () => {
-  for (const listening of [true, false, null]) for (const now of [true, false]) assert.deepEqual(said(false, listening, now), { text: "Closed", kind: "closed" });
-  assert.deepEqual(said(false, true, true), { text: "Closed", kind: "closed" }, "POSITIVE CONTROL: the one label that is left");
+test("a closed thread reads Closed", () => {
+  assert.deepEqual(said(false), { text: "Closed", kind: "closed" });
 });
 
 test("a thread none of our hubs holds any more is history only: it reads Closed", () => {
@@ -29,7 +28,7 @@ test("a thread none of our hubs holds any more is history only: it reads Closed"
 });
 
 const thread = (contact: string, name: string, o: Partial<Thread> = {}): Thread => ({
-  key: contact + "/" + name, contact, thread: name, open: true, hubs: [], of: "", listening: null, active_now: false,
+  key: contact + "/" + name, contact, thread: name, open: true, hubs: [], of: "", active: false, active_at: null, active_hub: null,
   created_by: null, created_at: null, state_by: null, state_at: null, closed_dm: false, ...o });
 
 test("a chat key finds its thread in the catalog; a main conversation and an unknown thread find none", () => {

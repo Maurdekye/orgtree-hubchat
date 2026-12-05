@@ -5,13 +5,13 @@
 import { useState } from "react";
 import type { Contact, HubStatus } from "../api";
 import { Icon } from "../lib/icons";
-import { displayName, kindOf, lastAround, presence, type Kind } from "../lib/peers";
+import { displayName, kindBase, kindOf, lastAround, presence, type KindBase } from "../lib/peers";
 import { useSnap } from "../lib/store";
 import { HubHelpLink } from "./HubHelp";
 import { chatMenu } from "./ChatList";
 import { Addr, KindGlyph, Modal, ModalHead, PeerAvatar, pressKeys, usePlatform, useSeenTick } from "./ui";
 
-type KindF = "all" | Kind;
+type KindF = "all" | KindBase;
 
 /** What a device waiting to be linked says about itself (src-tauri/src/link.rs). */
 const LINK_WAITING = "Waiting to be linked to a Hubchat identity";
@@ -60,9 +60,10 @@ export function Directory({ onOpen, onClose, onBack, onInfo }: { onOpen: (addres
   const [hub, setHub] = useState<string>("all");
 
   const all = listed(snap.directory, me?.address);
+  const hasCustom = all.some((c) => kindBase(c) === "custom") || kf === "custom";
   const qq = q.trim().toLowerCase();
   const shown = all.filter((c) => {
-    if (kf !== "all" && kindOf(c) !== kf) return false;
+    if (kf !== "all" && kindBase(c) !== kf) return false;
     if (hub !== "all" && !c.hubs.includes(hub)) return false;
     if (qq && !(displayName(c, c.address).toLowerCase().includes(qq) || c.address.includes(qq) || c.blurb.toLowerCase().includes(qq))) return false;
     return true;
@@ -86,7 +87,7 @@ export function Directory({ onOpen, onClose, onBack, onInfo }: { onOpen: (addres
   const hchip = (u: string, label: string) => <button key={u} className={"fchip hubf" + (hub === u ? " on" : "")} onClick={() => setHub(u)}>{label}</button>;
   const filters = (
     <>
-      {fchip("all", "All")}{fchip("person", "People")}{fchip("org", "Orgs")}{fchip("chat", "Chats")}
+      {fchip("all", "All")}{fchip("person", "People")}{fchip("org", "Orgs")}{fchip("agent", "Agents")}{hasCustom ? fchip("custom", "Other") : null}
       {hubs.length > 1 ? <><span className="fsep" />{platform === "desktop" ? <span className="flabel">Hubs</span> : null}{hchip("all", platform === "android" ? "All hubs" : "All")}{hubs.map((h) => hchip(h.url, h.name))}</> : null}
     </>
   );

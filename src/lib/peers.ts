@@ -2,7 +2,7 @@
 // the directory and the hub statuses the core reports.
 import { heldHubs } from "./threads";
 import { lockedPresence } from "./lockdown";
-import type { Attachment, Contact, HubStatus, Message, MyStatus } from "../api";
+import type { Attachment, Contact, HubStatus, Message, MyStatus, Thread } from "../api";
 import { ago, bytes, ms } from "./format";
 import { isImage } from "./images";
 import { plain } from "./md";
@@ -10,19 +10,18 @@ import type { IconName } from "./icons";
 import { translatedText } from "./translation";
 import { lastSeenWords, withSeen } from "./lastseen";
 import { forwardPreview } from "./forward";
+import {
+  isAgentKind, isCustomKindRaw, isOrgKind, kindBaseOf, kindCategoryOf, kindInfo, kindOfRaw, parseKind,
+  type Kind, type KindBase, type KindCategory, type KindInfo, type ParsedKind,
+} from "./kinds";
 
-export type Kind = "org" | "chat" | "person";
-export const kindOf = (c: Contact | undefined): Kind => (c?.kind === "org" || c?.kind === "chat" ? c.kind : "person");
-export const isAgent = (c: Contact | undefined) => kindOf(c) !== "person";
-
-/** `what` describes the kind (Contact info); `intro` is the empty chat's
- *  one line (user 2026-10-09 07:26Z: "a simple 5-10 word summary"). */
-export interface KindInfo { label: string; short: string; icon: IconName; cls: string; what: string; intro: string }
-export function kindInfo(kind: Kind): KindInfo {
-  if (kind === "org") return { label: "Orgtree org", short: "Org", icon: "org", cls: "k-org", what: "An Orgtree organization. Its agents read and answer mail sent to this address.", intro: "An Orgtree org; its agents reply here." };
-  if (kind === "chat") return { label: "Agent session", short: "Session", icon: "terminal", cls: "k-chat", what: "A single AI agent session (such as Claude Code or Codex) connected to the hub.", intro: "An AI agent session; it replies here." };
-  return { label: "Person", short: "Person", icon: "person", cls: "k-person", what: "A person using Hubchat.", intro: "A person using Hubchat; they reply here." };
-}
+export { kindInfo, parseKind, type Kind, type KindBase, type KindCategory, type KindInfo, type ParsedKind };
+export const kindOf = (c: Contact | undefined): Kind => kindOfRaw(c?.kind);
+export const kindBase = (c: Contact | string | undefined): KindBase => kindBaseOf(typeof c === "string" ? c : c?.kind);
+export const isOrg = (c: Contact | string | undefined): boolean => isOrgKind(typeof c === "string" ? c : c?.kind);
+export const isAgent = (c: Contact | string | undefined): boolean => isAgentKind(typeof c === "string" ? c : c?.kind);
+export const isCustomKind = (c: Contact | string | undefined): boolean => isCustomKindRaw(typeof c === "string" ? c : c?.kind);
+export const kindCategory = (c: Contact | undefined): KindCategory => kindCategoryOf(c?.kind);
 
 /** contact.org_name || contact.username || the address. */
 export const displayName = (c: Contact | undefined, address: string) => (c && (c.org_name || c.username)) || address;
@@ -69,6 +68,17 @@ export function lastSeen(c: Contact | undefined, hubs: HubStatus[]): { words: st
   return lastSeenWords({ known: knowsLastActive(c, hubs), online: c.online, active: !!c.active, activeAt: ms(c.active_at), hubOffset: saidOffset(c, hubs), lastCall: ms(c.last_seen) }, ago);
 }
 
+/** Per-thread "active now" / "last seen <ago>" (Mail hub 2.8.0, `client_kinds`): uses the thread's own peer activity
+ *  when reported, falling back to the contact's overall last seen when the thread has no per-thread data yet. */
+export function threadLastSeen(c: Contact | undefined, t: Thread | undefined, hubs: HubStatus[]): { words: string; ticks: boolean } | null {
+  if (!c) return null;
+  if (t && (t.active || t.active_at)) {
+    const hubOffset = t.active_hub ? hubs.find((h) => h.url === t.active_hub)?.clock_offset_ms ?? 0 : 0;
+    return lastSeenWords({ known: true, online: c.online, active: !!t.active, activeAt: ms(t.active_at), hubOffset, lastCall: 0 }, ago);
+  }
+  return lastSeen(c, hubs);
+}
+
 /** For ordering by how recently someone was around: their last active time
  *  where a hub says it, else their last call. */
 export const lastAround = (c: Contact) => (c.active ? Date.now() : ms(c.active_at) || ms(c.last_seen));
@@ -95,7 +105,7 @@ export function myPresence(status: MyStatus, hubs: HubStatus[]): { state: PresSt
   return { state, title: "Your status: " + STATUS_WORD[status] + why };
 }
 
-export function presence(c: Contact | undefined, hubs: HubStatus[]): Omit<Presence, "state"> & { state: ShownState } {
+export function presence(c: Contact | undefined, hubs: HubStatus[], t?: Thread): Omit<Presence, "state"> & { state: ShownState } {
   // lockdown (Mail hub 2.6.0): closed, the lock replaces their whole status, everywhere (user 2026-11-25 13:26Z)
   const locked = lockedPresence(c);
   if (locked) return locked;
@@ -104,7 +114,7 @@ export function presence(c: Contact | undefined, hubs: HubStatus[]): Omit<Presen
     const names = peerHubs(c, hubs).map((h) => h.name);
     return { state: "disconnected", text: "Status unknown — no connection to " + (names.join(" or ") || "their hub"), short: "status unknown", ticks: false };
   }
-  const seen = lastSeen(c, hubs);
+  const seen = t ? threadLastSeen(c, t, hubs) : lastSeen(c, hubs);
   const word = (state: PresState, text: string): Presence => ({ state, ...withSeen(text, state === "offline", seen), ticks: !!seen?.ticks });
   if (c.online && c.dnd) return word("dnd", "Do not disturb");
   if (c.online && c.busy) return word("busy", "Busy");
@@ -114,10 +124,10 @@ export function presence(c: Contact | undefined, hubs: HubStatus[]): Omit<Presen
 
 /** In their DM and Contact info a block wins over presence (Mail hub 2.6.0; user 2026-11-24 18:56Z "their status
  *  appears as a red cancel sign in their dm", 19:06Z the blocked side is shown it too). Lists elsewhere show presence. */
-export function dmPresence(c: Contact | undefined, hubs: HubStatus[]): Omit<Presence, "state"> & { state: ShownState } {
+export function dmPresence(c: Contact | undefined, hubs: HubStatus[], t?: Thread): Omit<Presence, "state"> & { state: ShownState } {
   if (c?.blocked) return { state: "blocked", text: "Blocked", short: "blocked", ticks: false };
   if (c?.blocked_by) return { state: "blocked", text: "Has blocked you", short: "has blocked you", ticks: false };
-  return presence(c, hubs);
+  return presence(c, hubs, t);
 }
 
 /** The per-message limit for a chat: the connected hub that reaches them,

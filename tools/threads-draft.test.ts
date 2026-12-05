@@ -15,7 +15,7 @@ import type { Thread } from "../src/api";
 
 const ACME = "acme.ann.111111", BOB = "bob.222222";
 const thread = (contact: string, name: string, open = true): Thread => ({
-  key: contact + "/" + name, contact, thread: name, open, hubs: ["https://hub.invalid"], of: "1@https://hub.invalid", listening: null, active_now: false,
+  key: contact + "/" + name, contact, thread: name, open, hubs: ["https://hub.invalid"], of: "1@https://hub.invalid", active: false, active_at: null, active_hub: null,
   created_by: null, created_at: null, state_by: null, state_at: null, closed_dm: false });
 
 /** The row as the window keeps it: one draft, changed only through the reducer. */

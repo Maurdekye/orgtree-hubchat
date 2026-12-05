@@ -1,0 +1,126 @@
+// Client kinds & custom-kind filter tests (Hubchat 1.6.1, Mail hub 2.8.0 `client_kinds`).
+//   node --test tools/client-kinds.test.ts
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  isAgentKind, isCustomKindRaw, isOrgKind, kindBaseOf, kindCategoryOf, kindInfo, parseKind,
+} from "../src/lib/kinds.ts";
+import { chatList } from "../src/lib/threads.ts";
+import { isOrgKind as refIsOrgKind, orefContext } from "../src/lib/orgtreeRefs.ts";
+import type { ChatSummary, Message } from "../src/api";
+
+test("parseKind classifies canonical, legacy, subtype and custom client kinds while preserving case", () => {
+  assert.deepEqual(parseKind(""), { base: "person", subtype: null, raw: "person" });
+  assert.deepEqual(parseKind(undefined), { base: "person", subtype: null, raw: "person" });
+  assert.deepEqual(parseKind("person"), { base: "person", subtype: null, raw: "person" });
+  assert.deepEqual(parseKind("Person/Family"), { base: "person", subtype: "Family", raw: "Person/Family" });
+  assert.deepEqual(parseKind("agent"), { base: "agent", subtype: null, raw: "agent" });
+  assert.deepEqual(parseKind("chat"), { base: "agent", subtype: null, raw: "chat" });
+  assert.deepEqual(parseKind("Agent/CodeBot"), { base: "agent", subtype: "CodeBot", raw: "Agent/CodeBot" });
+  assert.deepEqual(parseKind("chat/legacy-bot"), { base: "agent", subtype: "legacy-bot", raw: "chat/legacy-bot" });
+  assert.deepEqual(parseKind("agent/org"), { base: "org", subtype: null, raw: "agent/org" });
+  assert.deepEqual(parseKind("org"), { base: "org", subtype: null, raw: "org" });
+  assert.deepEqual(parseKind("agent/org/Ops"), { base: "org", subtype: "Ops", raw: "agent/org/Ops" });
+  assert.deepEqual(parseKind("org/Ops/Tier2"), { base: "org", subtype: "Ops/Tier2", raw: "org/Ops/Tier2" });
+  assert.deepEqual(parseKind("Bridge/Slack"), { base: "custom", subtype: null, raw: "Bridge/Slack" });
+});
+
+test("kindInfo displays subtype suffixes on cards and full context in tooltips / descriptions", () => {
+  const bareOrg = kindInfo("agent/org");
+  assert.equal(bareOrg.label, "Orgtree org");
+  assert.equal(bareOrg.cls, "k-org");
+  assert.equal(bareOrg.icon, "org");
+
+  const subOrg = kindInfo("agent/org/Ops");
+  assert.equal(subOrg.label, "Ops");
+  assert.equal(subOrg.full, "Orgtree org · agent/org/Ops");
+  assert.equal(subOrg.cls, "k-org");
+  assert.ok(subOrg.what.includes("agent/org/Ops"));
+
+  const bareAgent = kindInfo("agent");
+  assert.equal(bareAgent.label, "Agent");
+  assert.equal(bareAgent.cls, "k-chat");
+  assert.equal(bareAgent.icon, "terminal");
+
+  const subAgent = kindInfo("agent/Triage");
+  assert.equal(subAgent.label, "Triage");
+  assert.equal(subAgent.full, "Agent · agent/Triage");
+  assert.equal(subAgent.cls, "k-chat");
+
+  const subPerson = kindInfo("person/VIP");
+  assert.equal(subPerson.label, "VIP");
+  assert.equal(subPerson.full, "Person · person/VIP");
+  assert.equal(subPerson.cls, "k-person");
+
+  const custom = kindInfo("Bridge/Slack");
+  assert.equal(custom.label, "Bridge/Slack");
+  assert.equal(custom.cls, "k-custom");
+  assert.equal(custom.icon, "label");
+  assert.ok(custom.what.includes("Bridge/Slack"));
+});
+
+test("kind predicates and chatList Other filter bucket custom kinds separately from Agents and People", () => {
+  const kinds: Record<string, string> = {
+    "acme.111111": "agent/org/ops",
+    "bot.222222": "agent/worker",
+    "ann.333333": "person/family",
+    "bridge.444444": "Bridge/Slack",
+  };
+  assert.equal(isOrgKind(kinds["acme.111111"]), true);
+  assert.equal(isAgentKind(kinds["acme.111111"]), true);
+  assert.equal(isAgentKind(kinds["bot.222222"]), true);
+  assert.equal(isOrgKind(kinds["bot.222222"]), false);
+  assert.equal(isCustomKindRaw(kinds["bridge.444444"]), true);
+  assert.equal(kindBaseOf(kinds["ann.333333"]), "person");
+
+  const chat = (peer: string, min: number): ChatSummary => ({
+    peer,
+    last: { id: peer, peer, created_at: new Date(Date.UTC(2026, 11, 5, 10, min)).toISOString() } as Message,
+    unread: 0,
+    needs_answer: 0,
+  });
+  const chats = [
+    chat("acme.111111", 4),
+    chat("bot.222222", 3),
+    chat("ann.333333", 2),
+    chat("bridge.444444", 1),
+  ];
+  const run = (filter: "all" | "agents" | "people" | "other") =>
+    chatList({
+      chats,
+      threads: [],
+      open: null,
+      folded: new Set(),
+      filter,
+      q: "",
+      name: (a) => a,
+      agent: (a) => isAgentKind(kinds[a]),
+      category: (a) => kindCategoryOf(kinds[a]),
+    });
+
+  const all = run("all");
+  assert.deepEqual(all.counts, { all: 4, agents: 2, people: 1, other: 1 });
+  assert.deepEqual(run("agents").rows.map((r) => r.peer), ["acme.111111", "bot.222222"]);
+  assert.deepEqual(run("people").rows.map((r) => r.peer), ["ann.333333"]);
+  assert.deepEqual(run("other").rows.map((r) => r.peer), ["bridge.444444"]);
+});
+
+test("Orgtree deep links inherit for agent/org and agent/org/* subtypes", () => {
+  for (const kind of ["org", "agent/org", "agent/org/ops", "ORG/Lab"]) {
+    assert.equal(refIsOrgKind(kind), true, kind);
+    const ctx = orefContext({
+      peer: "acme.ann.111111",
+      peerKind: kind,
+      peerName: "Acme",
+      outgoing: false,
+      desktop: true,
+      links: true,
+      orgs: [{ slug: "acme", name: "Acme", address: "acme.ann.111111" }],
+    });
+    assert.equal(ctx.opens("acme"), true, kind);
+    assert.equal(ctx.nodes?.slug, "acme", kind);
+  }
+  for (const kind of ["agent", "agent/worker", "person", "Bridge/Slack"]) {
+    assert.equal(refIsOrgKind(kind), false, kind);
+  }
+});

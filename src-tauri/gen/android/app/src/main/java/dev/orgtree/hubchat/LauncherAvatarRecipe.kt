@@ -5,11 +5,19 @@ import java.util.Locale
 
 internal data class LauncherColors(val background: Int, val foreground: Int)
 internal object LauncherAvatarRecipe {
-  private val dark = arrayOf(LauncherColors(0xff3a3a3d.toInt(), 0xffd4d4d4.toInt()), LauncherColors(0x33d97757.toInt(), 0xffe3896b.toInt()))
+  private val dark = arrayOf(LauncherColors(0xff3a3a3d.toInt(), 0xffd4d4d4.toInt()), LauncherColors(0x33d97757.toInt(), 0xffe3896b.toInt()), LauncherColors(0x2b7cc0ff.toInt(), 0xff7cc0ff.toInt()), LauncherColors(0x2ec09cf7.toInt(), 0xffc09cf7.toInt()))
   private val darkSurface = 0xff1f1f1f.toInt()
-  private val light = arrayOf(LauncherColors(0xffdde2e8.toInt(), 0xff3b4450.toInt()), LauncherColors(0x2ed97757.toInt(), 0xffb04f2c.toInt()))
+  private val light = arrayOf(LauncherColors(0xffdde2e8.toInt(), 0xff3b4450.toInt()), LauncherColors(0x2ed97757.toInt(), 0xffb04f2c.toInt()), LauncherColors(0x2123679e.toInt(), 0xff23679e.toInt()), LauncherColors(0x216e44b5.toInt(), 0xff6e44b5.toInt()))
   private val lightSurface = 0xfff6f7f9.toInt()
-  fun colors(kind: String, night: Boolean): LauncherColors = (if (night) dark else light)[if (kind == "org") 1 else 0]
+  fun colors(kind: String, night: Boolean): LauncherColors {
+    val palette = if (night) dark else light
+    return when (kind) {
+      "org" -> palette[1]
+      "agent", "chat" -> palette[2]
+      "custom" -> palette[3]
+      else -> palette[0]
+    }
+  }
   fun over(foreground: Int, background: Int): Int {
     val alpha = foreground ushr 24
     var result = 0xff000000.toInt()

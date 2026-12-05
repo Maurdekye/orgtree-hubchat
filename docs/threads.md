@@ -123,11 +123,9 @@ every thread, oldest first, a thread's file with the thread's name; "Show in cha
 ### Status
 
 A thread reads **Closed** beside its name in its header when it is closed or no hub holds it any more (a closed
-thread has no row in the chat list; what is left of a removed thread has one, and reads Closed there). An open thread reads nothing: there is no Active, Inactive or Active now (user 2026-12-04: "just remove
-the whole "active / active now" labels from threads generally, just keep the "last seen" info"). What the other
-side reports of a thread (`listening`, `active_now`) is still received and stored; nothing shows it.
+thread has no row in the chat list; what is left of a removed thread has one, and reads Closed there). An open thread reads nothing: there is no Active, Inactive or Active now badge (user 2026-12-04 and 2026-12-05). Legacy `thread_status` (`listening`) is retired.
 
-The presence dot and the "last seen" line stay on the contact.
+On Mail hub 2.8.0+ (`client_kinds`), each thread carries per-thread peer `"active now"` / `"last seen <ago>"` (`thread_active` + `active_at`; `src/lib/peers.ts` `threadLastSeen`), shown on the thread header's presence line and offline note (falling back to the contact's last seen when a thread has no per-thread activity yet). While Hubchat is active in the foreground on a thread, `/api/devices/active` reports `{ with, thread }` to `client_kinds` hubs.
 
 ### Links and notifications
 

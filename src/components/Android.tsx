@@ -71,7 +71,8 @@ export function Chats({ go, close, showQuestion }: { go: (s: Scr) => void; close
   const [filter, setFilter] = useState<ChatFilter>("all");
   const [q, setQ] = useState("");
   const [searching, setSearching] = useState(false);
-  const { rows, total } = useFilteredChats(filter, q, null);
+  const { rows, counts, total } = useFilteredChats(filter, q, null);
+  const hasOther = counts.other > 0 || filter === "other";
   // a thread is being named in the list: New chat steps aside (review 2026-12-04, @threads-neon: with the draft
   // row at the list's bottom edge the button lay over the row's own button)
   const drafting = !!useThreadDraft();
@@ -95,7 +96,7 @@ export function Chats({ go, close, showQuestion }: { go: (s: Scr) => void; close
       <HubBanner />
       <FileBackgroundBanner />
       <RecoveryBanner onShow={() => go({ s: "set", tab: "recovery" })} />
-      <div className="fchips">{f("all", "All")}{f("agents", "Agents")}{f("people", "People")}</div>
+      <div className="fchips">{f("all", "All")}{f("agents", "Agents")}{f("people", "People")}{hasOther ? f("other", "Other") : null}</div>
       <div className="scr-body" role="main">
         {!total && !rows.length ? <EmptyChats onNew={() => go({ s: "newchat" })} />
           : rows.length ? <><ChatRows rows={rows} selected={null} onOpen={(p) => go({ s: "conv", p })} onInfo={(p) => go({ s: "info", p })} onCloseDm={close} onShowQuestion={showQuestion} /><div style={{ height: 90 }} /></>

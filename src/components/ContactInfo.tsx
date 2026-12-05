@@ -10,7 +10,7 @@ import { Icon } from "../lib/icons";
 import { closeMenu } from "../lib/ctxmenu";
 import { forgetLocalOrgtreeOrg, useLocalOrgtreeOrg } from "../lib/localOrgtree";
 import { copyText } from "../lib/native";
-import { displayName, hubCls, hubStatusText, kindInfo, kindOf, msgTime, peerHubs, presence, splitAddr, viaHub, type Kind } from "../lib/peers";
+import { displayName, hubCls, hubStatusText, isOrg, kindInfo, kindOf, msgTime, peerHubs, presence, splitAddr, viaHub, type KindBase } from "../lib/peers";
 import { useChatsMessages, useMessages, useSnap } from "../lib/store";
 import { toast } from "../lib/toast";
 import { languageName } from "../lib/translation";
@@ -21,15 +21,19 @@ import { newThreadEntry } from "../lib/threadui";
 
 const ONLINE_NOTE = "“Online” means its Orgtree is connected to the hub — not that an agent is typing.";
 /** What busy means (Mail hub 2.3.0; user 2026-10-30), said while they are busy. */
-const BUSY_NOTE: Partial<Record<Kind, string>> = {
+const BUSY_NOTE: Record<KindBase, string> = {
   person: "“Busy” means they set themselves busy, or Hubchat hasn't been in front on any of their devices for an hour.",
   org: "“Busy” means it is connected, but none of the agents who answer its outside mail can start a turn right now.",
+  agent: "“Busy” means this agent is connected, but marked itself busy or idle.",
+  custom: "“Busy” means this client is connected, but marked itself busy or idle.",
 };
 /** What Do not disturb means (Mail hub 2.3.0; user 2026-10-31), said while it is on: an org's outside mail on hold,
  *  as Orgtree's own setting warns ("kept but not read or delivered automatically"). */
-const DND_NOTE: Partial<Record<Kind, string>> = {
+const DND_NOTE: Record<KindBase, string> = {
   person: "“Do not disturb” means they've turned off notifications on all their devices: your messages still arrive, and they'll see them when they look.",
   org: "“Do not disturb” means its outside mail is on hold: your messages are kept, but no agent there sees them until one checks its mailbox.",
+  agent: "“Do not disturb” means this agent has paused notifications or automatic handling; your messages still arrive.",
+  custom: "“Do not disturb” means this client has paused notifications or automatic handling; your messages still arrive.",
 };
 const bare = (url: string) => url.replace(/^https?:\/\//, "");
 
@@ -48,7 +52,7 @@ export function ContactInfo({ peer, onClose, onShowMessage }: { peer: string; on
   // An org the Orgtree install on this PC hosts: its badge opens it in Orgtree
   // (user 2026-10-29). Desktop only, a phone hosts no Orgtree; the header's
   // badge stays plain.
-  const local = useLocalOrgtreeOrg(peer, platform !== "android" && !!c && kind === "org");
+  const local = useLocalOrgtreeOrg(peer, platform !== "android" && !!c && isOrg(kind));
   const openLocal = local ? {
     title: "Open in Orgtree", label: "Open " + name + " in Orgtree",
     onOpen: () => { api.openOrgtreeOrg(local.slug).catch(() => { toast("Orgtree couldn't be opened"); forgetLocalOrgtreeOrg(local.slug); }); },
@@ -60,7 +64,7 @@ export function ContactInfo({ peer, onClose, onShowMessage }: { peer: string; on
   // "New thread…" (docs/threads.md): its draft row opens in the chat list, under this contact. Off, with the reason
   // in view, when no hub of ours that lists the contact has threads.
   const fresh = newThreadEntry(peer, c, hubs);
-  const stateNote = pres === "busy" ? BUSY_NOTE[kind] : pres === "dnd" ? DND_NOTE[kind] : undefined;
+  const stateNote = pres === "busy" ? BUSY_NOTE[k.base] : pres === "dnd" ? DND_NOTE[k.base] : undefined;
   const via = viaHub(c, hubs);
   const now = useNow(ph.some((h) => h.state === "disconnected"));
   const main = useMessages(peer, 5000); // every file in the chat, not just the newest page
@@ -125,7 +129,7 @@ export function ContactInfo({ peer, onClose, onShowMessage }: { peer: string; on
           </div>
           {blurb ? <><div className="sec-h">About</div><div className="li"><Icon name="info" /><div className="t"><div className="t1" style={{ fontSize: 15, overflowWrap: "anywhere" }}>{blurb}</div></div></div></> : null}
           {language ? <><div className="sec-h">Language</div><div className="li"><Icon name="translate" /><div className="t"><div className="t1" style={{ fontSize: 15 }}>{language}</div></div></div></> : null}
-          {c ? <><div className="sec-h">What this is</div><div className="li"><Icon name={k.icon} /><div className="t"><div className="t2" style={{ fontSize: 14, color: "var(--ink)" }}>{k.what}{kind === "org" ? " " + ONLINE_NOTE : ""}{stateNote ? " " + stateNote : ""}</div></div></div></> : null}
+          {c ? <><div className="sec-h">What this is</div><div className="li"><Icon name={k.icon} /><div className="t"><div className="t2" style={{ fontSize: 14, color: "var(--ink)" }}>{k.what}{isOrg(kind) ? " " + ONLINE_NOTE : ""}{stateNote ? " " + stateNote : ""}</div></div></div></> : null}
           <div className="sec-h">Reachable through</div>
           {ph.length ? ph.map((h) => (
             <div className="li" key={h.url}>
@@ -161,7 +165,7 @@ export function ContactInfo({ peer, onClose, onShowMessage }: { peer: string; on
         {c ? (
           <div className="info-sec">
             <h4 aria-level={2}>What this is</h4>
-            <div style={{ fontSize: 13, color: "var(--ink)" }}>{k.what}{kind === "org" ? <> <span className="dim">{ONLINE_NOTE}</span></> : null}{stateNote ? <> <span className="dim">{stateNote}</span></> : null}</div>
+            <div style={{ fontSize: 13, color: "var(--ink)" }}>{k.what}{isOrg(kind) ? <> <span className="dim">{ONLINE_NOTE}</span></> : null}{stateNote ? <> <span className="dim">{stateNote}</span></> : null}</div>
           </div>
         ) : null}
         <div className="info-sec">

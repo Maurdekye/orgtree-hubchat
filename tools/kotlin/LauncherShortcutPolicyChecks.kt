@@ -12,6 +12,10 @@ fun main() {
   check(launcherContacts(listOf(pictured)).single() == pictured)
   for (night in listOf(true, false)) {
     check(LauncherAvatarRecipe.colors("org", night) != LauncherAvatarRecipe.colors("person", night))
+    check(LauncherAvatarRecipe.colors("agent", night) != LauncherAvatarRecipe.colors("person", night))
+    check(LauncherAvatarRecipe.colors("agent", night) == LauncherAvatarRecipe.colors("chat", night))
+    check(LauncherAvatarRecipe.colors("custom", night) != LauncherAvatarRecipe.colors("org", night))
+    check(LauncherAvatarRecipe.colors("custom", night) != LauncherAvatarRecipe.colors("agent", night))
     check(LauncherAvatarRecipe.colors("unknown", night) == LauncherAvatarRecipe.colors("person", night))
   }
   check(LauncherAvatarRecipe.colors("person", true) != LauncherAvatarRecipe.colors("person", false))
@@ -19,7 +23,7 @@ fun main() {
   check(LauncherAvatarRecipe.over(0x00c80000, surface) == surface)
   check(LauncherAvatarRecipe.over(0x80c80000.toInt(), surface) == 0xff78191e.toInt())
   check(LauncherAvatarRecipe.over(0xffc80000.toInt(), surface) == 0xffc80000.toInt())
-  for (night in listOf(true, false)) for (kind in listOf("person", "org")) {
+  for (night in listOf(true, false)) for (kind in listOf("person", "org", "agent", "custom")) {
     check(LauncherAvatarRecipe.profileBackground(kind, night) ushr 24 == 255)
     val initials = LauncherAvatarRecipe.initialsColors(kind, night)
     check(initials.background == LauncherAvatarRecipe.profileBackground(kind, night))

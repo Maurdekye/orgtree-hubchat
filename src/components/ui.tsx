@@ -2,12 +2,12 @@
 import { lockBadge } from "../lib/lockdown";
 import { createContext, useContext, useEffect, useId, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyEvent, type ReactNode } from "react";
 import QRCode from "qrcode";
-import type { Contact, HubStatus, Message, PictureMeta } from "../api";
+import type { Contact, HubStatus, Message, PictureMeta, Thread } from "../api";
 import { usePicture } from "../lib/pictures";
 import { useSnap } from "../lib/store";
 import { Icon, type IconName } from "../lib/icons";
 import { avatarFallback } from "../lib/avatarFallback";
-import { displayName, kindInfo, kindOf, presence, splitAddr, tickInfo, type Kind, type ShownState, dmPresence } from "../lib/peers";
+import { displayName, kindBase, kindInfo, kindOf, presence, splitAddr, tickInfo, type Kind, type ShownState, dmPresence } from "../lib/peers";
 import { useToasts } from "../lib/toast";
 import { appVersion } from "../lib/native";
 
@@ -61,11 +61,12 @@ export function defaultDeviceName(platform: Platform, web: boolean, os: DesktopO
 export function Avatar({ kind, name, size, pres, presTitle, address, picture, lock }: { kind: Kind | "me"; name: string; size: number; pres?: ShownState; presTitle?: string; address?: string; picture?: PictureMeta | null; /** in lockdown, their list counts us: a small lock in the status's corner */ lock?: boolean }) {
   const fallback = avatarFallback(kind, name);
   const me = useSnap().state?.me;
-  const src = usePicture(kind === "chat" ? undefined : kind === "me" ? me?.address : address, kind === "me" ? me?.picture : picture);
+  const isAgentTerminal = kind !== "me" && kindBase(kind) === "agent";
+  const src = usePicture(kind === "me" ? me?.address : address, kind === "me" ? me?.picture : picture);
   const [failed, setFailed] = useState<string | null>(null);
   return (
     <span className={"av s" + size + " " + fallback.cls}>
-      {src && src !== failed ? <img src={src} alt="" style={{ width: "100%", height: "100%", objectFit: "cover", borderRadius: "inherit" }} onError={() => setFailed(src)} /> : kind === "chat" ? <Icon name="terminal" /> : fallback.text}
+      {src && src !== failed ? <img src={src} alt="" style={{ width: "100%", height: "100%", objectFit: "cover", borderRadius: "inherit" }} onError={() => setFailed(src)} /> : isAgentTerminal ? <Icon name="terminal" /> : fallback.text}
       {pres === "locked" ? <i className="pres p-locked" title={presTitle}><Icon name="lock" /></i>
         : pres ? <i className={"pres p-" + pres} title={lock ? presTitle + " · in lockdown, you can message them" : presTitle}>{lock ? <Icon name="lock" className="pres-lock" /> : null}</i> : null}
     </span>
@@ -73,8 +74,8 @@ export function Avatar({ kind, name, size, pres, presTitle, address, picture, lo
 }
 
 /** Avatar for an address, with presence from the directory. */
-export function PeerAvatar({ address, c, hubs, size, withPres = true, dm = false }: { address: string; c: Contact | undefined; hubs: HubStatus[]; size: number; withPres?: boolean; /** their DM or Contact info: a block shows (dmPresence) */ dm?: boolean }) {
-  const p = dm ? dmPresence(c, hubs) : presence(c, hubs);
+export function PeerAvatar({ address, c, hubs, size, withPres = true, dm = false, thread }: { address: string; c: Contact | undefined; hubs: HubStatus[]; size: number; withPres?: boolean; /** their DM or Contact info: a block shows (dmPresence) */ dm?: boolean; thread?: Thread }) {
+  const p = dm ? dmPresence(c, hubs, thread) : presence(c, hubs, thread);
   return <Avatar kind={kindOf(c)} name={displayName(c, address)} address={address} picture={c?.picture} size={size} pres={withPres ? p.state : undefined} presTitle={p.text} lock={p.state !== "blocked" && lockBadge(c)} />;
 }
 
@@ -84,8 +85,8 @@ export function Addr({ a, net }: { a: string; net?: boolean }) {
   return <>{net ? "@net:" : ""}{head}{tag ? <span className="tg">{tag}</span> : null}</>;
 }
 
-export function PresText({ c, hubs, dm = false }: { c: Contact | undefined; hubs: HubStatus[]; dm?: boolean }) {
-  const p = dm ? dmPresence(c, hubs) : presence(c, hubs);
+export function PresText({ c, hubs, dm = false, thread }: { c: Contact | undefined; hubs: HubStatus[]; dm?: boolean; thread?: Thread }) {
+  const p = dm ? dmPresence(c, hubs, thread) : presence(c, hubs, thread);
   useSeenTick(p.ticks);
   return <span className={"ptext p-" + p.state}>{p.state === "disconnected" ? <Icon name="cloud_off" /> : p.state === "blocked" ? <Icon name="block" /> : p.state === "locked" ? <Icon name="lock" /> : null}{p.text}</span>;
 }
@@ -94,16 +95,17 @@ export function PresText({ c, hubs, dm = false }: { c: Contact | undefined; hubs
  *  org's badge opens it in Orgtree), with that tooltip and spoken label. */
 export function KindChip({ kind, short, open }: { kind: Kind; short?: boolean; open?: { title: string; label: string; onOpen: () => void } }) {
   const k = kindInfo(kind);
-  const body = <><Icon name={k.icon} />{short ? k.short : k.label}</>;
+  const text = short ? k.short : k.label;
+  const body = <><Icon name={k.icon} />{text}</>;
   if (open) return <button type="button" className={"chip chip-open " + k.cls} title={open.title} aria-label={open.label} onClick={open.onOpen}>{body}</button>;
-  return <span className={"chip " + k.cls}>{body}</span>;
+  return <span className={"chip " + k.cls} title={k.full !== text ? k.full : undefined}>{body}</span>;
 }
 
-/** The small org / session glyph after a name (people get none). */
+/** The small kind glyph after a name (bare people get none; subtypes and non-person kinds show their icon). */
 export function KindGlyph({ kind }: { kind: Kind }) {
-  if (kind === "person") return null;
   const k = kindInfo(kind);
-  return <span className={"crow-kind " + k.cls} title={k.label}><Icon name={k.icon} /></span>;
+  if (k.base === "person" && !k.subtype) return null;
+  return <span className={"crow-kind " + k.cls} title={k.full}><Icon name={k.icon} /></span>;
 }
 
 export function Tick({ m }: { m: Message }) {
