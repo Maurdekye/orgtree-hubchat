@@ -16,7 +16,6 @@ impl Store {
                          (SELECT NULLIF(MAX(NULLIF(username,'')), '') FROM roster WHERE address=m.contact), contact)
                 FROM messages m
                 WHERE (?1=0 OR NOT EXISTS(SELECT 1 FROM closed_dms d WHERE d.peer=m.contact))
-                  AND NOT EXISTS(SELECT 1 FROM roster r WHERE r.address=m.contact AND r.kind='chat')
                 GROUP BY contact ORDER BY MAX(created_at) DESC, contact ASC LIMIT ?2")?;
             let rows = q.query_map(params![open_only, limit.map(i64::from).unwrap_or(-1)], |r|
                 Ok(ShortcutContact { peer:r.get(0)?, name:r.get(1)? }))?
@@ -73,20 +72,22 @@ mod tests {
     }
 
     #[test]
-    fn names_merge_hubs_and_groups_are_not_direct_contacts() {
+    fn names_merge_hubs_and_all_kinds_are_included() {
         let s = fixture();
         s.with(|c| {
             c.execute("INSERT INTO hubs(url,name,added_at) VALUES('http://scratch.invalid','','t')", [])?;
             c.execute("INSERT INTO roster(address,hub,kind,org_name,username) VALUES
-                ('p8.123456','http://scratch.invalid','chat','Group',''),
-                ('p7.123456','http://scratch.invalid','org','Example Org','fallback'),
-                ('p6.123456','http://scratch.invalid','person','','Person')", [])?;
+                ('p8.123456','http://scratch.invalid','agent','Agent Session',''),
+                ('p7.123456','http://scratch.invalid','agent/org','Example Org','fallback'),
+                ('p6.123456','http://scratch.invalid','person','','Person'),
+                ('p5.123456','http://scratch.invalid','Bridge/Slack','Slack Bridge','')", [])?;
             Ok(())
         }).unwrap();
         let rows = s.shortcut_contacts(false, Some(4)).unwrap();
         assert_eq!(rows.len(), 4);
-        assert_eq!((&rows[0].peer, rows[0].name.as_str()), (&"p7.123456".to_owned(), "Example Org"));
-        assert_eq!(rows[1].name, "Person");
-        assert_eq!(rows[2].name, rows[2].peer);
+        assert_eq!((&rows[0].peer, rows[0].name.as_str()), (&"p8.123456".to_owned(), "Agent Session"));
+        assert_eq!((&rows[1].peer, rows[1].name.as_str()), (&"p7.123456".to_owned(), "Example Org"));
+        assert_eq!(rows[2].name, "Person");
+        assert_eq!(rows[3].name, "Slack Bridge");
     }
 }

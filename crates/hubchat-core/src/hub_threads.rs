@@ -36,22 +36,16 @@ pub struct HubThread {
     pub state_by: Option<String>,
     #[serde(default)]
     pub state_at: Option<String>,
+    /// When the other side was last active in this thread (Mail hub 2.8.0,
+    /// feature `client_kinds`; absent on older hubs or under lockdown).
+    #[serde(default)]
+    pub active_at: Option<String>,
 }
 
 impl HubThread {
     pub fn open(&self) -> bool {
         self.state != "closed"
     }
-}
-
-/// What the other side reports for one thread: whether a new message is
-/// taken now, and whether whoever handles it is in a turn right now.
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
-pub struct ThreadStatus {
-    #[serde(default)]
-    pub listening: bool,
-    #[serde(default)]
-    pub active_now: bool,
 }
 
 /// One entry of thread news: a thread as it is now, or one the hub removed.
@@ -92,11 +86,12 @@ fn known_changes<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<
     Ok(raw.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect())
 }
 
-/// A sync answer's `thread_status`: contact, then thread.
-pub type StatusMap = BTreeMap<String, BTreeMap<String, ThreadStatus>>;
+/// A sync answer's `thread_active` (Mail hub 2.8.0, feature `client_kinds`):
+/// contact address -> thread names where that peer is active now.
+pub type ThreadActiveMap = BTreeMap<String, Vec<String>>;
 
 /// One row of `GET /api/threads`: the thread, how many of its messages we
-/// have not read, and its newest message.
+/// have not read, its newest message, and whether the peer is active in it now.
 #[derive(Debug, Clone, Deserialize)]
 pub struct ListedThread {
     #[serde(flatten)]
@@ -105,6 +100,8 @@ pub struct ListedThread {
     pub unread: i64,
     #[serde(default)]
     pub last: Option<SyncedMessage>,
+    #[serde(default)]
+    pub active: bool,
 }
 
 /// Which of a pair's mail a history page, the chat list or a delete takes.

@@ -364,6 +364,14 @@ END;
        );
        CREATE INDEX threads_by_contact ON threads(contact, thread);
        INSERT OR REPLACE INTO meta(key, value) SELECT 'threads.refile_due.' || url, 'yes' FROM hubs;"#,
+    // 27: client kinds (Mail hub 2.8.0, feature `client_kinds`):
+    // per-thread last-active time (`threads.active_at`), LWW kind timestamp
+    // (`roster.kind_at`), clearing retired per-thread `listening`/old
+    // `active_now`, and one directory refresh so existing hubs send `kind_at`.
+    r#"ALTER TABLE threads ADD COLUMN active_at TEXT;
+       ALTER TABLE roster ADD COLUMN kind_at INTEGER;
+       UPDATE threads SET listening=NULL, active_now=0;
+       INSERT OR REPLACE INTO meta(key, value) SELECT 'sync.directory_refresh_due.' || url, 'yes' FROM hubs;"#,
 ];
 
 pub struct Store {
@@ -676,6 +684,15 @@ impl Store {
         })
     }
 
+    /// Record whether `url` advertises Mail hub 2.8.0 `client_kinds`.
+    pub fn set_hub_client_kinds(&self, url: &str, supported: bool) -> Result<()> {
+        if supported {
+            self.set_meta(&hub_client_kinds_key(url), "1")
+        } else {
+            self.delete_meta(&hub_client_kinds_key(url))
+        }
+    }
+
     // ----------------------------------------------------------- roster
 
     /// Replace one hub's roster with what its poll just returned.
@@ -685,10 +702,10 @@ impl Store {
             tx.execute("DELETE FROM roster WHERE hub=?", [hub])?;
             {
                 let mut st = tx.prepare(
-                    "INSERT INTO roster(address, hub, kind, org_name, username, blurb, online, busy, dnd, last_seen, language, active, active_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "INSERT INTO roster(address, hub, kind, kind_at, org_name, username, blurb, online, busy, dnd, last_seen, language, active, active_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 )?;
                 for e in entries {
-                    st.execute(params![e.slug, hub, e.kind, e.org_name, e.username, e.blurb, e.online, e.busy, e.dnd, e.last_seen, e.language, e.active, e.active_at])?;
+                    st.execute(params![e.slug, hub, e.kind, e.kind_at.flatten(), e.org_name, e.username, e.blurb, e.online, e.busy, e.dnd, e.last_seen, e.language, e.active, e.active_at])?;
                     store_pictures::roster_owner(&tx,hub,e)?;
                 }
             }
@@ -704,36 +721,50 @@ impl Store {
     pub fn directory(&self) -> Result<Vec<Contact>> {
         self.with(|c| {
             let mut st = c.prepare(
-                "SELECT r.address, r.kind, r.org_name, r.username, r.blurb, r.online, r.busy, r.dnd, r.last_seen, r.hub, r.language, r.active, r.active_at FROM roster r ORDER BY r.address, r.hub",
+                "SELECT r.address, r.kind, r.kind_at,
+                        EXISTS(SELECT 1 FROM meta m WHERE m.key='hub.client_kinds.' || r.hub AND m.value='1'),
+                        r.org_name, r.username, r.blurb, r.online, r.busy, r.dnd, r.last_seen, r.hub, r.language, r.active, r.active_at
+                 FROM roster r ORDER BY r.address, r.hub",
             )?;
             let mut out: Vec<Contact> = Vec::new();
+            let mut best_kind: Option<(bool, Option<i64>)> = None;
             let rows = st.query_map([], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
+                    r.get::<_, Option<i64>>(2)?,
+                    r.get::<_, bool>(3)?,
                     r.get::<_, String>(4)?,
-                    r.get::<_, bool>(5)?,
-                    r.get::<_, bool>(6)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, String>(6)?,
                     r.get::<_, bool>(7)?,
-                    r.get::<_, Option<String>>(8)?,
-                    r.get::<_, String>(9)?,
+                    r.get::<_, bool>(8)?,
+                    r.get::<_, bool>(9)?,
                     r.get::<_, Option<String>>(10)?,
-                    r.get::<_, bool>(11)?,
+                    r.get::<_, String>(11)?,
                     r.get::<_, Option<String>>(12)?,
+                    r.get::<_, bool>(13)?,
+                    r.get::<_, Option<String>>(14)?,
                 ))
             })?;
             for row in rows {
-                let (address, kind, org_name, username, blurb, online, busy, dnd, last_seen, hub, language, active, active_at) = row?;
+                let (address, kind, kind_at, hub_ck, org_name, username, blurb, online, busy, dnd, last_seen, hub, language, active, active_at) = row?;
                 let language = language.filter(|l| !l.is_empty());
                 let busy = online && busy;
                 let dnd = online && dnd;
                 // active only while online there (the hub never lists one offline)
                 let active = online && active;
-                let picture=if matches!(kind.as_str(),"person"|"org") { store_pictures::visible_meta(c,&address)? } else {None};
                 match out.last_mut() {
                     Some(c) if c.address == address => {
+                        let (prev_ck, prev_at) = best_kind.unwrap_or((false, None));
+                        let prefer = !kind.is_empty()
+                            && (c.kind.is_empty()
+                                || (hub_ck && !prev_ck)
+                                || (hub_ck == prev_ck && kind_at > prev_at));
+                        if prefer {
+                            c.kind = kind;
+                            best_kind = Some((hub_ck, kind_at));
+                        }
                         if online {
                             c.busy = if c.online { c.busy && busy } else { busy };
                             c.dnd = if c.online { c.dnd && dnd } else { dnd };
@@ -754,7 +785,9 @@ impl Store {
                         }
                     }
                     _ => {
+                        let picture = store_pictures::visible_meta(c, &address)?;
                         let active_hub = active_at.as_ref().map(|_| hub.clone());
+                        best_kind = Some((hub_ck, kind_at));
                         out.push(Contact { address, kind, org_name, username, blurb, online, busy, dnd, last_seen, active, active_at, active_hub, hubs: vec![hub], picture, language, blocked: false, blocked_by: false, locked: None })
                     }
                 }
@@ -1627,14 +1660,14 @@ impl Store {
             let tx = c.transaction()?;
             {
                 let mut st = tx.prepare(
-                    "INSERT INTO roster(address, hub, kind, org_name, username, blurb, online, busy, dnd, last_seen, language, active, active_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
-                     ON CONFLICT(address, hub) DO UPDATE SET kind=excluded.kind, org_name=excluded.org_name,
+                    "INSERT INTO roster(address, hub, kind, kind_at, org_name, username, blurb, online, busy, dnd, last_seen, language, active, active_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                     ON CONFLICT(address, hub) DO UPDATE SET kind=excluded.kind, kind_at=excluded.kind_at, org_name=excluded.org_name,
                        username=excluded.username, blurb=excluded.blurb, online=excluded.online, busy=excluded.busy,
                        dnd=excluded.dnd, last_seen=excluded.last_seen, language=excluded.language,
                        active=excluded.active, active_at=excluded.active_at",
                 )?;
                 for e in entries {
-                    st.execute(params![e.slug, hub, e.kind, e.org_name, e.username, e.blurb, e.online, e.busy, e.dnd, e.last_seen, e.language, e.active, e.active_at])?;
+                    st.execute(params![e.slug, hub, e.kind, e.kind_at.flatten(), e.org_name, e.username, e.blurb, e.online, e.busy, e.dnd, e.last_seen, e.language, e.active, e.active_at])?;
                     store_pictures::roster_owner(&tx,hub,e)?;
                 }
             }
@@ -2089,6 +2122,11 @@ pub(crate) fn clock_key(url: &str) -> String {
     format!("hub.clock_offset_ms.{url}")
 }
 
+/// "1" when the hub advertised Mail hub 2.8.0 `client_kinds`.
+pub(crate) fn hub_client_kinds_key(url: &str) -> String {
+    format!("hub.client_kinds.{url}")
+}
+
 /// The revision of our picture the hub acknowledged.
 pub(crate) fn picture_ack_key(url: &str) -> String {
     format!("picture.ack.{url}")
@@ -2138,6 +2176,7 @@ fn forget_hub_sync(tx: &rusqlite::Transaction, url: &str) -> rusqlite::Result<()
         later_key(url),
         chats_key(url),
         clock_key(url),
+        hub_client_kinds_key(url),
         picture_ack_key(url),
         directory_refresh_key(url),
         status_owed_key(url),
@@ -2393,6 +2432,7 @@ mod tests {
             active_at: None,
             name_at: None,
             about_at: None,
+            kind_at: None,
         };
         s.set_roster("http://a:7370", &[e(false)]).unwrap();
         s.set_roster("http://b:7370", &[e(true)]).unwrap();
@@ -2890,6 +2930,52 @@ mod tests {
             "SQLite {} is compiled in: the binding was not upgraded",
             rusqlite::version()
         );
+    }
+
+    #[test]
+    fn directory_kind_merge_prefers_client_kinds_hubs_and_newer_kind_at() {
+        let s = Store::open_in_memory().unwrap();
+        s.set_meta("identity.address", "me.000000").unwrap();
+        let legacy = "http://a-legacy.invalid:7370";
+        let modern1 = "http://b-modern.invalid:7370";
+        let modern2 = "http://c-modern.invalid:7370";
+        s.add_hub(legacy, "t0").unwrap();
+        s.add_hub(modern1, "t0").unwrap();
+        s.add_hub(modern2, "t0").unwrap();
+        s.set_hub_client_kinds(modern1, true).unwrap();
+        s.set_hub_client_kinds(modern2, true).unwrap();
+        let entry = |slug: &str, kind: &str, kind_at: Option<i64>| -> RosterEntry {
+            serde_json::from_value(serde_json::json!({
+                "slug": slug,
+                "kind": kind,
+                "kind_at": kind_at,
+                "org_name": slug,
+                "picture_owner": "a".repeat(64)
+            }))
+            .unwrap()
+        };
+        // Legacy hub (sorts first by URL!) says "org"; modern hub says "agent/org/ops" -> modern wins.
+        s.set_roster(legacy, &[entry("acme.111111", "org", None)]).unwrap();
+        s.set_roster(modern1, &[entry("acme.111111", "agent/org/ops", Some(100))]).unwrap();
+        let dir = s.directory().unwrap();
+        assert_eq!(dir[0].kind, "agent/org/ops");
+        // Second modern hub with newer kind_at wins over older modern hub.
+        s.set_roster(modern2, &[entry("acme.111111", "Bridge/Slack", Some(200))]).unwrap();
+        let dir = s.directory().unwrap();
+        assert_eq!(dir[0].kind, "Bridge/Slack");
+        // Picture visibility applies to custom/agent kinds too, not just person/org.
+        let mut png = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut png, 1, 1);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            enc.write_header().unwrap().write_image_data(&[1, 2, 3, 255]).unwrap();
+        }
+        let mut rec = crate::pictures::from_png(crate::pictures::next_revision(None).unwrap(), png, 1).unwrap();
+        rec.meta.picture_owner = Some("a".repeat(64));
+        assert!(s.merge_picture("me.000000", "acme.111111", &rec).unwrap());
+        let dir = s.directory().unwrap();
+        assert!(dir[0].picture.is_some(), "custom kind exposes picture metadata in directory");
     }
 }
 

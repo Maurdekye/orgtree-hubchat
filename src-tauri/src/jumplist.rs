@@ -36,7 +36,12 @@ pub fn admit_task_icon(app: &AppHandle, view: &str, png: &str) -> std::result::R
 }
 
 fn contact_kind(directory: &[hubchat_core::store::Contact], peer: &str) -> String {
-    directory.iter().find(|c|c.address == peer).map(|c|c.kind.clone()).filter(|k|k == "org" || k == "chat").unwrap_or_else(||"person".into())
+    directory
+        .iter()
+        .find(|c| c.address == peer)
+        .map(|c| hubchat_core::kinds::base_kind(&c.kind))
+        .unwrap_or("person")
+        .into()
 }
 
 fn avatar_eligible(rows: &[ShortcutContact], peer: &str, name: &str, meta: Option<&PictureMeta>) -> bool {

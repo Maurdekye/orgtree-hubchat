@@ -3,9 +3,8 @@
 //! merged for the window. A thread's messages are an ordinary chat whose key
 //! is `<contact>/<thread>` (`crate::chat`).
 use super::*;
-use std::collections::BTreeMap;
 
-use crate::hub_threads::{HubThread, ThreadChange, ThreadStatus};
+use crate::hub_threads::{HubThread, ThreadActiveMap, ThreadChange};
 
 /// A thread as the window shows it: one row for the same name with the same
 /// contact, whichever of our hubs hold it.
@@ -27,11 +26,16 @@ pub struct Thread {
     /// name has another. A message box says it with what it saves
     /// (`set_draft_of`).
     pub of: String,
-    /// Whether the other side takes a new message in it now: only a side
-    /// that reports it (an org on Orgtree 4.9) has one. None: no status.
-    pub listening: Option<bool>,
-    /// The agent that handles it is in a turn right now.
-    pub active_now: bool,
+    /// The other side is active in this thread right now on any hub that holds
+    /// it (Mail hub 2.8.0, feature `client_kinds`).
+    pub active: bool,
+    /// The latest last-active time any hub says for the other side in this
+    /// thread (Mail hub 2.8.0).
+    pub active_at: Option<String>,
+    /// The hub that said `active_at`: the time is on its clock, so the UI
+    /// words it against that hub's clock offset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_hub: Option<String>,
     pub created_by: Option<String>,
     pub created_at: Option<String>,
     pub state_by: Option<String>,
@@ -271,17 +275,17 @@ fn put(tx: &rusqlite::Transaction<'_>, hub: &str, t: &HubThread) -> rusqlite::Re
         }
     }
     tx.execute(
-        "INSERT INTO threads(hub, contact, thread, id, open, rev, created_by, created_at, state_by, state_at)
-         VALUES(?,?,?,?,?,?,?,?,?,?)
+        "INSERT INTO threads(hub, contact, thread, id, open, rev, created_by, created_at, state_by, state_at, active_at)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?)
          ON CONFLICT(hub, contact, thread) DO UPDATE SET open=excluded.open, rev=excluded.rev,
            created_by=excluded.created_by, created_at=excluded.created_at, state_by=excluded.state_by,
-           state_at=excluded.state_at, stale=0,
+           state_at=excluded.state_at, active_at=excluded.active_at, stale=0,
            -- what was picked here is done once the hub says the same
            owed=CASE WHEN threads.owed=excluded.open THEN NULL ELSE threads.owed END,
            owed_rev=CASE WHEN threads.owed=excluded.open THEN NULL ELSE threads.owed_rev END
          -- a row from before the hub's news started over takes its word whatever its rev
          WHERE excluded.rev >= threads.rev OR threads.stale=1",
-        params![hub, t.with, t.thread, t.id, t.open(), t.rev, t.created_by, t.created_at, t.state_by, t.state_at],
+        params![hub, t.with, t.thread, t.id, t.open(), t.rev, t.created_by, t.created_at, t.state_by, t.state_at, t.active_at],
     )?;
     // the conversation's own word, made once and kept while any hub holds the thread
     tx.execute("INSERT OR IGNORE INTO meta(key, value) VALUES(?, ?)", params![of_key(&t.with, &t.thread), uuid::Uuid::new_v4().simple().to_string()])?;
@@ -482,24 +486,25 @@ impl Store {
         })
     }
 
-    /// What the other side reports for our threads with it on `hub`, as an
-    /// answer with the presence sets says it (`thread_status`): exactly
-    /// these have a status now, every other thread there has none. True
+    /// Which threads the other side is active in right now on `hub`, as an
+    /// answer with the presence sets says it (`thread_active`, Mail hub 2.8.0):
+    /// exactly these are active now, every other thread there is not. True
     /// when anything moved.
-    pub fn hear_thread_status(&self, hub: &str, status: Option<&BTreeMap<String, BTreeMap<String, ThreadStatus>>>) -> Result<bool> {
+    pub fn hear_thread_active(&self, hub: &str, active: Option<&ThreadActiveMap>) -> Result<bool> {
         self.with(|c| {
             let tx = c.transaction()?;
-            let had: Vec<(String, String, Option<bool>, Option<bool>)> = {
-                let mut st = tx.prepare("SELECT contact, thread, listening, active_now FROM threads WHERE hub=?")?;
-                let rows = st.query_map([hub], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+            let had: Vec<(String, String, Option<bool>)> = {
+                let mut st = tx.prepare("SELECT contact, thread, active_now FROM threads WHERE hub=?")?;
+                let rows = st.query_map([hub], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
                 rows.collect::<rusqlite::Result<_>>()?
             };
             let mut moved = false;
-            for (contact, thread, listening, active_now) in had {
-                let now = status.and_then(|m| m.get(&contact)).and_then(|m| m.get(&thread));
-                let (l, a) = (now.map(|s| s.listening), now.map(|s| s.active_now));
-                if (l, a) != (listening, active_now) {
-                    tx.execute("UPDATE threads SET listening=?, active_now=? WHERE hub=? AND contact=? AND thread=?", params![l, a, hub, contact, thread])?;
+            for (contact, thread, prev) in had {
+                let now = active
+                    .and_then(|m| m.get(&contact))
+                    .is_some_and(|list| list.iter().any(|t| t == &thread));
+                if prev != Some(now) {
+                    tx.execute("UPDATE threads SET active_now=? WHERE hub=? AND contact=? AND thread=?", params![now, hub, contact, thread])?;
                     moved = true;
                 }
             }
@@ -515,7 +520,7 @@ impl Store {
             let mut st = c.prepare(
                 // what was picked here, else what the hub is being asked right now, else what it last said: a
                 // close on its way reads closed also after a reopen was picked and taken back (HC-18)
-                "SELECT contact, thread, hub, COALESCE(owed, telling, open), listening, active_now, created_by, created_at, state_by, state_at,
+                "SELECT contact, thread, hub, COALESCE(owed, telling, open), active_now, active_at, created_by, created_at, state_by, state_at,
                         EXISTS(SELECT 1 FROM closed_dms d WHERE d.peer=threads.contact),
                         COALESCE((SELECT value FROM meta WHERE key='threads.of.' || threads.contact || '/' || threads.thread), '')
                  FROM threads ORDER BY contact, thread, hub",
@@ -527,7 +532,7 @@ impl Store {
                     r.get::<_, String>(2)?,
                     r.get::<_, bool>(3)?,
                     r.get::<_, Option<bool>>(4)?,
-                    r.get::<_, Option<bool>>(5)?,
+                    r.get::<_, Option<String>>(5)?,
                     r.get::<_, Option<String>>(6)?,
                     r.get::<_, Option<String>>(7)?,
                     r.get::<_, Option<String>>(8)?,
@@ -538,18 +543,17 @@ impl Store {
             })?;
             let mut out: Vec<Thread> = Vec::new();
             for row in rows {
-                let (contact, thread, hub, open, listening, active_now, created_by, created_at, state_by, state_at, closed_dm, of) = row?;
+                let (contact, thread, hub, open, active, active_at, created_by, created_at, state_by, state_at, closed_dm, of) = row?;
+                let active = active.unwrap_or(false);
                 match out.last_mut() {
                     Some(t) if t.contact == contact && t.thread == thread => {
                         t.open |= open;
+                        t.active |= active;
+                        if active_at > t.active_at {
+                            t.active_at = active_at;
+                            t.active_hub = Some(hub.clone());
+                        }
                         t.hubs.push(hub);
-                        // listening on any hub is listening; a "no" counts only where none says yes
-                        t.listening = match (t.listening, listening) {
-                            (Some(true), _) | (_, Some(true)) => Some(true),
-                            (Some(false), _) | (_, Some(false)) => Some(false),
-                            _ => None,
-                        };
-                        t.active_now |= active_now.unwrap_or(false);
                         // the latest word on who changed it
                         if state_at > t.state_at {
                             t.state_at = state_at;
@@ -560,21 +564,25 @@ impl Store {
                             t.created_by = created_by;
                         }
                     }
-                    _ => out.push(Thread {
-                        key: crate::chat::key(&contact, Some(&thread)),
-                        contact,
-                        thread,
-                        open,
-                        of,
-                        hubs: vec![hub],
-                        listening,
-                        active_now: active_now.unwrap_or(false),
-                        closed_dm,
-                        created_by,
-                        created_at,
-                        state_by,
-                        state_at,
-                    }),
+                    _ => {
+                        let active_hub = active_at.as_ref().map(|_| hub.clone());
+                        out.push(Thread {
+                            key: crate::chat::key(&contact, Some(&thread)),
+                            contact,
+                            thread,
+                            open,
+                            of,
+                            hubs: vec![hub],
+                            active,
+                            active_at,
+                            active_hub,
+                            closed_dm,
+                            created_by,
+                            created_at,
+                            state_by,
+                            state_at,
+                        })
+                    }
                 }
             }
             Ok(out)
@@ -748,20 +756,28 @@ mod tests {
     }
 
     #[test]
-    fn status_is_kept_per_hub_and_only_for_what_an_answer_names() {
+    fn thread_active_and_active_at_merge_across_hubs() {
         let s = store();
-        s.hear_threads(HUB, &[is("1", "release-notes", "open", 1), is("2", "billing", "open", 1)], false).unwrap();
-        assert_eq!(s.threads().unwrap()[0].listening, None);
-        let said: BTreeMap<String, BTreeMap<String, ThreadStatus>> =
-            serde_json::from_value(serde_json::json!({ ORG: { "release-notes": { "listening": true, "active_now": true }, "billing": { "listening": false, "active_now": false } } })).unwrap();
-        assert!(s.hear_thread_status(HUB, Some(&said)).unwrap());
-        assert!(!s.hear_thread_status(HUB, Some(&said)).unwrap(), "the same word again moves nothing");
+        let mut t1 = t("1", "release-notes", "open", 1);
+        t1.active_at = Some("2026-12-05T10:00:00.000Z".into());
+        let mut t1b = t("9", "release-notes", "open", 1);
+        t1b.active_at = Some("2026-12-05T12:00:00.000Z".into());
+        s.hear_threads(HUB, &[ThreadChange::Is(t1), is("2", "billing", "open", 1)], false).unwrap();
+        s.hear_threads(HUB2, &[ThreadChange::Is(t1b)], false).unwrap();
+        assert!(!s.threads().unwrap()[0].active);
+        let said: ThreadActiveMap =
+            serde_json::from_value(serde_json::json!({ ORG: ["release-notes"] })).unwrap();
+        assert!(s.hear_thread_active(HUB, Some(&said)).unwrap());
+        assert!(!s.hear_thread_active(HUB, Some(&said)).unwrap(), "the same word again moves nothing");
         let all = s.threads().unwrap();
-        assert_eq!((all[0].listening, all[0].active_now), (Some(false), false));
-        assert_eq!((all[1].listening, all[1].active_now), (Some(true), true));
-        // an answer with presence and no thread status: none has one
-        assert!(s.hear_thread_status(HUB, None).unwrap());
-        assert!(s.threads().unwrap().iter().all(|t| t.listening.is_none() && !t.active_now));
+        assert_eq!((all[0].active, all[0].active_at.as_deref()), (false, None));
+        assert_eq!(
+            (all[1].active, all[1].active_at.as_deref(), all[1].active_hub.as_deref()),
+            (true, Some("2026-12-05T12:00:00.000Z"), Some(HUB2))
+        );
+        // an answer with presence and no thread_active: none is active on that hub
+        assert!(s.hear_thread_active(HUB, None).unwrap());
+        assert!(s.threads().unwrap().iter().all(|t| !t.active));
     }
 
     #[test]

@@ -284,6 +284,9 @@ pub struct Engine {
     /// This device is in use (focused, recently touched): our other devices
     /// keep quiet while it is (user 23:50Z).
     active: std::sync::atomic::AtomicBool,
+    /// The foreground thread open in the window, if any (`(contact, thread)`),
+    /// reported to hubs with `client_kinds` on `/api/devices/active`.
+    open_thread: Mutex<Option<(String, String)>>,
     /// The drafts our user is writing now, for typing heartbeats
     /// (`engine_typing`; memory only).
     composing: engine_typing::Composing,
@@ -342,6 +345,7 @@ impl Engine {
             preview_slots: tokio::sync::Semaphore::new(2),
             read_receipts: std::sync::atomic::AtomicBool::new(true),
             active: std::sync::atomic::AtomicBool::new(false),
+            open_thread: Mutex::new(None),
             composing: Default::default(),
             suspended: tokio::sync::watch::channel(false).0,
             files_paused: tokio::sync::watch::channel(false).0,
@@ -412,20 +416,48 @@ impl Engine {
         }
     }
 
+    /// Record which thread (if any) is open in the foreground window so hubs
+    /// with `client_kinds` can track per-thread "active now" / "last seen".
+    pub fn set_active_thread(self: &Arc<Self>, chat: Option<&str>) {
+        let next = chat
+            .map(crate::chat::split)
+            .and_then(|(contact, thread)| {
+                thread
+                    .filter(|t| !contact.is_empty() && crate::chat::valid_thread(t))
+                    .map(|t| (contact.to_owned(), t.to_owned()))
+            });
+        let changed = {
+            let mut cur = self.open_thread.lock().unwrap();
+            if *cur == next {
+                false
+            } else {
+                *cur = next;
+                true
+            }
+        };
+        if changed && self.active.load(std::sync::atomic::Ordering::Relaxed) {
+            let me = self.clone();
+            crate::rt::spawn(async move { me.report_active(true).await });
+        }
+    }
+
     /// Tell each hub with the "active" feature (best effort: a hub that
-    /// misses it lets the last word expire after 90 s).
+    /// misses it lets the last word expire after 90 s). Hubs with
+    /// `client_kinds` also get the open foreground thread while active.
     async fn report_active(&self, on: bool) {
         let (device_id, _) = self.device();
-        let clients: Vec<HubClient> = self
+        let thread = if on { self.open_thread.lock().unwrap().clone() } else { None };
+        let clients: Vec<(HubClient, bool)> = self
             .hubs
             .lock()
             .unwrap()
             .values()
             .filter(|h| h.status.features.iter().any(|f| f == "active"))
-            .map(|h| h.client.clone())
+            .map(|h| (h.client.clone(), h.status.features.iter().any(|f| f == "client_kinds")))
             .collect();
-        for c in clients {
-            let _ = c.set_active(&self.me, &device_id, on).await;
+        for (c, ck) in clients {
+            let pair = if ck { thread.as_ref().map(|(w, t)| (w.as_str(), t.as_str())) } else { None };
+            let _ = c.set_active_in(&self.me, &device_id, on, pair).await;
         }
     }
 
@@ -993,6 +1025,7 @@ impl Engine {
         let max = health.max_attachment_bytes();
         self.store
             .hub_ok(url, &health.name, health.max_attachment_bytes, &now())?;
+        self.store.set_hub_client_kinds(url, health.supports("client_kinds"))?;
         self.store.wake_transfer_retries(Some(url))?;
         self.body_changed.notify_one();
         self.set_status_for(url, stop, |s| {
@@ -1272,9 +1305,9 @@ impl Engine {
             if r.online.is_some() && self.store.hear_locked(url, r.locked.as_ref(), r.lockdown.as_ref())? {
                 self.host.event(Event::Directory);
             }
-            // what the other side of each thread reports (Mail hub 2.7.0):
-            // with the presence sets; a thread an answer does not name has none
-            if threads_wanted && r.online.is_some() && self.store.hear_thread_status(url, r.thread_status.as_ref())? {
+            // which threads the other side is active in now (Mail hub 2.8.0,
+            // feature `client_kinds`): with the presence sets
+            if threads_wanted && r.online.is_some() && self.store.hear_thread_active(url, r.thread_active.as_ref())? {
                 self.host.event(Event::Threads);
             }
             if let Some(s) = r.status.as_deref() {

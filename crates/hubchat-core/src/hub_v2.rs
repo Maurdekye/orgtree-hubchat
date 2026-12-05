@@ -272,11 +272,11 @@ pub struct SyncResult {
     /// asked for it (`threads`).
     #[serde(default)]
     pub threads: Option<crate::hub_threads::ThreadNews>,
-    /// What the other side of our threads reports for each (listening,
-    /// active now): with the presence sets (`online`), for a sync that
-    /// asked for thread news. A thread it does not name has no status.
+    /// Which threads the other side is active in right now (Mail hub 2.8.0,
+    /// feature `client_kinds`): with the presence sets (`online`), for a sync
+    /// that asked for thread news.
     #[serde(default)]
-    pub thread_status: Option<crate::hub_threads::StatusMap>,
+    pub thread_active: Option<crate::hub_threads::ThreadActiveMap>,
 }
 
 /// A sender whose typing heartbeat an answer relays (`typing`).
@@ -468,8 +468,23 @@ impl HubClient {
     /// This device is in use (true; it counts for 90 s, so repeat it about
     /// every minute) or not any more (false). Hubs with the "active" feature.
     pub async fn set_active(&self, me: &Identity, device_id: &str, active: bool) -> Result<()> {
+        self.set_active_in(me, device_id, active, None).await
+    }
+
+    /// `set_active`, optionally naming the foreground `(with, thread)` for a
+    /// hub with `client_kinds` (Mail hub 2.8.0).
+    pub async fn set_active_in(
+        &self,
+        me: &Identity,
+        device_id: &str,
+        active: bool,
+        thread: Option<(&str, &str)>,
+    ) -> Result<()> {
         self.session_work(async {
-        let body = serde_json::json!({ "device_id": device_id, "active": active });
+        let mut body = serde_json::json!({ "device_id": device_id, "active": active });
+        if let Some((with, name)) = thread {
+            body["thread"] = serde_json::json!({ "with": with, "thread": name });
+        }
         let _: serde_json::Value = self
             .post_json(me, "/api/devices/active", &body, Duration::from_secs(20))
             .await?;

@@ -567,8 +567,13 @@ impl Shell {
             // ------------------------------------------------------ state
             "hc_state" => Ok(self.state()),
             "hc_ui_state" => {
-                self.foreground.store(arg(args, "foreground")?, Ordering::Relaxed);
-                *self.open_chat.lock().unwrap() = arg(args, "chat")?;
+                let foreground: bool = arg(args, "foreground")?;
+                let chat: Option<String> = arg(args, "chat")?;
+                self.foreground.store(foreground, Ordering::Relaxed);
+                if let Ok(e) = self.engine() {
+                    e.set_active_thread(if foreground { chat.as_deref() } else { None });
+                }
+                *self.open_chat.lock().unwrap() = chat;
                 Ok(Value::Null)
             }
             // --------------------------------------------------- identity

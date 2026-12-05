@@ -205,8 +205,8 @@ pub struct RosterEntry {
     pub kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picture: Option<crate::pictures::PictureMeta>,
-    /// The language a person reads in (Mail hub 2.4.0 puts it on a person's
-    /// roster entry, user 2026-11-01 16:13Z); none for others.
+    /// The language this address reads in (Mail hub 2.4.0+ for people; 2.8.0
+    /// `client_kinds` for all client kinds).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
     /// Active now as the row was sent (Mail hub 2.6.0, feature
@@ -220,14 +220,15 @@ pub struct RosterEntry {
     /// known, or a hub before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_at: Option<String>,
-    /// When the name and the about line were set (Mail hub 2.6.1, feature
-    /// `profile_at`, unix ms): `None` from a hub before it, `Some(None)` when
-    /// it has no time for the field. Our own entry's are heard
-    /// (engine_profile).
+    /// When the name, about line and kind were set (Mail hub 2.6.1 `profile_at`
+    /// and 2.8.0 `client_kinds`, unix ms): `None` from a hub before it,
+    /// `Some(None)` when it has no time for the field.
     #[serde(default, deserialize_with = "present_ms", skip_serializing_if = "Option::is_none")]
     pub name_at: Option<Option<i64>>,
     #[serde(default, deserialize_with = "present_ms", skip_serializing_if = "Option::is_none")]
     pub about_at: Option<Option<i64>>,
+    #[serde(default, deserialize_with = "present_ms", skip_serializing_if = "Option::is_none")]
+    pub kind_at: Option<Option<i64>>,
 }
 
 /// A time a hub may send as a number, as null, or not at all.

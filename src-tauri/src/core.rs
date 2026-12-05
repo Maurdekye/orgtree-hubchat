@@ -598,6 +598,10 @@ impl Core {
     /// What the UI shows. True when it just came to the foreground.
     pub fn set_ui_state(&self, foreground: bool, chat: Option<String>) -> bool {
         let was = self.host.foreground.swap(foreground, Ordering::Relaxed);
+        if let Ok(e) = self.engine() {
+            let _guard = self.rt.enter();
+            e.set_active_thread(if foreground { chat.as_deref() } else { None });
+        }
         *self.host.open_chat.lock().unwrap() = chat;
         self.reconcile_background();
         foreground && !was

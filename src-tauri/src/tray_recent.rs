@@ -74,13 +74,11 @@ pub fn sync(app: &AppHandle) {
         let directory = c.store.directory().map_err(|e|e.to_string())?;
         let rows = chats.into_iter().map(|chat| {
             let contact = directory.iter().find(|d|d.address == chat.peer);
-            let kind = contact.map(|d|d.kind.as_str()).filter(|k|matches!(*k,"org"|"chat")).unwrap_or("person").to_owned();
+            let kind = contact.map(|d| hubchat_core::kinds::base_kind(&d.kind)).unwrap_or("person").to_owned();
             let name = contact.map(|d| if !d.org_name.is_empty() { d.org_name.clone() } else { d.username.clone() })
                 .filter(|s| !s.is_empty()).unwrap_or_else(||chat.peer.clone());
-            let picture_key = if kind == "chat" { None } else {
-                c.store.picture_meta(&chat.peer).ok().flatten().filter(|m|m.sha256.is_some())
-                    .and_then(|m|serde_json::to_string(&m).ok())
-            };
+            let picture_key = c.store.picture_meta(&chat.peer).ok().flatten().filter(|m|m.sha256.is_some())
+                .and_then(|m|serde_json::to_string(&m).ok());
             // Bytes travel once per peer/revision via the bounded picture
             // command, never in each typing/state snapshot.
             RecentRow { peer: chat.peer, name, kind, unread: chat.unread, typing: false, picture: None, picture_key }
@@ -255,7 +253,7 @@ pub async fn hc_tray_recent_picture(window: WebviewWindow, app: AppHandle, gener
     if window.label() != "tray-menu" { return Err("Not a tray popup".into()); }
     let owner = crate::tray_popup::recent_owner(&app, generation)?;
     let (_, rows) = read(&app)?;
-    if !rows.iter().any(|r|r.peer == peer && r.kind != "chat" && r.picture_key.as_ref() == Some(&key)) { return Ok(None); }
+    if !rows.iter().any(|r|r.peer == peer && r.picture_key.as_ref() == Some(&key)) { return Ok(None); }
     let c = core()?; let e = c.engine()?;
     if e.me().address() != owner { return Err("Identity changed".into()); }
     let fetching = peer.clone();

@@ -63,7 +63,7 @@ fn owner_matches(c: &Connection, owner: &str) -> rusqlite::Result<bool> {
 
 impl Store {
     pub fn picture_eligible(&self, peer:&str)->Result<bool> {
-        self.with(|c|c.query_row("SELECT EXISTS(SELECT 1 FROM roster WHERE address=? AND kind IN ('person','org'))",[peer],|r|r.get(0)))
+        self.with(|c|c.query_row("SELECT EXISTS(SELECT 1 FROM roster WHERE address=?)",[peer],|r|r.get(0)))
     }
     pub fn picture_ack(&self,owner:&str,key:&str,revision:&str)->Result<()> {
         self.with(|c| { let tx=c.transaction()?;

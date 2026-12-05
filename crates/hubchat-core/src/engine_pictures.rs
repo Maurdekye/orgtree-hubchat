@@ -69,12 +69,10 @@ impl Engine {
         let owner=self.me.address();
         let mut changed=false;
         for e in entries {
-            if matches!(e.kind.as_str(),"person"|"org") {
-                if let Some(p)=&e.picture {
-                    let mut p=p.clone();
-                    p.picture_owner=if e.slug==owner {None} else {e.picture_owner.clone()};
-                    changed|=self.store.observe_picture(&owner,&e.slug,&p)?;
-                }
+            if let Some(p)=&e.picture {
+                let mut p=p.clone();
+                p.picture_owner=if e.slug==owner {None} else {e.picture_owner.clone()};
+                changed|=self.store.observe_picture(&owner,&e.slug,&p)?;
             }
         }
         if changed { self.host.event(Event::Directory); self.picture_changed.send_replace(()); }
@@ -82,7 +80,6 @@ impl Engine {
     }
     /// Read before publishing on reconnect: learn any newer removal first.
     async fn reconcile_picture(&self, client:&HubClient, initial:bool)->Result<()> {
-        if !matches!(self.profile().kind.as_str(),"person"|"org") { return Ok(()); }
         let owner=self.me.address();
         let ack_key=crate::store::picture_ack_key(client.address().as_str());
         if initial || (self.store.picture_meta(&owner)?.is_some() && self.store.picture(&owner)?.is_none()) {
@@ -108,8 +105,8 @@ impl Engine {
         }
     }
     pub fn edit_picture(&self, expected_owner:&str, normalized:Option<(Vec<u8>,u32)>)->Result<PictureRecord> {
-        if self.stopped.load(std::sync::atomic::Ordering::Relaxed) || expected_owner!=self.me.address() || !matches!(self.profile().kind.as_str(),"person"|"org") {
-            return Err(Error::Invalid("Profile identity changed or does not support pictures".into()));
+        if self.stopped.load(std::sync::atomic::Ordering::Relaxed) || expected_owner!=self.me.address() {
+            return Err(Error::Invalid("Profile identity changed".into()));
         }
         let record=self.store.edit_picture(expected_owner,normalized)?;
         self.host.event(Event::Directory);
@@ -336,14 +333,22 @@ mod tests {
         e.reconcile_picture(&b,false).await.unwrap();
     }
     #[tokio::test]
-    async fn picture_linked_device_fetches_without_minting_and_chat_metadata_is_ignored() {
+    async fn picture_linked_device_fetches_without_minting_and_all_kinds_are_observed() {
         let e=engine();let owner=e.me.address();let image=image();
         let (h,proof)=hub(vec![serde_json::json!({"picture":image}),serde_json::json!({"picture":image})]).await;
         e.reconcile_picture(&h,true).await.unwrap();
         assert_eq!(proof.await.unwrap()[1].1["picture"]["revision"],image.meta.revision);
         assert_eq!(e.store.picture(&owner).unwrap(),Some(image.clone()));
-        let entry:crate::hub::RosterEntry=serde_json::from_value(serde_json::json!({"slug":"direct.aaaaaa","kind":"chat","picture":image.meta})).unwrap();
-        e.observe_pictures(&[entry]).unwrap();assert!(e.store.picture_meta("direct.aaaaaa").unwrap().is_none());
+        let token="c".repeat(64);
+        e.store.add_hub("http://kinds.invalid","kinds").unwrap();
+        let agent_entry:crate::hub::RosterEntry=serde_json::from_value(serde_json::json!({"slug":"direct.aaaaaa","kind":"agent","picture_owner":token,"picture":image.meta})).unwrap();
+        let custom_entry:crate::hub::RosterEntry=serde_json::from_value(serde_json::json!({"slug":"bridge.bbbbbb","kind":"Bridge/Slack","picture_owner":token,"picture":image.meta})).unwrap();
+        e.store.upsert_roster("http://kinds.invalid",&[agent_entry.clone(),custom_entry.clone()]).unwrap();
+        e.observe_pictures(&[agent_entry,custom_entry]).unwrap();
+        assert!(e.store.picture_eligible("direct.aaaaaa").unwrap());
+        assert!(e.store.picture_eligible("bridge.bbbbbb").unwrap());
+        assert!(e.store.picture_meta("direct.aaaaaa").unwrap().is_some());
+        assert!(e.store.picture_meta("bridge.bbbbbb").unwrap().is_some());
         e.stopped.store(true,std::sync::atomic::Ordering::Relaxed);assert!(e.edit_picture(&owner,None).is_err());
     }
 }

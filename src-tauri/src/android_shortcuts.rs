@@ -29,7 +29,7 @@ fn project(store: &Store, rows: Vec<ShortcutContact>) -> Result<(Vec<ContactIcon
         let png = record.filter(|r| Some(&r.meta) == meta.as_ref())
             .filter(|r| r.decoded().ok().flatten().is_some()).and_then(|r| r.data);
         if png.is_none() && meta.as_ref().is_some_and(|m| m.sha256.is_some()) { missing.push(row.peer.clone()); }
-        Ok(ContactIcon { peer: row.peer, name: row.name, kind: if kind == "org" { "org" } else { "person" }.into(), png })
+        Ok(ContactIcon { peer: row.peer, name: row.name, kind: hubchat_core::kinds::base_kind(kind).into(), png })
     }).collect::<Result<Vec<_>, String>>()?;
     Ok((icons, missing))
 }
