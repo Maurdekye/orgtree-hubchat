@@ -1139,6 +1139,7 @@ impl Store {
                 "UPDATE history_marks SET old_unread=0 WHERE peer=? AND old_unread<>0",
                 [peer],
             )? > 0;
+            store_read_sync::forget_uncounted(&tx, None, Some(peer))?;
             tx.commit()?;
             Ok((ids, cleared_old))
         })
@@ -1538,8 +1539,9 @@ impl Store {
                 "INSERT INTO history_marks(hub, peer, old_unread, listed_id) VALUES(?,?,?,?)
                  ON CONFLICT(hub, peer) DO UPDATE SET old_unread=excluded.old_unread, listed_id=excluded.listed_id",
                 params![hub, peer, n.max(0), listed_id],
-            )
-            .map(|_| ())
+            )?;
+            // a new count: what was taken off the old one counts again
+            store_read_sync::forget_uncounted(c, Some(hub), Some(peer)).map(|_| ())
         })
     }
 
@@ -1580,7 +1582,10 @@ impl Store {
 
     /// The hub starts this device over: page every chat again.
     pub fn clear_history_marks(&self, hub: &str) -> Result<()> {
-        self.with(|c| c.execute("DELETE FROM history_marks WHERE hub=?", [hub]).map(|_| ()))
+        self.with(|c| {
+            c.execute("DELETE FROM history_marks WHERE hub=?", [hub])?;
+            store_read_sync::forget_uncounted(c, Some(hub), None).map(|_| ())
+        })
     }
 
     /// How far back `hub` has loaded the chat with `peer` (None: not yet).
@@ -2934,6 +2939,9 @@ pub use store_questions::DraftAnswers;
 
 #[path = "store_tray.rs"]
 mod store_tray;
+#[path = "store_read_sync.rs"]
+mod store_read_sync;
+pub use store_read_sync::Unloaded;
 pub use store_tray::TrayChat;
 #[path = "store_shortcuts.rs"]
 mod store_shortcuts;

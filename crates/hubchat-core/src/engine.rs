@@ -1315,11 +1315,16 @@ impl Engine {
                         }
                         // a change to mail from before this device's start
                         // (a receipt, say) for a message not paged in yet:
-                        // it comes with its page, not on its own
+                        // it comes with its page, not on its own. Read on
+                        // another device, it is one fewer unread here
+                        // (engine_read_sync)
                         if let Some(start) = start_ms {
                             if hub_ms(&m.env.received_at).is_some_and(|t| t <= start)
                                 && self.store.message(&m.env.id)?.is_none()
                             {
+                                if let Some(key) = self.read_elsewhere(url, &me, m)? {
+                                    peers.insert(key);
+                                }
                                 continue;
                             }
                         }
@@ -2933,15 +2938,17 @@ impl Engine {
     /// The chat is on screen (or marked read from a chat menu): mark it seen
     /// and send read receipts (if on).
     pub async fn mark_read(&self, peer: &str) -> Result<()> {
+        // what is unread on a hub and not held here, before it is cleared:
+        // the hubs are told of it too (engine_read_sync)
+        let unloaded = self.store.unloaded_unread(peer)?;
         let (ids, cleared_old) = self.store.mark_seen_with_old(peer, &now())?;
         if ids.is_empty() && !cleared_old {
             return Ok(());
         }
         self.host.event(Event::Chat { peer: peer.into() });
-        if ids.is_empty()
-            || !self
-                .read_receipts
-                .load(std::sync::atomic::Ordering::Relaxed)
+        if !self
+            .read_receipts
+            .load(std::sync::atomic::Ordering::Relaxed)
         {
             return Ok(());
         }
@@ -2964,6 +2971,7 @@ impl Engine {
                 let _ = c.receipts(&self.me, &items).await;
             }
         }
+        self.read_unloaded(peer, &unloaded, &clients).await;
         Ok(())
     }
 
@@ -3337,6 +3345,9 @@ mod engine_blocks;
 
 #[path = "engine_threads.rs"]
 mod engine_threads;
+
+#[path = "engine_read_sync.rs"]
+mod engine_read_sync;
 pub use engine_threads::Created;
 
 #[path = "engine_status.rs"]

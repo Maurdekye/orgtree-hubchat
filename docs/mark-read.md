@@ -17,7 +17,17 @@
 - Clears the unread badge, any open unread divider (`.newmark`), app/tray/taskbar/web unread indicators and OS notifications for that chat without opening or switching the chat or scrolling the timeline.
 - If `markRead` fails, an error toast reports why and the unread state and open divider stay intact.
 
+## On your other devices
+
+Reading a chat on one device clears its unread on the others: the read receipts go to the hub, which tells the address's other devices (Mail hub G1). This also holds for a device that started from now on a hub (lazy history), which counts that hub's older unread mail from its chat list without holding the messages (`history_marks.old_unread`):
+
+- Read elsewhere: the hub's sync tells it of a read receipt for such a message. The message is still not stored (it comes with its page), and the chat counts one fewer unread, once per message and hub (`Store::uncount_read_elsewhere`; the ids are kept in `meta` under `read_elsewhere.<hub> <chat>` until the count starts over).
+- Read there: the chat clears at once, then the core pages those messages' ids from each hub without storing them and sends their read receipts (`Engine::read_unloaded`, at most 25 pages of 200 per hub).
+
+Main conversations and threads alike. Both need Read receipts on, as the receipts for held messages do: with it off, a read stays on the device it was made on. Before Hubchat 1.6.1 a device that started from now kept such unread in both directions (docket hubchat-dismissing-unread-read-state-no-longer-s).
+
 ## Verification
 
 - Mounted UI proof: `tools/proof-mark-read.mjs` (`tools/mark-read-entry.tsx`, checks `M1`–`M9`, controls `CT1`–`CT2`).
-- Core unit tests: `cargo test --locked -p hubchat-core --lib mark_read_tests`.
+- Core unit tests: `cargo test --locked -p hubchat-core --lib mark_read_tests` and `--lib store_read_sync`.
+- Two devices of one address on a scratch hub with threads (`HUBCHAT_V2_HUB`): `cargo test -p hubchat-core --test read_sync_v2` (live and started-from-now devices, main conversation and thread, both directions).
