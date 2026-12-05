@@ -685,11 +685,20 @@ impl Store {
     }
 
     /// Record whether `url` advertises Mail hub 2.8.0 `client_kinds`.
-    pub fn set_hub_client_kinds(&self, url: &str, supported: bool) -> Result<()> {
+    /// Returns `true` when `url` transitions from not advertising it to
+    /// advertising it, so a hub upgraded after migration 27 refreshes its
+    /// cached roster once to pick up canonical kinds.
+    pub fn set_hub_client_kinds(&self, url: &str, supported: bool) -> Result<bool> {
+        let key = hub_client_kinds_key(url);
         if supported {
-            self.set_meta(&hub_client_kinds_key(url), "1")
+            let was = self.meta(&key)?.as_deref() == Some("1");
+            if !was {
+                self.set_meta(&key, "1")?;
+            }
+            Ok(!was)
         } else {
-            self.delete_meta(&hub_client_kinds_key(url))
+            self.delete_meta(&key)?;
+            Ok(false)
         }
     }
 

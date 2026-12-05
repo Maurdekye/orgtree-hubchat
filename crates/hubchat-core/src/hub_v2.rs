@@ -390,6 +390,7 @@ impl HubClient {
             "device_name": device_name,
             "cursor": cursor,
             "wait": wait,
+            "client_kinds": true,
         });
         // the hub refuses `start` alongside a cursor
         if start_now && cursor.is_none() {
@@ -551,7 +552,7 @@ impl HubClient {
         let resp = self
             .http
             .get(self.address().join("/api/directory"))
-            .query(&[("q", address.as_str()), ("limit", "100")])
+            .query(&[("q", address.as_str()), ("limit", "100"), ("client_kinds", "1")])
             .header("X-Org-Auth", me.auth_header())
             .timeout(Duration::from_secs(20))
             .send()

@@ -1025,7 +1025,11 @@ impl Engine {
         let max = health.max_attachment_bytes();
         self.store
             .hub_ok(url, &health.name, health.max_attachment_bytes, &now())?;
-        self.store.set_hub_client_kinds(url, health.supports("client_kinds"))?;
+        if self.store.set_hub_client_kinds(url, health.supports("client_kinds"))?
+            && self.store.meta(&cursor_key(url))?.is_some()
+        {
+            self.store.set_meta(&directory_refresh_key(url), "yes")?;
+        }
         self.store.wake_transfer_retries(Some(url))?;
         self.body_changed.notify_one();
         self.set_status_for(url, stop, |s| {

@@ -515,6 +515,7 @@ impl HubClient {
             org_name: &'a str,
             username: &'a str,
             blurb: &'a str,
+            client_kinds: bool,
             #[serde(skip_serializing_if = "Option::is_none")]
             name_at: Option<i64>,
             #[serde(skip_serializing_if = "Option::is_none")]
@@ -526,6 +527,7 @@ impl HubClient {
             org_name: &profile.org_name,
             username: &profile.username,
             blurb: &profile.blurb,
+            client_kinds: true,
             name_at,
             about_at,
         };
@@ -551,7 +553,7 @@ impl HubClient {
             #[serde(default)]
             profile: Option<RosterEntry>,
         }
-        let mut body = serde_json::json!({});
+        let mut body = serde_json::json!({ "client_kinds": true });
         if let Some(v) = name { body["name"] = v.into(); }
         if let Some(v) = about { body["about"] = v.into(); }
         if let Some(t) = name_at { body["name_at"] = t.into(); }
@@ -584,7 +586,7 @@ impl HubClient {
         self.post_json(
             me,
             &path,
-            &serde_json::json!({}),
+            &serde_json::json!({ "client_kinds": true }),
             Duration::from_secs(wait + 20),
         )
         .await
@@ -663,7 +665,7 @@ impl HubClient {
         }
         let resp = self
             .http
-            .get(self.addr.join("/api/roster"))
+            .get(self.addr.join("/api/roster?client_kinds=1"))
             .header("X-Org-Auth", me.auth_header())
             .timeout(Duration::from_secs(20))
             .send()
