@@ -969,4 +969,90 @@ mod tests {
         assert_eq!(c("star-hub/some/path"), ["http://star-hub:7370/some/path"]);
         assert!(HubAddress::candidates(" ").is_err());
     }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn client_kinds_opt_in_is_sent_on_kind_reading_endpoints() {
+        use std::sync::{Arc, Mutex};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let seen: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        let task = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let log = log.clone();
+                tokio::spawn(async move {
+                    let (mut buf, mut chunk) = (Vec::new(), [0u8; 4096]);
+                    let (head, body) = loop {
+                        let n = stream.read(&mut chunk).await.unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                        let Some(at) = buf.windows(4).position(|w| w == b"\r\n\r\n") else { continue };
+                        let head = String::from_utf8_lossy(&buf[..at]).to_string();
+                        let len = head
+                            .lines()
+                            .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0)))
+                            .unwrap_or(0);
+                        while buf.len() < at + 4 + len {
+                            let n = stream.read(&mut chunk).await.unwrap_or(0);
+                            if n == 0 {
+                                return;
+                            }
+                            buf.extend_from_slice(&chunk[..n]);
+                        }
+                        break (head, String::from_utf8_lossy(&buf[at + 4..at + 4 + len]).to_string());
+                    };
+                    let target = head.split(' ').nth(1).unwrap_or("").to_string();
+                    let path = target.split('?').next().unwrap_or("");
+                    log.lock().unwrap().push((target.clone(), body));
+                    let json = match path {
+                        "/healthz" => r#"{"ok":true,"name":"ck-proof","version":"2.8.0","features":["sync","profile","directory","client_kinds"]}"#,
+                        "/api/register" => r#"{"name":"ck-proof","roster":[]}"#,
+                        "/api/profile" => r#"{"profile":{"slug":"me.000000","kind":"person"}}"#,
+                        "/api/poll" => r#"{"name":"ck-proof","messages":[],"receipts":[],"roster":[]}"#,
+                        "/api/roster" => r#"{"roster":[]}"#,
+                        "/api/sync" => r#"{"name":"ck-proof","cursor":"1-0-0","changes":[],"roster":[],"more":false}"#,
+                        "/api/directory" => r#"{"entries":[]}"#,
+                        _ => r#"{"detail":"not found"}"#,
+                    };
+                    let resp = format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{json}", json.len());
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let me = Identity::generate("ck-optin").unwrap();
+        let client = HubClient::new(HubAddress::parse(&url).unwrap());
+        let profile = Profile { kind: "person".into(), org_name: "Me".into(), username: "me".into(), blurb: String::new() };
+
+        client.register_timed(&me, &profile, None, None).await.unwrap();
+        client.set_profile_timed(&me, Some("Me"), None, None, None).await.unwrap();
+        client.poll(&me, 0).await.unwrap();
+        client.roster(&me).await.unwrap();
+        client.sync_with(&me, "dev1", "Dev", None, false, 0, None, None).await.unwrap();
+        client.own_entry(&me).await.unwrap();
+        task.abort();
+
+        let reqs = seen.lock().unwrap().clone();
+        let body_of = |prefix: &str| -> serde_json::Value {
+            let b = reqs.iter().find(|(t, _)| t.starts_with(prefix)).map(|(_, b)| b.clone()).unwrap_or_default();
+            serde_json::from_str(&b).unwrap_or(serde_json::Value::Null)
+        };
+        assert_eq!(body_of("/api/register")["client_kinds"], serde_json::json!(true), "/api/register must declare client_kinds");
+        assert_eq!(body_of("/api/profile")["client_kinds"], serde_json::json!(true), "/api/profile must declare client_kinds");
+        assert_eq!(body_of("/api/poll")["client_kinds"], serde_json::json!(true), "/api/poll must declare client_kinds");
+        assert_eq!(body_of("/api/sync")["client_kinds"], serde_json::json!(true), "/api/sync must declare client_kinds");
+        assert!(
+            reqs.iter().any(|(t, _)| t.starts_with("/api/roster") && t.contains("client_kinds=1")),
+            "/api/roster must pass client_kinds=1: {reqs:?}"
+        );
+        assert!(
+            reqs.iter().any(|(t, _)| t.starts_with("/api/directory") && t.contains("client_kinds=1")),
+            "/api/directory must pass client_kinds=1: {reqs:?}"
+        );
+    }
 }

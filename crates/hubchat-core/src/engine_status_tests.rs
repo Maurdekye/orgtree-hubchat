@@ -235,3 +235,92 @@ fn invisible_picked_on_another_of_our_devices_is_taken() {
     e.hub_said_status(A, "invisible", false).unwrap();
     assert_eq!((e.status(), told_window(&ev)), ("invisible".into(), 1));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hub_upgrading_to_client_kinds_triggers_one_directory_refresh() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    let syncs = Arc::new(AtomicUsize::new(0));
+    let syncs_srv = syncs.clone();
+    let task = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let (log, syncs) = (log.clone(), syncs_srv.clone());
+            tokio::spawn(async move {
+                let (mut buf, mut chunk) = (Vec::new(), [0u8; 4096]);
+                let head = loop {
+                    let n = stream.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    let Some(at) = buf.windows(4).position(|w| w == b"\r\n\r\n") else { continue };
+                    let head = String::from_utf8_lossy(&buf[..at]).to_string();
+                    let len = head
+                        .lines()
+                        .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0)))
+                        .unwrap_or(0);
+                    while buf.len() < at + 4 + len {
+                        let n = stream.read(&mut chunk).await.unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                    }
+                    break head;
+                };
+                let target = head.split(' ').nth(1).unwrap_or("").to_string();
+                let path = target.split('?').next().unwrap_or("");
+                log.lock().unwrap().push(target.clone());
+                let now = unix_ms();
+                let (code, json) = match path {
+                    "/healthz" => (200, format!(r#"{{"ok":true,"name":"ck-upgrade","version":"2.8.0","features":["sync","client_kinds"],"now":{now}}}"#)),
+                    "/api/register" => (200, r#"{"name":"ck-upgrade","roster":[]}"#.to_string()),
+                    "/api/roster" => {
+                        let kind = if target.contains("client_kinds=1") { "agent/org" } else { "org" };
+                        (200, format!(r#"{{"roster":[{{"slug":"acme.111111","kind":"{kind}","kind_at":500,"org_name":"Acme"}}]}}"#))
+                    }
+                    "/api/sync" if syncs.fetch_add(1, Ordering::SeqCst) > 0 => {
+                        let _ = stream.read(&mut chunk).await;
+                        return;
+                    }
+                    "/api/sync" => (200, format!(r#"{{"name":"ck-upgrade","cursor":"1-0-0000000000000000","changes":[],"roster":[],"more":false,"now":{now}}}"#)),
+                    _ => (404, r#"{"detail":"not found"}"#.to_string()),
+                };
+                let resp = format!("HTTP/1.1 {code} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{json}", json.len());
+                let _ = stream.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    // Simulate a hub synced previously on 2.7.x (saved cursor, legacy kind "org",
+    // hub.client_kinds absent, migration 27's refresh already consumed).
+    let (e, _, s) = engine_with(&[&url]);
+    s.set_meta(&cursor_key(&url), "1-0-0000000000000000").unwrap();
+    let old_entry: crate::hub::RosterEntry = serde_json::from_value(serde_json::json!({
+        "slug": "acme.111111", "kind": "org", "org_name": "Acme"
+    })).unwrap();
+    s.set_roster(&url, &[old_entry]).unwrap();
+    assert_eq!(s.directory().unwrap()[0].kind, "org");
+
+    e.spawn_hub(HubAddress::parse(&url).unwrap(), "t0".into(), None);
+    let t0 = std::time::Instant::now();
+    while syncs.load(Ordering::SeqCst) < 1 {
+        assert!(t0.elapsed() < Duration::from_secs(5), "never synced: {:?}", seen.lock().unwrap());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    task.abort();
+
+    let reqs = seen.lock().unwrap().clone();
+    assert!(
+        reqs.iter().any(|t| t.starts_with("/api/roster") && t.contains("client_kinds=1")),
+        "upgrading hub to client_kinds must refresh /api/roster?client_kinds=1: {reqs:?}"
+    );
+    let dir = s.directory().unwrap();
+    assert_eq!(dir.len(), 1);
+    assert_eq!(dir[0].kind, "agent/org", "stored legacy kind must upgrade to canonical kind");
+    assert!(s.meta(&directory_refresh_key(&url)).unwrap().is_none(), "refresh flag clears once done");
+}
