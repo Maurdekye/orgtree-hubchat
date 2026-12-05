@@ -15,7 +15,12 @@
 //!   and owes the hub read receipts for those messages, which this device
 //!   does not hold: it pages their ids in from the hub without storing them
 //!   and sends the receipts (`read_unloaded`), so the other devices hear it.
-//!   Only with Read receipts on, as for the messages it holds.
+//!
+//! **Read receipts off** (USER 2026-12-05, ruling b): our own devices still
+//! agree. Each read goes to a hub as the receipt `read_state_for` names:
+//! `read` with Read receipts on; `seen` with them off, to a hub that keeps
+//! that private mark (Mail hub 2.8.0, `private_read`), which tells our other
+//! devices (`seen_at`) and never the sender; nothing to an older hub.
 
 use std::collections::HashMap;
 
@@ -30,11 +35,21 @@ const PAGES: usize = 25;
 const PAGE: u32 = 200;
 
 impl Engine {
+    /// The receipt a read here sends to hub `url`: `read` (Read receipts
+    /// on), `seen` (off, and the hub keeps the private mark), or none.
+    pub(super) fn read_state_for(&self, url: &str) -> Option<&'static str> {
+        if self.read_receipts.load(std::sync::atomic::Ordering::Relaxed) {
+            return Some("read");
+        }
+        let private = self.hubs.lock().unwrap().get(url).is_some_and(|h| h.status.features.iter().any(|f| f == crate::hub_v2::PRIVATE_READ));
+        private.then_some("seen")
+    }
+
     /// Sync told of a change to message `m`, from before this device's start
     /// on `url` and not held here: when it is theirs and read, one fewer
     /// unread in its chat (once). The chat's key when that changed.
     pub(super) fn read_elsewhere(&self, url: &str, me: &str, m: &SyncedMessage) -> Result<Option<String>> {
-        if m.env.from == me || m.read_at.is_none() {
+        if m.env.from == me || !m.read_by_reader() {
             return Ok(None);
         }
         let key = m.chat_key(me);
@@ -49,6 +64,7 @@ impl Engine {
         let me = self.me.address();
         for u in unloaded {
             let Some(client) = clients.get(&u.hub) else { continue };
+            let Some(state) = self.read_state_for(&u.hub) else { continue };
             let Ok(Some(scope)) = self.scope_on(&u.hub, peer) else { continue };
             let mut before = match (&u.before, self.store.meta(&start_key(&u.hub)).ok().flatten().and_then(|v| v.parse::<i64>().ok())) {
                 (Some(c), _) => Before::Cursor(c.clone()),
@@ -62,14 +78,14 @@ impl Engine {
                 let t = now();
                 let mut items = Vec::new();
                 for m in &page.messages {
-                    if m.env.from == me || m.read_at.is_some() || u.listed_id.as_deref() == Some(m.env.id.as_str()) {
+                    if m.env.from == me || m.read_by_reader() || u.listed_id.as_deref() == Some(m.env.id.as_str()) {
                         continue;
                     }
                     // one that came since is held here and was told already
                     if self.store.message(&m.env.id).ok().flatten().is_some() {
                         continue;
                     }
-                    items.push((m.env.id.clone(), "read", t.clone()));
+                    items.push((m.env.id.clone(), state, t.clone()));
                 }
                 owed -= items.len() as i64;
                 if !items.is_empty() && client.receipts(&self.me, &items).await.is_err() {

@@ -289,7 +289,7 @@ impl Engine {
                         listed = Some(m.env.id.clone());
                     }
                 }
-                let listed_unread = row.last.as_ref().is_some_and(|m| listed.is_some() && m.env.from != me && m.read_at.is_none());
+                let listed_unread = row.last.as_ref().is_some_and(|m| listed.is_some() && m.env.from != me && !m.read_by_reader());
                 self.store.set_old_unread(url, &key, row.unread - i64::from(listed_unread), listed.as_deref())?;
                 self.host.event(Event::Chat { peer: key });
             }

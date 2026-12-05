@@ -1450,7 +1450,7 @@ impl Engine {
             let listed_unread = c
                 .last
                 .as_ref()
-                .is_some_and(|m| listed.is_some() && m.env.from != me && m.read_at.is_none());
+                .is_some_and(|m| listed.is_some() && m.env.from != me && !m.read_by_reader());
             self.store.set_old_unread(
                 url,
                 &c.with,
@@ -1904,7 +1904,7 @@ impl Engine {
                 if self.store.message(&m.env.id)?.is_none() {
                     added += 1;
                     if m.env.from != me
-                        && m.read_at.is_none()
+                        && !m.read_by_reader()
                         && mark.listed_id.as_deref() != Some(m.env.id.as_str())
                         && paged_to.zip(t).is_some_and(|(p, t)| t < p)
                     {
@@ -1992,7 +1992,7 @@ impl Engine {
             self.body_changed.notify_one();
             // an unread one this hub's chat list counted is now here
             if m.env.from != me
-                && m.read_at.is_none()
+                && !m.read_by_reader()
                 && mark.listed_id.as_deref() != Some(m.env.id.as_str())
             {
                 old_unread -= 1;
@@ -2946,13 +2946,9 @@ impl Engine {
             return Ok(());
         }
         self.host.event(Event::Chat { peer: peer.into() });
-        if !self
-            .read_receipts
-            .load(std::sync::atomic::Ordering::Relaxed)
-        {
-            return Ok(());
-        }
         let t = now();
+        // with Read receipts off, a hub that keeps the private mark still
+        // tells our other devices, and the sender nothing (engine_read_sync)
         let clients: HashMap<String, HubClient> = self
             .hubs
             .lock()
@@ -2962,8 +2958,8 @@ impl Engine {
             .collect();
         let mut by_hub: HashMap<String, Vec<(String, &str, String)>> = HashMap::new();
         for (id, hub) in ids {
-            if let Some(h) = hub {
-                by_hub.entry(h).or_default().push((id, "read", t.clone()));
+            if let Some(state) = hub.as_deref().and_then(|h| self.read_state_for(h)) {
+                by_hub.entry(hub.unwrap()).or_default().push((id, state, t.clone()));
             }
         }
         for (hub, items) in by_hub {

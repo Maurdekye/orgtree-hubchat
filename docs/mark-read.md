@@ -24,10 +24,14 @@ Reading a chat on one device clears its unread on the others: the read receipts 
 - Read elsewhere: the hub's sync tells it of a read receipt for such a message. The message is still not stored (it comes with its page), and the chat counts one fewer unread, once per message and hub (`Store::uncount_read_elsewhere`; the ids are kept in `meta` under `read_elsewhere.<hub> <chat>` until the count starts over).
 - Read there: the chat clears at once, then the core pages those messages' ids from each hub without storing them and sends their read receipts (`Engine::read_unloaded`, at most 25 pages of 200 per hub).
 
-Main conversations and threads alike. Both need Read receipts on, as the receipts for held messages do: with it off, a read stays on the device it was made on. Before Hubchat 1.6.1 a device that started from now kept such unread in both directions (docket hubchat-dismissing-unread-read-state-no-longer-s).
+Main conversations and threads alike. With Read receipts on, these are ordinary `read` receipts and the sender sees them as before.
+
+With **Read receipts off** your own devices still agree, and the sender is told nothing (USER 2026-12-05): each read goes as the private mark `seen` to a hub that lists `private_read` (Mail hub 2.8.0), which tells only the address's own devices (`seen_at`, never to the sender). Incoming mail with `seen_at` counts as read here, as `read_at` does (`SyncedMessage::read_by_reader`). An older hub gets nothing, as before 1.6.1: there a read with Read receipts off stays on the device it was made on. The choice is `Engine::read_state_for`.
+
+Before Hubchat 1.6.1 a device that started from now kept such unread in both directions, and a read with Read receipts off reached no other device (docket hubchat-dismissing-unread-read-state-no-longer-s).
 
 ## Verification
 
 - Mounted UI proof: `tools/proof-mark-read.mjs` (`tools/mark-read-entry.tsx`, checks `M1`–`M9`, controls `CT1`–`CT2`).
 - Core unit tests: `cargo test --locked -p hubchat-core --lib mark_read_tests` and `--lib store_read_sync`.
-- Two devices of one address on a scratch hub with threads (`HUBCHAT_V2_HUB`): `cargo test -p hubchat-core --test read_sync_v2` (live and started-from-now devices, main conversation and thread, both directions).
+- Two devices of one address on a scratch hub with threads (`HUBCHAT_V2_HUB`): `cargo test -p hubchat-core --test read_sync_v2` (live and started-from-now devices, main conversation and thread, both directions; with Read receipts off on a hub with `private_read`, the sender's history shows nothing).

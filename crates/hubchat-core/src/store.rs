@@ -1331,7 +1331,7 @@ impl Store {
                             m.fetched_at,
                             m.delivered_at,
                             m.read_at,
-                            !outgoing && m.read_at.is_some(),
+                            !outgoing && m.read_by_reader(),
                             qa.stored(),
                         ],
                     )?;
@@ -1368,7 +1368,7 @@ impl Store {
                             m.read_at,
                             state,
                             state,
-                            !outgoing && m.read_at.is_some(),
+                            !outgoing && m.read_by_reader(),
                             env.id
                         ],
                     )?;
@@ -1399,7 +1399,7 @@ impl Store {
                 )?;
             }
             tx.commit()?;
-            Ok(fresh && !outgoing && m.read_at.is_none())
+            Ok(fresh && !outgoing && !m.read_by_reader())
         })
     }
 
@@ -2413,6 +2413,7 @@ mod tests {
             fetched_at: None,
             delivered_at: None,
             read_at: None,
+            seen_at: None,
             body_bytes: None,
             translation: None,
             thread: None,

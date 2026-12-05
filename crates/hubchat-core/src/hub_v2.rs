@@ -23,6 +23,10 @@ pub struct SyncedMessage {
     pub delivered_at: Option<String>,
     #[serde(default)]
     pub read_at: Option<String>,
+    /// When we, its reader, marked it read on our own devices only (Mail hub
+    /// 2.8.0, feature `private_read`; Read receipts off): told only to us.
+    #[serde(default)]
+    pub seen_at: Option<String>,
     #[serde(default)]
     pub body_bytes: Option<u64>,
     /// Its translation for us, its reader (Mail hub 2.4.0, feature
@@ -38,7 +42,17 @@ pub struct SyncedMessage {
     pub thread: Option<String>,
 }
 
+/// The hub keeps a read mark only our own devices see (receipt `seen`,
+/// Mail hub 2.8.0): Read receipts off still syncs our devices.
+pub const PRIVATE_READ: &str = "private_read";
+
 impl SyncedMessage {
+    /// Read by its reader on any of the reader's devices: a read receipt, or
+    /// (Read receipts off) the private mark. For mail we received.
+    pub fn read_by_reader(&self) -> bool {
+        self.read_at.is_some() || self.seen_at.is_some()
+    }
+
     /// The chat it belongs to as `me` holds it: the other side's address,
     /// and its thread when it is in one (`crate::chat`).
     pub fn chat_key(&self, me: &str) -> String {

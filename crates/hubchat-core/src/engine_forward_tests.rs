@@ -216,7 +216,7 @@ async fn a_long_message_that_is_not_all_here_is_not_forwarded() {
     let f = fixture();
     let env: crate::hub::Envelope = serde_json::from_value(json!({ "id": "long", "from": ALICE, "to": f.me(), "body": "the first part",
         "received_at": "2026-11-29T14:02:12.000Z" })).unwrap();
-    f.e.store.upsert_synced(HUB, &f.me(), &SyncedMessage { env, fetched_at: None, delivered_at: None, read_at: None, body_bytes: Some(40_000_000), translation: None, thread: None }).unwrap();
+    f.e.store.upsert_synced(HUB, &f.me(), &SyncedMessage { env, fetched_at: None, delivered_at: None, read_at: None, seen_at: None, body_bytes: Some(40_000_000), translation: None, thread: None }).unwrap();
     let err = f.e.forward("f1", BOB, "long").await.unwrap_err().to_string();
     assert!(err.contains("Not all of this message"), "{err}");
     assert!(f.e.store.message("f1").unwrap().is_none());

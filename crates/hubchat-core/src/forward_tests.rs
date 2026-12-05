@@ -277,6 +277,7 @@ fn a_forward_synced_from_a_hub_is_kept_the_same_way() {
         fetched_at: None,
         delivered_at: None,
         read_at: None,
+        seen_at: None,
         body_bytes: None,
         translation: Some(Translation { lang: "de".into(), status: "translated".into(), source_lang: Some("en".into()), body: Some("Weitergeleitete Nachricht:\nSieh dir die Zahlen an".into()) }),
         thread: None,
@@ -289,7 +290,7 @@ fn a_forward_synced_from_a_hub_is_kept_the_same_way() {
     // ours, sent from another of this user's devices: the same mark, read the same way
     let mut ours = env("out", ME, Some(ALICE));
     ours.to = BOB.into();
-    s.upsert_synced(HUB, ME, &SyncedMessage { env: ours, fetched_at: None, delivered_at: None, read_at: None, body_bytes: None, translation: None, thread: None }).unwrap();
+    s.upsert_synced(HUB, ME, &SyncedMessage { env: ours, fetched_at: None, delivered_at: None, read_at: None, seen_at: None, body_bytes: None, translation: None, thread: None }).unwrap();
     let m = s.message("out").unwrap().unwrap();
     assert_eq!((m.body.as_str(), m.outgoing, m.peer.as_str()), ("See the numbers", true, BOB));
     assert_eq!(from_of(&s, "out"), Some(ALICE.into()));
