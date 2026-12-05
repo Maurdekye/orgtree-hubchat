@@ -13,6 +13,8 @@ Shared by `crates/hubchat-core/src/kinds.rs` and `src/lib/kinds.ts` (`parseKind`
 | `agent/org`, `agent/org/<X>`, legacy `org`, `org/<X>` | `org` | `Orgtree org` / `<X>` | Terracotta (`k-org`) | Rounded square, initials; inherits Orgtree deep links & "Open in Orgtree" |
 | Any other custom kind string | `custom` | Raw string | Violet (`k-custom`, `#c09cf7` dark / `#6e44b5` light, dashed border on chips, Material `label` icon) | Rounded square, violet initials |
 
+*Pre-2.8.0 empty-kind note:* Mail hub 2.8.0+ always emits a non-empty kind string. On older hubs where a roster row omits `kind` or sends `""`, each app keeps its historical fallback: Hubchat defaults empty kinds to `person`, while Orgtree defaults empty kinds to `org`.
+
 - **Profile pictures & shortcuts:** Every client kind may set and display profile pictures (`store_pictures.rs`, `engine_pictures.rs`, `Avatar`, `MentionMark`, `tray_recent.rs`, `trayrecent-view.ts`, `shortcutAvatars.ts`) and appear in Windows Jump List / Android dynamic launcher shortcuts (`store_shortcuts.rs`, `LauncherAvatarRecipe.kt`).
 - **List filters:**
   - Chat list: `All | Agents | People` + `Other` when any custom-kind contact exists (`Agents` includes `agent*` and `agent/org*`).
