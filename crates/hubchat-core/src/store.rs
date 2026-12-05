@@ -751,11 +751,16 @@ impl Store {
             let mut st = c.prepare(
                 "SELECT r.address, r.kind, r.kind_at,
                         EXISTS(SELECT 1 FROM meta m WHERE m.key='hub.client_kinds.' || r.hub AND m.value='1'),
-                        r.org_name, r.username, r.blurb, r.online, r.busy, r.dnd, r.last_seen, r.hub, r.language, r.active, r.active_at
+                        r.org_name, r.username, r.blurb, r.online, r.busy, r.dnd, r.last_seen, r.hub, r.language, r.active, r.active_at,
+                        COALESCE((SELECT CAST(value AS INTEGER) FROM meta WHERE key='hub.clock_offset_ms.' || r.hub), 0)
                  FROM roster r ORDER BY r.address, r.hub",
             )?;
             let mut out: Vec<Contact> = Vec::new();
             let mut best_kind: Option<(bool, Option<i64>)> = None;
+            let mut best_active_adj: Option<i64> = None;
+            let adjusted = |at: Option<&str>, offset_ms: i64| -> Option<i64> {
+                at.and_then(history_ms).map(|ms| ms.saturating_sub(offset_ms))
+            };
             let rows = st.query_map([], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
@@ -773,15 +778,17 @@ impl Store {
                     r.get::<_, Option<String>>(12)?,
                     r.get::<_, bool>(13)?,
                     r.get::<_, Option<String>>(14)?,
+                    r.get::<_, i64>(15)?,
                 ))
             })?;
             for row in rows {
-                let (address, kind, kind_at, hub_ck, org_name, username, blurb, online, busy, dnd, last_seen, hub, language, active, active_at) = row?;
+                let (address, kind, kind_at, hub_ck, org_name, username, blurb, online, busy, dnd, last_seen, hub, language, active, active_at, offset_ms) = row?;
                 let language = language.filter(|l| !l.is_empty());
                 let busy = online && busy;
                 let dnd = online && dnd;
                 // active only while online there (the hub never lists one offline)
                 let active = online && active;
+                let cand_adj = adjusted(active_at.as_deref(), offset_ms);
                 match out.last_mut() {
                     Some(c) if c.address == address => {
                         let (prev_ck, prev_at) = best_kind.unwrap_or((false, None));
@@ -801,11 +808,19 @@ impl Store {
                         if last_seen > c.last_seen {
                             c.last_seen = last_seen;
                         }
-                        // the most recent any hub says (ISO times order as strings)
+                        // the most recent any hub says, normalized by each hub's clock offset
+                        // (keeping the winning hub's raw active_at + active_hub for display)
                         c.active |= active;
-                        if active_at > c.active_at {
+                        let wins = match (cand_adj, best_active_adj) {
+                            (Some(cand), Some(best)) => cand > best,
+                            (Some(_), None) => true,
+                            (None, Some(_)) => false,
+                            (None, None) => active_at > c.active_at,
+                        };
+                        if wins {
                             c.active_at = active_at;
                             c.active_hub = Some(hub.clone());
+                            best_active_adj = cand_adj;
                         }
                         c.hubs.push(hub);
                         if c.language.is_none() {
@@ -816,6 +831,7 @@ impl Store {
                         let picture = store_pictures::visible_meta(c, &address)?;
                         let active_hub = active_at.as_ref().map(|_| hub.clone());
                         best_kind = Some((hub_ck, kind_at));
+                        best_active_adj = cand_adj;
                         out.push(Contact { address, kind, org_name, username, blurb, online, busy, dnd, last_seen, active, active_at, active_hub, hubs: vec![hub], picture, language, blocked: false, blocked_by: false, locked: None })
                     }
                 }
