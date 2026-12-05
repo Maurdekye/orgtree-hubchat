@@ -25,7 +25,9 @@ import {
 import { foldAt } from "../lib/replies";
 import { cardOf, type CardKnown } from "../lib/questions";
 import { noteDraft, usePreparation, getPreparation, submitOutgoing, clearPreparation, getSnap, useSnap, usePendingRestore, takeRestore, holdsDraft } from "../lib/store";
-import { setReplies } from "../lib/answers";
+import { addReplies, setReplies } from "../lib/answers";
+import { registerBox, requestSketch, useSketchRequest } from "../lib/sketch";
+import { Sketch } from "./Sketch";
 import { KindGlyph, PeerAvatar, useOs, usePlatform, useWeb } from "./ui";
 import { refreshKey, useRestoredRefreshState, useRefreshState } from "../lib/refresh";
 import { sendsOnEnter, useEnterKey } from "../lib/enterKey";
@@ -456,7 +458,7 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
     const when = new Date();
     const paths: string[] = [];
     for (const [i, f] of files.entries()) {
-      const image = isPastedImage(f);
+      const image = isPastedImage(f) && !/^sketch-|-drawn\.png$/.test(f.name);
       const name = image ? pastedName(f.type, when, i + 1) : f.name || "pasted-file";
       const label = image ? "pasted image" : "\u201c" + name + "\u201d";
       if (f.size > MAX_PASTED_BYTES) { setErr("Can't attach " + label + ": it is too large to paste (over " + bytes(MAX_PASTED_BYTES) + "). Attach it with the paperclip or drop it on the chat."); continue; }
@@ -464,6 +466,18 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
       catch (e) { setErr("Can't attach " + label + ": " + errText(e)); }
     }
     if (paths.length) await addFiles(paths);
+  };
+  // drawings (fork): a blank page from the box's own button, or lines over a picture asked for by the viewer
+  const [blank, setBlank] = useState<string | null>(null);
+  const asked = useSketchRequest(peer);
+  useEffect(() => (off ? undefined : registerBox(peer)), [peer, off]);
+  const drawing = asked ? { over: asked } : blank === peer ? { over: null } : null;
+  const endDrawing = () => { setBlank(null); requestSketch(null); };
+  const drawn = (png: File) => {
+    // the drawing goes out as a reply to the message whose picture it is drawn on
+    if (asked) addReplies(peer, [asked.reply]);
+    endDrawing();
+    void paste([png]).then(() => ta.current?.focus());
   };
   const attach = async () => {
     setErr(null);
@@ -604,6 +618,7 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
       </div> : sending ? <div className="comp-preparing" role="status">Queuing message...</div> : null}
       {err || preparation?.error ? <div className="comp-err" role="alert"><Icon name="error" />{err || preparation?.error}</div> : null}
       {!below ? mentionList : null}
+      {drawing ? <Sketch over={drawing.over} onDone={drawn} onClose={endDrawing} /> : null}
     </>
   );
   const meta = over
@@ -621,6 +636,7 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
     <div className="comp-row">
       <div className="comp-box">
         <button className="icon-btn" disabled={sending} onClick={attach} title="Attach files" aria-label="Attach files"><Icon name="attach" /></button>
+        <button className="icon-btn" disabled={sending} onClick={() => setBlank(peer)} title="Draw" aria-label="Draw"><Icon name="edit" /></button>
         <textarea disabled={sending} ref={ta} rows={1} value={text} spellCheck dir="auto" aria-label={"Message " + displayName(c, contactOf(peer))} placeholder={"Message " + displayName(c, contactOf(peer))}
           onChange={(e) => { setCaret(e.target.selectionStart ?? e.target.value.length); setDismissedAt(null); change(e.target.value); }}
           onSelect={syncCaret}

@@ -14,6 +14,7 @@ import { errText, openAttachment, openFile } from "../lib/native";
 import { attView } from "../lib/peers";
 import { onChatChange, useTransfer } from "../lib/store";
 import { toast } from "../lib/toast";
+import { requestSketch, useHasBox } from "../lib/sketch";
 import { HOME, panView, pinchView, resetPageZoom, toggleZoom, wheelView, type Pt, type View } from "./pinchmath";
 import { pressKeys, usePlatform } from "./ui";
 import "../styles/images.css";
@@ -153,6 +154,20 @@ function Viewer({ m, a }: { m: Message; a: Attachment }) {
     put(toggleZoom(viewRef.current, from({ x: e.clientX, y: e.clientY }), size()));
   };
 
+  // "Draw on it" (fork): only while that chat's message box is there to take the drawing
+  const box = useHasBox(m.peer);
+  const draw = () => {
+    if (!url) return;
+    // (a copy of the picture: the preview cache may revoke its own URL while the page is open)
+    void fetch(url).then((r) => r.blob()).then((b) => {
+      const ask = () => requestSketch({ peer: m.peer, url: URL.createObjectURL(b), name: a.name, reply: m.id });
+      // Android: the viewer's history entry comes off first, then the page opens with its own
+      if (platform === "android") window.addEventListener("popstate", () => setTimeout(ask, 0), { once: true });
+      close();
+      if (platform !== "android") ask();
+    }).catch((e) => toast("Can't open the picture: " + errText(e)));
+  };
+
   const download = () => {
     setRequesting(true);
     api.download(m.id, a.local_id).catch((e) => toast("Download failed: " + errText(e))).finally(() => setRequesting(false));
@@ -176,7 +191,7 @@ function Viewer({ m, a }: { m: Message; a: Attachment }) {
       {url ? <img ref={img} src={url} alt={a.name} draggable={false} style={{ transform: `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.scale})` }} onClick={(e) => e.stopPropagation()} onDoubleClick={dbl}
         onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); openMenu(e.clientX, e.clientY, attachmentMenu(m, current, platform, true)); }} /> : <span className="att-ph"><Icon name="image" /></span>}
       <div className="iv-cap" onClick={(e) => e.stopPropagation()}>
-        <span className="ell">{a.name}</span><span className="dim"> · {bytes(a.bytes)}</span>{actions ? <span className="iv-acts">{actions}</span> : null}
+        <span className="ell">{a.name}</span><span className="dim"> · {bytes(a.bytes)}</span>{actions || (box && url) ? <span className="iv-acts">{box && url ? <button className="link" onClick={draw}>Draw on it</button> : null}{actions}</span> : null}
       </div>
     </div>
   );
