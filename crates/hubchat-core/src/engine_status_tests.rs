@@ -437,3 +437,148 @@ async fn directory_refresh_keeps_pending_flag_on_503_and_retries() {
 
     task.abort();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn report_active_sends_per_hub_thread_ref_and_skips_unheld_or_replaced_threads() {
+    use crate::hub_threads::{HubThread, ThreadChange};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    async fn spawn_active_capture() -> (String, Arc<Mutex<Vec<serde_json::Value>>>, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let captured: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let cap_srv = captured.clone();
+        let task = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let cap = cap_srv.clone();
+                tokio::spawn(async move {
+                    let (mut buf, mut chunk) = (Vec::new(), [0u8; 4096]);
+                    let (head_end, len) = loop {
+                        let n = stream.read(&mut chunk).await.unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                        let Some(at) = buf.windows(4).position(|w| w == b"\r\n\r\n") else { continue };
+                        let head = String::from_utf8_lossy(&buf[..at]);
+                        let len = head
+                            .lines()
+                            .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0)))
+                            .unwrap_or(0);
+                        while buf.len() < at + 4 + len {
+                            let n = stream.read(&mut chunk).await.unwrap_or(0);
+                            if n == 0 {
+                                return;
+                            }
+                            buf.extend_from_slice(&chunk[..n]);
+                        }
+                        break (at + 4, len);
+                    };
+                    if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&buf[head_end..head_end + len]) {
+                        cap.lock().unwrap().push(v);
+                    }
+                    let json = r#"{"ok":true}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{json}",
+                        json.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        (url, captured, task)
+    }
+
+    let (url_a, cap_a, task_a) = spawn_active_capture().await;
+    let (url_b, cap_b, task_b) = spawn_active_capture().await;
+    let (e, _, s) = engine_with(&[&url_a, &url_b]);
+
+    let add_rt = |url: &str| {
+        let addr = HubAddress::parse(url).unwrap();
+        let rt = HubRuntime {
+            client: HubClient::new(addr),
+            status: HubStatus {
+                url: url.to_string(),
+                name: "cap".into(),
+                state: HubState::Connected,
+                error: None,
+                retry_at_ms: None,
+                max_attachment_bytes: crate::hub::LEGACY_MAX_ATTACHMENT_BYTES,
+                features: vec!["active".into(), "threads".into(), "client_kinds".into()],
+                version: Some("2.8.0".into()),
+                answered_ms: None,
+                waiting_since_ms: None,
+                translation: None,
+                clock_offset_ms: None,
+            },
+            retry_now: Arc::new(Notify::new()),
+            kick: Arc::new(Notify::new()),
+            fill: Arc::new(Notify::new()),
+            stop: CancelFlag::default(),
+        };
+        e.hubs.lock().unwrap().insert(url.to_string(), rt);
+    };
+    add_rt(&url_a);
+    add_rt(&url_b);
+
+    let make_thread = |id: &str| HubThread {
+        id: id.into(),
+        with: "acme.111111".into(),
+        thread: "work".into(),
+        state: "open".into(),
+        rev: 1,
+        created_by: None,
+        created_at: None,
+        state_by: None,
+        state_at: None,
+        active_at: None,
+    };
+
+    // Only hub A holds the thread (id = "42"); hub B does not hold it
+    s.put_thread(&url_a, &make_thread("42")).unwrap();
+
+    e.set_active_thread(Some("acme.111111/work"));
+    e.report_active(true).await;
+
+    let a1 = cap_a.lock().unwrap().last().cloned().expect("hub A active body");
+    assert_eq!(
+        a1["thread"],
+        serde_json::json!({ "with": "acme.111111", "thread": "work", "thread_ref": "42" }),
+        "hub A must receive originating thread_ref: {a1}"
+    );
+    let b1 = cap_b.lock().unwrap().last().cloned().expect("hub B active body");
+    assert!(
+        b1.get("thread").is_none(),
+        "hub B does not hold thread and must not get an unreferenced thread payload: {b1}"
+    );
+
+    // Dissolve id="42" and recreate "work" as id="99" without re-selecting the thread:
+    // stale view must not attach replacement id="99"
+    s.hear_threads(
+        &url_a,
+        &[ThreadChange::Gone { id: "42".into(), with: "acme.111111".into(), thread: "work".into() }],
+        false,
+    )
+    .unwrap();
+    s.put_thread(&url_a, &make_thread("99")).unwrap();
+
+    e.report_active(true).await;
+    let a2 = cap_a.lock().unwrap().last().cloned().expect("hub A active body after replacement");
+    assert!(
+        a2.get("thread").is_none(),
+        "dissolved thread view must not report replacement thread_ref: {a2}"
+    );
+
+    // After re-selecting the recreated thread, report_active sends thread_ref="99"
+    e.set_active_thread(Some("acme.111111/work"));
+    e.report_active(true).await;
+    let a3 = cap_a.lock().unwrap().last().cloned().expect("hub A active body after re-select");
+    assert_eq!(
+        a3["thread"],
+        serde_json::json!({ "with": "acme.111111", "thread": "work", "thread_ref": "99" }),
+        "re-selected replacement thread must carry new thread_ref: {a3}"
+    );
+
+    task_a.abort();
+    task_b.abort();
+}
