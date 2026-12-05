@@ -40,6 +40,13 @@ pub const RESUMABLE_MIN: u64 = 8 * 1024 * 1024;
 /// Long bodies (v2, G6) are fetched whole up to this size.
 pub const LONG_BODY_FETCH_MAX: u64 = 64 * 1024 * 1024;
 
+/// HTTP status codes on `/api/roster` during a required one-shot directory
+/// refresh that represent transient/retryable failures rather than a hub that
+/// permanently lacks the endpoint.
+fn is_retryable_refresh_status(code: u16) -> bool {
+    matches!(code, 401 | 408 | 429) || (code >= 500 && code != 501)
+}
+
 /// Back-off between reconnects (design F7: 8, 16, 32 s, then 32 s).
 const BACKOFF: [u64; 3] = [8, 16, 32];
 
@@ -1025,11 +1032,7 @@ impl Engine {
         let max = health.max_attachment_bytes();
         self.store
             .hub_ok(url, &health.name, health.max_attachment_bytes, &now())?;
-        if self.store.set_hub_client_kinds(url, health.supports("client_kinds"))?
-            && self.store.meta(&cursor_key(url))?.is_some()
-        {
-            self.store.set_meta(&directory_refresh_key(url), "yes")?;
-        }
+        self.store.set_hub_client_kinds(url, health.supports("client_kinds"))?;
         self.store.wake_transfer_retries(Some(url))?;
         self.body_changed.notify_one();
         self.set_status_for(url, stop, |s| {
@@ -1068,9 +1071,11 @@ impl Engine {
         if health.supports("sync") && self.store.meta(&cursor_key(url))?.is_some() {
             match client.roster(&self.me).await {
                 Ok(roster) => self.admit_roster_batch(client, &roster, true, &[], None, None, None)?,
-                // a hub that refuses the call keeps what its sync brings, as
-                // before; a network failure ends the session and it retries
-                Err(e) if e.status().is_some() => {}
+                // Permanent refusals (e.g. 404/405/403/501) keep what sync
+                // brings; retryable HTTP statuses (503, 5xx, 429, 408, 401)
+                // and network failures keep the pending flag and end the session
+                // so the next connect retries the full roster refresh.
+                Err(e) if e.status().is_some_and(|code| !is_retryable_refresh_status(code)) => {}
                 Err(e) => return Err(e),
             }
         }

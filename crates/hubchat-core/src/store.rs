@@ -686,20 +686,39 @@ impl Store {
 
     /// Record whether `url` advertises Mail hub 2.8.0 `client_kinds`.
     /// Returns `true` when `url` transitions from not advertising it to
-    /// advertising it, so a hub upgraded after migration 27 refreshes its
-    /// cached roster once to pick up canonical kinds.
+    /// advertising it, and atomically records `sync.directory_refresh_due.<url>`
+    /// in the same SQLite transaction when `url` already has a saved sync cursor
+    /// so a restart before the refresh cannot lose the canonical-kinds reload.
     pub fn set_hub_client_kinds(&self, url: &str, supported: bool) -> Result<bool> {
         let key = hub_client_kinds_key(url);
-        if supported {
-            let was = self.meta(&key)?.as_deref() == Some("1");
-            if !was {
-                self.set_meta(&key, "1")?;
+        let cur = cursor_key(url);
+        let due = directory_refresh_key(url);
+        self.with(|c| {
+            let tx = c.transaction()?;
+            if supported {
+                let was: Option<String> = tx
+                    .query_row("SELECT value FROM meta WHERE key=?", [&key], |r| r.get(0))
+                    .optional()?;
+                if was.as_deref() != Some("1") {
+                    tx.execute("INSERT OR REPLACE INTO meta(key, value) VALUES(?, '1')", [&key])?;
+                    let has_cursor = tx
+                        .query_row("SELECT 1 FROM meta WHERE key=?", [&cur], |_| Ok(()))
+                        .optional()?
+                        .is_some();
+                    if has_cursor {
+                        tx.execute("INSERT OR REPLACE INTO meta(key, value) VALUES(?, 'yes')", [&due])?;
+                    }
+                    tx.commit()?;
+                    return Ok(true);
+                }
+                tx.commit()?;
+                Ok(false)
+            } else {
+                tx.execute("DELETE FROM meta WHERE key=?", [&key])?;
+                tx.commit()?;
+                Ok(false)
             }
-            Ok(!was)
-        } else {
-            self.delete_meta(&key)?;
-            Ok(false)
-        }
+        })
     }
 
     // ----------------------------------------------------------- roster
