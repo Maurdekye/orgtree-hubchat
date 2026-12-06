@@ -1,6 +1,6 @@
 # Hubchat development invariants
 
-- Rules for changes: threads docs/threads.md, rich messages docs/rich-messages.md, sketches docs/sketches.md.
+- Rules for changes: threads docs/threads.md, rich messages docs/rich-messages.md, sketches docs/sketches.md, reactions docs/reactions.md.
 - 2026-11-29: A person's profile, newest per field, on every device
   (`engine_profile.rs`; hub 2.6.1 `profile_at`). Fields keep set times
   (`profile.name_at`/`about_at`, `language.at`), stamped only when an edit
@@ -40,19 +40,14 @@
   blocking-contacts-on-the-hub-hubchat-1-4-0-orgtr; verified:
   engine_blocks.rs, store.rs, Block.tsx; store_block_tests.rs]
 
-- 2026-11-21: Linux desktop integration & SteamOS (`linux_scheme.rs`,
-  `linux_gamescope.rs`, `secrets.rs`, `core.rs`): writes `dev.orgtree.hubchat.link.desktop`
-  and (for verified AppImage/`HUBCHAT_LAUNCHER` launches without a system entry)
-  `dev.orgtree.hubchat.desktop` + icon using no-replace/guarded writes (`X-Hubchat-Version=`),
-  extract `APPIMAGE_EXTRACT_AND_RUN=1 NO_CLEANUP=1`, bare plain paths, and foreign-HOME
-  guards. Gamescope re-execs once before GTK and restores launching env for external
-  openers. On Linux only, a cached per-process 2s D-Bus probe picks Secret Service
-  (present/indeterminate) or a separate 0700/0600 file (`identity-store/identity.key`,
-  absent only); store disagreement shows the lost-key choice screen (`hc_use_found_identity`),
-  guards native adopt against create/wrong-identity wipes, holds setup links until resolved,
-  with zero cross-store moves or cleanup. See `docs/linux-scheme-handler.md`,
-  `docs/steamos-steam-frame.md`. [decided: user 2026-11-21 m705e9611b564,
-  mcfbe866f5243, mcf5eec9b9660; 2026-11-22 maa144b7bda6b]
+- 2026-11-21: Linux desktop & SteamOS (`linux_scheme.rs`, `linux_gamescope.rs`,
+  `secrets.rs`, `core.rs`): guarded `dev.orgtree.hubchat{.link,}.desktop` + icon
+  writes (`X-Hubchat-Version=`, extract mode, foreign-HOME guards); Gamescope
+  single re-exec before GTK + env restore for external openers; Linux-only 2s
+  D-Bus probe selects Secret Service or `identity-store/identity.key` (absent
+  only), lost-key choice (`hc_use_found_identity`), mismatch adopt guard, held
+  setup links, zero cross-store moves. See `docs/linux-scheme-handler.md`,
+  `docs/steamos-steam-frame.md`. [user 2026-11-21/22]
 
 - 2026-11-16: Hub TLS trusts the built-in public roots AND the device's own
   (a LAN hub's CA), always on: every hub connection takes its TLS from
