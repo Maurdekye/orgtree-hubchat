@@ -133,9 +133,10 @@ export function ReactionSheet({
 
   return createPortal(
     <>
-      <div className="sheet-scrim" onClick={onClose} />
+      <div className="sheet-scrim react-sheet-scrim" onClick={onClose} />
       <div className="sheet react-sheet" role="dialog" aria-label="Reactions">
-        <div className="sheet-h">Reactions</div>
+        <div className="grip" />
+        <h4>Reactions</h4>
         <div className="react-info-list">
           {rows.map((r) => (
             <div className="react-info-row" key={r.by + ":" + r.emoji}>
