@@ -290,13 +290,14 @@ pub async fn hc_set_picture(owner:String,data:Option<String>,crop:Option<hubchat
     result
 }
 
-/// Settings › Notifications: notify at all, show the message text, sound.
+/// Settings › Notifications: notify at all, show the message text, sound, reactions.
 #[tauri::command]
-pub fn hc_set_notifications(app: tauri::AppHandle, enabled: bool, preview: bool, sound: bool) -> R<()> {
+pub fn hc_set_notifications(app: tauri::AppHandle, enabled: bool, preview: bool, sound: bool, reactions: Option<bool>) -> R<()> {
     core::get()?.set_notify_settings(core::NotifySettings {
         enabled,
         preview,
         sound,
+        reactions: reactions.unwrap_or(false),
     })?;
     // the tray's Notifications submenu shows the same switches
     #[cfg(desktop)]
@@ -304,6 +305,12 @@ pub fn hc_set_notifications(app: tauri::AppHandle, enabled: bool, preview: bool,
     #[cfg(not(desktop))]
     let _ = app;
     Ok(())
+}
+
+/// Add or remove an emoji reaction on one message (Mail hub 2.9.0 `reactions`).
+#[tauri::command]
+pub fn hc_react(id: String, emoji: String, op: String) -> R<()> {
+    engine()?.react(&id, &emoji, &op).map_err(s)
 }
 
 /// Android (design D6): stay connected, or check about every 15 minutes.

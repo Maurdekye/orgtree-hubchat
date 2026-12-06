@@ -169,6 +169,26 @@ pub enum Event {
     /// had changed on the hub since (`open` is the state it has). The shell
     /// says so once.
     ThreadKept { peer: String, open: bool },
+    /// A peer added a reaction on a message (only emitted when live sync adds
+    /// a new non-self reaction and `settings.notify_reactions` is enabled;
+    /// removals, self-reactions, catch-up, reset and history never emit this).
+    Reaction {
+        owner: String,
+        peer: String,
+        message_id: String,
+        #[serde(skip_serializing_if = "String::is_empty")]
+        of: String,
+        actor: String,
+        emoji: String,
+        quiet: bool,
+    },
+    /// A queued local reaction was terminally refused by a hub (403/404/422)
+    /// and reverted from optimistic UI.
+    ReactionFailed {
+        peer: String,
+        message_id: String,
+        reason: String,
+    },
     /// Local immutable-copy preparation, before queue admission.
     Preparing {
         message_id: String,
@@ -574,7 +594,9 @@ impl Engine {
                     "A hub needs an update before it can send UnifiedPush notifications.".into(),
                 ));
             }
-            client.register_push(&self.me, &device_id, endpoint, p256dh, auth).await
+            let notify_on = self.store.meta("settings.notify").ok().flatten().as_deref() != Some("off");
+            let reactions = notify_on && self.store.notify_reactions();
+            client.register_push_with_reactions(&self.me, &device_id, endpoint, p256dh, auth, reactions).await
                 .map_err(|_| Error::Invalid("A hub could not register push. Check its endpoint policy and device registration.".into()))?;
         }
         Ok(())
@@ -1084,6 +1106,7 @@ impl Engine {
         self.store
             .hub_ok(url, &health.name, health.max_attachment_bytes, &now())?;
         self.store.set_hub_client_kinds(url, health.supports("client_kinds"))?;
+        self.store.set_hub_reactions(url, health.supports(crate::reactions::FEATURE))?;
         self.store.wake_transfer_retries(Some(url))?;
         self.body_changed.notify_one();
         self.set_status_for(url, stop, |s| {
@@ -1260,6 +1283,21 @@ impl Engine {
         let mut thread_cursor = if threads_wanted { Some(self.store.meta(&crate::store::threads_cursor_key(url))?.unwrap_or_default()) } else { None };
         // a thread snapshot that started over is under way (`hear_thread_news`)
         let mut thread_snapshot = false;
+        // reaction news (hub feature `reactions`, Mail hub 2.9.0): opt-in per-hub
+        // cursor; initial catch-up (no saved cursor yet) is always silent.
+        let reactions_wanted = features.iter().any(|f| f == crate::reactions::FEATURE);
+        let saved_rx_cursor = if reactions_wanted {
+            self.store.meta(&crate::store::reactions_cursor_key(url))?
+        } else {
+            None
+        };
+        let mut reactions_catching_up = reactions_wanted && saved_rx_cursor.is_none();
+        let mut reactions_more = false;
+        let mut reaction_cursor = if reactions_wanted {
+            Some(saved_rx_cursor.unwrap_or_default())
+        } else {
+            None
+        };
         while !stop.is_cancelled() {
             self.send_queued_deletes(client, url, features, unix_ms())
                 .await?;
@@ -1279,11 +1317,13 @@ impl Engine {
             self.tell_blocks(client, url, features).await?;
             // and the threads closed or reopened here (engine_threads)
             self.tell_threads(client, url, features).await?;
+            // and the reactions queued here (engine_reactions)
+            self.tell_reactions(client, url, features).await?;
             let first_page = cursor.is_none();
             self.mark_for(url, stop, |s| s.waiting_since_ms = Some(unix_ms()));
             let asked = unix_ms();
             let sync = client
-                .sync_with(
+                .sync_with_reactions(
                     &self.me,
                     &device_id,
                     &device_name,
@@ -1291,13 +1331,14 @@ impl Engine {
                     lazy,
                     // While catching up, don't park: a live message arriving
                     // during the history fetch must still count as news.
-                    if catching_up {
+                    if catching_up || reactions_catching_up || reactions_more {
                         0
                     } else {
                         crate::hub::POLL_WAIT_SECS
                     },
                     typing_wanted.then(|| typing_seen.map(serde_json::Value::from).unwrap_or(serde_json::Value::Bool(true))),
                     thread_cursor.as_deref(),
+                    reaction_cursor.as_deref(),
                 );
             let r = tokio::select! {
                 r = sync => r,
@@ -1318,6 +1359,11 @@ impl Engine {
                     self.store.forget_hub_messages(url)?;
                     cursor = None;
                     catching_up = true;
+                    if reactions_wanted {
+                        reaction_cursor = Some(String::new());
+                        reactions_catching_up = true;
+                        reactions_more = false;
+                    }
                     continue;
                 }
                 Err(e) => return Err(e),
@@ -1504,6 +1550,21 @@ impl Engine {
                     owner: me.clone(),
                     peer: p,
                 });
+            }
+            // reaction news AFTER message changes so new messages in this
+            // batch already exist in SQLite before their reactions land.
+            if let Some(news) = &r.reactions {
+                let silent = catching_up || reactions_catching_up || news.reset || r.reset;
+                let rx_peers = self.hear_reaction_news(url, news, silent, !r.active.is_empty())?;
+                for p in rx_peers {
+                    self.host.event(Event::ChatFilled { peer: p });
+                }
+                self.store.set_meta(&crate::store::reactions_cursor_key(url), &news.cursor)?;
+                reaction_cursor = Some(news.cursor.clone());
+                reactions_more = news.more;
+                if !news.more {
+                    reactions_catching_up = false;
+                }
             }
             if let Some(rows) = &r.typing {
                 self.typing_beats(rows, &just_wrote);
@@ -2022,8 +2083,9 @@ impl Engine {
         let mut cursor = None;
         let mut done = false;
         let (pages, per_page) = *self.refetch_limits.lock().unwrap();
+        let with_reactions = self.has_reactions(url);
         for _ in 0..pages {
-            let page = match client.history_in(&self.me, crate::chat::contact(peer), scope, &before, per_page).await {
+            let page = match client.history_in_with_reactions(&self.me, crate::chat::contact(peer), scope, &before, per_page, with_reactions).await {
                 Ok(p) => p,
                 Err(e) if e.status().is_some() => {
                     // a stale place to go on from: the next press begins anew
@@ -2053,6 +2115,9 @@ impl Engine {
                     }
                 }
                 self.store.upsert_synced_at(url, &me, m, offset)?;
+                if with_reactions {
+                    self.store.apply_history_reactions(url, &m.env.id, &m.reactions, &me)?;
+                }
                 self.body_changed.notify_one();
             }
             cursor = page.before.clone();
@@ -2108,7 +2173,8 @@ impl Engine {
             // the start's own millisecond too: sync may not bring it
             None => crate::hub_v2::Before::Time(start + 1),
         };
-        let page = match client.history_in(&self.me, crate::chat::contact(peer), scope, &before, limit).await {
+        let with_reactions = self.has_reactions(url);
+        let page = match client.history_in_with_reactions(&self.me, crate::chat::contact(peer), scope, &before, limit, with_reactions).await {
             Ok(p) => p,
             Err(e) if e.status().is_some() => return Err(e),
             Err(_) => return Ok(None),
@@ -2130,6 +2196,9 @@ impl Engine {
                 added += 1;
             }
             self.store.upsert_synced_at(url, &me, m, offset)?;
+            if with_reactions {
+                self.store.apply_history_reactions(url, &m.env.id, &m.reactions, &me)?;
+            }
             self.body_changed.notify_one();
             // an unread one this hub's chat list counted is now here
             if m.env.from != me
@@ -3495,6 +3564,9 @@ mod engine_blocks;
 #[path = "engine_threads.rs"]
 mod engine_threads;
 
+#[path = "engine_reactions.rs"]
+mod engine_reactions;
+
 #[path = "engine_read_sync.rs"]
 mod engine_read_sync;
 #[path = "engine_cancel_send.rs"]
@@ -3554,3 +3626,7 @@ mod mark_read_tests;
 #[cfg(test)]
 #[path = "engine_cancel_send_tests.rs"]
 mod cancel_send_tests;
+
+#[cfg(test)]
+#[path = "engine_reactions_tests.rs"]
+mod reactions_tests;

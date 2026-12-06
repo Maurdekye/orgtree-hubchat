@@ -533,6 +533,7 @@ pub fn run() {
             commands::hc_delete_message,
             commands::hc_cancel_message,
             commands::hc_delete_chat,
+            commands::hc_react,
             commands::hc_devices,
             commands::hc_save_recovery,
             commands::hc_draft,

@@ -86,6 +86,75 @@ pub fn incoming_notice(event: &Event, store: &Store, preview: bool) -> Option<In
     })
 }
 
+/// Format an `Event::Reaction` into a shell notification payload.
+/// - Always sets `reply: false` (`can_reply() == false`) so Android never
+///   attaches an inline reply action; tapping opens the chat/thread.
+/// - Drops thread reactions whose thread has gone (matching `incoming_notice`,
+///   never falling back to the main chat).
+/// - Respects `preview`: true -> `Reacted <emoji> to “<gist>”` (or
+///   `Reacted <emoji>`); false -> `New reaction`.
+pub fn reaction_notice(event: &Event, store: &Store, preview: bool) -> Option<IncomingNotice> {
+    let Event::Reaction { owner, peer: came, message_id, of: accepted, emoji, .. } = event else { return None };
+    let thread = crate::chat::split(came).1.is_some();
+    let (peer, of) = match store.notice_target(message_id, came) {
+        Ok((now, word)) if now == *came => {
+            let same = !thread || (!accepted.is_empty() && word == *accepted);
+            (now, if same && thread { word } else { String::new() })
+        }
+        Ok(_) if thread => return None,
+        Ok((now, _)) => (now, String::new()),
+        Err(e) => {
+            tracing::warn!(error = %e, "the reaction notification's conversation could not be read");
+            (came.clone(), String::new())
+        }
+    };
+    let title = {
+        let (contact, thread_name) = crate::chat::split(&peer);
+        let name = store.display_name(contact).ok().flatten().unwrap_or_else(|| contact.to_owned());
+        crate::chat::titled(&name, thread_name)
+    };
+    let body = if preview {
+        let gist = store
+            .message(message_id)
+            .ok()
+            .flatten()
+            .map(|m| {
+                let stripped = if m.reply_to.is_some() {
+                    crate::engine::strip_quote(&m.body)
+                } else {
+                    m.body.as_str()
+                };
+                let first = stripped
+                    .lines()
+                    .map(str::trim)
+                    .find(|l| !l.is_empty())
+                    .unwrap_or("");
+                let mut chars = first.chars();
+                let mut s: String = chars.by_ref().take(60).collect();
+                if chars.next().is_some() {
+                    s.push('…');
+                }
+                s
+            })
+            .unwrap_or_default();
+        if gist.is_empty() {
+            format!("Reacted {emoji}")
+        } else {
+            format!("Reacted {emoji} to “{gist}”")
+        }
+    } else {
+        "New reaction".into()
+    };
+    Some(IncomingNotice {
+        owner: owner.clone(),
+        peer,
+        of,
+        reply: false,
+        title,
+        body,
+    })
+}
+
 /// `of`: the conversation the answered notification was of, as the shell carried it from the notification
 /// through its saved work (None: a plain chat, or a shell that does not carry it).
 pub fn admit(engine: Option<&Engine>, owner: &str, id: &str, peer: &str, body: &str, of: Option<&str>) -> &'static str {

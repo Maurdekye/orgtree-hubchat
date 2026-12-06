@@ -267,12 +267,26 @@ impl HubClient {
 
     /// `history` for one part of the pair's mail (`Scope`).
     pub async fn history_in(&self, me: &Identity, with: &str, scope: Scope<'_>, before: &Before, limit: u32) -> Result<HistoryPage> {
+        self.history_in_with_reactions(me, with, scope, before, limit, false).await
+    }
+
+    /// `history_in`, optionally requesting `reactions=1` for hubs with `reactions`.
+    pub async fn history_in_with_reactions(
+        &self,
+        me: &Identity,
+        with: &str,
+        scope: Scope<'_>,
+        before: &Before,
+        limit: u32,
+        include_reactions: bool,
+    ) -> Result<HistoryPage> {
         self.session_work(async {
             let before = match before {
                 Before::Time(ms) => ms.to_string(),
                 Before::Cursor(c) => c.clone(),
             };
-            let path = format!("/api/history?with={}&before={}&limit={}{}", urlencode(with), urlencode(&before), limit, scope.query());
+            let rx_q = if include_reactions { "&reactions=1" } else { "" };
+            let path = format!("/api/history?with={}&before={}&limit={}{}{}", urlencode(with), urlencode(&before), limit, scope.query(), rx_q);
             let resp = self.http.get(self.address().join(&path)).header("X-Org-Auth", me.auth_header()).timeout(Duration::from_secs(60)).send().await?;
             Ok(crate::hub::check(resp).await?.json().await?)
         })

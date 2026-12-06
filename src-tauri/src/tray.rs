@@ -155,6 +155,7 @@ pub struct Tray {
     exit_on_close: CheckMenuItem<Wry>,
     notify_on: CheckMenuItem<Wry>,
     notify_text: CheckMenuItem<Wry>,
+    notify_reactions: CheckMenuItem<Wry>,
     notify_sound: CheckMenuItem<Wry>,
     /// The updater's last report, and whether "Restart to update" is in the
     /// menu now.
@@ -186,9 +187,11 @@ impl Tray {
     fn show_notifications(&self, n: core::NotifySettings) {
         let _ = self.notify_on.set_checked(n.enabled);
         let _ = self.notify_text.set_checked(n.preview);
+        let _ = self.notify_reactions.set_checked(n.reactions);
         let _ = self.notify_sound.set_checked(n.sound);
         // as Orgtree's: the kinds of notification wait while all are off
         let _ = self.notify_text.set_enabled(n.enabled);
+        let _ = self.notify_reactions.set_enabled(n.enabled);
         let _ = self.notify_sound.set_enabled(n.enabled);
     }
 }
@@ -197,7 +200,7 @@ impl Tray {
 pub fn build(app: &AppHandle) -> tauri::Result<()> {
     EXIT_ON_CLOSE.store(load_exit_on_close(&app.path().app_data_dir()?), Ordering::Relaxed);
     let notify = core::get().map(|c| c.notify_settings());
-    let n = notify.unwrap_or(core::NotifySettings { enabled: false, preview: false, sound: false });
+    let n = notify.unwrap_or(core::NotifySettings { enabled: false, preview: false, sound: false, reactions: false });
     let have_core = core::get().is_ok();
     let version = app.package_info().version.to_string();
     let first = update_rows(None);
@@ -214,13 +217,14 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
     let exit = CheckMenuItem::with_id(app, "exit-on-close", "Exit on close", true, exit_on_close(), none)?;
     let notify_on = CheckMenuItem::with_id(app, "notify-on", "Show notifications", have_core, n.enabled, none)?;
     let notify_text = CheckMenuItem::with_id(app, "notify-text", "Show message text", have_core && n.enabled, n.preview, none)?;
+    let notify_reactions = CheckMenuItem::with_id(app, "notify-reactions", "Reactions", have_core && n.enabled, n.reactions, none)?;
     let notify_sound = CheckMenuItem::with_id(app, "notify-sound", "Play a sound", have_core && n.enabled, n.sound, none)?;
     let notifications = Submenu::with_id_and_items(
         app,
         "notifications",
         "Notifications",
         true,
-        &[&notify_on, &PredefinedMenuItem::separator(app)?, &notify_text, &notify_sound],
+        &[&notify_on, &PredefinedMenuItem::separator(app)?, &notify_text, &notify_reactions, &notify_sound],
     )?;
     let crash = MenuItem::with_id(app, "crash-reports", "Crash reports…", true, none)?;
     let restart = MenuItem::with_id(app, "restart", "Restart Hubchat", true, none)?;
@@ -254,6 +258,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
         exit_on_close: exit,
         notify_on,
         notify_text,
+        notify_reactions,
         notify_sound,
         updates: Mutex::new((None, false)),
     });
@@ -352,12 +357,13 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
                 }
             }
         }
-        "notify-on" | "notify-text" | "notify-sound" => {
+        "notify-on" | "notify-text" | "notify-reactions" | "notify-sound" => {
             let r = core::get().and_then(|c| {
                 let mut n = c.notify_settings();
                 match id {
                     "notify-on" => n.enabled = t.notify_on.is_checked().unwrap_or(n.enabled),
                     "notify-text" => n.preview = t.notify_text.is_checked().unwrap_or(n.preview),
+                    "notify-reactions" => n.reactions = t.notify_reactions.is_checked().unwrap_or(n.reactions),
                     _ => n.sound = t.notify_sound.is_checked().unwrap_or(n.sound),
                 }
                 c.set_notify_settings(n)

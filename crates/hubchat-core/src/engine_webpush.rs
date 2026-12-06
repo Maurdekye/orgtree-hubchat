@@ -41,6 +41,9 @@ pub struct WebPush {
     pub navigate: String,
     /// Whether a notification may carry the sender and the text.
     pub preview: bool,
+    /// Whether added peer reactions also trigger Web Push (default false).
+    #[serde(default)]
+    pub reactions: bool,
 }
 
 impl WebPush {

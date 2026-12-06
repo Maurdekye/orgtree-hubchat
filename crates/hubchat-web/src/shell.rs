@@ -472,7 +472,7 @@ impl Shell {
             "language": hubchat_core::engine::chosen_language(&self.store),
             // a browser shows notifications only through its push subscription: they are on
             // when it has one (off until the person turns them on)
-            "notifications": { "enabled": engine.as_ref().is_some_and(|e| e.web_push().is_some()), "preview": on("settings.notify_preview"), "sound": false },
+            "notifications": { "enabled": engine.as_ref().is_some_and(|e| e.web_push().is_some()), "preview": on("settings.notify_preview"), "sound": false, "reactions": self.store.notify_reactions() },
             "stay_connected": null,
             "push": null,
             "file_background_hint": null,
@@ -640,12 +640,15 @@ impl Shell {
                 for (k, name) in [("settings.notify", "enabled"), ("settings.notify_preview", "preview"), ("settings.notify_sound", "sound")] {
                     self.store.set_meta(k, v(arg(args, name)?)).map_err(s)?;
                 }
-                // "Show message text" goes with the subscription: every hub is told
+                let reactions = args.get("reactions").and_then(|x| x.as_bool()).unwrap_or(false);
+                self.store.set_meta(hubchat_core::store::NOTIFY_REACTIONS_KEY, v(reactions)).map_err(s)?;
+                // "Show message text" and "Reactions" go with the subscription: every hub is told
                 if let Ok(e) = self.engine() {
                     if let Some(mut subscription) = e.web_push() {
                         let preview: bool = arg(args, "preview")?;
-                        if subscription.preview != preview {
+                        if subscription.preview != preview || subscription.reactions != reactions {
                             subscription.preview = preview;
+                            subscription.reactions = reactions;
                             e.set_web_push(Some(&subscription)).map_err(s)?;
                         }
                     }
@@ -669,6 +672,7 @@ impl Shell {
                 Ok(json!({
                     "endpoint": s.as_ref().map(|s| s.endpoint.clone()),
                     "preview": s.as_ref().is_none_or(|s| s.preview),
+                    "reactions": s.as_ref().is_some_and(|s| s.reactions),
                     "hubs": e.web_push_hubs().map_err(|e| e.to_string())?,
                     "resubscribe": e.web_push_must_resubscribe(),
                 }))
@@ -813,6 +817,7 @@ impl Shell {
             "hc_delete_message" => unit(self.engine()?.delete_message(&arg::<String>(args, "id")?).await),
             "hc_cancel_message" => out(self.engine()?.cancel_message(&arg::<String>(args, "id")?).await.map_err(s)?),
             "hc_delete_chat" => unit(self.engine()?.delete_chat(&arg::<String>(args, "peer")?).await),
+            "hc_react" => unit(self.engine()?.react(&arg::<String>(args, "id")?, &arg::<String>(args, "emoji")?, &arg::<String>(args, "op")?)),
             "hc_devices" => {
                 let e = self.engine()?;
                 Ok(json!({ "this_device": e.device().0, "devices": e.devices().await }))
@@ -1061,17 +1066,18 @@ pub(crate) mod tests {
         sh.call("hc_set_notifications", &json!({ "enabled": true, "preview": false, "sound": false })).await.unwrap();
         let st = sh.call("hc_state", &json!({})).await.unwrap();
         // on the web notifications are on when the browser has a push subscription
-        assert_eq!(st["notifications"], json!({ "enabled": false, "preview": false, "sound": false }));
+        assert_eq!(st["notifications"], json!({ "enabled": false, "preview": false, "sound": false, "reactions": false }));
         let subscription = json!({ "endpoint": "https://push.example/x", "p256dh": "p", "auth": "a", "vapid": "v", "navigate": "https://chat.example/", "preview": false });
         sh.call("hc_web_push_set", &json!({ "subscription": subscription })).await.unwrap();
         assert_eq!(sh.call("hc_state", &json!({})).await.unwrap()["notifications"]["enabled"], true);
         assert_eq!(
             sh.call("hc_web_push", &json!({})).await.unwrap(),
-            json!({ "endpoint": "https://push.example/x", "preview": false, "hubs": [], "resubscribe": false })
+            json!({ "endpoint": "https://push.example/x", "preview": false, "reactions": false, "hubs": [], "resubscribe": false })
         );
-        // "Show message text" changes what the hubs are handed
-        sh.call("hc_set_notifications", &json!({ "enabled": true, "preview": true, "sound": false })).await.unwrap();
+        // "Show message text" and "Reactions" change what the hubs are handed
+        sh.call("hc_set_notifications", &json!({ "enabled": true, "preview": true, "sound": false, "reactions": true })).await.unwrap();
         assert_eq!(sh.call("hc_web_push", &json!({})).await.unwrap()["preview"], true);
+        assert_eq!(sh.call("hc_web_push", &json!({})).await.unwrap()["reactions"], true);
         sh.call("hc_web_push_off", &json!({})).await.unwrap();
         assert_eq!(sh.call("hc_state", &json!({})).await.unwrap()["notifications"]["enabled"], false);
         assert_eq!(sh.call("hc_web_push", &json!({})).await.unwrap()["endpoint"], Value::Null);

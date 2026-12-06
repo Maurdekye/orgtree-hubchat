@@ -40,6 +40,10 @@ pub struct SyncedMessage {
     /// there.
     #[serde(default)]
     pub thread: Option<String>,
+    /// Active reactions on this message when returned by
+    /// `GET /api/history?reactions=1` (Mail hub 2.9.0, feature `reactions`).
+    #[serde(default)]
+    pub reactions: Vec<crate::reactions::Reaction>,
 }
 
 /// The hub keeps a read mark only our own devices see (receipt `seen`,
@@ -291,6 +295,10 @@ pub struct SyncResult {
     /// that asked for thread news.
     #[serde(default)]
     pub thread_active: Option<crate::hub_threads::ThreadActiveMap>,
+    /// Reaction news (Mail hub 2.9.0, feature `reactions`): only when the sync
+    /// asked for it (`reactions`).
+    #[serde(default)]
+    pub reactions: Option<crate::reactions::ReactionNews>,
 }
 
 /// A sender whose typing heartbeat an answer relays (`typing`).
@@ -397,6 +405,24 @@ impl HubClient {
         typing: Option<serde_json::Value>,
         threads: Option<&str>,
     ) -> Result<SyncResult> {
+        self.sync_with_reactions(me, device_id, device_name, cursor, start_now, wait_secs, typing, threads, None).await
+    }
+
+    /// `sync_with`, also asking for reaction news (hubs with `reactions`):
+    /// `reactions` is the last answer's reaction cursor, "" from the start.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn sync_with_reactions(
+        &self,
+        me: &Identity,
+        device_id: &str,
+        device_name: &str,
+        cursor: Option<&str>,
+        start_now: bool,
+        wait_secs: u64,
+        typing: Option<serde_json::Value>,
+        threads: Option<&str>,
+        reactions: Option<&str>,
+    ) -> Result<SyncResult> {
         self.session_work(async {
         let wait = wait_secs.min(crate::hub::POLL_WAIT_SECS);
         let mut body = serde_json::json!({
@@ -418,9 +444,37 @@ impl HubClient {
         if let Some(t) = threads {
             body["threads"] = t.into();
         }
+        if let Some(r) = reactions {
+            body["reactions"] = r.into();
+        }
         // the stream when the hub lists it, the long poll otherwise
         self.carrier.sync(self, me, body, wait).await
         }).await
+    }
+
+    /// Add or remove an emoji reaction on `message_id` (hub feature
+    /// `reactions`, Mail hub 2.9.0).
+    pub async fn react(
+        &self,
+        me: &Identity,
+        message_id: &str,
+        emoji: &str,
+        op: &str,
+    ) -> Result<crate::reactions::ReactionPostResult> {
+        self.session_work(async {
+            self.post_json(
+                me,
+                "/api/reactions",
+                &serde_json::json!({
+                    "message_id": message_id,
+                    "emoji": emoji,
+                    "op": op,
+                }),
+                Duration::from_secs(20),
+            )
+            .await
+        })
+        .await
     }
 
     /// One typing heartbeat (hubs with "typing"): we are writing to `to`
@@ -772,6 +826,21 @@ impl HubClient {
         p256dh: &str,
         auth: &str,
     ) -> Result<()> {
+        self.register_push_with_reactions(me, device_id, endpoint, p256dh, auth, false)
+            .await
+    }
+
+    /// `register_push`, also carrying the per-device opt-in `reactions` flag
+    /// (Mail hub 2.9.0; older hubs ignore the field).
+    pub async fn register_push_with_reactions(
+        &self,
+        me: &Identity,
+        device_id: &str,
+        endpoint: &str,
+        p256dh: &str,
+        auth: &str,
+        reactions: bool,
+    ) -> Result<()> {
         self.session_work(async {
         let _: serde_json::Value = self
             .post_json(
@@ -780,6 +849,7 @@ impl HubClient {
                 &serde_json::json!({
                     "device_id": device_id, "endpoint": endpoint,
                     "p256dh": p256dh, "auth": auth,
+                    "reactions": reactions,
                 }),
                 Duration::from_secs(15),
             )
@@ -807,6 +877,8 @@ impl HubClient {
                     // the service worker supports clear/silent retraction pushes on cancel
                     // (Mail hub 2.9.0; an older hub ignores the key)
                     "cancel_send": true,
+                    // opt-in reaction notifications (Mail hub 2.9.0; default false)
+                    "reactions": s.reactions,
                 }),
                 Duration::from_secs(15),
             )

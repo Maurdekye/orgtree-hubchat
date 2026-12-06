@@ -375,6 +375,7 @@ async fn delivered_receipt_carries_read_receipts_setting_and_webpush_opts_in() {
         vapid: "v".repeat(43),
         navigate: "https://chat.example/".into(),
         preview: true,
+        reactions: false,
     }))
     .unwrap();
     e.tell_web_push(&client, &hub.url, &feats).await.unwrap();

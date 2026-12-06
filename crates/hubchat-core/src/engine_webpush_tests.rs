@@ -29,6 +29,7 @@ fn subscription(preview: bool) -> WebPush {
         vapid: "v".repeat(43),
         navigate: "https://chat.example/".into(),
         preview,
+        reactions: false,
     }
 }
 
@@ -127,7 +128,8 @@ async fn a_hub_is_handed_the_subscription_once_and_again_when_it_changes() {
             // thread (an older hub ignores the key)
             "threads": true,
             // 1.7.0: service worker supports quiet retraction pushes (`clear: true`, `silent: true`) on unsend
-            "cancel_send": true})
+            "cancel_send": true,
+            "reactions": false})
     );
     assert_eq!(state(&e), ["registered"]);
     // the same again is not sent again
@@ -139,6 +141,12 @@ async fn a_hub_is_handed_the_subscription_once_and_again_when_it_changes() {
     e.tell_web_push(&client, &hub.url, &features(WITH)).await.unwrap();
     assert_eq!(hub.seen("POST").len(), 2);
     assert!(hub.seen("POST")[1].contains(r#""preview":false"#));
+    // "Reactions" switched on: mark changes and the hub is re-registered with reactions:true
+    e.set_web_push(Some(&WebPush { reactions: true, ..subscription(false) })).unwrap();
+    assert_eq!(state(&e), ["waiting"]);
+    e.tell_web_push(&client, &hub.url, &features(WITH)).await.unwrap();
+    assert_eq!(hub.seen("POST").len(), 3);
+    assert!(hub.seen("POST")[2].contains(r#""reactions":true"#));
     // notifications off: the hub drops it, once
     e.set_web_push(None).unwrap();
     e.tell_web_push(&client, &hub.url, &features(WITH)).await.unwrap();

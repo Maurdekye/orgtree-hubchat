@@ -299,6 +299,7 @@ struct ShellHost {
     notify_on: AtomicBool,
     notify_text: AtomicBool,
     notify_sound: AtomicBool,
+    notify_reactions: AtomicBool,
 }
 
 /// What Settings › Notifications holds.
@@ -307,6 +308,7 @@ pub struct NotifySettings {
     pub enabled: bool,
     pub preview: bool,
     pub sound: bool,
+    pub reactions: bool,
 }
 
 // Failure notices remain useful with the chat open. Unlike incoming mail,
@@ -331,7 +333,7 @@ fn failure_notice(
 /// nothing sounds, on any of our devices, for a message or a failed file.
 /// Mail, unread counts and badges go on; the settings themselves stay.
 fn notify_now(settings: NotifySettings, dnd: bool) -> NotifySettings {
-    if dnd { NotifySettings { enabled: false, sound: false, ..settings } } else { settings }
+    if dnd { NotifySettings { enabled: false, sound: false, reactions: false, ..settings } } else { settings }
 }
 
 /// Public Android settings only. Push capabilities never cross the webview bridge.
@@ -362,6 +364,7 @@ impl ShellHost {
             enabled: self.notify_on.load(Ordering::Relaxed),
             preview: self.notify_text.load(Ordering::Relaxed),
             sound: self.notify_sound.load(Ordering::Relaxed),
+            reactions: self.notify_reactions.load(Ordering::Relaxed),
         };
         notify_now(settings, hubchat_core::engine::chosen_status(&self.store) == "dnd")
     }
@@ -395,6 +398,17 @@ impl Host for ShellHost {
                     // out as a plain one: with no owner the platform attaches no reply action
                     let owner = if n.can_reply() { n.owner.as_str() } else { "" };
                     self.platform.notify_incoming(owner, &n.title, &n.body, &n.peer, &n.of, now.sound);
+                }
+            }
+        }
+        if let Event::Reaction { peer, quiet, .. } = &ev {
+            let showing = self.foreground.load(Ordering::Relaxed)
+                && self.open_chat.lock().unwrap().as_deref() == Some(peer.as_str());
+            let now = self.notify_settings_now();
+            if !showing && !quiet && now.enabled && now.reactions {
+                if let Some(n) = hubchat_core::notification_reply::reaction_notice(&ev, &self.store, now.preview) {
+                    // Empty owner -> never attaches inline reply (can_reply() is always false).
+                    self.platform.notify_incoming("", &n.title, &n.body, &n.peer, &n.of, now.sound);
                 }
             }
         }
@@ -526,6 +540,7 @@ pub fn init(dir: PathBuf, platform: Arc<dyn Platform>) -> Result<&'static Core, 
         notify_on: AtomicBool::new(on("settings.notify")),
         notify_text: AtomicBool::new(on("settings.notify_preview")),
         notify_sound: AtomicBool::new(store.meta("settings.notify_sound").ok().flatten().as_deref() == Some("on")),
+        notify_reactions: AtomicBool::new(store.notify_reactions()),
     });
     let core = Core {
         dir,
@@ -627,6 +642,7 @@ impl Core {
             enabled: self.host.notify_on.load(Ordering::Relaxed),
             preview: self.host.notify_text.load(Ordering::Relaxed),
             sound: self.host.notify_sound.load(Ordering::Relaxed),
+            reactions: self.host.notify_reactions.load(Ordering::Relaxed),
         }
     }
 
@@ -636,12 +652,18 @@ impl Core {
             ("settings.notify", n.enabled),
             ("settings.notify_preview", n.preview),
             ("settings.notify_sound", n.sound),
+            (hubchat_core::store::NOTIFY_REACTIONS_KEY, n.reactions),
         ] {
             self.store.set_meta(k, v(on)).map_err(|e| e.to_string())?;
         }
-        self.host.notify_on.store(n.enabled, Ordering::Relaxed);
+        let prev_enabled = self.host.notify_on.swap(n.enabled, Ordering::Relaxed);
         self.host.notify_text.store(n.preview, Ordering::Relaxed);
         self.host.notify_sound.store(n.sound, Ordering::Relaxed);
+        let prev_reactions = self.host.notify_reactions.swap(n.reactions, Ordering::Relaxed);
+        if (prev_enabled && prev_reactions) != (n.enabled && n.reactions) {
+            // Re-sync Android UnifiedPush registration when effective reaction push changes.
+            self.host.platform.refresh_push();
+        }
         Ok(())
     }
 
@@ -1277,6 +1299,7 @@ mod linux_r5_core_tests {
             notify_on: AtomicBool::new(false),
             notify_text: AtomicBool::new(false),
             notify_sound: AtomicBool::new(false),
+            notify_reactions: AtomicBool::new(false),
         });
         let core = Core {
             dir: dir.clone(),
@@ -1572,7 +1595,7 @@ mod transfer_notice_tests {
 
     #[test]
     fn failure_notices_respect_settings_direction_and_privacy() {
-        let settings = NotifySettings { enabled: true, preview: false, sound: true };
+        let settings = NotifySettings { enabled: true, preview: false, sound: true, reactions: false };
         let mut n = TransferFailure {
             message_id: "m".into(), peer: "peer".into(), episode: 0, attempts: 0,
             error: "secret local path and signed request URL".into(), download: false,
@@ -1605,11 +1628,11 @@ mod do_not_disturb_tests {
     /// sound, of a message or a failed file; the settings themselves stay.
     #[test]
     fn do_not_disturb_shows_no_notification_and_plays_no_sound() {
-        let settings = NotifySettings { enabled: true, preview: true, sound: true };
+        let settings = NotifySettings { enabled: true, preview: true, sound: true, reactions: true };
         let now = notify_now(settings, true);
-        assert_eq!((now.enabled, now.sound, now.preview), (false, false, true), "nothing shown or heard");
+        assert_eq!((now.enabled, now.sound, now.preview, now.reactions), (false, false, true, false), "nothing shown or heard");
         let off = notify_now(settings, false);
-        assert_eq!((off.enabled, off.sound, off.preview), (true, true, true), "otherwise the settings as they are");
+        assert_eq!((off.enabled, off.sound, off.preview, off.reactions), (true, true, true, true), "otherwise the settings as they are");
         let n = TransferFailure {
             message_id: "m".into(), peer: "peer".into(), episode: 0, attempts: 0, error: String::new(), download: false,
         };
@@ -1696,6 +1719,7 @@ mod tray_identity_tests {
             notify_on: AtomicBool::new(false),
             notify_text: AtomicBool::new(false),
             notify_sound: AtomicBool::new(false),
+            notify_reactions: AtomicBool::new(false),
         });
         let core: &'static Core = Box::leak(Box::new(Core {
             dir,
@@ -1805,6 +1829,7 @@ mod sign_out_tests {
             notify_on: AtomicBool::new(false),
             notify_text: AtomicBool::new(false),
             notify_sound: AtomicBool::new(false),
+            notify_reactions: AtomicBool::new(false),
         });
         let core = Core {
             dir,

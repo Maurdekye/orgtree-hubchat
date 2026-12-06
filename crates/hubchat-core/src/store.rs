@@ -388,6 +388,38 @@ END;
     // (`picture_meta`, JSON PictureMeta including tombstones) on `threads`.
     r#"ALTER TABLE threads ADD COLUMN peer_owner TEXT;
        ALTER TABLE threads ADD COLUMN picture_meta TEXT;"#,
+    // 30: message reactions (Hubchat 1.7.0, Mail hub 2.9.0, feature `reactions`):
+    // canonical union (`message_reactions`), per-hub snapshots for lossless
+    // multi-hub merge (`message_reaction_hubs`), and offline coalesced outbound
+    // queue (`pending_reactions`).
+    r#"CREATE TABLE message_reactions (
+         message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+         actor_slug TEXT NOT NULL,
+         emoji      TEXT NOT NULL,
+         at         TEXT NOT NULL,
+         PRIMARY KEY (message_id, actor_slug, emoji)
+       );
+       CREATE INDEX message_reactions_by_msg ON message_reactions(message_id, at);
+       CREATE TABLE message_reaction_hubs (
+         hub        TEXT NOT NULL REFERENCES hubs(url) ON DELETE CASCADE,
+         message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+         actor_slug TEXT NOT NULL,
+         emoji      TEXT NOT NULL,
+         at         TEXT NOT NULL,
+         PRIMARY KEY (hub, message_id, actor_slug, emoji)
+       );
+       CREATE INDEX message_reaction_hubs_by_msg ON message_reaction_hubs(message_id);
+       CREATE TABLE pending_reactions (
+         hub        TEXT NOT NULL REFERENCES hubs(url) ON DELETE CASCADE,
+         message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+         emoji      TEXT NOT NULL,
+         op         TEXT NOT NULL CHECK (op IN ('add', 'remove')),
+         tries      INTEGER NOT NULL DEFAULT 0,
+         last_err   TEXT,
+         next_at    INTEGER NOT NULL DEFAULT 0,
+         PRIMARY KEY (hub, message_id, emoji)
+       );
+       CREATE INDEX pending_reactions_due ON pending_reactions(hub, next_at);"#,
 ];
 
 pub struct Store {
@@ -459,6 +491,9 @@ pub struct Message {
     pub qa: crate::questions::Meta,
     /// Its translation for us (Mail hub 2.4.0): what the hub last told.
     pub translation: Option<crate::hub_v2::Translation>,
+    /// Active reactions on this message (Mail hub 2.9.0, feature `reactions`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reactions: Vec<crate::reactions::Reaction>,
 }
 
 /// How far back one hub has loaded one chat (lazy history).
@@ -665,7 +700,12 @@ impl Store {
             tx.execute("DELETE FROM meta WHERE substr(key, 1, length(?1)) = ?1", [format!("refetch.resume.{url} ")])?;
             relabel(&tx, url)?;
             forget_hub_sync(&tx, url)?;
-            let touched = store_threads::forget_hub(&tx, url)?;
+            let mut touched = store_threads::forget_hub(&tx, url)?;
+            for p in store_reactions::forget_hub(&tx, url)? {
+                if !touched.contains(&p) {
+                    touched.push(p);
+                }
+            }
             tx.execute("DELETE FROM hubs WHERE url=?", [url])?;
             tx.commit()?;
             Ok(touched)
@@ -1339,7 +1379,8 @@ impl Store {
     pub fn wipe(&self) -> Result<()> {
         self.with(|c| {
             c.execute_batch(
-                "DELETE FROM attachments; DELETE FROM messages; DELETE FROM roster; DELETE FROM hubs;
+                "DELETE FROM pending_reactions; DELETE FROM message_reaction_hubs; DELETE FROM message_reactions;
+                 DELETE FROM attachments; DELETE FROM messages; DELETE FROM roster; DELETE FROM hubs;
                  DELETE FROM drafts; DELETE FROM notification_replies; DELETE FROM meta; DELETE FROM closed_dms;
                  DELETE FROM draft_answers; DELETE FROM reply_links; DELETE FROM threads;",
             )
@@ -1656,6 +1697,8 @@ impl Store {
             tx.execute("DELETE FROM message_hubs WHERE hub=?", [hub])?;
             // what was paged back from it is gone too: page again
             tx.execute("DELETE FROM history_marks WHERE hub=?", [hub])?;
+            store_reactions::forget_hub(&tx, hub)?;
+            tx.execute("DELETE FROM meta WHERE key=?", [store_reactions::reactions_cursor_key(hub)])?;
             relabel(&tx, hub)?;
             tx.commit()
         })
@@ -1960,6 +2003,7 @@ impl Store {
                             .get::<_, Option<String>>(17)?
                             .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
                             .and_then(|v| crate::hub_v2::Translation::checked(&v)),
+                        reactions: Vec::new(),
                     })
                 })?
                 .collect::<rusqlite::Result<_>>()?;
@@ -2003,6 +2047,7 @@ impl Store {
                     m.attachments = by.remove(&m.id).unwrap_or_default();
                 }
             }
+            store_reactions::load_for_messages(c, &mut msgs)?;
             forward_authors(c, &mut msgs)?;
             Ok(msgs)
         })
@@ -2289,6 +2334,8 @@ fn forget_hub_sync(tx: &rusqlite::Transaction, url: &str) -> rusqlite::Result<()
         webpush_said_key(url),
         store_threads::threads_cursor_key(url),
         store_threads::threads_refile_key(url),
+        store_reactions::reactions_cursor_key(url),
+        store_reactions::hub_reactions_key(url),
         store_hub_enabled::disabled_key(url),
     ] {
         tx.execute("DELETE FROM meta WHERE key=?", [key])?;
@@ -2560,6 +2607,7 @@ mod tests {
             body_bytes: None,
             translation: None,
             thread: None,
+            reactions: vec![],
         }
     }
 
@@ -3140,3 +3188,6 @@ pub use store_shortcuts::ShortcutContact;
 mod store_threads;
 pub use store_threads::{Admitted, Picked, SendRef, Thread, ThreadOn};
 pub(crate) use store_threads::{threads_cursor_key, threads_refile_key};
+#[path = "store_reactions.rs"]
+mod store_reactions;
+pub use store_reactions::{hub_reactions_key, reactions_cursor_key, ReactionDelta, NOTIFY_REACTIONS_KEY};
