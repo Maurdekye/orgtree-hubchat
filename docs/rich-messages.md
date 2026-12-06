@@ -61,8 +61,8 @@ their words.
   (`tools/rich-electron.cjs`, Session 0, muted, every permission denied, no network), desktop (1100 px) and
   Android (390 px), dark and light, 13 checks each (callout boxes, titles, icons and five colours, Markdown
   inside callouts, highlight keeps the ink, theme colours, seven distinct colours, sizes in the user's own
-  bubble, headings, look-alikes stay text, no style attributes, the chat-list preview, and adversarial 64 KB
-  messages rendering in under 2 s). Same contract as the other mounted proofs: a kernel Job,
+  bubble, headings, look-alikes stay text, no style attributes, the chat-list preview, and each adversarial
+  64 KB message rendering in under 2 s). Same contract as the other mounted proofs: a kernel Job,
   `HUBCHAT_JOB_CONTAINED=1`, a new `HUBCHAT_RENDERER_OUT` under `C:/orgtree-build`, `HUBCHAT_DEPENDENCY_ROOT`
   (and `HUBCHAT_DOM_DEPENDENCY_ROOT`). `HUBCHAT_PROOF_PHASE=red` on the source before this (6492578, with the
   three tools files checked out on it) expects 10 failures per view: the plain-text safety checks and the cost

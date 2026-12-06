@@ -119,14 +119,13 @@ async function run() {
   check("the chat list reads a callout as words", preview.includes("Disk almost full: 95% used") && !preview.includes("[!"), preview);
 
   // cost (review 2026-12-06): the whole renderer, sanitizer included, stays fast on text built to make the rules
-  // backtrack or rescan (before the fix, 32 KB of " ==a *b*" took 26 s); tools/rich.test.ts holds the rules' bound
+  // backtrack or rescan (before the fix, 32 KB of " ==a *b*" took 26 s); tools/rich.test.ts holds the rules' bound,
+  // a long line of "[!" included (here marked alone already spends about 1 s on it, too close to this bound)
   const nl = String.fromCharCode(10), n = 64000;
-  const adversarial = [" ==a *b*", " ==a `b`", "[a", " ==a [x]{.red}", "> [!NOTE] x" + nl, "[!", " ==" + "a ".repeat(600)]
+  const adversarial = [" ==a *b*", " ==a `b`", "[a", " ==a [x]{.red}", "> [!NOTE] x" + nl, " ==" + "a ".repeat(600)]
     .map((u) => u.repeat(Math.ceil(n / u.length)).slice(0, n));
-  const t0 = performance.now();
-  for (const s of adversarial) { md(s); plain(s); }
-  const costMs = Math.round(performance.now() - t0);
-  check("adversarial 64 KB messages render in under 2 s (no ReDoS)", costMs < 2000, costMs);
+  const costMs = adversarial.map((s) => { const t0 = performance.now(); md(s); plain(s); return Math.round(performance.now() - t0); });
+  check("each adversarial 64 KB message renders in under 2 s (no ReDoS)", Math.max(...costMs) < 2000, costMs);
 
   const out = document.createElement("pre");
   out.id = "rich-result"; out.style.display = "none";

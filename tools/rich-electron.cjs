@@ -10,7 +10,7 @@ app.on('window-all-closed',()=>{});
 const sessionOf=pid=>{try{return Number(execFileSync('powershell',['-NoProfile','-NonInteractive','-Command',`(Get-Process -Id ${pid}).SessionId`],{encoding:'utf8',windowsHide:true}).trim());}catch{return null;}};
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 // Before rich messages only the plain-text safety checks and the cost check hold (a stock renderer has no extensions).
-const HOLD_AT_RED=['look-alikes stay as typed: comparisons, unknown classes and kinds, code, a typed tag','no message markup carries a style attribute','adversarial 64 KB messages render in under 2 s (no ReDoS)'];
+const HOLD_AT_RED=['look-alikes stay as typed: comparisons, unknown classes and kinds, code, a typed tag','no message markup carries a style attribute','each adversarial 64 KB message renders in under 2 s (no ReDoS)'];
 const COUNT=13;
 app.whenReady().then(async()=>{
  const s=session.defaultSession;
