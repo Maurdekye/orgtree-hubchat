@@ -1,13 +1,14 @@
 // Fork: the drawing sheet (user 2026-12-05): pen, line, arrow and box on a white page or over a picture.
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { errText } from "../lib/native";
-import { extend, paintStroke, sheetSize, sketchName, type Pt, type Stroke, type Tool } from "../lib/sketch";
+import { addTextChunk, ascii } from "../lib/pngmeta";
+import { extend, paintStroke, pinNotes, sheetSize, sketchName, SKETCH_KEY, type Pt, type SketchDoc, type Stroke, type Tool } from "../lib/sketch";
 import { useBackCloses } from "./HubHelp";
 import { Modal, ModalHead, usePlatform } from "./ui";
 import "../styles/sketch.css";
 
 const COLORS = [["#e5322d", "Red"], ["#1668dc", "Blue"], ["#1a9c46", "Green"], ["#111111", "Black"], ["#ffffff", "White"], ["#ffcc00", "Yellow"]] as const;
-const TOOLS: [Tool, string][] = [["pen", "Pen"], ["line", "Line"], ["arrow", "Arrow"], ["box", "Box"]];
+const TOOLS: [Tool, string][] = [["pen", "Pen"], ["line", "Line"], ["arrow", "Arrow"], ["box", "Box"], ["text", "Text"], ["pin", "Pin"]];
 const WIDTHS: [number, string][] = [[1, "Thin"], [2.2, "Medium"], [5, "Thick"]];
 
 interface Props {
@@ -15,17 +16,21 @@ interface Props {
   busy?: boolean;
   /** A picture to draw over; none for a blank page. */
   over?: { url: string; name: string } | null;
-  onDone: (png: File) => void;
+  /** A sketch to change: its page and shapes (a blank page only). */
+  edit?: SketchDoc | null;
+  /** The drawing as a png, and the pins' notes as lines for the message. */
+  onDone: (png: File, notes: string[]) => void;
   onClose: () => void;
 }
 
-export function Sketch({ over, busy, onDone, onClose }: Props) {
+export function Sketch({ over, edit, busy, onDone, onClose }: Props) {
   const android = usePlatform() === "android";
   const canvas = useRef<HTMLCanvasElement>(null);
   const [size, setSize] = useState<{ w: number; h: number } | null>(() =>
-    over ? null : window.innerHeight > window.innerWidth ? { w: 1200, h: 1600 } : { w: 1600, h: 1200 });
+    over ? null : edit ? { w: edit.w, h: edit.h } : window.innerHeight > window.innerWidth ? { w: 1200, h: 1600 } : { w: 1600, h: 1200 });
   const picture = useRef<HTMLImageElement | null>(null);
-  const [strokes, setStrokes] = useState<Stroke[]>([]);
+  const [strokes, setStrokes] = useState<Stroke[]>(() => edit?.strokes ?? []);
+  const [label, setLabel] = useState("");
   const [live, setLive] = useState<Stroke | null>(null);
   const liveRef = useRef<Stroke | null>(null);
   const pointer = useRef<number | null>(null);
@@ -87,7 +92,13 @@ export function Sketch({ over, busy, onDone, onClose }: Props) {
     pointer.current = e.pointerId;
     e.currentTarget.setPointerCapture(e.pointerId);
     setAsked(false);
-    put({ tool, color, width: Math.max(1, thick * Math.max(size.w, size.h) / 500), pts: [at(e)] });
+    const s: Stroke = { tool, color, width: Math.max(1, thick * Math.max(size.w, size.h) / 500), pts: [at(e)] };
+    if (tool === "text" && !label.trim()) { setErr("Type the text first."); pointer.current = null; return; }
+    setErr(null);
+    // a text or a pin lands where it is pressed; the box above stays for the next one
+    if (tool === "text") s.text = label.trim();
+    if (tool === "pin") { s.text = label.trim(); s.n = strokes.filter((x) => x.tool === "pin").length + 1; }
+    put(s);
   };
   const move = (e: ReactPointerEvent) => {
     if (e.pointerId === pointer.current && liveRef.current) put(extend(liveRef.current, at(e)));
@@ -105,9 +116,14 @@ export function Sketch({ over, busy, onDone, onClose }: Props) {
     // one press, one drawing
     if (sent.current) return;
     sent.current = true;
-    canvas.current!.toBlob((blob) => {
+    canvas.current!.toBlob(async (blob) => {
       if (!blob) { sent.current = false; setErr("Couldn't make the picture"); return; }
-      onDone(new File([blob], name, { type: "image/png" }));
+      try {
+        // the shapes go inside the png: an agent reads exact positions, and Hubchat can open the sketch again
+        const doc: SketchDoc = { v: 1, w: size!.w, h: size!.h, over: !!over, strokes };
+        const png = addTextChunk(new Uint8Array(await blob.arrayBuffer()), SKETCH_KEY, ascii(JSON.stringify(doc)));
+        onDone(new File([png as BlobPart], name, { type: "image/png" }), pinNotes(strokes));
+      } catch (e) { sent.current = false; setErr("Couldn't make the picture: " + errText(e)); }
     }, "image/png");
   };
 
@@ -126,6 +142,12 @@ export function Sketch({ over, busy, onDone, onClose }: Props) {
         </span>
         <button className="sk-btn" disabled={!strokes.length} onClick={undo}>Undo</button>
       </div>
+      {tool === "text" || tool === "pin" ? (
+        <div className="sk-tools">
+          <input className="sk-label" value={label} onChange={(e) => setLabel(e.target.value)} maxLength={120} dir="auto" aria-label={tool === "pin" ? "Note for the next pin" : "Text to place"}
+            placeholder={tool === "pin" ? "Note for the next pin (it goes in your message), then tap the spot" : "Text to place, then tap the page"} />
+        </div>
+      ) : null}
       <div className="sk-page">
         {size ? <canvas ref={canvas} width={size.w} height={size.h} aria-label="Drawing page"
           onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} /> : <span className="spin" />}

@@ -472,12 +472,14 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
   useEffect(() => setBlank(null), [peer]);
   const asked = useSketchRequest(peer);
   useEffect(() => (off ? undefined : registerBox(peer)), [peer, off]);
-  const drawing = asked ? { over: asked } : blank === peer ? { over: null } : null;
+  const drawing = asked ? { over: asked.doc ? null : asked, edit: asked.doc ?? null } : blank === peer ? { over: null, edit: null } : null;
   const endDrawing = () => { setBlank(null); requestSketch(null); };
-  const drawn = (png: File) => {
+  const drawn = (png: File, notes: string[]) => {
     // the drawing goes out as a reply to the message whose picture it is drawn on
     if (asked) addReplies(peer, [asked.reply]);
     endDrawing();
+    // the pins' notes join what is being written
+    if (notes.length) change((textRef.current.trim() ? textRef.current.trimEnd() + "\n" : "") + notes.join("\n"));
     void paste([png]).then(() => ta.current?.focus());
   };
   const attach = async () => {
@@ -619,7 +621,7 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
       </div> : sending ? <div className="comp-preparing" role="status">Queuing message...</div> : null}
       {err || preparation?.error ? <div className="comp-err" role="alert"><Icon name="error" />{err || preparation?.error}</div> : null}
       {!below ? mentionList : null}
-      {drawing ? <Sketch over={drawing.over} busy={sending} onDone={drawn} onClose={endDrawing} /> : null}
+      {drawing ? <Sketch over={drawing.over} edit={drawing.edit} busy={sending} onDone={drawn} onClose={endDrawing} /> : null}
     </>
   );
   const meta = over

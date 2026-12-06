@@ -2,9 +2,24 @@
 // attachment. This file is the drawing model and the requests from the picture viewer to a chat's composer.
 import { useSyncExternalStore } from "react";
 
-export type Tool = "pen" | "line" | "arrow" | "box";
+export type Tool = "pen" | "line" | "arrow" | "box" | "text" | "pin";
 export type Pt = { x: number; y: number };
-export type Stroke = { tool: Tool; color: string; width: number; pts: Pt[] };
+export type Stroke = { tool: Tool; color: string; width: number; pts: Pt[]; /** text, or a pin's note */ text?: string; /** a pin's number */ n?: number };
+
+/** What a sketch png carries in its text chunk (`SKETCH_KEY`): the page and every shape, in drawing order.
+ *  `over`: drawn on a picture, whose pixels are not in here. docs/sketches.md */
+export type SketchDoc = { v: 1; w: number; h: number; over: boolean; strokes: Stroke[] };
+export const SKETCH_KEY = "hubchat-sketch";
+
+export function parseDoc(text: string | null): SketchDoc | null {
+  try {
+    const d = text ? JSON.parse(text) : null;
+    return d && d.v === 1 && d.w > 0 && d.h > 0 && Array.isArray(d.strokes) ? d : null;
+  } catch { return null; }
+}
+
+/** The pins' notes as lines for the message: `1: make this bigger`. */
+export const pinNotes = (strokes: Stroke[]): string[] => strokes.filter((s) => s.tool === "pin" && s.text?.trim()).map((s) => s.n + ": " + s.text!.trim());
 
 /** A drawing is at most this long on its longer side. */
 export const MAX_SIDE = 2000;
@@ -23,12 +38,14 @@ export function arrowHead(a: Pt, b: Pt, size: number): [Pt, Pt] {
 
 /** The stroke after the pointer reaches `p`: a pen keeps every point, the shapes only their two ends. */
 export function extend(s: Stroke, p: Pt): Stroke {
+  if (s.tool === "text" || s.tool === "pin") return s;
   return { ...s, pts: s.tool === "pen" ? [...s.pts, p] : [s.pts[0]!, p] };
 }
 
 export function paintStroke(g: CanvasRenderingContext2D, s: Stroke): void {
   const a = s.pts[0]!, b = s.pts[s.pts.length - 1]!;
   g.strokeStyle = s.color; g.lineWidth = s.width; g.lineCap = "round"; g.lineJoin = "round";
+  if (s.tool === "text" || s.tool === "pin") { paintLabel(g, s, a); return; }
   g.beginPath();
   if (s.tool === "box") g.rect(a.x, a.y, b.x - a.x, b.y - a.y);
   else {
@@ -39,6 +56,19 @@ export function paintStroke(g: CanvasRenderingContext2D, s: Stroke): void {
     if (s.tool === "arrow" && s.pts.length > 1) for (const e of arrowHead(a, b, s.width * 4)) { g.moveTo(b.x, b.y); g.lineTo(e.x, e.y); }
   }
   g.stroke();
+}
+
+const DARK_INK = new Set(["#ffffff", "#ffcc00"]);
+function paintLabel(g: CanvasRenderingContext2D, s: Stroke, at: Pt): void {
+  g.textBaseline = "middle"; g.textAlign = "left";
+  if (s.tool === "text") { g.fillStyle = s.color; g.font = `600 ${s.width * 6}px sans-serif`; g.fillText(s.text ?? "", at.x, at.y); return; }
+  // a pin: a numbered disc, its note beside it
+  const r = s.width * 5;
+  g.beginPath(); g.arc(at.x, at.y, r, 0, Math.PI * 2); g.fillStyle = s.color; g.fill();
+  g.lineWidth = Math.max(1, s.width / 2); g.strokeStyle = DARK_INK.has(s.color) ? "#111111" : "#ffffff"; g.stroke();
+  g.fillStyle = DARK_INK.has(s.color) ? "#111111" : "#ffffff"; g.textAlign = "center"; g.font = `700 ${r * 1.3}px sans-serif`;
+  g.fillText(String(s.n ?? ""), at.x, at.y + r * 0.05);
+  if (s.text) { g.textAlign = "left"; g.fillStyle = s.color; g.font = `600 ${s.width * 5}px sans-serif`; g.fillText(s.text, at.x + r * 1.4, at.y); }
 }
 
 const two = (n: number) => String(n).padStart(2, "0");
@@ -53,7 +83,7 @@ export function sketchName(over: string | null, when: Date): string {
 // ------------------------------------------------------------ "Draw on it" from the picture viewer
 
 /** `url` is the picture to draw over; `reply` the message it came in. */
-export type SketchRequest = { peer: string; url: string; name: string; reply: string };
+export type SketchRequest = { peer: string; url: string; name: string; reply: string; /** a sketch to edit, as it was drawn */ doc?: SketchDoc };
 
 let request: SketchRequest | null = null;
 /** Chats whose message box is on screen: only those can take a drawing. */

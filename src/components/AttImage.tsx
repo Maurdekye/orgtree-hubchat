@@ -14,7 +14,8 @@ import { errText, openAttachment, openFile } from "../lib/native";
 import { attView } from "../lib/peers";
 import { onChatChange, useTransfer } from "../lib/store";
 import { toast } from "../lib/toast";
-import { requestSketch, useHasBox } from "../lib/sketch";
+import { readTextChunk } from "../lib/pngmeta";
+import { parseDoc, requestSketch, SKETCH_KEY, useHasBox, type SketchDoc } from "../lib/sketch";
 import { HOME, panView, pinchView, resetPageZoom, toggleZoom, wheelView, type Pt, type View } from "./pinchmath";
 import { pressKeys, usePlatform } from "./ui";
 import "../styles/images.css";
@@ -156,13 +157,24 @@ function Viewer({ m, a }: { m: Message; a: Attachment }) {
 
   // "Draw on it" (fork): only while that chat's message box is there to take the drawing
   const box = useHasBox(m.peer);
-  const draw = () => {
+  // a sketch drawn in Hubchat carries its shapes: it can be opened and changed (not one drawn over a picture)
+  const [doc, setDoc] = useState<SketchDoc | null>(null);
+  useEffect(() => {
+    if (!/\.png$/i.test(a.name) || !box) return;
+    let live = true;
+    api.attachmentPreview(m.id, a.local_id).then((buf) => {
+      const d = parseDoc(readTextChunk(new Uint8Array(buf), SKETCH_KEY));
+      if (live) setDoc(d && !d.over ? d : null);
+    }, () => {});
+    return () => { live = false; };
+  }, [m.id, a.local_id, a.name, box]);
+  const draw = (change?: SketchDoc | null) => {
     if (!url) return;
     // (its own copy of the picture: the preview cache may revoke its URL while the page is open; read from the app,
     // not by fetching the blob URL, which the web version's content policy refuses)
     void api.attachmentPreview(m.id, a.local_id).then((buf) => {
       const b = new Blob([buf], { type: imageType(a.name) });
-      const ask = () => requestSketch({ peer: m.peer, url: URL.createObjectURL(b), name: a.name, reply: m.id });
+      const ask = () => requestSketch({ peer: m.peer, url: URL.createObjectURL(b), name: a.name, reply: m.id, doc: change ?? undefined });
       // Android: the viewer's history entry comes off first, then the page opens with its own
       if (platform === "android") window.addEventListener("popstate", () => setTimeout(ask, 0), { once: true });
       close();
@@ -193,7 +205,7 @@ function Viewer({ m, a }: { m: Message; a: Attachment }) {
       {url ? <img ref={img} src={url} alt={a.name} draggable={false} style={{ transform: `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.scale})` }} onClick={(e) => e.stopPropagation()} onDoubleClick={dbl}
         onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); openMenu(e.clientX, e.clientY, attachmentMenu(m, current, platform, true)); }} /> : <span className="att-ph"><Icon name="image" /></span>}
       <div className="iv-cap" onClick={(e) => e.stopPropagation()}>
-        <span className="ell">{a.name}</span><span className="dim"> · {bytes(a.bytes)}</span>{actions || (box && url) ? <span className="iv-acts">{box && url ? <button className="link" onClick={draw}>Draw on it</button> : null}{actions}</span> : null}
+        <span className="ell">{a.name}</span><span className="dim"> · {bytes(a.bytes)}</span>{actions || (box && url) ? <span className="iv-acts">{box && url ? <button className="link" onClick={() => draw()}>Draw on it</button> : null}{box && url && doc ? <button className="link" onClick={() => draw(doc)}>Edit sketch</button> : null}{actions}</span> : null}
       </div>
     </div>
   );
