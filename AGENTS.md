@@ -1,7 +1,6 @@
 # Hubchat development invariants
 
-- 2026-12-04: Rich messages: see docs/rich-messages.md, "Rules".
-- 2026-12-03/04: Threads (Hubchat 1.6.0): see docs/threads.md, "Rules for changes".
+- Rules for changes: threads docs/threads.md, rich messages docs/rich-messages.md, sketches docs/sketches.md.
 - 2026-11-29: A person's profile, newest per field, on every device
   (`engine_profile.rs`; hub 2.6.1 `profile_at`). Fields keep set times
   (`profile.name_at`/`about_at`, `language.at`), stamped only when an edit
