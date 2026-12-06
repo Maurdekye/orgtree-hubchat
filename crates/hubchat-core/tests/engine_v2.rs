@@ -345,12 +345,17 @@ async fn a_chat_registration_becomes_a_person_on_connect() {
         blurb: String::new(),
     };
     client.register(&me, &old).await.unwrap();
+    let expected_pre = if client.healthz().await.unwrap().supports("client_kinds") {
+        "agent"
+    } else {
+        "chat"
+    };
     let kind = |r: Vec<hubchat_core::hub::RosterEntry>| {
         r.into_iter()
             .find(|e| e.slug == me.address())
             .map(|e| e.kind)
     };
-    assert_eq!(kind(client.roster(&me).await.unwrap()).as_deref(), Some("chat"));
+    assert_eq!(kind(client.roster(&me).await.unwrap()).as_deref(), Some(expected_pre));
 
     let (e, _h) = device(&me, "pc", dir.path());
     e.start().unwrap();
