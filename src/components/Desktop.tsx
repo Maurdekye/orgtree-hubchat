@@ -202,7 +202,8 @@ export function Desktop() {
       desktopShortcut(e, {
         settings: () => settings("profile"), directory: () => setOv({k:"directory"}),
         newChat: () => setOv({k:"newchat",q:""}), hubs: () => settings("hubs"), refresh: refreshView,
-        cycleFilter: step => { const order:ChatFilter[] = hasOtherRef.current ? ["all","agents","people","other"] : ["all","agents","people"];
+        cycleFilter: step => {
+          const order: ChatFilter[] = ["all", "agents", "people", ...(hasSystemsRef.current ? ["systems" as const] : []), ...(hasOtherRef.current ? ["other" as const] : [])];
           if (railRef.current) setRail(false);
           setFilter(value => { const idx = order.indexOf(value); return order[(idx < 0 ? 0 : idx + step + order.length) % order.length]; }); },
       }, !!ov || !!join || !!document.querySelector('[aria-modal="true"],.scrim,.sheet,.imgview'));
@@ -243,6 +244,9 @@ export function Desktop() {
 
   const { rows, counts, total } = useFilteredChats(filter, q, chat);
   rowsRef.current = rows;
+  const hasSystems = counts.systems > 0 || filter === "systems";
+  const hasSystemsRef = useRef(hasSystems);
+  hasSystemsRef.current = hasSystems;
   const hasOther = counts.other > 0 || filter === "other";
   const hasOtherRef = useRef(hasOther);
   hasOtherRef.current = hasOther;
@@ -287,7 +291,7 @@ export function Desktop() {
             <button className="icon-btn" onClick={() => setRail(true)} title="Shrink the chat list to icons" aria-label="Shrink the chat list"><Icon name="chevron_left" /></button>
           </div>
           <label className="search input"><Icon name="search" /><input id="chat-q" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search chats" autoComplete="off" spellCheck={false} /></label>
-          <div className="filters">{fchip("all", "All")}{fchip("agents", "Agents")}{fchip("people", "People")}{hasOther ? fchip("other", "Other") : null}</div>
+          <div className="filters">{fchip("all", "All")}{fchip("agents", "Agents")}{fchip("people", "People")}{hasSystems ? fchip("systems", "Systems") : null}{hasOther ? fchip("other", "Other") : null}</div>
           <div className="clist scroll">
             {!total && !chat && !rows.length ? <EmptyChats onNew={() => setOv({ k: "newchat", q: "" })} />
               : rows.length ? <ChatRows rows={rows} selected={chat} onOpen={open} onInfo={contactInfo} onCloseDm={close} onShowQuestion={(p, id) => { open(p); setFileJump({ peer: p, id }); }} />

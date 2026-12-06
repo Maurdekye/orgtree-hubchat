@@ -319,15 +319,15 @@ export function activeMentionToken(text: string, caret: number): MentionToken | 
   if (at < 0) return null;
   if (at > 0 && /[0-9A-Za-z._%+-]/.test(before[at - 1]!)) return null;
   const raw = before.slice(at + 1);
-  const m = /^(?:(net|org|person|agent|chat):)?([A-Za-z0-9._-]*)$/i.exec(raw);
+  const m = /^(?:(net|org|person|agent|chat|system):)?([A-Za-z0-9._-]*)$/i.exec(raw);
   if (!m) return null;
   const prefix = m[1]?.toLowerCase();
-  const kind: KindBase | null = prefix === "org" ? "org" : prefix === "person" ? "person" : prefix === "agent" || prefix === "chat" ? "agent" : null;
+  const kind: KindBase | null = prefix === "org" ? "org" : prefix === "person" ? "person" : prefix === "agent" || prefix === "chat" ? "agent" : prefix === "system" ? "system" : null;
   return { start: at, end: pos, query: m[2]!.toLowerCase(), kind };
 }
 
 /** Filter and rank contacts for the `@` hint list (best match at index 0; caller reverses for bottom-up display):
- *  - Kind filtering: `kindFilter` (from an `@org:` / `@person:` / `@agent:` / legacy `@chat:` token, or the
+ *  - Kind filtering: `kindFilter` (from an `@org:` / `@person:` / `@agent:` / `@system:` / legacy `@chat:` token, or the
  *    same prefix at the start of `query`) keeps only contacts of that base kind, by the same
  *    `kindBase` every other surface shows; `net:` and no prefix keep every kind.
  *  - Word-substring filtering on `/[-_./\s]+/` (typing narrows and never reorders).
@@ -350,11 +350,12 @@ export function filterMentionContacts(
     if (low === "org") return "org";
     if (low === "person") return "person";
     if (low === "agent" || low === "chat") return "agent";
+    if (low === "system") return "system";
     if (low === "custom") return "custom";
     return null;
   };
   let kindWanted: KindBase | null = normFilter(kindFilter);
-  const pm = /^(net|org|person|agent|chat):/.exec(q);
+  const pm = /^(net|org|person|agent|chat|system):/.exec(q);
   if (pm) {
     if (kindFilter === undefined && pm[1] !== "net") kindWanted = normFilter(pm[1]);
     q = q.slice(pm[0].length);
@@ -418,10 +419,10 @@ export function filterMentionContacts(
 }
 
 /** Canonical wire token inserted when completing a contact mention.
- *  A kind filter word (`org:` / `person:` / `agent:` / `chat:`) on a string form is
+ *  A kind filter word (`org:` / `person:` / `agent:` / `chat:` / `system:`) on a string form is
  *  stripped like `net:`: filter words are never inserted or sent. */
 export function mentionWireToken(contact: Contact | string): string {
-  const addr = (typeof contact === "string" ? contact : contact.address).trim().replace(/^@?(?:net|org|person|agent|chat):/i, "");
+  const addr = (typeof contact === "string" ? contact : contact.address).trim().replace(/^@?(?:net|org|person|agent|chat|system):/i, "");
   return "@net:" + addr;
 }
 
@@ -445,6 +446,7 @@ function mentionTypeWord(rawKind: string): string {
   if (base === "custom" || subtype) return raw;
   if (base === "org") return "org";
   if (base === "agent") return "agent";
+  if (base === "system") return "system";
   return "person";
 }
 const PRESENCE_WORD = { online: "Online", busy: "Busy", dnd: "Do not disturb", offline: "Offline", disconnected: "Status unknown", locked: "In lockdown", blocked: "Blocked" } as const;

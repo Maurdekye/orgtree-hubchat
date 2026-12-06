@@ -42,6 +42,7 @@
   --k-org: #e3896b;  --k-org-bg: rgba(217, 119, 87, .20);
   --k-chat: #7cc0ff; --k-chat-bg: rgba(124, 192, 255, .17);
   --k-person: #d4d4d4; --k-person-bg: #3a3a3d;
+  --k-system: #4fd1c5; --k-system-bg: rgba(79, 209, 197, .17);
   --k-custom: #c09cf7; --k-custom-bg: rgba(192, 156, 247, .18);
   --k-me: #f2c2b0; --k-me-bg: #6b3a2c;
   --shadow: 0 2px 8px rgba(0, 0, 0, .36);
@@ -87,6 +88,7 @@
   --k-org: #b04f2c;  --k-org-bg: rgba(217, 119, 87, .18);
   --k-chat: #23679e; --k-chat-bg: rgba(35, 103, 158, .13);
   --k-person: #3b4450; --k-person-bg: #dde2e8;
+  --k-system: #0f766e; --k-system-bg: rgba(15, 118, 110, .13);
   --k-custom: #6e44b5; --k-custom-bg: rgba(110, 68, 181, .13);
   --k-me: #7a3420; --k-me-bg: #f3c9b8;
   --shadow: 0 2px 8px rgba(0, 0, 0, .14);

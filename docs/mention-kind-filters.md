@@ -1,19 +1,21 @@
-# Mention kind filters: `@org:`, `@person:` and `@chat:`
+# Mention kind filters: `@org:`, `@person:`, `@agent:`, `@system:` and `@chat:`
 
 User request 2026-11-01 20:19Z (docket
-hubchat-mention-list-org-person-and-chat-prefix-f): typing `@org:`,
-`@person:` or `@chat:` in Hubchat's message box filters the mention list to
-addresses of that kind, the way Orgtree's mention menu filters by `@net:` /
-`@org:`.
+hubchat-mention-list-org-person-and-chat-prefix-f), extended by client kinds
+(2026-12-05 `@agent:`, 2026-12-06 `@system:`): typing `@org:`, `@person:`,
+`@agent:`, `@system:` or legacy `@chat:` in Hubchat's message box filters the
+mention list to addresses of that kind, the way Orgtree's mention menu filters
+by `@net:` / `@org:`.
 
 ## Behaviour
 
 - In the composer (desktop and Android share `Composer.tsx`), `@org:`,
-  `@person:` and `@chat:` — in any case — narrow the `@` hint list to hub
-  addresses of that kind: orgs and their agents, Hubchat people, or AI chat
-  sessions. Text after the prefix narrows further within that kind, with the
-  usual word-substring rule; ordering (in-chat mentions first, then recency)
-  is unchanged within the kind.
+  `@person:`, `@agent:`, `@system:` and legacy `@chat:` — in any case — narrow
+  the `@` hint list to hub addresses of that kind: orgs and their agents,
+  Hubchat people, AI agent sessions, or automated command systems. Text after
+  the prefix narrows further within that kind, with the usual word-substring
+  rule; ordering (in-chat mentions first, then recency) is unchanged within the
+  kind.
 - The prefixes are filter words only. Picking an entry inserts its normal
   `@net:<address>`, never the filter word, so nothing new is ever sent.
   `@net:` and plain `@` still list every kind, and an unknown prefix opens

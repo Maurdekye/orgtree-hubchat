@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  isAgentKind, isCustomKindRaw, isOrgKind, kindBaseOf, kindCategoryOf, kindInfo, parseKind,
+  isAgentKind, isCustomKindRaw, isOrgKind, isSystemKindRaw, kindBaseOf, kindCategoryOf, kindInfo, parseKind,
 } from "../src/lib/kinds.ts";
 import { chatList } from "../src/lib/threads.ts";
 import { isOrgKind as refIsOrgKind, orefContext } from "../src/lib/orgtreeRefs.ts";
@@ -92,6 +92,7 @@ test("kind predicates and chatList Systems / Other filters bucket kinds separate
   assert.equal(isOrgKind(kinds["bot.222222"]), false);
   assert.equal(isAgentKind(kinds["weather.555555"]), false);
   assert.equal(isOrgKind(kinds["weather.555555"]), false);
+  assert.equal(isSystemKindRaw(kinds["weather.555555"]), true);
   assert.equal(isCustomKindRaw(kinds["weather.555555"]), false);
   assert.equal(kindBaseOf(kinds["weather.555555"]), "system");
   assert.equal(kindCategoryOf(kinds["weather.555555"]), "systems");
@@ -111,17 +112,17 @@ test("kind predicates and chatList Systems / Other filters bucket kinds separate
     chat("weather.555555", 2),
     chat("bridge.444444", 1),
   ];
-  const run = (filter: string) =>
+  const run = (filter: "all" | "agents" | "people" | "systems" | "other") =>
     chatList({
       chats,
       threads: [],
       open: null,
       folded: new Set(),
-      filter: filter as never,
+      filter,
       q: "",
       name: (a) => a,
       agent: (a) => isAgentKind(kinds[a]),
-      category: (a) => kindCategoryOf(kinds[a]) as never,
+      category: (a) => kindCategoryOf(kinds[a]),
     });
 
   const all = run("all");

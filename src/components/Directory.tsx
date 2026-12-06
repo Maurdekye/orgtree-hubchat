@@ -60,6 +60,7 @@ export function Directory({ onOpen, onClose, onBack, onInfo }: { onOpen: (addres
   const [hub, setHub] = useState<string>("all");
 
   const all = listed(snap.directory, me?.address);
+  const hasSystem = all.some((c) => kindBase(c) === "system") || kf === "system";
   const hasCustom = all.some((c) => kindBase(c) === "custom") || kf === "custom";
   const qq = q.trim().toLowerCase();
   const shown = all.filter((c) => {
@@ -87,7 +88,7 @@ export function Directory({ onOpen, onClose, onBack, onInfo }: { onOpen: (addres
   const hchip = (u: string, label: string) => <button key={u} className={"fchip hubf" + (hub === u ? " on" : "")} onClick={() => setHub(u)}>{label}</button>;
   const filters = (
     <>
-      {fchip("all", "All")}{fchip("person", "People")}{fchip("org", "Orgs")}{fchip("agent", "Agents")}{hasCustom ? fchip("custom", "Other") : null}
+      {fchip("all", "All")}{fchip("person", "People")}{fchip("org", "Orgs")}{fchip("agent", "Agents")}{hasSystem ? fchip("system", "Systems") : null}{hasCustom ? fchip("custom", "Other") : null}
       {hubs.length > 1 ? <><span className="fsep" />{platform === "desktop" ? <span className="flabel">Hubs</span> : null}{hchip("all", platform === "android" ? "All hubs" : "All")}{hubs.map((h) => hchip(h.url, h.name))}</> : null}
     </>
   );

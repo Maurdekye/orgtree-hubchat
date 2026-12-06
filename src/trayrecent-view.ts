@@ -52,7 +52,7 @@ export function installRecent(host: HTMLElement, invoke: MenuInvoke) {
       if (row.typing) { slot.innerHTML = spinner; slot.setAttribute("role", "img"); slot.setAttribute("aria-label", "Typing"); }
       else if (row.unread > 0) { const badge = doc.createElement("b"); badge.className = "recent-badge"; badge.textContent = row.unread > 99 ? "99+" : String(row.unread); slot.append(badge); }
       const isAgent = row.kind === "chat" || row.kind === "agent";
-      const avatarCls = isAgent ? "chat" : row.kind === "org" ? "org" : row.kind === "custom" ? "custom" : "person";
+      const avatarCls = isAgent ? "chat" : row.kind === "org" ? "org" : row.kind === "system" ? "system" : row.kind === "custom" ? "custom" : "person";
       const fallbackText = isAgent ? ">_" : initials(row.name);
       const avatar = doc.createElement("span"); avatar.className = "recent-avatar k-" + avatarCls;
       avatar.textContent = fallbackText;

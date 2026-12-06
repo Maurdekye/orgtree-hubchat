@@ -31,7 +31,7 @@
 .crow-l1, .crow-l2 { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .crow-name { font-weight: 600; color: var(--ink-strong); font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .crow-kind .ic { width: 14px; height: 14px; }
-.crow-kind.k-org { color: var(--k-org); } .crow-kind.k-chat { color: var(--k-chat); } .crow-kind.k-person { color: var(--k-person); } .crow-kind.k-custom { color: var(--k-custom); }
+.crow-kind.k-org { color: var(--k-org); } .crow-kind.k-chat { color: var(--k-chat); } .crow-kind.k-person { color: var(--k-person); } .crow-kind.k-system { color: var(--k-system); } .crow-kind.k-custom { color: var(--k-custom); }
 .crow-time { margin-left: auto; font-size: 11.5px; color: var(--faint); flex: none; font-variant-numeric: tabular-nums; }
 .crow.unread .crow-time { color: var(--accent-text); font-weight: 600; }
 .crow-prev { flex: 1; min-width: 0; font-size: 13px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: flex; align-items: center; gap: 3px; }

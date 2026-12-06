@@ -102,7 +102,7 @@ export function threadPictureWhyNot(
 
 // ---------------------------------------------------------------- the list
 
-export type ChatFilter = "all" | "agents" | "people" | "other";
+export type ChatFilter = "all" | "agents" | "people" | "systems" | "other";
 
 /** A chat as the list draws it: the core's summary, or a made-up one before its first message is here. */
 export interface ListChat {
@@ -148,16 +148,16 @@ export interface ListInput {
   name: (contact: string) => string;
   /** Whether a contact is an agent (an org or a session). */
   agent: (contact: string) => boolean;
-  /** Optional 3-way bucket for Mail hub 2.8.0 custom client kinds ("agents" | "people" | "other").
+  /** Optional 4-way bucket for Mail hub 2.8.0+ client kinds ("agents" | "people" | "systems" | "other").
    *  Falls back to `agent(contact) ? "agents" : "people"` when omitted. */
-  category?: (contact: string) => "agents" | "people" | "other";
+  category?: (contact: string) => "agents" | "people" | "systems" | "other";
 }
 
 export interface ChatList {
   /** In the order they are drawn: each contact's row, then its thread rows. */
   rows: ListRow[];
   /** How many contacts the filter chips count (the search and the filter leave them as they are). */
-  counts: { all: number; agents: number; people: number; other: number };
+  counts: { all: number; agents: number; people: number; systems: number; other: number };
 }
 
 interface Entry { name: string; key: string; info: Thread | null; chat: ChatSummary | null }
@@ -235,7 +235,7 @@ export function chatList(i: ListInput): ChatList {
   }
   if (i.draft) group(i.draft).listed = true;
 
-  const counts = { all: 0, agents: 0, people: 0, other: 0 };
+  const counts = { all: 0, agents: 0, people: 0, systems: 0, other: 0 };
   const shown: { contact: string; rank: number; activity: number; first: boolean; rows: ListRow[] }[] = [];
   for (const g of groups.values()) {
     const bucket = i.category ? i.category(g.contact) : i.agent(g.contact) ? "agents" : "people";

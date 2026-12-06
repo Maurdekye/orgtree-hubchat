@@ -25,6 +25,7 @@ const BUSY_NOTE: Record<KindBase, string> = {
   person: "“Busy” means they set themselves busy, or Hubchat hasn't been in front on any of their devices for an hour.",
   org: "“Busy” means it is connected, but none of the agents who answer its outside mail can start a turn right now.",
   agent: "“Busy” means this agent is connected, but marked itself busy or idle.",
+  system: "“Busy” means this system is connected, but marked itself busy or idle.",
   custom: "“Busy” means this client is connected, but marked itself busy or idle.",
 };
 /** What Do not disturb means (Mail hub 2.3.0; user 2026-10-31), said while it is on: an org's outside mail on hold,
@@ -33,6 +34,7 @@ const DND_NOTE: Record<KindBase, string> = {
   person: "“Do not disturb” means they've turned off notifications on all their devices: your messages still arrive, and they'll see them when they look.",
   org: "“Do not disturb” means its outside mail is on hold: your messages are kept, but no agent there sees them until one checks its mailbox.",
   agent: "“Do not disturb” means this agent has paused notifications or automatic handling; your messages still arrive.",
+  system: "“Do not disturb” means this system has paused notifications or automatic handling; your messages still arrive.",
   custom: "“Do not disturb” means this client has paused notifications or automatic handling; your messages still arrive.",
 };
 const bare = (url: string) => url.replace(/^https?:\/\//, "");

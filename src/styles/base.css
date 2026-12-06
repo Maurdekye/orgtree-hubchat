@@ -104,6 +104,7 @@ input:focus-visible, textarea:focus-visible { outline: none; }
 .chip.k-org { color: var(--k-org); border-color: transparent; background: var(--k-org-bg); }
 .chip.k-chat { color: var(--k-chat); border-color: transparent; background: var(--k-chat-bg); }
 .chip.k-person { color: var(--k-person); border-color: transparent; background: var(--k-person-bg); }
+.chip.k-system { color: var(--k-system); border-color: transparent; border-radius: 4px; background: var(--k-system-bg); }
 .chip.k-custom { color: var(--k-custom); border: 1px dashed var(--k-custom); background: var(--k-custom-bg); }
 /* a chip that does something (Contact info: a local Orgtree org's badge opens
    it in Orgtree); a button, otherwise the same chip */
@@ -121,6 +122,7 @@ input:focus-visible, textarea:focus-visible { outline: none; }
 .av.k-org, .av.k-chat, .av.k-custom { border-radius: 28%; }
 .av.k-org { background: var(--k-org-bg); color: var(--k-org); }
 .av.k-chat { background: var(--k-chat-bg); color: var(--k-chat); }
+.av.k-system { border-radius: 10%; background: var(--k-system-bg); color: var(--k-system); }
 .av.k-custom { background: var(--k-custom-bg); color: var(--k-custom); }
 .av .ic { width: 55%; height: 55%; }
 .av.s24 { width: 24px; height: 24px; font-size: 10px; }
@@ -269,10 +271,11 @@ input:focus-visible, textarea:focus-visible { outline: none; }
 .quote:focus-visible { border-radius: 6px; }
 .quote.k-org { border-left-color: var(--k-org); }
 .quote.k-chat { border-left-color: var(--k-chat); }
+.quote.k-system { border-left-color: var(--k-system); }
 .quote.k-custom { border-left-color: var(--k-custom); }
 .quote.k-me { border-left-color: var(--accent); }
 .quote .q-who { font-size: 12px; font-weight: 700; }
-.quote.k-org .q-who { color: var(--k-org); } .quote.k-chat .q-who { color: var(--k-chat); } .quote.k-custom .q-who { color: var(--k-custom); } .quote.k-me .q-who { color: var(--accent-text); }
+.quote.k-org .q-who { color: var(--k-org); } .quote.k-chat .q-who { color: var(--k-chat); } .quote.k-system .q-who { color: var(--k-system); } .quote.k-custom .q-who { color: var(--k-custom); } .quote.k-me .q-who { color: var(--accent-text); }
 .msg.out .quote.k-me .q-who { color: inherit; }
 .quote .q-txt { font-size: 12.5px; opacity: .85; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .quote.missing { cursor: default; font-style: italic; font-size: 12.5px; }

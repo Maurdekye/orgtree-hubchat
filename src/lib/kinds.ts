@@ -3,14 +3,14 @@
 // so Node's test runner loads this file directly.
 import type { IconName } from "./icons";
 
-export type KindBase = "org" | "agent" | "person" | "custom";
+export type KindBase = "org" | "agent" | "person" | "system" | "custom";
 export type Kind = string;
-export type KindCategory = "agents" | "people" | "other";
+export type KindCategory = "agents" | "people" | "systems" | "other";
 export interface ParsedKind { base: KindBase; subtype: string | null; raw: string }
 
-/** Parse a raw client kind string into its canonical UI bucket (`org`, `agent`, `person`, `custom`) and optional
- *  subtype suffix (preserving original case). Handles Mail hub 2.8.0 canonical kinds (`person`, `agent`, `agent/org`)
- *  as well as legacy 2.x kinds (`chat`, `org`). */
+/** Parse a raw client kind string into its canonical UI bucket (`org`, `agent`, `person`, `system`, `custom`) and
+ *  optional subtype suffix (preserving original case). Handles Mail hub 2.8.0+ canonical kinds (`person`, `agent`,
+ *  `agent/org`, `system`) as well as legacy 2.x kinds (`chat`, `org`). */
 export function parseKind(raw: string | null | undefined): ParsedKind {
   const s = (raw || "").trim();
   if (!s) return { base: "person", subtype: null, raw: "person" };
@@ -25,6 +25,8 @@ export function parseKind(raw: string | null | undefined): ParsedKind {
   if (low.startsWith("agent/")) return { base: "agent", subtype: s.slice(6) || null, raw: s };
   if (low === "chat") return { base: "agent", subtype: null, raw: s };
   if (low.startsWith("chat/")) return { base: "agent", subtype: s.slice(5) || null, raw: s };
+  if (low === "system") return { base: "system", subtype: null, raw: s };
+  if (low.startsWith("system/")) return { base: "system", subtype: s.slice(7) || null, raw: s };
   return { base: "custom", subtype: null, raw: s };
 }
 
@@ -35,10 +37,11 @@ export const isAgentKind = (kind: string | null | undefined): boolean => {
   const b = kindBaseOf(kind);
   return b === "org" || b === "agent";
 };
+export const isSystemKindRaw = (kind: string | null | undefined): boolean => kindBaseOf(kind) === "system";
 export const isCustomKindRaw = (kind: string | null | undefined): boolean => kindBaseOf(kind) === "custom";
 export const kindCategoryOf = (kind: string | null | undefined): KindCategory => {
   const b = kindBaseOf(kind);
-  return b === "person" ? "people" : b === "custom" ? "other" : "agents";
+  return b === "person" ? "people" : b === "system" ? "systems" : b === "custom" ? "other" : "agents";
 };
 
 /** `what` describes the kind (Contact info); `intro` is the empty chat's
@@ -83,6 +86,20 @@ export function kindInfo(kind: Kind): KindInfo {
         ? "An AI agent or tool (" + raw + ") connected to the hub."
         : "An AI agent session (such as Claude Code or Codex) connected to the hub.",
       intro: "An AI agent; it replies here.",
+    };
+  }
+  if (base === "system") {
+    return {
+      base, subtype,
+      label: subtype ?? "System",
+      short: subtype ?? "System",
+      full: subtype ? "System · " + raw : "System",
+      icon: "memory",
+      cls: "k-system",
+      what: subtype
+        ? "An automated command system (" + raw + ") connected to the mail hub."
+        : "An automated command system connected to the mail hub.",
+      intro: "An automated command system; it responds to preset commands.",
     };
   }
   if (base === "custom") {

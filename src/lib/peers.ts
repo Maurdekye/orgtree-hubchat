@@ -11,7 +11,7 @@ import { translatedText } from "./translation";
 import { lastSeenWords, withSeen } from "./lastseen";
 import { forwardPreview } from "./forward";
 import {
-  isAgentKind, isCustomKindRaw, isOrgKind, kindBaseOf, kindCategoryOf, kindInfo, kindOfRaw, parseKind,
+  isAgentKind, isCustomKindRaw, isOrgKind, isSystemKindRaw, kindBaseOf, kindCategoryOf, kindInfo, kindOfRaw, parseKind,
   type Kind, type KindBase, type KindCategory, type KindInfo, type ParsedKind,
 } from "./kinds";
 
@@ -20,6 +20,7 @@ export const kindOf = (c: Contact | undefined): Kind => kindOfRaw(c?.kind);
 export const kindBase = (c: Contact | string | undefined): KindBase => kindBaseOf(typeof c === "string" ? c : c?.kind);
 export const isOrg = (c: Contact | string | undefined): boolean => isOrgKind(typeof c === "string" ? c : c?.kind);
 export const isAgent = (c: Contact | string | undefined): boolean => isAgentKind(typeof c === "string" ? c : c?.kind);
+export const isSystem = (c: Contact | string | undefined): boolean => isSystemKindRaw(typeof c === "string" ? c : c?.kind);
 export const isCustomKind = (c: Contact | string | undefined): boolean => isCustomKindRaw(typeof c === "string" ? c : c?.kind);
 export const kindCategory = (c: Contact | undefined): KindCategory => kindCategoryOf(c?.kind);
 
