@@ -124,4 +124,33 @@ mod tests {
         assert_ne!(first, project(&store, renamed).unwrap().0);
         assert!(project(&store, vec![]).unwrap().0.is_empty());
     }
+    #[test]
+    fn android_shortcut_projection_classifies_system_kind() {
+        let store = Store::open_in_memory().unwrap();
+        let sys = "weather.555555";
+        let hub = "http://hub.local";
+        store.add_hub(hub, "2026-12-06T00:00:00Z").unwrap();
+        store.upsert_roster(hub, &[hubchat_core::hub::RosterEntry {
+            slug: sys.into(),
+            org_name: "Weather Bot".into(),
+            username: "weather".into(),
+            kind: "system/Weather".into(),
+            blurb: String::new(),
+            online: true,
+            busy: false,
+            dnd: false,
+            active: false,
+            last_seen: None,
+            active_at: None,
+            picture: None,
+            picture_owner: None,
+            language: None,
+            name_at: None,
+            about_at: None,
+            kind_at: None,
+        }]).unwrap();
+        let (icons, _) = project(&store, vec![ShortcutContact { peer: sys.into(), name: "Weather Bot".into() }]).unwrap();
+        assert_eq!(icons.len(), 1);
+        assert_eq!(icons[0].kind, "system");
+    }
 }

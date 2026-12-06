@@ -1,8 +1,8 @@
-//! Client kind classification (Mail hub 2.8.0, feature `client_kinds`):
-//! maps canonical and legacy kind strings into the four UI/shell buckets
-//! (`"person"`, `"org"`, `"agent"`, `"custom"`), matching `src/lib/peers.ts`.
+//! Client kind classification (Mail hub 2.8.0 `client_kinds`, 2.9.0 `client_kind_system`):
+//! maps canonical and legacy kind strings into the five UI/shell buckets
+//! (`"person"`, `"org"`, `"agent"`, `"system"`, `"custom"`), matching `src/lib/kinds.ts`.
 
-/// Classify a raw client kind string into `"person"`, `"org"`, `"agent"`, or `"custom"`.
+/// Classify a raw client kind string into `"person"`, `"org"`, `"agent"`, `"system"`, or `"custom"`.
 pub fn base_kind(raw: &str) -> &'static str {
     let s = raw.trim();
     if s.is_empty() {
@@ -25,6 +25,9 @@ pub fn base_kind(raw: &str) -> &'static str {
         || lower.starts_with("chat/")
     {
         return "agent";
+    }
+    if lower == "system" || lower.starts_with("system/") {
+        return "system";
     }
     "custom"
 }
