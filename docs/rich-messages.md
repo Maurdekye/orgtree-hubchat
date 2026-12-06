@@ -2,7 +2,7 @@
 
 Itamar's idea (2026-12-04, overnight task "rich-messages"): conversations more organized than a plain chat.
 Messages from people and agents alike carry structure and emphasis: headings, callout boxes, highlights,
-colours and sizes. Hubchat 1.5.x.
+colours and sizes. Hubchat 1.6.1 (Itamar's patch, taken in with the review changes below).
 
 ## What you write
 
@@ -41,24 +41,34 @@ their words.
   `tokens.css`, on every theme scope; `--orange` and `--purple` are new, the rest reuse `--bad`,
   `--warn`, `--ok`, `--sky`, `--dim`), so a sender can't make text invisible on someone else's theme.
 - Code spans and fences keep their precedence: nothing inside them is rich.
+  A highlight or span never ends inside a code span: if its text would hold an odd number of backticks, the
+  next closing mark wins, or it stays as typed.
+- A highlight is at most 1000 characters, on one line; a longer one stays as typed.
+- Cost (review 2026-12-06): marked calls each extension's `start` once per text token on the rest of the
+  message, so a `start` is only a cheap hint (the first plausible `==`, unescaped `[`, or `[!KIND]` at a quote
+  line's start) and never validates later candidates; the tokenizers decide. Validating there made one 32 KB
+  message take 26 s to render. Keep every rule linear: `tools/rich.test.ts` bounds the rules on 64 KB of
+  adversarial text, and the mounted proof bounds the whole renderer.
 - The sanitizer gains only the `mark` tag. Classes come from the renderer alone; raw HTML in a message
   is still text.
-- The Help guide (`docs/setup.md` section 10) teaches people the same syntax; the styles apply to the
+- The Help guide (`docs/setup.md` section 11) teaches people the same syntax; the styles apply to the
   guide too.
 
 ## Tests
 
-- `node --test tools/rich.test.ts`: the rules (9 tests).
-- `node tools/proof-rich.mjs <out-dir> [repo]`: the mounted App on a synthetic agent chat, desktop and
-  Android, dark and light, 12 checks each (callout boxes, titles, icons and five colours, Markdown inside
-  callouts, highlight keeps the ink, theme colours, seven distinct colours, sizes in the user's own
-  bubble, headings, look-alikes stay text, no style attributes, the chat-list preview). Bundled by
-  Vite as one classic script and run in headless Edge from WSL (`RICH_BROWSER` for another Chromium);
-  the out dir must be new and, for Windows Edge, under `/mnt/c`. `RICH_EXPECT=red` against the source
-  before this expects every view to fail (10 of 12; the two plain-text safety checks hold before and
-  after) and captures `before-*.png`.
-- Not measured: Android's WebView and WebKitGTK (the proof uses Chromium in both layouts); headless
-  Edge's minimum window is about 500 px wide, so the Android view is 500 px.
+- `node --test tools/rich.test.ts`: the rules (13 tests, including the cost bound).
+- `node tools/proof-rich.mjs [repo]`: the mounted App on a synthetic agent chat in offscreen Electron
+  (`tools/rich-electron.cjs`, Session 0, muted, every permission denied, no network), desktop (1100 px) and
+  Android (390 px), dark and light, 13 checks each (callout boxes, titles, icons and five colours, Markdown
+  inside callouts, highlight keeps the ink, theme colours, seven distinct colours, sizes in the user's own
+  bubble, headings, look-alikes stay text, no style attributes, the chat-list preview, and adversarial 64 KB
+  messages rendering in under 2 s). Same contract as the other mounted proofs: a kernel Job,
+  `HUBCHAT_JOB_CONTAINED=1`, a new `HUBCHAT_RENDERER_OUT` under `C:/orgtree-build`, `HUBCHAT_DEPENDENCY_ROOT`
+  (and `HUBCHAT_DOM_DEPENDENCY_ROOT`). `HUBCHAT_PROOF_PHASE=red` on the source before this (6492578, with the
+  three tools files checked out on it) expects 10 failures per view: the plain-text safety checks and the cost
+  check hold before and after. Captures `before-*.png` / `after-*.png`.
+- Not measured: Android's WebView and WebKitGTK themselves (the proof uses Chromium in both layouts).
+  `color-mix()` (callout and highlight tints) has a plain fallback for engines without it.
 
 ## Not done (possible follow-ups)
 
