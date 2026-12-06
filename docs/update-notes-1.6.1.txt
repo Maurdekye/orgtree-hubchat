@@ -1,0 +1,1 @@
+Unread counts now sync across your devices in chats and threads. Mail hub 2.8.0 also syncs reads privately with read receipts off and adds per-thread activity.

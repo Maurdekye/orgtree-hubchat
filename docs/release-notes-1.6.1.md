@@ -1,0 +1,4 @@
+- **Reading a chat clears unread on your other devices.** This works in main conversations and threads, including when a device joined without downloading older messages.
+- **Keep read receipts off and sync privately.** On Mail hub 2.8.0, your own devices still see what you have read when **Send read receipts** is off. The sender receives no read receipt. On older hubs, reads with receipts off stay on the device where you read them.
+- **See activity for each thread.** On Mail hub 2.8.0 the thread header and offline note show “active now” or “last seen” for that thread. The contact's presence dot still shows the contact's status.
+- **Contact kinds are more consistent across hubs.** Profile pictures, presence and other contact features work across the new kinds and subtypes. When a contact appears on several hubs, Hubchat accounts for clock differences when choosing their latest activity.

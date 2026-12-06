@@ -59,6 +59,7 @@ m83564ad801f0, mabde2ca29ca3); there is no rehearsal run first.
      higher code to update the test builds already distributed with codes through `1005003`.
      Hubchat 1.5.1 uses `1005006` to update its test build with code `1005005`.
      Hubchat 1.6.0 uses `1006005` after the alpha.4 build with code `1006004`.
+     Hubchat 1.6.1 uses `1006008` after the alpha.2 build with code `1006007`.
 2. In the same commit, add the two notes files:
    - `docs/release-notes-<v>.md`: the GitHub release's text, which is also Settings ›
      Changelog's entry: add its `?raw` import to `src/lib/releaseNotes.ts` in the same commit;
