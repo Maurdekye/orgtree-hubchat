@@ -2,6 +2,7 @@
 //   node --test tools/client-kinds.test.ts
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   isAgentKind, isCustomKindRaw, isOrgKind, isSystemKindRaw, kindBaseOf, kindCategoryOf, kindInfo, parseKind,
 } from "../src/lib/kinds.ts";
@@ -151,4 +152,30 @@ test("Orgtree deep links inherit for agent/org and agent/org/* subtypes", () => 
   for (const kind of ["agent", "agent/worker", "person", "system", "system/org", "Bridge/Slack"]) {
     assert.equal(refIsOrgKind(kind), false, kind);
   }
+});
+
+test("desktop and mobile Chats filter bars wrap so Systems and Other never clip", () => {
+  const desktopCss = readFileSync(new URL("../src/styles/desktop.css", import.meta.url), "utf8");
+  const mobileCss = readFileSync(new URL("../src/styles/mobile.css", import.meta.url), "utf8");
+
+  const desktopFilters = desktopCss.match(/(?:^|\n)\.filters\s*\{([^}]*)\}/);
+  assert.ok(desktopFilters, "expected top-level .filters rule in src/styles/desktop.css");
+  assert.match(desktopFilters[1], /\bflex-wrap\s*:\s*wrap\b/, "desktop .filters must wrap inside the 336px sidebar");
+
+  const desktopChip = desktopCss.match(/(?:^|\n)\.fchip\s*\{([^}]*)\}/);
+  assert.ok(desktopChip, "expected .fchip rule in src/styles/desktop.css");
+  assert.match(desktopChip[1], /\bwhite-space\s*:\s*nowrap\b/, "desktop .fchip label and count stay on one line");
+
+  const mobileFilters = mobileCss.match(/(?:^|\n)\.fchips\s*\{([^}]*)\}/);
+  assert.ok(mobileFilters, "expected top-level .fchips rule in src/styles/mobile.css");
+  assert.match(mobileFilters[1], /\bflex-wrap\s*:\s*wrap\b/, "mobile .fchips must wrap on narrow screens");
+
+  const mobileChip = mobileCss.match(/(?:^|\n)\.fchip\s*\{([^}]*)\}/);
+  assert.ok(mobileChip, "expected .fchip rule in src/styles/mobile.css");
+  assert.match(mobileChip[1], /\bwhite-space\s*:\s*nowrap\b/, "mobile .fchip label stays on one line");
+
+  const mobileDir = mobileCss.match(/(?:^|\n)\.fchips\.dir-f\s*\{([^}]*flex-wrap[^}]*)\}/);
+  assert.ok(mobileDir, "mobile Directory .fchips.dir-f keeps its explicit horizontal scroll override");
+  assert.match(mobileDir[1], /\bflex-wrap\s*:\s*nowrap\b/);
+  assert.match(mobileDir[1], /\boverflow-x\s*:\s*auto\b/);
 });

@@ -17,8 +17,8 @@
 .hubpill.offline .dot, .hubpill.down .dot { background: transparent; border: 1.5px solid var(--faint); width: 6px; height: 6px; }
 .search { margin: 0 12px 10px 16px; height: 36px; }
 .search.input { border-radius: 18px; background: var(--panel); border-color: var(--line-soft); }
-.filters { display: flex; gap: 6px; padding: 0 12px 8px 16px; }
-.fchip { height: 28px; padding: 0 12px; border-radius: 14px; border: 1px solid var(--line); background: transparent; color: var(--dim); font-size: 12.5px; font-weight: 600; display: inline-flex; align-items: center; gap: 6px; }
+.filters { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 12px 8px 16px; }
+.fchip { height: 28px; padding: 0 12px; border-radius: 14px; border: 1px solid var(--line); background: transparent; color: var(--dim); font-size: 12.5px; font-weight: 600; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .fchip:hover { color: var(--ink-strong); border-color: var(--faint); }
 .fchip.on { background: var(--accent-soft); border-color: transparent; color: var(--accent-text); }
 .fchip .n { font-size: 11px; opacity: .8; }

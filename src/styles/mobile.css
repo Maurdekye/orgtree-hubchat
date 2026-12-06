@@ -31,8 +31,8 @@
 .strip .link.nowrap { white-space: nowrap; }
 
 /* chats */
-.fchips { display: flex; gap: 8px; padding: 6px 16px 8px; background: var(--side); }
-.fchip { height: 32px; padding: 0 14px; border-radius: 8px; border: 1px solid var(--line); background: transparent; color: var(--ink); font-size: 13.5px; font-weight: 600; }
+.fchips { display: flex; flex-wrap: wrap; gap: 8px; padding: 6px 16px 8px; background: var(--side); }
+.fchip { height: 32px; padding: 0 14px; border-radius: 8px; border: 1px solid var(--line); background: transparent; color: var(--ink); font-size: 13.5px; font-weight: 600; white-space: nowrap; }
 .fchip.on { background: var(--accent-soft); border-color: transparent; color: var(--accent-text); }
 .crow { display: flex; gap: 14px; align-items: center; padding: 10px 16px; --ring: var(--bg); position: relative; }
 .crow:active { background: var(--panel); }
