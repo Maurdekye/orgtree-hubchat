@@ -46,6 +46,10 @@ mod tests {
         assert_eq!(base_kind("agent/bot"), "agent");
         assert_eq!(base_kind("chat"), "agent");
         assert_eq!(base_kind("chat/session"), "agent");
+        assert_eq!(base_kind("system"), "system");
+        assert_eq!(base_kind("SYSTEM"), "system");
+        assert_eq!(base_kind("system/Weather"), "system");
+        assert_eq!(base_kind("SYSTEM/ci/deploy"), "system");
         assert_eq!(base_kind("Bridge/Slack"), "custom");
         assert_eq!(base_kind("webhook"), "custom");
     }
