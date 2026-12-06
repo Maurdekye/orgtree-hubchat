@@ -28,6 +28,7 @@ async function run() {
     onEvent: async () => () => {}, draft: async () => "", setDraft: async () => {}, composing: async () => {},
     setupStatus: async () => null, sendRoute: async () => ({ pinned: null, automatic: null, next: null, hubs: [] }),
     markRead: async () => {},
+    threads: async () => [],
     // the hubs have nothing older
     loadOlder: async () => { hubAsks++; return { added: 0, more: [], unreachable: [] }; },
     // an older page that brings only rows already shown
@@ -67,6 +68,8 @@ async function run() {
   check("the sent message is in the list", sent?.textContent?.includes("Sent from the Frame"));
   check("the view ends at the sent message (the bottom)", gap() <= 1, { gap: gap(), scrollTop: Math.round(tl.scrollTop) });
   check("the sent message is in view", !!r && r.bottom <= v.bottom + 1 && r.top >= v.top - 1, r && { top: Math.round(r.top - v.top), bottom: Math.round(r.bottom - v.top), view: Math.round(v.height) });
+  const box = ta.getBoundingClientRect();
+  check("the message box is on screen below it", box.height > 0 && box.bottom <= innerHeight && (!r || box.top >= r.bottom), { box: [Math.round(box.top), Math.round(box.bottom)], vh: innerHeight });
   window.sendScrollResult = { platform, checks };
 }
 run().catch((e) => { window.sendScrollError = String(e?.stack || e); });
