@@ -255,7 +255,10 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onLeaveClosed, 
   // (restoring the anchor stops the smooth scroll midway: a question card was left ~59 px above the top,
   // docket hubchat-desktop-jumping-to-a-waiting-question-ca)
   const flashed = useRef<{ el: HTMLElement; until: number } | null>(null);
-  const anchor = useRef<{ id: string; off: number; first: string | undefined } | { h: number; t: number; first: string | undefined } | null>(null);
+  // `done`: the page is in. An anchor whose page brought no row of its own (every row was shown already: a row
+  // sync moved earlier, a hub's clock ahead of ours) goes then, or it would hold every later change of the list
+  // (a send) where the page was asked for (docket hubchat-on-the-frame-sending-a-message-jumps-the).
+  const anchor = useRef<({ id: string; off: number } | { h: number; t: number }) & { first: string | undefined; done?: boolean } | null>(null);
   const olderBusy = useRef(false);
   const oldest = useRef<string | undefined>(undefined);
   oldest.current = msgs[0]?.id;
@@ -265,12 +268,13 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onLeaveClosed, 
     const top = el.getBoundingClientRect().top;
     const inView = [...el.querySelectorAll<HTMLElement>(".tl-inner > [id^='m-']")].find((r) => r.getBoundingClientRect().bottom > top);
     anchor.current = inView ? { id: inView.id, off: inView.getBoundingClientRect().top - top, first: oldest.current } : { h: el.scrollHeight, t: el.scrollTop, first: oldest.current };
-    void loadOlder().then((p) => { if (!p.length) anchor.current = null; }).finally(() => { olderBusy.current = false; });
+    void loadOlder().then((p) => { if (!p.length) anchor.current = null; else if (anchor.current) anchor.current.done = true; }).finally(() => { olderBusy.current = false; });
   }, [loadOlder]);
   useLayoutEffect(() => {
     const el = tl.current, a = anchor.current;
     if (!el || !a) return;
     if (msgs[0]?.id !== a.first) anchor.current = null;
+    else if (a.done) { anchor.current = null; return; }
     if ("id" in a) {
       const row = document.getElementById(a.id);
       if (row) el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top - a.off;
