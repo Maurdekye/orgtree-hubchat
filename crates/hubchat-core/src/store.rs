@@ -2150,6 +2150,10 @@ mod lockdown_tests;
 mod send_scale_tests;
 
 #[cfg(test)]
+#[path = "store_reactions_tests.rs"]
+mod reactions_tests;
+
+#[cfg(test)]
 fn legacy_schema_fixture(path: &Path, version: usize) -> Connection {
     let c = Connection::open(path).unwrap();
     c.execute_batch(SCHEMA).unwrap();
