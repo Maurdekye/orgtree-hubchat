@@ -31,34 +31,55 @@ export function calloutAt(src: string): CalloutMatch | undefined {
   return { raw: m[0], kind: m[1]!.toLowerCase() as Callout, title: m[2]!.trim(), body };
 }
 
-/** Where the next callout starts (at a line start), or undefined. */
+// The start hooks below are hints for marked, which calls them once per text token on the rest of
+// the message: each must cost about the distance to what it finds, never a scan that validates
+// every later candidate (that made a 32 KB message take 26 s to render). The tokenizers decide.
+
+/** Where the next callout may start (a `[!KIND]` marker at the start of a quote line), or undefined. */
 export function calloutStart(src: string): number | undefined {
-  const m = /(?:^|\n) {0,3}> ?\[!(?:note|tip|important|warning|caution)\]/i.exec(src);
-  if (!m) return undefined;
-  return m.index + (m[0].startsWith("\n") ? 1 : 0);
+  for (let at = src.indexOf("[!"); at !== -1; at = src.indexOf("[!", at + 2)) {
+    // the quote prefix is at most 5 characters, so look back no further (a long line of `[!` stays linear)
+    const from = Math.max(0, at - 6);
+    const q = /(^|\n) {0,3}> ?$/.exec(src.slice(from, at));
+    if (q && (q[1] || from === 0) && /^\[!(?:note|tip|important|warning|caution)\]/i.test(src.slice(at, at + 12))) return from + q.index + q[1]!.length;
+  }
+  return undefined;
 }
 
 // ---- highlight: ==text== --------------------------------------------------
 
 // not `a == b`, not `===`: text right inside both marks, and the closing mark is not followed by
-// a word character or another `=`
-const HL_RE = /^==(?![\s=])([^\n]*?[^\s=\\])==(?![=\w])/;
+// a word character or another `=`. The text is at most HL_MAX characters on one line, and never
+// ends inside a code span (an odd number of backticks): the closing mark after it wins.
+export const HL_MAX = 1000;
+const HL_OPEN = /^==(?![\s=])/;
+const HL_CLOSE = /[^\s=\\]==(?![=\w])/g;
+const oddTicks = (s: string) => (s.split("`").length - 1) % 2 === 1;
 
 export interface HighlightMatch { raw: string; text: string }
 export function highlightAt(src: string): HighlightMatch | undefined {
-  const m = HL_RE.exec(src);
-  return m ? { raw: m[0], text: m[1]! } : undefined;
+  if (!HL_OPEN.test(src)) return undefined;
+  const nl = src.indexOf("\n");
+  const last = 2 + HL_MAX - 1; // the last index the text's final character may have
+  // one character past the furthest closing mark, so its lookahead sees what follows it
+  const seg = src.slice(0, Math.min(nl === -1 ? src.length : nl, last + 4));
+  HL_CLOSE.lastIndex = 2;
+  for (let m = HL_CLOSE.exec(seg); m && m.index <= last; m = HL_CLOSE.exec(seg)) {
+    const text = seg.slice(2, m.index + 1);
+    if (!oddTicks(text)) return { raw: "==" + text + "==", text };
+    HL_CLOSE.lastIndex = m.index + 1;
+  }
+  return undefined;
 }
 
-const HL_SCAN = /(?:^|[^=\w])==(?![\s=])/g;
-/** Where the next highlight starts: a `==` not glued to a word or another `=` before it. */
+/** Where the next highlight may start: a `==` not escaped or glued to a word or another `=`
+ *  before it, with text right after it. A hint: it never looks for the closing mark. */
 export function highlightStart(src: string): number | undefined {
-  HL_SCAN.lastIndex = 0;
-  let m: RegExpExecArray | null;
-  while ((m = HL_SCAN.exec(src)) !== null) {
-    const at = m.index + m[0].length - 2;
-    if (highlightAt(src.slice(at))) return at;
-    HL_SCAN.lastIndex = at + 1;
+  for (let at = src.indexOf("=="); at !== -1; at = src.indexOf("==", at + 1)) {
+    const before = at > 0 ? src[at - 1]! : "";
+    const after = src[at + 2] ?? "";
+    if (before === "\\" || /[=\w]/.test(before) || after === "" || /[\s=]/.test(after)) continue;
+    return at;
   }
   return undefined;
 }
@@ -74,18 +95,14 @@ export function spanAt(src: string): SpanMatch | undefined {
   const m = SPAN_RE.exec(src);
   if (!m) return undefined;
   const classes = m[2]!.trim().split(/\s+/).map((c) => c.slice(1));
-  if (!classes.every((c) => SPAN_CLASSES.has(c))) return undefined;
+  if (!classes.every((c) => SPAN_CLASSES.has(c)) || oddTicks(m[1]!)) return undefined;
   return { raw: m[0], text: m[1]!, classes: [...new Set(classes)] };
 }
 
-const SPAN_SCAN = /\[/g;
+/** Where the next span may start: an unescaped `[`. A hint (marked's own text already stops at
+ *  every bracket); spanAt decides, so links and unknown classes stay as they were. */
 export function spanStart(src: string): number | undefined {
-  SPAN_SCAN.lastIndex = 0;
-  let m: RegExpExecArray | null;
-  while ((m = SPAN_SCAN.exec(src)) !== null) {
-    if (m.index > 0 && src[m.index - 1] === "\\") continue;
-    if (spanAt(src.slice(m.index))) return m.index;
-  }
+  for (let at = src.indexOf("["); at !== -1; at = src.indexOf("[", at + 1)) if (at === 0 || src[at - 1] !== "\\") return at;
   return undefined;
 }
 

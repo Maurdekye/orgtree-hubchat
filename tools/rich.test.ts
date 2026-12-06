@@ -73,14 +73,14 @@ test("the rules stay cheap on adversarial text (no ReDoS): each call costs about
   // marked calls the start hooks once per text token, so a hook that scans the rest of the message makes a
   // render cubic: 32 KB of " ==a *b*" took 26 s to lex at 716670e.
   const n = 64000;
-  const bodies = [" ==a".repeat(n / 4), "[a".repeat(n / 2), " ==a [x]{.red}".repeat(n / 14), "a\n\n".repeat(n / 3), "==" + "a ".repeat(n / 2), "> [!NOTE]\n" + "> ==a\n".repeat(n / 6)];
+  const bodies = [" ==a".repeat(n / 4), "[a".repeat(n / 2), " ==a [x]{.red}".repeat(n / 14), "a\n\n".repeat(n / 3), "==" + "a ".repeat(n / 2), "> [!NOTE]\n" + "> ==a\n".repeat(n / 6), "[!".repeat(n / 2), "> [!NOTE]".repeat(n / 9)];
   const t0 = performance.now();
   for (const s of bodies) for (let i = 0; i < 40; i++) {
     const rest = s.slice((i * 977) % s.length);
     highlightStart(rest); highlightAt(rest); spanStart(rest); spanAt(rest); calloutStart(rest); calloutAt(rest);
   }
   const ms = performance.now() - t0;
-  assert.ok(ms < 1500, `240 calls per rule on 64 KB took ${ms.toFixed(0)} ms`);
+  assert.ok(ms < 1500, `320 calls per rule on 64 KB took ${ms.toFixed(0)} ms`);
 });
 
 test("a highlight longer than 1000 characters stays as typed (bounds the search for its closing mark)", () => {
