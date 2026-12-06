@@ -31,6 +31,7 @@ import { HubChip, routeLabel, routeVia } from "./HubPicker";
 import { MessageView } from "./MessageView";
 import { Addr, KindChip, KindGlyph, NoteCard, PeerAvatar, PresText, ThreadMark, pressKeys, useIsWindowsDesktop, useNow, usePlatform, useSeenTick } from "./ui";
 import { contactOf, isLeftover, shownThread, threadOf } from "../lib/chatkey";
+import { QUICK_EMOJIS, canReactOn, nextReactionOp } from "../lib/reactions";
 import { findThread, threadNames, threadPictureWhyNot, threadStatus, THREAD_CLOSED_NOTE, THREAD_GONE_NOTE, THREAD_LEFT_NOTE } from "../lib/threads";
 import { newThreadEntry, openThreadPictureModal, setThreadOpen, threadOpenEntry, threadPictureEntries } from "../lib/threadui";
 
@@ -399,6 +400,12 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onLeaveClosed, 
     addReplies(peer, ids); return true;
   }, [peer]);
   const reply = useCallback((m: Message) => { if (collectReplies([m.id])) { setSel([]); comp.current?.focus(); } },[collectReplies]);
+  const meRef = useRef<string | null>(null);
+  meRef.current = snap.state?.me?.address ?? null;
+  const react = useCallback((m: Message, emoji: string) => {
+    const op = nextReactionOp(m, emoji, meRef.current);
+    api.react(m.id, emoji, op).catch((e) => toast(errText(e)));
+  }, []);
   const toggleSel = useCallback((m: Message) => setSel((s) => (s.includes(m.id) ? s.filter((x) => x !== m.id) : [...s, m.id])), []);
   const replySel = () => { const ids = msgs.filter((m) => sel.includes(m.id)).map((m) => m.id); if (ids.length && collectReplies(ids)) { setSel([]); comp.current?.focus(); } };
   const info = useCallback((m: Message) => { setSel([]); onInfo(m); }, [onInfo]);
@@ -548,6 +555,14 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onLeaveClosed, 
   // in lockdown without us on their list: their question cards can't be answered (review I8)
   // (nor can anything be sent in a thread none of our hubs holds any more)
   const closed = !canMessage(c) || threadGone;
+  const blocked = !!(c?.blocked || c?.blocked_by);
+  const lockedClosed = !canMessage(c) && !blocked;
+  const leftoverHere = !!threadName && isLeftover(threadName);
+  const meAddr = snap.state?.me?.address ?? null;
+  const reactCtx = useMemo(
+    () => ({ hubs, blocked, lockedClosed, leftover: leftoverHere, threadGone, me: meAddr }),
+    [hubs, blocked, lockedClosed, leftoverHere, threadGone, meAddr],
+  );
   const msgRows = useMemo(() => {
     const out: React.ReactNode[] = [];
     const quotedOf = (id: string | null) => (id ? byId.get(id) ?? extra[id] : undefined);
@@ -561,14 +576,14 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onLeaveClosed, 
       }
       const first = !prev || prev.outgoing !== m.outgoing || t - msgTime(prev) > GROUP_GAP || (!m.outgoing && m.kind === "question");
       out.push(
-        <MessageView key={m.id} m={m} first={first} peerName={name} peerKind={kind} ownThreads={ownThreads} quoted={quotedOf(m.reply_to)} quotes={quoteLists.get(m.id)} card={cards.get(m.id)} picks={pending.picks[m.id]} notes={notes.get(m.id)} hover={platform === "desktop"} selected={sel.includes(m.id)} highlighted={hl === m.id} canCancel={canCancelMessage(m, hubs)}
-          onReply={reply} onForward={canForwardHere ? forwardOne : undefined} onSelect={toggleSel} onPick={closed ? undefined : onPick} closed={closed} onInfo={info} onDelete={del} onCancel={cancelOne} onJump={jump} onOpenAddr={onOpenAddr} onContactInfo={onContactInfo} />,
+        <MessageView key={m.id} m={m} first={first} peerName={name} peerKind={kind} ownThreads={ownThreads} reactCtx={reactCtx} quoted={quotedOf(m.reply_to)} quotes={quoteLists.get(m.id)} card={cards.get(m.id)} picks={pending.picks[m.id]} notes={notes.get(m.id)} hover={platform === "desktop"} selected={sel.includes(m.id)} highlighted={hl === m.id} canCancel={canCancelMessage(m, hubs)}
+          onReply={reply} onReact={react} onForward={canForwardHere ? forwardOne : undefined} onSelect={toggleSel} onPick={closed ? undefined : onPick} closed={closed} onInfo={info} onDelete={del} onCancel={cancelOne} onJump={jump} onOpenAddr={onOpenAddr} onContactInfo={onContactInfo} />,
       );
       prev = m;
       if (setup?.reply_id === m.id) out.push(setupNote(setup, platform, isWin));
     }
     return out;
-  }, [msgs, newId, name, kind, byId, extra, quoteLists, cards, pending.picks, notes, platform, sel, hl, hubs, reply, canForwardHere, forwardOne, toggleSel, onPick, info, del, cancelOne, jump, onOpenAddr, onContactInfo, setup, isWin, closed, ownThreads]);
+  }, [msgs, newId, name, kind, byId, extra, quoteLists, cards, pending.picks, notes, platform, sel, hl, hubs, reply, react, canForwardHere, forwardOne, toggleSel, onPick, info, del, cancelOne, jump, onOpenAddr, onContactInfo, setup, isWin, closed, ownThreads, reactCtx]);
   rows.push(...msgRows);
   if (setup && (!setup.outcome || !msgs.some((m) => m.id === setup.reply_id))) rows.push(setupNote(setup, platform, isWin));
   const p = dmPresence(c, hubs, threadInfo);
@@ -706,9 +721,11 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onLeaveClosed, 
 
   if (platform === "android") {
     const selMsg = sel.length === 1 ? byId.get(sel[0]) : undefined;
+    const selReactGate = selMsg ? canReactOn(selMsg, { hubs, local: isLocalId(selMsg.id), blocked, lockedClosed, leftover: leftoverHere, threadGone }) : { ok: false };
     return (
       <div className="scr" role="main">
         {sel.length ? (
+          <>
           <div className="appbar select">
             <button className="icon-btn" onClick={() => setSel([])} aria-label="Cancel"><Icon name="close" /></button>
             <div className="title">{sel.length} selected</div>
@@ -720,6 +737,26 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onLeaveClosed, 
               {canCancelMessage(selMsg, hubs) ? <button className="icon-btn" onClick={() => cancelOne(selMsg)} aria-label={UNSEND_LABEL} title={UNSEND_LABEL}><Icon name="undo" /></button> : null}
             </> : null}
           </div>
+          {selMsg && selReactGate.ok ? (
+            <div className="react-strip" role="toolbar" aria-label="Quick reactions">
+              {QUICK_EMOJIS.map((emoji) => {
+                const mine = !!(meAddr && selMsg.reactions?.some((r) => r.by === meAddr && r.emoji === emoji));
+                return (
+                  <button
+                    key={emoji}
+                    type="button"
+                    className={"react-strip-btn" + (mine ? " mine" : "")}
+                    aria-pressed={mine}
+                    aria-label={(mine ? "Remove " : "React with ") + emoji}
+                    onClick={() => { react(selMsg, emoji); setSel([]); }}
+                  >
+                    {emoji}
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
+          </>
         ) : (
           <div className="appbar">
             <button className="icon-btn" onClick={onBack} aria-label="Back"><Icon name="back" /></button>

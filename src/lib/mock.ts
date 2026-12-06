@@ -85,7 +85,7 @@ const st: State = {
   read_receipts: true,
   status: "auto",
   language: "",
-  notifications: { enabled: true, preview: true, sound: false },
+  notifications: { enabled: true, preview: true, sound: false, reactions: false },
   stay_connected: new URLSearchParams(location.search).get("platform") === "android" ? true : null,
   file_background_hint: null,
   push: params.get("platform") !== "android" ? null : pushStates[params.get("push") ?? ""]
@@ -99,7 +99,7 @@ const st: State = {
 
 function seedHubs(): HubStatus[] {
   return [
-    { url: OFFICE, name: "office", state: "connected", error: null, retry_at_ms: null, max_attachment_bytes: GB, features: ["v2", "threads", "thread_pictures"], version: "2.9.0" },
+    { url: OFFICE, name: "office", state: "connected", error: null, retry_at_ms: null, max_attachment_bytes: GB, features: ["v2", "threads", "thread_pictures", "reactions"], version: "2.9.0" },
     params.get("lab") === "up"
       ? { url: LAB, name: "lab", state: "connected", error: null, retry_at_ms: null, max_attachment_bytes: 25 * 1048576, features: [] }
       : { url: LAB, name: "lab", state: "disconnected", error: "connection refused (os error 10061)", retry_at_ms: now() + 14000, max_attachment_bytes: 25 * 1048576, features: [] },
@@ -1020,6 +1020,17 @@ export const mockApi: Api = {
     };
   },
   deleteChat: async (peer) => { for (let i = msgs.length - 1; i >= 0; i--) if (msgs[i].peer === peer) msgs.splice(i, 1); chatEv(peer); },
+  react: async (id, emoji, op) => {
+    const m = msgs.find((x) => x.id === id);
+    const me = st.me?.address;
+    if (!m || !me) return;
+    const list = (m.reactions ?? []).slice();
+    const idx = list.findIndex((r) => r.by === me && r.emoji === emoji);
+    if (op === "add" && idx < 0) list.push({ by: me, emoji, at: new Date().toISOString() });
+    else if (op === "remove" && idx >= 0) list.splice(idx, 1);
+    m.reactions = list;
+    emit({ type: "chat_filled", peer: m.peer });
+  },
   draft: async (peer) => drafts[peer] ?? null,
   setDraft: async (peer, body) => { if (!body && sendHeld.draft) await new Promise<void>((go) => sendHeld.drafts.push(go)); drafts[peer] = body; },
   draftAnswers: async (peer) => savedAnswers()[peer] ?? null,

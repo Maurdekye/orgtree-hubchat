@@ -72,6 +72,38 @@ export function CtxMenu() {
     {android && <div className="sheet-scrim" onClick={() => closeMenu()} />}
     <div className={android ? "sheet contact-file-menu" : "pop ctx"} role="menu" ref={ref} onContextMenu={(e) => e.preventDefault()}
       style={android ? undefined : { left: pos?.x ?? m.x, top: pos?.y ?? m.y, visibility: pos ? "visible" : "hidden" }}>
+      {m.reactions ? (
+        <>
+          <div className="ctx-reacts" role="group" aria-label="Quick reactions">
+            {m.reactions.emojis.map((emoji) => {
+              const mine = m.reactions!.mine.has(emoji);
+              return (
+                <button
+                  key={emoji}
+                  type="button"
+                  tabIndex={-1}
+                  className={"ctx-react" + (mine ? " mine" : "")}
+                  disabled={m.reactions!.disabled}
+                  aria-pressed={mine}
+                  aria-label={(mine ? "Remove " : "React with ") + emoji}
+                  title={m.reactions!.title ?? ((mine ? "Remove " : "React with ") + emoji)}
+                  onMouseDown={(ev) => ev.preventDefault()}
+                  onClick={() => {
+                    if (!m.reactions!.disabled) {
+                      const fn = m.reactions!.onPick;
+                      closeMenu();
+                      fn(emoji);
+                    }
+                  }}
+                >
+                  {emoji}
+                </button>
+              );
+            })}
+          </div>
+          {m.items.length ? <div className="sep" role="separator" /> : null}
+        </>
+      ) : null}
       {m.items.map((e, i) => (e === "sep"
         ? <div className="sep" role="separator" key={i} />
         : <button key={i} type="button" role="menuitem" tabIndex={-1} className={"mi" + (e.bad ? " bad" : "") + (i === active ? " on" : "")}

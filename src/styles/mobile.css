@@ -430,3 +430,14 @@
 .scr > .fwd-foot .fwd-note { font-size: 16px; }
 .scr > .fwd-foot .btn { height: 44px; }
 .nc-row.pick .pick-why { font-size: 12.5px; }
+
+/* Message reactions on mobile & narrow Web (Hubchat 1.7.0, 44x44 px touch targets) */
+.react-strip { display: flex; align-items: center; justify-content: space-around; gap: 4px; padding: 4px max(10px, env(safe-area-inset-right, 0px)) 6px max(10px, env(safe-area-inset-left, 0px)); background: var(--panel-2); border-bottom: 1px solid var(--line-soft); overflow-x: auto; flex: none; }
+.react-strip-btn { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; border: 0; border-radius: 22px; background: transparent; font-size: 22px; line-height: 1; flex: none; cursor: pointer; }
+.react-strip-btn:active { background: var(--panel); }
+.react-strip-btn.mine { background: var(--accent-soft); box-shadow: inset 0 0 0 1.5px var(--accent); }
+.react-badge { min-height: 30px; padding: 3px 10px; border-radius: 15px; font-size: 13.5px; }
+.react-badge .react-em { font-size: 16px; }
+.sheet.react-sheet { padding-bottom: max(16px, env(safe-area-inset-bottom, 0px)); }
+.sheet.react-sheet .sheet-h { font-size: 15px; font-weight: 700; color: var(--ink-strong); padding: 12px 20px 8px; border-bottom: 1px solid var(--line-soft); }
+.sheet.react-sheet .react-info-list { padding: 8px 20px; max-height: 55vh; overflow-y: auto; }

@@ -9,6 +9,32 @@ import { useSnap } from "../lib/store";
 import { usePlatform } from "./ui";
 import type { ReactNode } from "react";
 import { languageInEnglish, translatedText, untranslatedReason } from "../lib/translation";
+import { reactionAttributionRows } from "../lib/reactions";
+
+/** Active reactions on this message: emoji, who reacted, and when. */
+function ReactionsInfo({ m, H, when }: { m: Message; H: (p: { t: string }) => ReactNode; when: (s: string | null) => string | null }) {
+  const snap = useSnap();
+  const platform = usePlatform();
+  const rows = reactionAttributionRows(m.reactions, snap.byAddr, snap.state?.me?.address);
+  if (!rows.length) return null;
+  return (
+    <div data-reactions-info="1">
+      <H t="Reactions" />
+      <div className={"react-info-list" + (platform === "android" ? " pad" : "")}>
+        {rows.map((r) => (
+          <div className="react-info-row" key={r.by + ":" + r.emoji}>
+            <span className="react-info-em">{r.emoji}</span>
+            <div className="react-info-who">
+              <div className="react-info-name">{r.name}</div>
+              {!r.isMe ? <div className="react-info-addr mono">@net:{r.by}</div> : null}
+            </div>
+            <span className="react-info-at">{when(r.at) || "—"}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
 
 /** A message's translation for us (Mail hub 2.4.0): both versions, or why there is none. */
 function Translation({ m, kv, H }: { m: Message; kv: (k: string, v: string) => ReactNode; H: (p: { t: string }) => ReactNode }) {
@@ -73,6 +99,7 @@ export function MessageInfoBody({ m }: { m: Message }) {
         {kv("Hub", hub || "—")}
         <Forwarded m={m} H={H} />
         {m.translation ? <Translation m={m} kv={kv} H={H} /> : null}
+        <ReactionsInfo m={m} H={H} when={when} />
       </div>
     );
   }
@@ -106,6 +133,7 @@ export function MessageInfoBody({ m }: { m: Message }) {
         Ticks: <Icon name="schedule" style={{ display: "inline", width: 13, height: 13, verticalAlign: -2 }} /> waiting · <Icon name="check" style={{ display: "inline", width: 14, height: 14, verticalAlign: -3 }} /> sent · <Icon name="done_all" style={{ display: "inline", width: 14, height: 14, verticalAlign: -3 }} /> delivered · <span style={{ color: "var(--ok)" }}><Icon name="done_all" style={{ display: "inline", width: 14, height: 14, verticalAlign: -3 }} /> read</span>. Delivered covers both “fetched” and “delivered”.
       </div>
       <Forwarded m={m} H={H} />
+      <ReactionsInfo m={m} H={H} when={when} />
     </div>
   );
 }

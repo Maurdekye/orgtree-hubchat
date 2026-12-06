@@ -204,18 +204,18 @@ export async function openCore(takeOver = false): Promise<Core | null> {
   // Notifications (spec R4.6). The apps show them themselves; a browser shows only what a hub
   // pushes to its subscription. Turning them on asks the browser's permission, so it must run in
   // the tap; "Show message text" goes to the hubs with the subscription.
-  const setNotifications = async (n: { enabled: boolean; preview: boolean; sound: boolean }): Promise<void> => {
+  const setNotifications = async (n: { enabled: boolean; preview: boolean; sound: boolean; reactions?: boolean }): Promise<void> => {
     const now = await call<{ endpoint: string | null }>("hc_web_push");
-    if (n.enabled && !now.endpoint) await enablePush(call, n.preview);
+    if (n.enabled && !now.endpoint) await enablePush(call, n.preview, !!n.reactions);
     else if (!n.enabled && now.endpoint) await disablePush(call, false);
-    await call("hc_set_notifications", n);
+    await call("hc_set_notifications", { ...n, reactions: !!n.reactions });
   };
 
   /** One command of src/api.ts: the core's, but for what only the page can do. */
   const invoke = <T>(cmd: string, args?: InvokeArgs, options?: InvokeOptions): Promise<T> => {
     if (cmd === "hc_save_recovery") return saveRecovery() as Promise<T>;
     if (cmd === "hc_take_pending_chat") return Promise.resolve(takePendingChat()) as Promise<T>;
-    if (cmd === "hc_set_notifications") return setNotifications((args ?? {}) as { enabled: boolean; preview: boolean; sound: boolean }) as Promise<T>;
+    if (cmd === "hc_set_notifications") return setNotifications((args ?? {}) as { enabled: boolean; preview: boolean; sound: boolean; reactions?: boolean }) as Promise<T>;
     if (cmd === "hc_start_over" || cmd === "hc_sign_out") {
       // the subscription ends first; the hubs forget it while there is still a key to ask with (Sign
       // out: in its own budgeted hub step, signOut.ts pushOffTellsHubs)

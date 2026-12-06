@@ -10,7 +10,7 @@ import { workerRegistration } from "./update";
 type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
 /** What the core keeps of this browser's notifications (`hc_web_push`). */
-interface Kept { endpoint: string | null; preview: boolean; resubscribe: boolean }
+interface Kept { endpoint: string | null; preview: boolean; reactions?: boolean; resubscribe: boolean }
 
 const b64url = (bytes: ArrayBuffer): string =>
   btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
@@ -68,7 +68,7 @@ const inTurn = <T>(work: () => Promise<T>): Promise<T> => {
 };
 
 /** Turn notifications on. Call it in the tap: the browser asks the person only then. Rejects with a sentence. */
-export function enablePush(call: Call, preview: boolean): Promise<void> {
+export function enablePush(call: Call, preview: boolean, reactions = false): Promise<void> {
   return inTurn(async () => {
     if (!("Notification" in window) || !("serviceWorker" in navigator) || !("PushManager" in window)) throw "This browser can't show notifications for Hubchat Web.";
     const answer = await Notification.requestPermission();
@@ -79,7 +79,7 @@ export function enablePush(call: Call, preview: boolean): Promise<void> {
     } catch (e) {
       throw typeof e === "string" ? e : "This browser couldn't set up notifications" + (e instanceof Error && e.message ? " (" + e.message + ")." : ".");
     }
-    await call("hc_web_push_set", { subscription: { ...subscription, preview } });
+    await call("hc_web_push_set", { subscription: { ...subscription, preview, reactions } });
   });
 }
 
@@ -110,7 +110,7 @@ export function syncPush(call: Call, onlyWhenOwed = false): Promise<void> {
       return;
     }
     const subscription = await subscribe();
-    await call("hc_web_push_set", { subscription: { ...subscription, preview: kept.preview } });
+    await call("hc_web_push_set", { subscription: { ...subscription, preview: kept.preview, reactions: !!kept.reactions } });
   });
 }
 

@@ -20,21 +20,28 @@ export interface MenuItem {
   bad?: boolean;
 }
 export type MenuEntry = MenuItem | "sep";
-export interface OpenMenu { x: number; y: number; items: MenuEntry[] }
+export interface MenuReactions {
+  emojis: readonly string[];
+  mine: ReadonlySet<string>;
+  onPick: (emoji: string) => void;
+  disabled?: boolean;
+  title?: string;
+}
+export interface OpenMenu { x: number; y: number; items: MenuEntry[]; reactions?: MenuReactions }
 
 let open: OpenMenu | null = null;
 const subs = new Set<() => void>();
 const emit = () => subs.forEach((f) => f());
 
 /** Opens the menu at the pointer; separators at the ends or doubled are dropped. */
-export function openMenu(x: number, y: number, items: MenuEntry[]): void {
+export function openMenu(x: number, y: number, items: MenuEntry[], reactions?: MenuReactions): void {
   const clean: MenuEntry[] = [];
   for (const e of items) {
     if (e === "sep" && (!clean.length || clean[clean.length - 1] === "sep")) continue;
     clean.push(e);
   }
   while (clean[clean.length - 1] === "sep") clean.pop();
-  open = clean.length ? { x, y, items: clean } : null;
+  open = clean.length || reactions ? { x, y, items: clean, reactions } : null;
   emit();
 }
 

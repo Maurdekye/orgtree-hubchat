@@ -118,6 +118,8 @@ export interface NotifySettings {
   preview: boolean;
   /** Play a sound (desktop; Android follows its own channel settings). */
   sound: boolean;
+  /** Off by default: reactions update silently. On: notify on peer reaction adds. */
+  reactions?: boolean;
 }
 
 export interface PushState {
@@ -215,6 +217,13 @@ export interface Attachment {
   error: string | null;
 }
 
+/** One active emoji reaction on a message (Mail hub 2.9.0, feature `reactions`). */
+export interface Reaction {
+  by: string;
+  emoji: string;
+  at: string;
+}
+
 export interface Message {
   id: string;
   /** The key of the chat it is in: the contact's address, or `<address>/<thread>` for a message in a thread. */
@@ -246,6 +255,8 @@ export interface Message {
   /** A forwarded message's mark (docs/question-cards.md): when the original was written and, only when this
    *  device's address book holds them, who wrote it. Absent on a message that is no forward. */
   forward?: ForwardMark | null;
+  /** Active emoji reactions on this message (Mail hub 2.9.0, feature `reactions`). */
+  reactions?: Reaction[];
 }
 
 /** What a forward says about its original, as its sender states it (the hub does not check it). */
@@ -498,6 +509,8 @@ export type HcEvent =
   /** A close or reopen picked on this device was not applied: the thread had changed on the hub since. `open` is
    *  the state it has. Said once. */
   | { type: "thread_kept"; peer: string; open: boolean }
+  | { type: "reaction"; owner: string; peer: string; message_id: string; of?: string; actor: string; emoji: string; quiet: boolean }
+  | { type: "reaction_failed"; peer: string; message_id: string; reason: string }
   | { type: "preparing"; message_id: string; peer: string; name: string; done: number; total: number }
   | { type: "transfer"; local_id: string; message_id: string; upload: boolean; done: number; total: number };
 
@@ -633,7 +646,7 @@ export const makeApi = ({ invoke, listen, mediaUrl }: Transport) => ({
   /** The names of my hubs where my own address is in lockdown (Mail hub 2.6.0; set by another client). */
   ownLockdown: () => invoke<string[]>("hc_own_lockdown"),
   setLanguage: (language: string) => invoke<void>("hc_set_language", { language }),
-  setNotifications: (n: NotifySettings) => invoke<void>("hc_set_notifications", { enabled: n.enabled, preview: n.preview, sound: n.sound }),
+  setNotifications: (n: NotifySettings) => invoke<void>("hc_set_notifications", { enabled: n.enabled, preview: n.preview, sound: n.sound, reactions: !!n.reactions }),
   /** Hubchat Web only: what each hub has of this browser's notifications (crates/hubchat-web, `hc_web_push`). */
   webPush: () => invoke<{ hubs: WebPushHub[] }>("hc_web_push"),
   setStayConnected: (on: boolean) => invoke<void>("hc_set_stay_connected", { on }),
@@ -710,6 +723,7 @@ export const makeApi = ({ invoke, listen, mediaUrl }: Transport) => ({
   deleteMessage: (id: string) => invoke<void>("hc_delete_message", { id }),
   cancelMessage: (id: string) => invoke<UnsentDraft>("hc_cancel_message", { id }),
   deleteChat: (peer: string) => invoke<void>("hc_delete_chat", { peer }),
+  react: (id: string, emoji: string, op: "add" | "remove") => invoke<void>("hc_react", { id, emoji, op }),
   draft: (peer: string) => invoke<string | null>("hc_draft", { peer }),
   /** `of`: the thread the box is open on (`Thread.of`); a save for a thread that has gone is not kept. */
   setDraft: (peer: string, body: string, of?: string) => invoke<void>("hc_set_draft", { peer, body, of: of ?? null }),

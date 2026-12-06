@@ -2,8 +2,8 @@
 // time and ticks, a question card's options, the failed line, and
 // (desktop) the hover actions.
 import { answerOptionsShown } from "../lib/lockdown";
-import { memo, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
-import { api, isWeb, type Attachment, type Message } from "../api";
+import { memo, useCallback, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
+import { api, isWeb, type Attachment, type HubStatus, type Message } from "../api";
 import { Icon, iconHTML } from "../lib/icons";
 import { fullWhen, isLong, ms, num, time } from "../lib/format";
 import { esc, md } from "../lib/md";
@@ -14,7 +14,9 @@ import { foldAt, replyIds } from "../lib/replies";
 import { cardOf, type AnswerNote, type CardState } from "../lib/questions";
 import { previewable } from "../lib/images";
 import { playable } from "../lib/media";
-import { openMenu, selectionIn, type MenuEntry } from "../lib/ctxmenu";
+import { openMenu, selectionIn, type MenuEntry, type MenuReactions } from "../lib/ctxmenu";
+import { QUICK_EMOJIS, aggregateReactions, canReactOn, reactionTooltip, type ReactGateResult } from "../lib/reactions";
+import { ReactionPicker, ReactionSheet } from "./ReactionPicker";
 import { mentionReach, mentionWireToken } from "../lib/mentions";
 import { useLocalOrgtree } from "../lib/localOrgtree";
 import { chipMention, chipOpen, chipOpenLabel, chipThread, orefContext, orgMenuEntry } from "../lib/orgtreeRefs";
@@ -96,6 +98,8 @@ function ForwardHeader({ m }: { m: Message }) {
 
 export interface MsgHandlers {
   onReply: (m: Message) => void;
+  /** Toggle an emoji reaction on `m` (absent in read-only previews). */
+  onReact?: (m: Message, emoji: string) => void;
   /** Forward the message to other chats (absent where nothing can be forwarded, as in a Message info preview). */
   onForward?: (m: Message) => void;
   /** Add the message to the selection, or take it out. */
@@ -140,12 +144,87 @@ interface Props extends MsgHandlers {
    *  thread of that name with this chat's contact. The SAME object until either changes: the rows are memoized.
    *  Absent (a preview): no reference is the reader's own. */
   ownThreads?: { me: string; has: (thread: string) => boolean };
+  /** Reaction gating context for this chat (absent in MessageInfo preview). */
+  reactCtx?: { hubs: readonly HubStatus[]; blocked: boolean; lockedClosed: boolean; leftover: boolean; threadGone: boolean; me: string | null };
 }
 
-export const MessageView = memo(function MessageView({ m, first, peerName, peerKind, quoted, quotes, card, picks, notes, hover, selected, highlighted, mentionOpen = true, canCancel = false, ownThreads, onReply, onForward, onSelect, onPick, onInfo, onDelete, onCancel, onJump, onOpenAddr, onContactInfo, closed = false }: Props) {
+/** Pill bar rendered beneath `.row` only when a message has >= 1 reaction.
+ *  Reads `useSnap()` only when mounted so messages without reactions keep zero store subscriptions. */
+function ReactionBar({ m, gate, onReact }: { m: Message; gate: ReactGateResult; onReact?: (m: Message, emoji: string) => void }) {
+  const snap = useSnap();
+  const platform = usePlatform();
+  const me = snap.state?.me?.address;
+  const pills = useMemo(() => aggregateReactions(m.reactions, me), [m.reactions, me]);
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const lpTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lpFired = useRef(false);
+
+  if (!pills.length) return null;
+  const interactive = !!onReact && gate.ok;
+
+  const clearLp = () => {
+    if (lpTimer.current) {
+      clearTimeout(lpTimer.current);
+      lpTimer.current = null;
+    }
+  };
+  const onPillDown = (e: PointerEvent<HTMLButtonElement>) => {
+    if (platform !== "android" && e.pointerType !== "touch") return;
+    lpFired.current = false;
+    clearLp();
+    lpTimer.current = setTimeout(() => {
+      lpTimer.current = null;
+      lpFired.current = true;
+      setSheetOpen(true);
+    }, 450);
+  };
+
+  return (
+    <>
+      <div className="reacts" role="group" aria-label="Reactions">
+        {pills.map((p) => {
+          const tip = gate.needsHubUpdate
+            ? reactionTooltip(p, snap.byAddr, me, false) + " · " + gate.reason
+            : reactionTooltip(p, snap.byAddr, me, interactive);
+          return (
+            <button
+              key={p.emoji}
+              type="button"
+              className={"react-badge" + (p.mine ? " mine" : "")}
+              aria-pressed={p.mine}
+              aria-label={p.emoji + (p.count >= 2 ? " " + p.count : "") + (p.mine ? ", you reacted" : "")}
+              title={tip}
+              disabled={!interactive}
+              onPointerDown={onPillDown}
+              onPointerUp={clearLp}
+              onPointerCancel={clearLp}
+              onPointerMove={clearLp}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (lpFired.current) { lpFired.current = false; return; }
+                if (interactive) onReact!(m, p.emoji);
+              }}
+            >
+              <span className="react-em">{p.emoji}</span>
+              {p.count >= 2 ? <span className="react-n">{p.count}</span> : null}
+            </button>
+          );
+        })}
+      </div>
+      {sheetOpen && m.reactions?.length ? (
+        <ReactionSheet reactions={m.reactions} byAddr={snap.byAddr} me={me} onClose={() => setSheetOpen(false)} />
+      ) : null}
+    </>
+  );
+}
+
+export const MessageView = memo(function MessageView({ m, first, peerName, peerKind, quoted, quotes, card, picks, notes, hover, selected, highlighted, mentionOpen = true, canCancel = false, ownThreads, reactCtx, onReply, onReact, onForward, onSelect, onPick, onInfo, onDelete, onCancel, onJump, onOpenAddr, onContactInfo, closed = false }: Props) {
   const platform = usePlatform();
   const [open, setOpen] = useState(false);
   const [allQuotes, setAllQuotes] = useState(false);
+  const [pickerAnchor, setPickerAnchor] = useState<HTMLElement | null>(null);
+  const reactBtnRef = useRef<HTMLButtonElement>(null);
+  const touchLp = useRef<{ t: ReturnType<typeof setTimeout>; x: number; y: number } | null>(null);
   // its translation for us (Mail hub 2.4.0): shown in place of the text, the original a click away
   const original = useShowingOriginal(m.id);
   const translated = translatedText(m);
@@ -307,6 +386,18 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
   const failed = m.state === "failed";
   // a just-sent message the core has not stored yet: its Retry and Discard are the store's, not the core's
   const local = isLocalId(m.id);
+  const reactGate: ReactGateResult = reactCtx
+    ? canReactOn(m, { hubs: reactCtx.hubs, local, blocked: reactCtx.blocked, lockedClosed: reactCtx.lockedClosed, leftover: reactCtx.leftover, threadGone: reactCtx.threadGone })
+    : { ok: false };
+  const mineSet = useMemo(() => {
+    const s = new Set<string>();
+    const me = reactCtx?.me;
+    if (me && m.reactions) {
+      for (const r of m.reactions) if (r.by === me) s.add(r.emoji);
+    }
+    return s;
+  }, [m.reactions, reactCtx?.me]);
+  const closePicker = useCallback(() => setPickerAnchor(null), []);
   // Forward: only a message the hub has (not one going out, failed, or not stored yet)
   const forward = onForward && !local && canForward(m) ? () => onForward(m) : null;
   // desktop right-click (user 2026-10-09 05:54Z): what was clicked first (a
@@ -388,13 +479,37 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
     items.push({ label: "Message info", icon: "info", run: () => onInfo(m) });
     if (canCancel && onCancel) items.push("sep", { label: UNSEND_LABEL, icon: "undo", bad: true, run: () => onCancel(m) });
     if (failed) items.push("sep", { label: "Retry", icon: "refresh", run: () => (local ? retryLocal(m.id) : void api.retry(m.id).catch((er) => toast(errText(er)))) }, local ? { label: "Discard", icon: "delete", bad: true, run: () => discardLocal(m.id) } : { label: "Delete", icon: "delete", bad: true, run: () => onDelete(m) });
-    openMenu(e.clientX, e.clientY, items);
+    const menuReactions: MenuReactions | undefined = onReact && (reactGate.ok || reactGate.needsHubUpdate)
+      ? { emojis: QUICK_EMOJIS, mine: mineSet, onPick: (emoji) => onReact(m, emoji), disabled: !reactGate.ok, title: reactGate.ok ? undefined : reactGate.reason }
+      : undefined;
+    openMenu(e.clientX, e.clientY, items, menuReactions);
+  };
+  const clearTouchLp = () => { if (touchLp.current) { clearTimeout(touchLp.current.t); touchLp.current = null; } };
+  const onBubblePointerDown = (e: PointerEvent<HTMLDivElement>) => {
+    // Wide touch screens (iPad / touch desktop Web): long-press opens bubble menu with quick emoji strip.
+    if (platform !== "desktop" || e.pointerType !== "touch") return;
+    const t = e.target as HTMLElement;
+    if (t.closest("button, a, video, audio")) return;
+    clearTouchLp();
+    const x = e.clientX, y = e.clientY;
+    const target = e.currentTarget;
+    touchLp.current = {
+      x, y,
+      t: setTimeout(() => {
+        touchLp.current = null;
+        target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      }, 450),
+    };
+  };
+  const onBubblePointerMove = (e: PointerEvent<HTMLDivElement>) => {
+    const lp = touchLp.current;
+    if (lp && (Math.abs(e.clientX - lp.x) > 8 || Math.abs(e.clientY - lp.y) > 8)) clearTouchLp();
   };
   return (
-    <div className={"msg " + (m.outgoing ? "out" : "in") + (first ? " first" : "") + (selected ? " sel" : "") + (highlighted ? " hl" : "")} id={"m-" + m.id} data-id={m.id}>
+    <div className={"msg " + (m.outgoing ? "out" : "in") + (first ? " first" : "") + (selected ? " sel" : "") + (highlighted ? " hl" : "") + (pickerAnchor ? " picker-open" : "")} id={"m-" + m.id} data-id={m.id}>
       {platform === "android" ? <span className="swipe-ic"><Icon name="reply" /></span> : null}
       <div className="row">
-        <div ref={bubble} className={"bubble" + (m.attachments.length && !m.body ? " only-att" : "") + (m.reply_to ? " has-quote" : "") + (qc ? " qcard" : "")} onClick={delegate} onKeyDown={keyOpen} onContextMenu={menu}>
+        <div ref={bubble} className={"bubble" + (m.attachments.length && !m.body ? " only-att" : "") + (m.reply_to ? " has-quote" : "") + (qc ? " qcard" : "")} onClick={delegate} onKeyDown={keyOpen} onContextMenu={menu} onPointerDown={onBubblePointerDown} onPointerMove={onBubblePointerMove} onPointerUp={clearTouchLp} onPointerCancel={clearTouchLp}>
           <span className="sr">{(m.outgoing ? "You" : peerName) + (qc ? ", Question" : "") + ": "}</span>
           {m.forward ? <ForwardHeader m={m} /> : null}
           {qhead}
@@ -411,6 +526,22 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
         {/* beside the bubble, in the empty space, never over its text (user 23:38Z) */}
         {hover ? (
           <div className="msg-actions">
+            {onReact && (reactGate.ok || reactGate.needsHubUpdate) ? (
+              <button
+                ref={reactBtnRef}
+                className="icon-btn"
+                title={reactGate.ok ? "React" : reactGate.reason}
+                aria-label="React"
+                aria-expanded={!!pickerAnchor}
+                disabled={!reactGate.ok}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (reactGate.ok) setPickerAnchor((cur) => (cur ? null : reactBtnRef.current));
+                }}
+              >
+                <Icon name="add_reaction" />
+              </button>
+            ) : null}
             <button className="icon-btn" title="Reply" onClick={() => onReply(m)}><Icon name="reply" /></button>
             {forward ? <button className="icon-btn" title="Forward" onClick={forward}><Icon name="forward" /></button> : null}
             <button className="icon-btn" title="Copy text" onClick={() => copyText(text, "Copied")}><Icon name="copy" /></button>
@@ -418,6 +549,10 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
           </div>
         ) : null}
       </div>
+      {m.reactions?.length ? <ReactionBar m={m} gate={reactGate} onReact={onReact} /> : null}
+      {pickerAnchor && onReact && reactGate.ok ? (
+        <ReactionPicker anchor={pickerAnchor} mine={mineSet} onPick={(emoji) => onReact(m, emoji)} onClose={closePicker} />
+      ) : null}
       {failed ? (
         <div className="failed-line">
           <Icon name="error" />

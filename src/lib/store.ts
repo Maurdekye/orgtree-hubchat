@@ -587,6 +587,8 @@ function onEvent(e: HcEvent) {
       toast(`The thread ${shownThread(threadOf(e.peer) ?? "")} was ${e.open ? "reopened" : "closed"} on the other side in the meantime, so it stays ${e.open ? "open" : "closed"}.`);
       schedule("threads");
       break;
+    case "reaction": break;
+    case "reaction_failed": toast(e.reason); break;
     case "transfer":
       transfers.set(e.local_id, { done: e.done, total: e.total, upload: e.upload, message_id: e.message_id });
       tsubs.forEach((f) => f());

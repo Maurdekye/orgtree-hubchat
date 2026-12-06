@@ -47,16 +47,16 @@ function Row({ icon, t1, t2, right, onClick }: { icon?: IconName; t1: ReactNode;
 }
 /** A boolean setting: its label and hint toggle the switch too (a label for it), and the row says on or off, like
  *  Orgtree's toggle rows (symmetry audit ux08 S5). `on` null = still loading: a plain row, no switch. */
-function ToggleRow({ icon, t1, t2, on, onChange, label }: { icon?: IconName; t1: ReactNode; t2?: ReactNode; on: boolean | null; onChange: (v: boolean) => void; label: string }) {
+function ToggleRow({ icon, t1, t2, on, onChange, label, disabled = false }: { icon?: IconName; t1: ReactNode; t2?: ReactNode; on: boolean | null; onChange: (v: boolean) => void; label: string; disabled?: boolean }) {
   const platform = usePlatform();
   const id = useId();
   if (on == null) return <Row icon={icon} t1={t1} t2={t2} />;
   return (
-    <div className={platform === "android" ? "li" : "set-row"}>
+    <div className={(platform === "android" ? "li" : "set-row") + (disabled ? " disabled" : "")}>
       {icon ? <Icon name={icon} /> : null}
       <label className="t toggle-label" htmlFor={id}><div className="t1">{t1}</div>{t2 ? <div className="t2">{t2}</div> : null}</label>
       <label className={"set-state" + (on ? " on" : "")} htmlFor={id} aria-hidden="true">{on ? "on" : "off"}</label>
-      <Switch id={id} on={on} onChange={onChange} label={label} />
+      <Switch id={id} on={on} onChange={onChange} label={label} disabled={disabled} />
     </div>
   );
 }
@@ -536,7 +536,7 @@ function Notifications() {
   const snap = useSnap();
   const platform = usePlatform();
   const web = useWeb();
-  const n = snap.state?.notifications ?? { enabled: true, preview: true, sound: false };
+  const n = snap.state?.notifications ?? { enabled: true, preview: true, sound: false, reactions: false };
   const stay = snap.state?.stay_connected;
   const push = snap.state?.push;
   const [chosen, setChosen] = useState("");
@@ -571,6 +571,7 @@ function Notifications() {
         <Card>
           <ToggleRow icon="bell" t1={web || platform === "android" ? "Notifications" : "Show notifications"} t2={web ? "For new messages while Hubchat is closed or in the background. Your hubs send them." : platform === "android" ? "For chats that are not on screen." : "When a message arrives in a chat that is not on screen."} on={n.enabled} onChange={(v) => void set({ enabled: v })} label="Show notifications" />
           <ToggleRow icon="visibility" t1="Show message text" t2={web ? "Off: notifications only say that there is a new message." : "Off: notifications only say who wrote."} on={n.preview} onChange={(v) => void set({ preview: v })} label="Show message text" />
+          <ToggleRow icon="add_reaction" t1="Reactions" t2="Off: reactions update silently. On: notify whenever someone reacts to a message." on={!!n.reactions} disabled={!n.enabled} onChange={(v) => void set({ reactions: v })} label="Reactions" />
           {/* a browser decides the sound itself */}
           {platform === "desktop" && !web ? <ToggleRow icon="bell" t1="Play a sound" on={n.sound} onChange={(v) => void set({ sound: v })} label="Play a sound" /> : null}
         </Card>
