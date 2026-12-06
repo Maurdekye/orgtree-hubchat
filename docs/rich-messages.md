@@ -41,8 +41,9 @@ their words.
   `tokens.css`, on every theme scope; `--orange` and `--purple` are new, the rest reuse `--bad`,
   `--warn`, `--ok`, `--sky`, `--dim`), so a sender can't make text invisible on someone else's theme.
 - Code spans and fences keep their precedence: nothing inside them is rich.
-  A highlight or span never ends inside a code span: if its text would hold an odd number of backticks, the
-  next closing mark wins, or it stays as typed.
+  A highlight or span never ends inside a code span: code spans pair backtick runs of equal length
+  (CommonMark, so a double-backtick span may hold `==` or `]{`); the next closing mark after the span
+  wins, or it stays as typed. Orgtree renders the same rules from its copy, `apps/desktop/renderer/src/canvas/rich.ts`.
 - A highlight is at most 1000 characters, on one line; a longer one stays as typed.
 - Cost (review 2026-12-06): marked calls each extension's `start` once per text token on the rest of the
   message, so a `start` is only a cheap hint (the first plausible `==`, unescaped `[`, or `[!KIND]` at a quote

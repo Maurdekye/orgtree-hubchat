@@ -50,24 +50,43 @@ export function calloutStart(src: string): number | undefined {
 
 // not `a == b`, not `===`: text right inside both marks, and the closing mark is not followed by
 // a word character or another `=`. The text is at most HL_MAX characters on one line, and never
-// ends inside a code span (an odd number of backticks): the closing mark after it wins.
+// ends inside a code span: code spans pair backtick runs of EQUAL length (CommonMark), so the
+// state is the length of the run that opened the span still open, or 0. A run that never closes
+// keeps it open, and such text stays as typed. Orgtree's copy (canvas/rich.ts) is the same.
 export const HL_MAX = 1000;
-const HL_OPEN = /^==(?![\s=])/;
-const HL_CLOSE = /[^\s=\\]==(?![=\w])/g;
-const oddTicks = (s: string) => (s.split("`").length - 1) % 2 === 1;
+const tickStep = (open: number, run: number): number => (open === 0 ? run : open === run ? 0 : open);
+
+/** The open code-span run length after `s` (0: every code span in it is closed). Linear. */
+export function openTicks(s: string): number {
+  let open = 0;
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] !== "`") continue;
+    let j = i;
+    while (s[j + 1] === "`") j++;
+    open = tickStep(open, j - i + 1);
+    i = j;
+  }
+  return open;
+}
 
 export interface HighlightMatch { raw: string; text: string }
 export function highlightAt(src: string): HighlightMatch | undefined {
-  if (!HL_OPEN.test(src)) return undefined;
-  const nl = src.indexOf("\n");
-  const last = 2 + HL_MAX - 1; // the last index the text's final character may have
-  // one character past the furthest closing mark, so its lookahead sees what follows it
-  const seg = src.slice(0, Math.min(nl === -1 ? src.length : nl, last + 4));
-  HL_CLOSE.lastIndex = 2;
-  for (let m = HL_CLOSE.exec(seg); m && m.index <= last; m = HL_CLOSE.exec(seg)) {
-    const text = seg.slice(2, m.index + 1);
-    if (!oddTicks(text)) return { raw: "==" + text + "==", text };
-    HL_CLOSE.lastIndex = m.index + 1;
+  if (!src.startsWith("==") || src.length < 5 || /[\s=]/.test(src[2]!)) return undefined;
+  const limit = Math.min(src.length, 2 + HL_MAX);
+  let open = 0;
+  for (let i = 2; i < limit; i++) {
+    if (src[i] === "\n") return undefined;
+    if (src[i] === "`") {
+      let j = i;
+      while (src[j + 1] === "`") j++;
+      open = tickStep(open, j - i + 1);
+      i = j;
+    }
+    // the text's last character is src[i]: not blank, `=` or a backslash; then `==`, then no word or `=`
+    if (open === 0 && !/[\s=\\]/.test(src[i]!) && src[i + 1] === "=" && src[i + 2] === "=" && !/[=\w]/.test(src[i + 3] ?? "")) {
+      const text = src.slice(2, i + 1);
+      return { raw: "==" + text + "==", text };
+    }
   }
   return undefined;
 }
@@ -95,7 +114,7 @@ export function spanAt(src: string): SpanMatch | undefined {
   const m = SPAN_RE.exec(src);
   if (!m) return undefined;
   const classes = m[2]!.trim().split(/\s+/).map((c) => c.slice(1));
-  if (!classes.every((c) => SPAN_CLASSES.has(c)) || oddTicks(m[1]!)) return undefined;
+  if (!classes.every((c) => SPAN_CLASSES.has(c)) || openTicks(m[1]!) !== 0) return undefined;
   return { raw: m[0], text: m[1]!, classes: [...new Set(classes)] };
 }
 
