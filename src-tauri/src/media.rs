@@ -211,12 +211,20 @@ pub fn hc_save_pasted(request: tauri::ipc::Request<'_>) -> R<String> {
     Ok(path.to_string_lossy().into_owned())
 }
 
-/// A pasted image's bytes as they arrive: raw on desktop, but on Android,
-/// whose WebView can't read request bodies, Tauri sends them as a JSON array
-/// of numbers.
+/// A pasted image's bytes as they arrive: raw on desktop. On Android, whose
+/// WebView can't read request bodies, Hubchat sends `{"b64": "..."}` (one
+/// string, about 4/3 of the size; src/api.ts savePasted); Tauri's own JSON
+/// array of numbers is still read for an older page, but costs many times the
+/// file in memory (a multi-MB sketch, docket hubchat-take-in-itamar-s-sketch).
 fn pasted_bytes(body: &tauri::ipc::InvokeBody) -> Option<std::borrow::Cow<'_, [u8]>> {
+    use base64::Engine;
     match body {
         tauri::ipc::InvokeBody::Raw(data) => Some(data.as_slice().into()),
+        tauri::ipc::InvokeBody::Json(serde_json::Value::Object(o)) => o
+            .get("b64")
+            .and_then(|v| v.as_str())
+            .and_then(|s| base64::engine::general_purpose::STANDARD.decode(s).ok())
+            .map(Into::into),
         tauri::ipc::InvokeBody::Json(serde_json::Value::Array(items)) => items
             .iter()
             .map(|v| v.as_u64().and_then(|n| u8::try_from(n).ok()))
@@ -310,6 +318,9 @@ mod tests {
         assert_eq!(pasted_bytes(&json).as_deref(), Some(&[137u8, 80, 78, 71][..]));
         assert_eq!(pasted_bytes(&InvokeBody::Json(serde_json::json!([1, 256]))), None);
         assert_eq!(pasted_bytes(&InvokeBody::Json(serde_json::json!({"a": 1}))), None);
+        // Android: one base64 string (src/api.ts savePasted), never a number per byte
+        assert_eq!(pasted_bytes(&InvokeBody::Json(serde_json::json!({"b64": "iVBORw=="}))).as_deref(), Some(&[137u8, 80, 78, 71][..]));
+        assert_eq!(pasted_bytes(&InvokeBody::Json(serde_json::json!({"b64": "not base64!"}))), None);
     }
 
     #[test]

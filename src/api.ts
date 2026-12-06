@@ -703,8 +703,9 @@ export const makeApi = ({ invoke, listen, mediaUrl }: Transport) => ({
   /** The clipboard, read natively (desktop: the right-click menu's Paste). */
   clipboardText: () => invoke<string | null>("hc_clipboard_text"),
   clipboardImage: () => invoke<ArrayBuffer>("hc_clipboard_image"),
-  /** A pasted image saved as a file the composer can attach; its path. */
-  savePasted: (name: string, data: Uint8Array) => invoke<string>("hc_save_pasted", data, { headers: { "x-name": name } }),
+  /** A pasted image (or a sketch) saved as a file the composer can attach; its path. On Android, whose WebView can't
+   *  hand Tauri a raw body, the bytes go as one base64 string (src-tauri/src/media.rs pasted_bytes). */
+  savePasted: (name: string, data: Uint8Array) => invoke<string>("hc_save_pasted", androidApp() ? { b64: base64(data) } : data, { headers: { "x-name": name } }),
   // Android's in-app updates (src-tauri/src/appupdate.rs)
   /** A newer Hubchat for this phone, from the release feed (`feed`: test builds only). */
   appUpdateCheck: (feed?: string | null) => invoke<AppUpdate | null>("hc_app_update_check", { feed: feed ?? null }),
@@ -818,6 +819,15 @@ export const isTauri: boolean = typeof window !== "undefined" && "__TAURI_INTERN
 /** True in Hubchat Web: the real core runs in this page's worker and there is no native shell. The web
  *  entry (src/web/main.ts) sets the mark before any other module loads. */
 export const isWeb: boolean = typeof window !== "undefined" && "__HUBCHAT_WEB__" in window;
+/** The Android app (not a phone's browser running Hubchat Web, which saves through its own worker). Its WebView turns
+ *  a binary invoke body into a JSON array of numbers: a 5 MB sketch became ~20 MB of JSON and over 100 MB of parsed
+ *  values (sketch review, docket hubchat-take-in-itamar-s-sketch-sketch-on-it-fea), so big bytes go as base64. */
+const androidApp = (): boolean => !isWeb && typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent);
+function base64(data: Uint8Array): string {
+  let s = "";
+  for (let i = 0; i < data.length; i += 0x8000) s += String.fromCharCode(...data.subarray(i, i + 0x8000));
+  return btoa(s);
+}
 
 /** A fresh client-side message id (the hub dedupes retries by it). */
 export function newId(): string {
