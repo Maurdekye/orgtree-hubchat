@@ -211,7 +211,7 @@ input:focus-visible, textarea:focus-visible { outline: none; }
 .bubble code { font-family: var(--mono); font-size: .9em; background: rgba(127, 127, 127, .16); padding: 1px 5px; border-radius: 4px; }
 .bubble blockquote { margin: 4px 0 8px; padding: 2px 10px; border-inline-start: 3px solid var(--line); color: var(--dim); }
 /* Rich messages (lib/rich.ts, docs/rich-messages.md): callouts, highlights, coloured and sized spans */
-:is(.bubble, .guide) .callout { --co: var(--rx-blue); margin: 4px 0 8px; padding: 6px 10px 7px; border-inline-start: 3px solid var(--co); border-radius: 6px; background: color-mix(in srgb, var(--co) 11%, transparent); }
+:is(.bubble, .guide) .callout { --co: var(--rx-blue); margin: 4px 0 8px; padding: 6px 10px 7px; border-inline-start: 3px solid var(--co); border-radius: 6px; background: var(--line-soft); background: color-mix(in srgb, var(--co) 11%, transparent); }
 :is(.bubble, .guide) .callout:first-child { margin-top: 0; }
 :is(.bubble, .guide) .callout:last-child { margin-bottom: 0; }
 :is(.bubble, .guide) .callout.co-tip { --co: var(--rx-green); }
@@ -222,7 +222,7 @@ input:focus-visible, textarea:focus-visible { outline: none; }
 :is(.bubble, .guide) .callout-h .ic { width: 16px; height: 16px; flex: none; fill: currentColor; }
 :is(.bubble, .guide) .callout-h:last-child { margin-bottom: 0; }
 :is(.bubble, .guide) .callout :is(p, li, h1, h2, h3, h4, h5, h6, td, th) { unicode-bidi: plaintext; }
-:is(.bubble, .guide) mark.rx { color: inherit; background: color-mix(in srgb, var(--hl, var(--rx-yellow)) 34%, transparent); padding: 0 2px; border-radius: 3px; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
+:is(.bubble, .guide) mark.rx { color: inherit; background: rgba(229, 192, 123, .38); background: color-mix(in srgb, var(--hl, var(--rx-yellow)) 34%, transparent); padding: 0 2px; border-radius: 3px; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
 :is(.bubble, .guide) .rx-red { color: var(--rx-red); --hl: var(--rx-red); }
 :is(.bubble, .guide) .rx-orange { color: var(--rx-orange); --hl: var(--rx-orange); }
 :is(.bubble, .guide) .rx-yellow { color: var(--rx-yellow); --hl: var(--rx-yellow); }

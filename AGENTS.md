@@ -1,11 +1,6 @@
 # Hubchat development invariants
 
-- 2026-12-04: Rich messages: callouts (`> [!NOTE|TIP|IMPORTANT|WARNING|CAUTION] title`), `==highlight==`
-  and `[text]{.red .hl .big}` spans from a CLOSED class list (`src/lib/rich.ts` `SPAN_CLASSES`; an
-  unknown class leaves the span as typed). Body text only, no format change: a stock Hubchat shows the
-  typed text. Colours are theme tokens (`--rx-*`, every theme scope), never free colours or a style
-  attribute; the sanitizer gained only `mark`. docs/rich-messages.md [overnight task, Itamar's idea;
-  tests: tools/rich.test.ts, tools/proof-rich.mjs]
+- 2026-12-04: Rich messages: see docs/rich-messages.md, "Rules".
 - 2026-12-03/04: Threads (Hubchat 1.6.0): see docs/threads.md, "Rules for changes".
 - 2026-11-29: A person's profile, newest per field, on every device
   (`engine_profile.rs`; hub 2.6.1 `profile_at`). Fields keep set times
