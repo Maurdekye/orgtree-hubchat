@@ -978,6 +978,28 @@ export const mockApi: Api = {
     if (n) chatEv(peer);
   },
   deleteMessage: async (id) => { const i = msgs.findIndex((m) => m.id === id); if (i >= 0) { const p = msgs[i].peer; msgs.splice(i, 1); chatEv(p); } },
+  cancelMessage: async (id) => {
+    const i = msgs.findIndex((m) => m.id === id);
+    if (i < 0) throw new Error("Message not found");
+    const m = msgs[i];
+    if (!m.outgoing) throw new Error("Only your own messages can be unsent");
+    if (m.state === "read" || m.read_at) throw new Error("Already read, so it can't be unsent");
+    if (m.state === "failed") throw new Error("Message was not sent");
+    const p = m.peer;
+    msgs.splice(i, 1);
+    chatEv(p);
+    return {
+      peer: p,
+      body: m.body,
+      reply_to: m.reply_to ?? null,
+      replies: m.replies ?? [],
+      answers: m.answers ?? [],
+      attachments: m.attachments
+        .filter((a) => !!a.source)
+        .map((a) => ({ name: a.name, bytes: a.bytes, source: a.source! })),
+      missing_attachments: m.attachments.filter((a) => !a.source).map((a) => a.name),
+    };
+  },
   deleteChat: async (peer) => { for (let i = msgs.length - 1; i >= 0; i--) if (msgs[i].peer === peer) msgs.splice(i, 1); chatEv(peer); },
   draft: async (peer) => drafts[peer] ?? null,
   setDraft: async (peer, body) => { if (!body && sendHeld.draft) await new Promise<void>((go) => sendHeld.drafts.push(go)); drafts[peer] = body; },

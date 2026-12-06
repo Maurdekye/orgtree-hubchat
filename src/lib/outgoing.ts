@@ -32,6 +32,8 @@ const NONE: readonly Local[] = Object.freeze([]);
 export class Outgoing {
   private byPeer = new Map<string, Local[]>();
   private runs = new Map<string, number>();
+  private sending = new Set<string>();
+  private active = new Map<string, Promise<void>>();
   private d: Deps;
   constructor(d: Deps) { this.d = d; }
 
@@ -69,17 +71,61 @@ export class Outgoing {
     const token = (this.runs.get(m.id) ?? 0) + 1;
     this.runs.set(m.id, token);
     const live = () => this.runs.get(m.id) === token && this.isLocal(m.id);
-    try {
-      await this.d.saveDraft(m);
-      if (!live()) return;
-      await this.d.send(m);
-      if (!live()) return;
-      this.patch(m.id, (l) => ({ ...l, sent: true }));
-      await this.d.sentOk(m);
-    } catch (e) {
-      if (!live()) return;
-      this.patch(m.id, (l) => ({ ...l, phase: "failed", error: e instanceof Error ? e.message : String(e) }));
+    let work!: Promise<void>;
+    work = (async () => {
+      try {
+        await this.d.saveDraft(m);
+        if (!live()) return;
+        this.sending.add(m.id);
+        await this.d.send(m);
+        if (!live()) return;
+        this.patch(m.id, (l) => ({ ...l, sent: true }));
+        await this.d.sentOk(m);
+      } catch (e) {
+        if (!live()) return;
+        this.patch(m.id, (l) => ({ ...l, phase: "failed", error: e instanceof Error ? e.message : String(e) }));
+      } finally {
+        this.sending.delete(m.id);
+        if (this.active.get(m.id) === work) this.active.delete(m.id);
+      }
+    })();
+    this.active.set(m.id, work);
+    await work;
+  }
+
+  /** Cancel a just-sent optimistic row: if `api.send` hasn't started yet, drop it locally (`"discarded"`);
+   *  if `api.send` is already in flight, await it so the caller can immediately cancel it on the core/hub
+   *  (`"handed_to_core"`). With `forceDrop = true`, removes the local mirror after core cancel succeeded. */
+  async cancelLocal(id: string, forceDrop = false): Promise<{ outcome: "none" | "discarded" | "handed_to_core"; msg: NewOutgoing | null }> {
+    const findRow = () => {
+      for (const [peer, rows] of this.byPeer) {
+        const row = rows.find((r) => r.msg.id === id);
+        if (row) return { peer, row };
+      }
+      return null;
+    };
+    const found = findRow();
+    if (!found) return { outcome: "none", msg: null };
+    if (forceDrop) {
+      this.runs.delete(id);
+      this.set(found.peer, this.rows(found.peer).filter((r) => r.msg.id !== id));
+      return { outcome: "discarded", msg: found.row.msg };
     }
+    if (!this.sending.has(id) && !found.row.sent) {
+      this.runs.delete(id);
+      this.set(found.peer, this.rows(found.peer).filter((r) => r.msg.id !== id));
+      return { outcome: "discarded", msg: found.row.msg };
+    }
+    const inflight = this.active.get(id);
+    if (inflight) await inflight;
+    const after = findRow();
+    if (after && !after.row.sent) {
+      // send failed or was aborted before core accepted it: remove locally
+      this.runs.delete(id);
+      this.set(after.peer, this.rows(after.peer).filter((r) => r.msg.id !== id));
+      return { outcome: "discarded", msg: after.row.msg };
+    }
+    return { outcome: "handed_to_core", msg: after?.row.msg ?? found.row.msg };
   }
 
   /** Retry: the same message, the same id, one send. */

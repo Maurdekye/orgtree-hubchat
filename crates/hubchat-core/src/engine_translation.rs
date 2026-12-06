@@ -44,12 +44,12 @@ pub fn chosen_language(store: &Store) -> String {
 
 /// New mail whose notification waits for its translation.
 pub(super) struct Held {
-    peer: String,
-    id: String,
+    pub(super) peer: String,
+    pub(super) id: String,
     /// the conversation the message was accepted into (`Engine::accepted_of`): kept while the notification waits
-    of: String,
-    quiet: bool,
-    until_ms: u64,
+    pub(super) of: String,
+    pub(super) quiet: bool,
+    pub(super) until_ms: u64,
 }
 
 /// What a notification says for a message: its translation when there is
@@ -65,6 +65,12 @@ fn notice_text(body: &str, translation: Option<&crate::hub_v2::Translation>) -> 
 const PICKED_AT: &str = "language.at";
 
 impl Engine {
+    /// Drop any held translation-waiting notification for `id` (e.g. when a
+    /// message is cancelled or deleted before its 4 s translation hold expires).
+    pub(super) fn drop_held(&self, id: &str) {
+        self.held.lock().unwrap().retain(|h| h.id != id);
+    }
+
     pub fn language(&self) -> String {
         chosen_language(&self.store)
     }

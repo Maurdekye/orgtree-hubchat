@@ -20,6 +20,7 @@ import { useLocalOrgtree } from "../lib/localOrgtree";
 import { chipMention, chipOpen, chipOpenLabel, chipThread, orefContext, orgMenuEntry } from "../lib/orgtreeRefs";
 import { attachmentMenu } from "../lib/attachmentActions";
 import { discardLocal, isLocalId, retryLocal, useSnap, useTransfer } from "../lib/store";
+import { UNSEND_LABEL } from "../lib/cancelsend";
 import { canForward, forwardHead, forwardLabel } from "../lib/forward";
 import { toast } from "../lib/toast";
 import { languageInEnglish, toggleOriginal, translatedText, untranslatedReason, useShowingOriginal } from "../lib/translation";
@@ -105,6 +106,8 @@ export interface MsgHandlers {
   closed?: boolean;
   onInfo: (m: Message) => void;
   onDelete: (m: Message) => void;
+  /** Unsend an unread outgoing message (absent in read-only previews). */
+  onCancel?: (m: Message) => void;
   onJump: (id: string) => void;
   onOpenAddr: (address: string) => void;
   /** Desktop: open that address's Contact info (its chat, with the panel). */
@@ -131,13 +134,15 @@ interface Props extends MsgHandlers {
   highlighted?: boolean;
   /** False in a Message info preview, where nothing can be opened: a mention's menu is only Copy mention. */
   mentionOpen?: boolean;
+  /** Whether "Unsend" is offered for this message (`canCancelMessage(m, hubs)`). */
+  canCancel?: boolean;
   /** For `@thread:` chips (lib/orgtreeRefs.ts `ownThread`): the reader's address, and whether this device has a
    *  thread of that name with this chat's contact. The SAME object until either changes: the rows are memoized.
    *  Absent (a preview): no reference is the reader's own. */
   ownThreads?: { me: string; has: (thread: string) => boolean };
 }
 
-export const MessageView = memo(function MessageView({ m, first, peerName, peerKind, quoted, quotes, card, picks, notes, hover, selected, highlighted, mentionOpen = true, ownThreads, onReply, onForward, onSelect, onPick, onInfo, onDelete, onJump, onOpenAddr, onContactInfo, closed = false }: Props) {
+export const MessageView = memo(function MessageView({ m, first, peerName, peerKind, quoted, quotes, card, picks, notes, hover, selected, highlighted, mentionOpen = true, canCancel = false, ownThreads, onReply, onForward, onSelect, onPick, onInfo, onDelete, onCancel, onJump, onOpenAddr, onContactInfo, closed = false }: Props) {
   const platform = usePlatform();
   const [open, setOpen] = useState(false);
   const [allQuotes, setAllQuotes] = useState(false);
@@ -346,7 +351,8 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
       if (a) {
         openMenu(e.clientX, e.clientY, [...attachmentMenu(m, a, platform), "sep", { label: "Reply", icon: "reply", run: () => onReply(m) },
           ...(forward ? [{ label: "Forward", icon: "forward" as const, run: forward }] : []),
-          ...(onSelect ? [{ label: selected ? "Unselect" : "Select", icon: "check_circle" as const, run: () => onSelect(m) }] : [])]);
+          ...(onSelect ? [{ label: selected ? "Unselect" : "Select", icon: "check_circle" as const, run: () => onSelect(m) }] : []),
+          ...(canCancel && onCancel ? ["sep" as const, { label: UNSEND_LABEL, icon: "undo" as const, bad: true, run: () => onCancel(m) }] : [])]);
         return;
       }
       openMenu(e.clientX, e.clientY, mention!.matches("a.addr") ? addrBlock(mention!) : chipBlock(mention!));
@@ -379,6 +385,7 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
     else if (text) items.push({ label: "Copy text", icon: "copy", run: () => void copyText(text, "Copied") });
     if (translated !== null) items.push({ label: toggleLabel, icon: "translate", run: () => toggleOriginal(m.id) });
     items.push({ label: "Message info", icon: "info", run: () => onInfo(m) });
+    if (canCancel && onCancel) items.push("sep", { label: UNSEND_LABEL, icon: "undo", bad: true, run: () => onCancel(m) });
     if (failed) items.push("sep", { label: "Retry", icon: "refresh", run: () => (local ? retryLocal(m.id) : void api.retry(m.id).catch((er) => toast(errText(er)))) }, local ? { label: "Discard", icon: "delete", bad: true, run: () => discardLocal(m.id) } : { label: "Delete", icon: "delete", bad: true, run: () => onDelete(m) });
     openMenu(e.clientX, e.clientY, items);
   };

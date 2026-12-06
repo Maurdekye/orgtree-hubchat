@@ -909,6 +909,17 @@ pub async fn hc_delete_message(id: String) -> R<()> {
     Ok(())
 }
 
+/// "Unsend": atomically retract an unread outgoing message from both sides and
+/// return its composer state (`UnsentDraft`) so the message box is restored.
+#[tauri::command]
+pub async fn hc_cancel_message(id: String) -> R<hubchat_core::engine::UnsentDraft> {
+    let e = engine()?;
+    let mid = id.clone();
+    let draft = on_core(async move { e.cancel_message(&mid).await.map_err(s) }).await?;
+    crate::media::forget(&[id]);
+    Ok(draft)
+}
+
 #[tauri::command]
 pub async fn hc_delete_chat(peer: String) -> R<()> {
     let e = engine()?;

@@ -372,6 +372,17 @@ END;
        ALTER TABLE roster ADD COLUMN kind_at INTEGER;
        UPDATE threads SET listening=NULL, active_now=0;
        INSERT OR REPLACE INTO meta(key, value) SELECT 'sync.directory_refresh_due.' || url, 'yes' FROM hubs;"#,
+    // 28: unsend (Hubchat 1.7.0, Mail hub 2.9.0, feature `cancel_send`):
+    // keep outgoing private staged attachment copies until the unsend window
+    // closes (`read`, deletion, or explicit 409 refusal release) so unsending
+    // restores the exact attachments into the composer even after the hub
+    // deletes its blobs or the original file/URI moved.
+    r#"DROP TRIGGER IF EXISTS stage_sent;
+       CREATE TRIGGER stage_sent AFTER UPDATE OF state ON messages
+       WHEN NEW.outgoing=1 AND NEW.state='read' BEGIN
+         INSERT OR IGNORE INTO staging_gc(path) SELECT staged_path FROM attachments
+           WHERE message_id=NEW.id AND staged_path IS NOT NULL;
+       END;"#,
 ];
 
 pub struct Store {
@@ -1158,6 +1169,19 @@ impl Store {
             .next())
     }
 
+    /// The newest unread incoming message stored locally for `peer`
+    /// (used to silently replace an OS notification after a newer unread
+    /// message was cancelled while earlier unread messages remain).
+    pub fn newest_unread_incoming(&self, peer: &str) -> Result<Option<Message>> {
+        Ok(self
+            .messages_where(
+                "m.peer=?1 AND m.outgoing=0 AND m.seen=0 ORDER BY m.created_at DESC, m.id DESC LIMIT 1",
+                params![peer],
+            )?
+            .into_iter()
+            .next())
+    }
+
     /// One chat, oldest first, at most `limit` messages before `before` (created_at).
     /// A page of a chat, oldest first: the newest `limit` messages before
     /// `before` (a message's created_at and id), and none older than `from`
@@ -1486,6 +1510,32 @@ impl Store {
             let mut st = c.prepare("SELECT hub FROM message_hubs WHERE id=? ORDER BY hub")?;
             let rows = st.query_map([id], |r| r.get(0))?;
             rows.collect()
+        })
+    }
+
+    /// Remove one message locally without queuing `pending_deletes` (used for
+    /// cancel-sending and for sync `deleted` tombstones). Returns its
+    /// attachments' local ids so active transfers can be cancelled.
+    pub fn cancel_local_message(&self, id: &str) -> Result<Vec<String>> {
+        self.with(|c| {
+            let tx = c.transaction()?;
+            let lids = attachment_ids(&tx, "a.message_id=?", id)?;
+            tx.execute("DELETE FROM messages WHERE id=?", [id])?;
+            tx.commit()?;
+            Ok(lids)
+        })
+    }
+
+    /// Queue any private staged attachment copies of `id` for garbage
+    /// collection once the hub closes its unsend window (e.g. 409 already
+    /// delivered on a no-read-receipts recipient or org poll).
+    pub fn queue_staging_gc_for_message(&self, id: &str) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "INSERT OR IGNORE INTO staging_gc(path) SELECT staged_path FROM attachments WHERE message_id=? AND staged_path IS NOT NULL",
+                [id],
+            )
+            .map(|_| ())
         })
     }
 
@@ -2349,7 +2399,7 @@ pub struct ReadyFile {
     pub hub: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct NewAttachment {
     pub name: String,
     pub bytes: u64,

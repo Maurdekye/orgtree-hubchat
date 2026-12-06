@@ -53,6 +53,24 @@ export function setReplies(peer: string, ids: string[]) {
   const d = cache.get(peer) ?? EMPTY;
   save(peer, { ...d, replies: ids });
 }
+/** Replace BOTH reply targets and picked question options for `peer` (Unsend
+ *  overwrites any existing draft entirely, per user ruling 2026-12-06 m3bfa9e7ca7ad). */
+export function replaceDraftAnswers(peer: string, next: DraftAnswers) {
+  save(peer, { replies: [...next.replies], picks: { ...next.picks } });
+}
+/** Split a sent message's reply targets and question answers back into the
+ *  exact `DraftAnswers` shape the composer held before Send (`Composer.tsx`). */
+export function draftAnswersFromMessage(
+  m: Pick<NewOutgoing, "reply_to" | "replies" | "answers">,
+): DraftAnswers {
+  const picks: Record<string, string[]> = {};
+  for (const a of m.answers ?? []) {
+    if (a.picked.length) picks[a.question] = [...a.picked];
+  }
+  const all = m.replies && m.replies.length > 1 ? m.replies : m.reply_to ? [m.reply_to] : [];
+  const replies = all.filter((id) => !(id in picks));
+  return { replies, picks };
+}
 /** Reply adds targets to the current draft; replying again never duplicates
  *  one or drops another. The composer orders them by the chat timeline. */
 export function addReplies(peer: string, ids: string[]) {

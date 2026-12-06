@@ -19,6 +19,7 @@ import { replyIds } from "../lib/replies";
 import { cardOf, answerNotes, cardKnown, isOpen, isSettled, settlement, type CardState } from "../lib/questions";
 import { addReplies, loadDraftAnswers, noteThreadOf, pick, removeReply, sentDraftAnswers, setReplies, unpick, useDraftAnswers } from "../lib/answers";
 import { toast } from "../lib/toast";
+import { UNSEND_LABEL, canCancelMessage, cancelSend } from "../lib/cancelsend";
 import { markReadEntry, onMarkedRead } from "../lib/markread";
 import { REFETCH_LABEL, refetchChat } from "../lib/refetch";
 import { Composer, type ComposerApi } from "./Composer";
@@ -377,6 +378,16 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onLeaveClosed, 
   const del = useCallback((m: Message) => {
     api.deleteMessage(m.id).then(() => { reload(); void refreshChats(); setSel([]); }, (e) => toast(errText(e)));
   }, [reload]);
+  const onUnsentRemoved = useCallback((id: string) => {
+    setFound((f) => (f.msgs.some((x) => x.id === id) ? { ...f, msgs: f.msgs.filter((x) => x.id !== id) } : f));
+    setSel((s) => (s.includes(id) ? s.filter((x) => x !== id) : s));
+  }, []);
+  const cancelOne = useCallback((m: Message) => {
+    void cancelSend(m, { of: threadInfo?.of, onRemoved: onUnsentRemoved }).then((ok) => { if (ok) reload(); });
+  }, [reload, threadInfo?.of, onUnsentRemoved]);
+  const unsendLast = useCallback((m: Message) => {
+    void cancelSend(m, { silentRefusal: true, of: threadInfo?.of, onRemoved: onUnsentRemoved }).then((ok) => { if (ok) reload(); });
+  }, [reload, threadInfo?.of, onUnsentRemoved]);
   // Reply adds one message; selection Reply merges every selected message
   // into this draft (user/coordinator 2026-10-14 multi-reply ruling).
   // (the box takes the focus only then: replies saved from before don't open the keyboard)
@@ -550,14 +561,14 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onLeaveClosed, 
       }
       const first = !prev || prev.outgoing !== m.outgoing || t - msgTime(prev) > GROUP_GAP || (!m.outgoing && m.kind === "question");
       out.push(
-        <MessageView key={m.id} m={m} first={first} peerName={name} peerKind={kind} ownThreads={ownThreads} quoted={quotedOf(m.reply_to)} quotes={quoteLists.get(m.id)} card={cards.get(m.id)} picks={pending.picks[m.id]} notes={notes.get(m.id)} hover={platform === "desktop"} selected={sel.includes(m.id)} highlighted={hl === m.id}
-          onReply={reply} onForward={canForwardHere ? forwardOne : undefined} onSelect={toggleSel} onPick={closed ? undefined : onPick} closed={closed} onInfo={info} onDelete={del} onJump={jump} onOpenAddr={onOpenAddr} onContactInfo={onContactInfo} />,
+        <MessageView key={m.id} m={m} first={first} peerName={name} peerKind={kind} ownThreads={ownThreads} quoted={quotedOf(m.reply_to)} quotes={quoteLists.get(m.id)} card={cards.get(m.id)} picks={pending.picks[m.id]} notes={notes.get(m.id)} hover={platform === "desktop"} selected={sel.includes(m.id)} highlighted={hl === m.id} canCancel={canCancelMessage(m, hubs)}
+          onReply={reply} onForward={canForwardHere ? forwardOne : undefined} onSelect={toggleSel} onPick={closed ? undefined : onPick} closed={closed} onInfo={info} onDelete={del} onCancel={cancelOne} onJump={jump} onOpenAddr={onOpenAddr} onContactInfo={onContactInfo} />,
       );
       prev = m;
       if (setup?.reply_id === m.id) out.push(setupNote(setup, platform, isWin));
     }
     return out;
-  }, [msgs, newId, name, kind, byId, extra, quoteLists, cards, pending.picks, notes, platform, sel, hl, reply, canForwardHere, forwardOne, toggleSel, onPick, info, del, jump, onOpenAddr, onContactInfo, setup, isWin, closed, ownThreads]);
+  }, [msgs, newId, name, kind, byId, extra, quoteLists, cards, pending.picks, notes, platform, sel, hl, hubs, reply, canForwardHere, forwardOne, toggleSel, onPick, info, del, cancelOne, jump, onOpenAddr, onContactInfo, setup, isWin, closed, ownThreads]);
   rows.push(...msgRows);
   if (setup && (!setup.outcome || !msgs.some((m) => m.id === setup.reply_id))) rows.push(setupNote(setup, platform, isWin));
   const p = dmPresence(c, hubs, threadInfo);
@@ -637,7 +648,7 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onLeaveClosed, 
   else if (threadInfo?.of && box.current.of !== threadInfo.of) box.current = { peer, of: threadInfo.of, n: box.current.n + 1 };
   noteThreadOf(peer, threadInfo?.of);
   const composer = <Composer key={box.current.n} of={box.current.of} via={route?.pinned ?? route?.next ?? null} ref={comp} peer={peer} c={c} hubs={hubs} msgs={msgs} replies={replies} picked={picked} cardState={cardState} pos={pos} onRemoveReply={(id) => removeReply(peer, id)} onUnpick={(id) => unpick(peer, [id])} onCancelReply={() => setReplies(peer, [])}
-    onSent={(m) => { sentDraftAnswers(peer, m); pinned.current = true; refresh(); }} off={off} />;
+    onSent={(m) => { sentDraftAnswers(peer, m); pinned.current = true; refresh(); }} onUnsendLast={unsendLast} off={off} />;
   // either side blocks the other (Mail hub 2.6.0): the composer gives way to the bar that says so
   // a block wins; then a lockdown that doesn't list us (Mail hub 2.6.0): they can't be messaged
   const blockBar = c?.blocked || c?.blocked_by ? <BlockBar peer={contact} c={c} /> : !canMessage(c) ? <LockBar peer={contact} c={c} /> : null;
@@ -684,6 +695,7 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onLeaveClosed, 
             {selMsg ? <>
               <button className="icon-btn" onClick={() => { void copyText(shownText(selMsg), "Copied"); setSel([]); }} aria-label="Copy"><Icon name="copy" /></button>
               <button className="icon-btn" onClick={() => info(selMsg)} aria-label="Message info"><Icon name="info" /></button>
+              {canCancelMessage(selMsg, hubs) ? <button className="icon-btn" onClick={() => cancelOne(selMsg)} aria-label={UNSEND_LABEL} title={UNSEND_LABEL}><Icon name="undo" /></button> : null}
             </> : null}
           </div>
         ) : (

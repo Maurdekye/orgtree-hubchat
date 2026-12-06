@@ -206,3 +206,36 @@ test("a row of a removed thread leaves the window once the core keeps what it ho
   assert.deepEqual(await p, []);
   assert.deepEqual(state(KEY).slice(0, 1), [["only-here", "sending", false]]);
 });
+
+test("cancelLocal discards before api.send starts, or awaits in-flight api.send and hands off to core", async () => {
+  // 1. Cancelled while saveDraft is still pending -> never calls send
+  const draftGate = gate();
+  const sends: string[] = [];
+  const o1 = new Outgoing({
+    saveDraft: () => draftGate.promise,
+    send: async (m) => { sends.push(m.id); },
+    sentOk: async () => {},
+    now: () => "2026-12-06T12:00:00Z",
+    changed: () => {},
+  });
+  o1.submit(out("early"));
+  const res1 = await o1.cancelLocal("early");
+  draftGate.resolve();
+  await tick();
+  assert.equal(res1.outcome, "discarded");
+  assert.deepEqual(sends, [], "must never call send after early local cancel");
+  assert.equal(o1.isLocal("early"), false);
+
+  // 2. Cancelled while send is in flight -> awaits send and reports handed_to_core, then forceDrop removes mirror
+  const r2 = rig();
+  r2.o.submit(out("flying"));
+  await tick();
+  assert.deepEqual(r2.sends, ["flying"]);
+  const pCancel = r2.o.cancelLocal("flying");
+  r2.gates[0].resolve();
+  const res2 = await pCancel;
+  assert.equal(res2.outcome, "handed_to_core");
+  const dropped = await r2.o.cancelLocal("flying", true);
+  assert.equal(dropped.outcome, "discarded");
+  assert.equal(r2.o.isLocal("flying"), false);
+});

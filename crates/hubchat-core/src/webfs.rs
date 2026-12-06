@@ -430,6 +430,27 @@ impl<B: Backend> Fs<B> {
         }
         dest.flush()
     }
+
+    /// Copy `from` to `to`, overwriting an existing file at `to` (matching `tokio::fs::copy`).
+    pub async fn copy_file(&self, from: &str, to: &str) -> io::Result<u64> {
+        let f = key(from)?;
+        let t = key(to)?;
+        let src_meta = self.metadata_now(from)?;
+        if !src_meta.is_file() {
+            return Err(err(ErrorKind::InvalidInput, format!("{from}: not a file")));
+        }
+        if f == t {
+            return Ok(src_meta.len);
+        }
+        if let Ok(dst_meta) = self.metadata_now(to) {
+            if dst_meta.dir {
+                return Err(err(ErrorKind::IsADirectory, format!("{to}: is a directory")));
+            }
+            self.remove_file(to).await?;
+        }
+        self.copy(from, to).await?;
+        Ok(self.metadata_now(to)?.len)
+    }
 }
 
 impl<H: Handle> File<H> {
@@ -831,5 +852,32 @@ mod tests {
         f.seek(SeekFrom::End(-4)).unwrap();
         assert_eq!(f.read(&mut buf).unwrap(), 4);
         assert_eq!(buf, [7; 4]);
+    }
+
+    #[tokio::test]
+    async fn copy_file_copies_overwrites_and_returns_length() {
+        let fs = fresh().await;
+        fs.create_dir_all("/stage/a").await.unwrap();
+        fs.create_dir_all("/stage/b").await.unwrap();
+        fs.open("/stage/a/0.bin", NEW).await.unwrap().write_all(b"payload-1234").unwrap();
+        // New destination returns copied length and exact bytes.
+        assert_eq!(fs.copy_file("/stage/a/0.bin", "/stage/b/0.bin").await.unwrap(), 12);
+        let mut out = [0u8; 16];
+        let n = fs.open("/stage/b/0.bin", READ).await.unwrap().read(&mut out).unwrap();
+        assert_eq!(&out[..n], b"payload-1234");
+        // Overwrites existing destination file.
+        fs.open("/stage/a/1.bin", NEW).await.unwrap().write_all(b"short").unwrap();
+        assert_eq!(fs.copy_file("/stage/a/1.bin", "/stage/b/0.bin").await.unwrap(), 5);
+        let n = fs.open("/stage/b/0.bin", READ).await.unwrap().read(&mut out).unwrap();
+        assert_eq!(&out[..n], b"short");
+        // Same-path copy is a no-op returning length.
+        assert_eq!(fs.copy_file("/stage/b/0.bin", "/stage/b/0.bin").await.unwrap(), 5);
+        assert_eq!(fs.metadata_now("/stage/b/0.bin").unwrap().len(), 5);
+        // Missing source fails without removing existing destination.
+        assert_eq!(kind(fs.copy_file("/stage/a/missing", "/stage/b/0.bin").await), ErrorKind::NotFound);
+        assert_eq!(fs.metadata_now("/stage/b/0.bin").unwrap().len(), 5);
+        // Directory source or destination fails cleanly.
+        assert_eq!(kind(fs.copy_file("/stage/a", "/stage/b/x").await), ErrorKind::InvalidInput);
+        assert_eq!(kind(fs.copy_file("/stage/a/0.bin", "/stage/b").await), ErrorKind::IsADirectory);
     }
 }

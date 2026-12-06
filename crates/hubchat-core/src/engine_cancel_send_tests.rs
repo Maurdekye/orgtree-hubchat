@@ -1,0 +1,751 @@
+//! Cancel sending an unread message in `hubchat-core` (Hubchat 1.7.0, Mail hub
+//! 2.9.0, feature `cancel_send`; docket cancel-sending-a-message-until-it-is-read-mail-h).
+//! Uses scratch in-memory SQLite stores and a loopback fake hub on 127.0.0.1:0.
+use super::*;
+use crate::hub_v2::CANCEL_SEND;
+
+const PEER: &str = "maya.e71f2b";
+
+struct Events(Mutex<Vec<Event>>);
+impl Host for Events {
+    fn event(&self, ev: Event) {
+        self.0.lock().unwrap().push(ev);
+    }
+    fn open_source(&self, _: &str) -> std::io::Result<std::fs::File> {
+        unreachable!()
+    }
+    fn download_dir(&self) -> PathBuf {
+        PathBuf::new()
+    }
+}
+
+struct FakeHub {
+    url: String,
+    seen: Arc<Mutex<Vec<(String, String, String)>>>,
+    cancel_status: Arc<Mutex<HashMap<String, (u16, String)>>>,
+    sync_batches: Arc<Mutex<std::collections::VecDeque<String>>>,
+    send_gate: Arc<Notify>,
+    hold_send: Arc<std::sync::atomic::AtomicBool>,
+    send_arrived: Arc<Notify>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for FakeHub {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl FakeHub {
+    async fn start() -> Self {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let cancel_status = Arc::new(Mutex::new(HashMap::<String, (u16, String)>::new()));
+        let sync_batches = Arc::new(Mutex::new(std::collections::VecDeque::<String>::new()));
+        let send_gate = Arc::new(Notify::new());
+        let hold_send = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let send_arrived = Arc::new(Notify::new());
+
+        let s_seen = seen.clone();
+        let s_cancel = cancel_status.clone();
+        let s_sync = sync_batches.clone();
+        let s_gate = send_gate.clone();
+        let s_hold = hold_send.clone();
+        let s_arrived = send_arrived.clone();
+
+        let task = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let seen = s_seen.clone();
+                let cancel_status = s_cancel.clone();
+                let sync_batches = s_sync.clone();
+                let send_gate = s_gate.clone();
+                let hold_send = s_hold.clone();
+                let send_arrived = s_arrived.clone();
+                tokio::spawn(async move {
+                    let (mut buf, mut chunk) = (Vec::new(), [0u8; 4096]);
+                    let (head, body) = loop {
+                        let n = stream.read(&mut chunk).await.unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                        let Some(at) = buf.windows(4).position(|w| w == b"\r\n\r\n") else { continue };
+                        let head = String::from_utf8_lossy(&buf[..at]).to_string();
+                        let len = head
+                            .lines()
+                            .find_map(|l| {
+                                l.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                            })
+                            .unwrap_or(0);
+                        while buf.len() < at + 4 + len {
+                            let n = stream.read(&mut chunk).await.unwrap_or(0);
+                            if n == 0 {
+                                return;
+                            }
+                            buf.extend_from_slice(&chunk[..n]);
+                        }
+                        break (head, String::from_utf8_lossy(&buf[at + 4..at + 4 + len]).to_string());
+                    };
+                    let method = head.split(' ').next().unwrap_or("").to_string();
+                    let path = head.split(' ').nth(1).unwrap_or("").split('?').next().unwrap_or("").to_string();
+                    seen.lock().unwrap().push((method.clone(), path.clone(), body.clone()));
+
+                    let (code, json) = if method == "GET" && path == "/healthz" {
+                        (
+                            200u16,
+                            r#"{"ok":true,"name":"fake","features":["sync","delete","webpush","cancel_send"]}"#
+                                .to_string(),
+                        )
+                    } else if method == "POST" && path == "/api/send" {
+                        if hold_send.load(std::sync::atomic::Ordering::SeqCst) {
+                            send_arrived.notify_waiters();
+                            send_gate.notified().await;
+                        }
+                        (
+                            200u16,
+                            r#"{"id":"sent","received_at":"2026-12-06T12:00:00.000Z","duplicate":false}"#.to_string(),
+                        )
+                    } else if method == "POST" && path.starts_with("/api/messages/") && path.ends_with("/cancel") {
+                        let id = path
+                            .strip_prefix("/api/messages/")
+                            .and_then(|s| s.strip_suffix("/cancel"))
+                            .unwrap_or("");
+                        cancel_status
+                            .lock()
+                            .unwrap()
+                            .get(id)
+                            .cloned()
+                            .unwrap_or((200, r#"{"cancelled":true}"#.to_string()))
+                    } else if method == "POST" && path == "/api/receipts" {
+                        (200, r#"{"recorded":1}"#.to_string())
+                    } else if method == "POST" && path == "/api/push" {
+                        (200, r#"{"registered":true}"#.to_string())
+                    } else if method == "POST" && path == "/api/sync" {
+                        let next = sync_batches.lock().unwrap().pop_front();
+                        match next {
+                            Some(b) => (200, b),
+                            None => {
+                                tokio::time::sleep(Duration::from_millis(200)).await;
+                                (
+                                    200,
+                                    r#"{"name":"fake","cursor":"99-0-0000000000000000","changes":[],"roster":[],"roster_removed":[],"more":false}"#
+                                        .to_string(),
+                                )
+                            }
+                        }
+                    } else {
+                        (404, r#"{"detail":"not found"}"#.to_string())
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {code} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{json}",
+                        json.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        Self { url, seen, cancel_status, sync_batches, send_gate, hold_send, send_arrived, task }
+    }
+
+    fn calls(&self, method: &str, path_prefix: &str) -> Vec<(String, String)> {
+        self.seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(m, p, _)| m == method && p.starts_with(path_prefix))
+            .map(|(_, p, b)| (p.clone(), b.clone()))
+            .collect()
+    }
+}
+
+fn attach_hub(e: &Engine, url: &str, name: &str, state: HubState, features: &[&str]) {
+    let client = HubClient::new(HubAddress::parse(url).unwrap());
+    e.hubs.lock().unwrap().insert(
+        url.to_owned(),
+        HubRuntime {
+            client,
+            status: HubStatus {
+                url: url.to_owned(),
+                name: name.to_owned(),
+                state,
+                error: None,
+                retry_at_ms: None,
+                max_attachment_bytes: 1_000_000,
+                features: features.iter().map(|s| (*s).to_owned()).collect(),
+                version: Some("2.9.0".into()),
+                answered_ms: None,
+                waiting_since_ms: None,
+                clock_offset_ms: None,
+                translation: None,
+            },
+            retry_now: Arc::new(Notify::new()),
+            kick: Arc::new(Notify::new()),
+            fill: Arc::new(Notify::new()),
+            stop: CancelFlag::default(),
+        },
+    );
+}
+
+fn make_engine(hub_url: &str) -> (Arc<Engine>, Arc<Events>, Arc<Store>) {
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    let me = Identity::generate("cancel-send-test").unwrap();
+    store.set_meta("identity.address", &me.address()).unwrap();
+    store.add_hub(hub_url, "t0").unwrap();
+    let events = Arc::new(Events(Mutex::new(Vec::new())));
+    let e = Engine::new(store.clone(), me, Profile::default(), events.clone());
+    (e, events, store)
+}
+
+fn seed_outgoing(s: &Store, id: &str, hub: Option<&str>, state: &str) {
+    s.queue_outgoing(
+        &crate::store::NewOutgoing {
+            id: id.into(),
+            peer: PEER.into(),
+            body: "hello".into(),
+            kind: None,
+            reply_to: None,
+            attachments: Vec::new(),
+        },
+        "2026-12-06T12:00:00.000Z",
+    )
+    .unwrap();
+    if let Some(h) = hub {
+        s.mark_sent(id, h, "2026-12-06T12:00:01.000Z").unwrap();
+        if state != "sent" {
+            s.set_state(id, state, if state == "failed" { Some("boom") } else { None }).unwrap();
+        }
+    } else if state != "queued" {
+        s.set_state(id, state, if state == "failed" { Some("boom") } else { None }).unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancel_queued_local_removes_without_pending_delete() {
+    let hub = FakeHub::start().await;
+    let (e, ev, s) = make_engine(&hub.url);
+    attach_hub(&e, &hub.url, "office", HubState::Disconnected, &[CANCEL_SEND]);
+    seed_outgoing(&s, "m-queued", None, "queued");
+
+    e.cancel_message("m-queued").await.unwrap();
+
+    assert!(s.message("m-queued").unwrap().is_none(), "queued row must be removed");
+    assert!(s.pending_deletes(&hub.url).unwrap().is_empty(), "must not queue pending_deletes");
+    assert!(hub.calls("POST", "/api/messages/").is_empty(), "must not call hub for local queued cancel");
+    assert!(ev.0.lock().unwrap().iter().any(|x| matches!(x, Event::ChatFilled { peer } if peer == PEER)));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancel_sent_and_delivered_calls_hub_and_removes_locally() {
+    let hub = FakeHub::start().await;
+    let (e, _, s) = make_engine(&hub.url);
+    attach_hub(&e, &hub.url, "office", HubState::Connected, &["sync", "delete", CANCEL_SEND]);
+    seed_outgoing(&s, "m-sent", Some(&hub.url), "sent");
+    seed_outgoing(&s, "m-deliv", Some(&hub.url), "delivered");
+
+    e.cancel_message("m-sent").await.unwrap();
+    e.cancel_message("m-deliv").await.unwrap();
+
+    assert!(s.message("m-sent").unwrap().is_none());
+    assert!(s.message("m-deliv").unwrap().is_none());
+    assert!(s.pending_deletes(&hub.url).unwrap().is_empty());
+    let paths: Vec<String> = hub.calls("POST", "/api/messages/").into_iter().map(|(p, _)| p).collect();
+    assert_eq!(paths, vec!["/api/messages/m-sent/cancel", "/api/messages/m-deliv/cancel"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancel_refused_409_read_and_delivered_keeps_local_row() {
+    let hub = FakeHub::start().await;
+    hub.cancel_status.lock().unwrap().insert(
+        "m-read".into(),
+        (409, r#"{"detail":"Already read, so it can't be unsent","reason":"already_read"}"#.into()),
+    );
+    hub.cancel_status.lock().unwrap().insert(
+        "m-deliv-norr".into(),
+        (409, r#"{"detail":"Already delivered, so it can't be unsent","reason":"already_delivered"}"#.into()),
+    );
+    let (e, _, s) = make_engine(&hub.url);
+    attach_hub(&e, &hub.url, "office", HubState::Connected, &["sync", CANCEL_SEND]);
+    seed_outgoing(&s, "m-read", Some(&hub.url), "sent");
+    seed_outgoing(&s, "m-deliv-norr", Some(&hub.url), "delivered");
+
+    let err1 = e.cancel_message("m-read").await.unwrap_err();
+    assert_eq!(err1.to_string(), "Already read, so it can't be unsent");
+    assert!(s.message("m-read").unwrap().is_some(), "refused row must stay locally");
+
+    let err2 = e.cancel_message("m-deliv-norr").await.unwrap_err();
+    assert_eq!(err2.to_string(), "Already delivered, so it can't be unsent");
+    assert!(s.message("m-deliv-norr").unwrap().is_some(), "refused row must stay locally");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancel_refused_offline_read_failed_incoming_and_older_hub() {
+    let hub = FakeHub::start().await;
+    let (e, _, s) = make_engine(&hub.url);
+    seed_outgoing(&s, "m-off", Some(&hub.url), "sent");
+    seed_outgoing(&s, "m-local-read", Some(&hub.url), "read");
+    seed_outgoing(&s, "m-failed", None, "failed");
+    s.insert_incoming(
+        &hub.url,
+        &crate::hub::Envelope {
+            id: "m-in".into(),
+            from: PEER.into(),
+            to: e.me().address(),
+            body: "hi".into(),
+            kind: None,
+            thread_id: None,
+            sent_at: None,
+            received_at: "2026-12-06T12:00:05.000Z".into(),
+            reply_to: None,
+            attachments: vec![],
+            meta: None,
+        },
+        "2026-12-06T12:00:05.000Z",
+    )
+    .unwrap();
+
+    // Disconnected hub refuses without deleting locally
+    attach_hub(&e, &hub.url, "office", HubState::Disconnected, &["sync", CANCEL_SEND]);
+    let err = e.cancel_message("m-off").await.unwrap_err();
+    assert!(err.to_string().contains("Can't reach office"), "{err}");
+    assert!(s.message("m-off").unwrap().is_some());
+
+    // Connected older hub without cancel_send feature refuses without calling hub
+    attach_hub(&e, &hub.url, "legacy", HubState::Connected, &["sync", "delete"]);
+    let err = e.cancel_message("m-off").await.unwrap_err();
+    assert!(err.to_string().contains("doesn't support unsending"), "{err}");
+    assert!(s.message("m-off").unwrap().is_some());
+    assert!(hub.calls("POST", "/api/messages/").is_empty());
+
+    // Read, failed, incoming refused locally before any hub call
+    attach_hub(&e, &hub.url, "office", HubState::Connected, &["sync", CANCEL_SEND]);
+    assert_eq!(e.cancel_message("m-local-read").await.unwrap_err().to_string(), "Already read, so it can't be unsent");
+    assert!(e.cancel_message("m-failed").await.is_err());
+    assert!(e.cancel_message("m-in").await.is_err());
+    assert!(hub.calls("POST", "/api/messages/").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancel_in_flight_send_waits_and_cancels_on_hub() {
+    let hub = FakeHub::start().await;
+    hub.hold_send.store(true, std::sync::atomic::Ordering::SeqCst);
+    let (e, _, s) = make_engine(&hub.url);
+    attach_hub(&e, &hub.url, "office", HubState::Connected, &["sync", CANCEL_SEND]);
+    seed_outgoing(&s, "m-race", None, "queued");
+
+    let client = HubClient::new(HubAddress::parse(&hub.url).unwrap());
+    let e_send = e.clone();
+    let url = hub.url.clone();
+    let send_arrived = hub.send_arrived.notified();
+    tokio::pin!(send_arrived);
+    send_arrived.as_mut().enable();
+    let send_task = tokio::spawn(async move { e_send.send_one_on("m-race", (url, client, 1_000_000)).await });
+    send_arrived.await;
+
+    // Now /api/send is in flight inside `send_writers`. Call cancel_message concurrently.
+    let e_cancel = e.clone();
+    let cancel_task = tokio::spawn(async move { e_cancel.cancel_message("m-race").await });
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    // Release /api/send so it commits on the hub, then cancel_message wakes and cancels it on the hub!
+    hub.send_gate.notify_waiters();
+
+    assert!(send_task.await.unwrap().unwrap());
+    cancel_task.await.unwrap().unwrap();
+    assert!(s.message("m-race").unwrap().is_none(), "message must be removed after post-send cancel");
+    let cancels: Vec<String> = hub.calls("POST", "/api/messages/").into_iter().map(|(p, _)| p).collect();
+    assert_eq!(cancels, vec!["/api/messages/m-race/cancel"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn delivered_receipt_carries_read_receipts_setting_and_webpush_opts_in() {
+    let hub = FakeHub::start().await;
+    let (e, _, s) = make_engine(&hub.url);
+    let me = e.me().address();
+    let client = HubClient::new(HubAddress::parse(&hub.url).unwrap());
+    let feats: Vec<String> = ["sync", "webpush", CANCEL_SEND].iter().map(|s| (*s).to_owned()).collect();
+
+    // 1. Web Push registration includes cancel_send: true
+    e.set_web_push(Some(&WebPush {
+        endpoint: "https://push.example/ep".into(),
+        p256dh: "p".repeat(87),
+        auth: "a".repeat(22),
+        vapid: "v".repeat(43),
+        navigate: "https://chat.example/".into(),
+        preview: true,
+    }))
+    .unwrap();
+    e.tell_web_push(&client, &hub.url, &feats).await.unwrap();
+    let push_calls = hub.calls("POST", "/api/push");
+    assert_eq!(push_calls.len(), 1);
+    let push_body: serde_json::Value = serde_json::from_str(&push_calls[0].1).unwrap();
+    assert_eq!(push_body["cancel_send"], serde_json::json!(true));
+
+    // 2. Sync with Read receipts OFF sends delivered receipt with read_receipts: false
+    e.set_read_receipts(false);
+    s.set_meta(&cursor_key(&hub.url), "1-0-0000000000000000").unwrap();
+    hub.sync_batches.lock().unwrap().push_back(
+        serde_json::json!({
+            "name": "fake",
+            "cursor": "2-0-0000000000000000",
+            "changes": [{
+                "type": "message",
+                "message": {
+                    "id": "in-norr",
+                    "from": PEER,
+                    "to": me,
+                    "body": "secret",
+                    "received_at": "2026-12-06T12:01:00.000Z"
+                }
+            }],
+            "roster": [],
+            "roster_removed": [],
+            "more": false
+        })
+        .to_string(),
+    );
+    let stop = CancelFlag::default();
+    let stop_clone = stop.clone();
+    let sync_task = tokio::spawn({
+        let e = e.clone();
+        let client = client.clone();
+        let url = hub.url.clone();
+        let feats = feats.clone();
+        async move { e.sync_session(&client, &url, &stop_clone, &Profile::default(), &feats).await }
+    });
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    stop.cancel();
+    let _ = sync_task.await;
+
+    let recs = hub.calls("POST", "/api/receipts");
+    assert!(!recs.is_empty(), "expected delivered receipt");
+    let rec_body: serde_json::Value = serde_json::from_str(&recs[0].1).unwrap();
+    assert_eq!(rec_body["receipts"][0]["id"], serde_json::json!("in-norr"));
+    assert_eq!(rec_body["receipts"][0]["state"], serde_json::json!("delivered"));
+    assert_eq!(rec_body["receipts"][0]["read_receipts"], serde_json::json!(false));
+
+    // 3. Sync with Read receipts ON sends delivered receipt with read_receipts: true
+    e.set_read_receipts(true);
+    hub.sync_batches.lock().unwrap().push_back(
+        serde_json::json!({
+            "name": "fake",
+            "cursor": "3-0-0000000000000000",
+            "changes": [{
+                "type": "message",
+                "message": {
+                    "id": "in-rr",
+                    "from": PEER,
+                    "to": me,
+                    "body": "normal",
+                    "received_at": "2026-12-06T12:02:00.000Z"
+                }
+            }],
+            "roster": [],
+            "roster_removed": [],
+            "more": false
+        })
+        .to_string(),
+    );
+    let stop2 = CancelFlag::default();
+    let stop2_clone = stop2.clone();
+    let sync_task2 = tokio::spawn({
+        let e = e.clone();
+        let client = client.clone();
+        let url = hub.url.clone();
+        async move { e.sync_session(&client, &url, &stop2_clone, &Profile::default(), &feats).await }
+    });
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    stop2.cancel();
+    let _ = sync_task2.await;
+
+    let recs2 = hub.calls("POST", "/api/receipts");
+    let last_rec: serde_json::Value = serde_json::from_str(&recs2.last().unwrap().1).unwrap();
+    assert_eq!(last_rec["receipts"][0]["id"], serde_json::json!("in-rr"));
+    assert_eq!(last_rec["receipts"][0]["state"], serde_json::json!("delivered"));
+    assert_eq!(last_rec["receipts"][0]["read_receipts"], serde_json::json!(true));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn recipient_sync_deleted_removes_row_drops_unread_drops_held_and_emits_unread_removed() {
+    let hub = FakeHub::start().await;
+    let (e, ev, s) = make_engine(&hub.url);
+    let me = e.me().address();
+    let client = HubClient::new(HubAddress::parse(&hub.url).unwrap());
+    let feats: Vec<String> = ["sync", CANCEL_SEND].iter().map(|s| (*s).to_owned()).collect();
+
+    // Seed two local unread incoming messages from PEER, plus lazy-history old_unread for another peer.
+    for (id, body, at) in [
+        ("in-1", "first stays", "2026-12-06T12:00:00.000Z"),
+        ("in-2", "second cancelled", "2026-12-06T12:00:05.000Z"),
+    ] {
+        s.insert_incoming(
+            &hub.url,
+            &crate::hub::Envelope {
+                id: id.into(),
+                from: PEER.into(),
+                to: me.clone(),
+                body: body.into(),
+                kind: None,
+                thread_id: None,
+                sent_at: None,
+                received_at: at.into(),
+                reply_to: None,
+                attachments: vec![],
+                meta: None,
+            },
+            at,
+        )
+        .unwrap();
+    }
+    let old_peer = "lazy.999999";
+    s.set_old_unread(&hub.url, old_peer, 2, None).unwrap();
+    // Put in-2 into pending translation hold to prove sync deleted drops it.
+    e.held.lock().unwrap().push(engine_translation::Held {
+        peer: PEER.into(),
+        id: "in-2".into(),
+        of: String::new(),
+        quiet: false,
+        until_ms: unix_ms() + 10_000,
+    });
+    assert_eq!(s.unread(PEER).unwrap(), 2);
+    assert_eq!(s.unread(old_peer).unwrap(), 2);
+
+    s.set_meta(&cursor_key(&hub.url), "1-0-0000000000000000").unwrap();
+    hub.sync_batches.lock().unwrap().push_back(
+        serde_json::json!({
+            "name": "fake",
+            "cursor": "2-0-0000000000000000",
+            "changes": [
+                { "type": "deleted", "id": "in-2", "from": PEER },
+                { "type": "deleted", "id": "unloaded-1", "from": old_peer }
+            ],
+            "roster": [],
+            "roster_removed": [],
+            "more": false
+        })
+        .to_string(),
+    );
+    let stop = CancelFlag::default();
+    let stop_clone = stop.clone();
+    let sync_task = tokio::spawn({
+        let e = e.clone();
+        let url = hub.url.clone();
+        async move { e.sync_session(&client, &url, &stop_clone, &Profile::default(), &feats).await }
+    });
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    stop.cancel();
+    let _ = sync_task.await;
+
+    assert!(s.message("in-2").unwrap().is_none(), "cancelled message must be gone");
+    assert!(s.message("in-1").unwrap().is_some(), "earlier unread message stays");
+    assert_eq!(s.unread(PEER).unwrap(), 1);
+    assert_eq!(s.newest_unread_incoming(PEER).unwrap().unwrap().id, "in-1");
+    assert!(e.held.lock().unwrap().is_empty(), "held translation notification for cancelled msg must be dropped");
+    assert_eq!(s.unread(old_peer).unwrap(), 1, "lazy-history old_unread must decrement");
+
+    let list = ev.0.lock().unwrap();
+    assert!(list.iter().any(|x| matches!(x, Event::UnreadRemoved { peer, .. } if peer == PEER)));
+    assert!(list.iter().any(|x| matches!(x, Event::UnreadRemoved { peer, .. } if peer == old_peer)));
+    assert!(list.iter().any(|x| matches!(x, Event::ChatFilled { peer } if peer == PEER)));
+}
+
+struct DirHost(std::path::PathBuf);
+
+impl Host for DirHost {
+    fn event(&self, _ev: Event) {}
+    fn open_source(&self, source: &str) -> std::io::Result<std::fs::File> {
+        std::fs::File::open(source)
+    }
+    fn download_dir(&self) -> std::path::PathBuf {
+        self.0.join("downloads")
+    }
+    fn staging_dir(&self) -> std::path::PathBuf {
+        self.0.join("private-outbox")
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unsend_restores_replies_picks_and_staged_attachments_even_after_original_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let src_file = dir.path().join("diagram.png");
+    std::fs::write(&src_file, b"PNGDATA12345").unwrap();
+
+    let hub = FakeHub::start().await;
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    let me = Identity::generate("unsend-restore").unwrap();
+    store.set_meta("identity.address", &me.address()).unwrap();
+    store.add_hub(&hub.url, "t0").unwrap();
+    let e = Engine::new(store.clone(), me, Profile::default(), Arc::new(DirHost(dir.path().to_path_buf())));
+    attach_hub(&e, &hub.url, "office", HubState::Connected, &["sync", CANCEL_SEND]);
+
+    // Seed two incoming messages (a regular msg + a question card) to reply to and answer.
+    for (id, body, kind) in [("in-msg", "hi", None), ("q-card", "Ship?", Some("question"))] {
+        store
+            .insert_incoming(
+                &hub.url,
+                &crate::hub::Envelope {
+                    id: id.into(),
+                    from: PEER.into(),
+                    to: e.me().address(),
+                    body: body.into(),
+                    kind: kind.map(str::to_owned),
+                    thread_id: None,
+                    sent_at: None,
+                    received_at: "2026-12-06T12:00:00.000Z".into(),
+                    reply_to: None,
+                    attachments: vec![],
+                    meta: None,
+                },
+                "2026-12-06T12:00:00.000Z",
+            )
+            .unwrap();
+    }
+
+    // Queue a message with text, attachment, multi-reply, and a question pick.
+    e.send_from(
+        crate::store::NewOutgoing {
+            id: "m-full".into(),
+            peer: PEER.into(),
+            body: "sending with attachment".into(),
+            kind: None,
+            reply_to: Some("in-msg".into()),
+            attachments: vec![crate::store::NewAttachment {
+                name: "diagram.png".into(),
+                bytes: 12,
+                source: src_file.to_string_lossy().into_owned(),
+            }],
+        },
+        crate::questions::ReplyMeta {
+            replies: vec!["in-msg".into(), "q-card".into()],
+            answers: vec![crate::questions::Answer {
+                question: "q-card".into(),
+                picked: vec!["Yes".into()],
+            }],
+        },
+        None,
+    )
+    .await
+    .unwrap();
+
+    // Mark sent + delivered and run clean_staging: staged copy MUST stay until read!
+    store.mark_sent("m-full", &hub.url, "2026-12-06T12:00:02.000Z").unwrap();
+    store.set_state("m-full", "delivered", None).unwrap();
+    e.clean_staging().await;
+    assert!(
+        store.message("m-full").unwrap().unwrap().attachments[0].staged_path.is_some(),
+        "staged copy must stay alive while unsend window is open"
+    );
+
+    // Delete the user's original source file to prove restoration uses Hubchat's preserved copy.
+    std::fs::remove_file(&src_file).unwrap();
+
+    let draft = e.cancel_message("m-full").await.unwrap();
+    assert_eq!(draft.peer, PEER);
+    assert_eq!(draft.body, "sending with attachment");
+    assert_eq!(draft.reply_to.as_deref(), Some("in-msg"));
+    assert_eq!(draft.replies, vec!["in-msg", "q-card"]);
+    assert_eq!(draft.answers.len(), 1);
+    assert_eq!(draft.answers[0].question, "q-card");
+    assert_eq!(draft.answers[0].picked, vec!["Yes"]);
+    assert!(draft.missing_attachments.is_empty(), "{:?}", draft.missing_attachments);
+    assert_eq!(draft.attachments.len(), 1);
+    assert_eq!(draft.attachments[0].name, "diagram.png");
+    assert_eq!(draft.attachments[0].bytes, 12);
+    assert_eq!(std::fs::read(&draft.attachments[0].source).unwrap(), b"PNGDATA12345");
+
+    // Re-sending with the restored draft (under a fresh message id) must succeed cleanly!
+    e.send_from(
+        crate::store::NewOutgoing {
+            id: "m-resent".into(),
+            peer: draft.peer,
+            body: draft.body,
+            kind: None,
+            reply_to: draft.reply_to,
+            attachments: draft.attachments,
+        },
+        crate::questions::ReplyMeta {
+            replies: draft.replies,
+            answers: draft.answers,
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(store.message("m-resent").unwrap().is_some());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unsend_names_missing_attachments_and_409_releases_staged_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = FakeHub::start().await;
+    hub.cancel_status.lock().unwrap().insert(
+        "m-norr-att".into(),
+        (409, r#"{"detail":"Already delivered, so it can't be unsent","reason":"already_delivered"}"#.into()),
+    );
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    let me = Identity::generate("unsend-missing").unwrap();
+    store.set_meta("identity.address", &me.address()).unwrap();
+    store.add_hub(&hub.url, "t0").unwrap();
+    let e = Engine::new(store.clone(), me, Profile::default(), Arc::new(DirHost(dir.path().to_path_buf())));
+    attach_hub(&e, &hub.url, "office", HubState::Connected, &["sync", CANCEL_SEND]);
+
+    // 1. Missing local copy (no staged copy, nonexistent source) -> named in missing_attachments.
+    store
+        .queue_outgoing(
+            &crate::store::NewOutgoing {
+                id: "m-gone-att".into(),
+                peer: PEER.into(),
+                body: "file vanished".into(),
+                kind: None,
+                reply_to: None,
+                attachments: vec![crate::store::NewAttachment {
+                    name: "gone.pdf".into(),
+                    bytes: 42,
+                    source: dir.path().join("does-not-exist.pdf").to_string_lossy().into_owned(),
+                }],
+            },
+            "2026-12-06T12:00:00.000Z",
+        )
+        .unwrap();
+    store.mark_sent("m-gone-att", &hub.url, "2026-12-06T12:00:01.000Z").unwrap();
+    let draft = e.cancel_message("m-gone-att").await.unwrap();
+    assert!(draft.attachments.is_empty());
+    assert_eq!(draft.missing_attachments, vec!["gone.pdf"]);
+
+    // 2. Hub 409 ("Already delivered, so it can't be unsent") closes window -> releases staged copy!
+    let src = dir.path().join("doc.txt");
+    std::fs::write(&src, b"hello").unwrap();
+    e.send_from(
+        crate::store::NewOutgoing {
+            id: "m-norr-att".into(),
+            peer: PEER.into(),
+            body: "delivered no-rr".into(),
+            kind: None,
+            reply_to: None,
+            attachments: vec![crate::store::NewAttachment {
+                name: "doc.txt".into(),
+                bytes: 5,
+                source: src.to_string_lossy().into_owned(),
+            }],
+        },
+        Default::default(),
+        None,
+    )
+    .await
+    .unwrap();
+    store.mark_sent("m-norr-att", &hub.url, "2026-12-06T12:00:02.000Z").unwrap();
+    store.set_state("m-norr-att", "delivered", None).unwrap();
+    let staged = store.message("m-norr-att").unwrap().unwrap().attachments[0]
+        .staged_path
+        .clone()
+        .unwrap();
+    assert!(std::path::Path::new(&staged).exists());
+
+    let err = e.cancel_message("m-norr-att").await.unwrap_err();
+    assert_eq!(err.to_string(), "Already delivered, so it can't be unsent");
+    assert!(store.message("m-norr-att").unwrap().is_some(), "refused message stays");
+    assert!(!std::path::Path::new(&staged).exists(), "409 refusal must release staged copy");
+    assert!(store.message("m-norr-att").unwrap().unwrap().attachments[0].staged_path.is_none());
+}

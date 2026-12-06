@@ -157,6 +157,10 @@ pub async fn rename(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<
 pub async fn hard_link(original: impl AsRef<Path>, link: impl AsRef<Path>) -> io::Result<()> {
     files()?.copy(&text(original), &text(link)).await
 }
+/// Copy `from` to `to`, overwriting an existing file at `to` (matching `tokio::fs::copy`).
+pub async fn copy(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<u64> {
+    files()?.copy_file(&text(from), &text(to)).await
+}
 pub async fn create_dir_all(path: impl AsRef<Path>) -> io::Result<()> {
     files()?.create_dir_all(&text(path)).await
 }

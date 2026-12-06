@@ -10,6 +10,9 @@ pub enum Error {
     /// The hub answered with an HTTP error. `detail` is the hub's own message.
     #[error("hub said {status}: {detail}")]
     Hub { status: u16, detail: String },
+    /// A clean user-facing refusal (e.g. cancelling an already-read or already-delivered message).
+    #[error("{0}")]
+    Refused(String),
     /// Something answered, but it does not speak the mail hub protocol.
     #[error("not a mail hub: {0}")]
     NotAHub(String),

@@ -30,6 +30,7 @@ import { isSketchName, registerBox, requestSketch, type Made } from "../lib/sket
 import { KindGlyph, PeerAvatar, useOs, usePlatform, useWeb } from "./ui";
 import { refreshKey, useRestoredRefreshState, useRefreshState } from "../lib/refresh";
 import { sendsOnEnter, useEnterKey } from "../lib/enterKey";
+import { canCancelMessage } from "../lib/cancelsend";
 
 interface Props {
   peer: string;
@@ -62,6 +63,8 @@ interface Props {
   via?: string | null;
   /** Why nothing can be sent here (no hub lists the address): shown instead of the box. */
   off?: string | null;
+  /** Ctrl+Z (Cmd+Z on macOS) in an empty box unsends the newest outgoing message silently. */
+  onUnsendLast?: (m: Message) => void;
 }
 
 /** For the conversation: files dropped on the chat join the attachments;
@@ -113,7 +116,7 @@ function keepMentionItemInView(listEl: HTMLElement, activeEl: HTMLElement | null
   activeEl.scrollIntoView?.({ block: "nearest" });
 }
 
-export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos, onRemoveReply, onUnpick, onCancelReply, onSent, ref, off, of, via }: Props) {
+export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos, onRemoveReply, onUnpick, onCancelReply, onSent, ref, off, of, via, onUnsendLast }: Props) {
   // which thread each chat this box showed was (a draft save says it: one that comes after that thread went and
   // another took its name is not kept for the other; second review batch, finding 5)
   const ofs = useRef(new Map<string, string>());
@@ -545,18 +548,38 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
     onSent(message);
     ta.current?.focus();
   };
-  // A discarded message that failed comes back here: into an EMPTY box only (text, attachments, reply target)
+  // A discarded failed message restores into an EMPTY box only (`overwrite: false`).
+  // An unsent message restores its full state (text, attachments, replies, question picks)
+  // and overwrites any existing draft (`overwrite: true`, user ruling 2026-12-06 m3bfa9e7ca7ad).
   const restore = usePendingRestore(peer);
   useEffect(() => {
     if (!restore) return;
     takeRestore(peer);
     // (never one written in another thread of this name: `discardLocal` keeps those where they are)
-    if (restore.of && restore.of !== ofs.current.get(peer)) return;
-    if (textRef.current.trim() !== "" || attsRef.current.length > 0) return;
-    setText(restore.body); setCaret(restore.body.length); setAtts(restore.attachments ?? []); noteDraft(peer, restore.body);
-    const ids = restore.replies ?? (restore.reply_to ? [restore.reply_to] : []);
-    if (ids.length) setReplies(peer, ids);
-    ta.current?.focus();
+    if (restore.msg.of && restore.msg.of !== ofs.current.get(peer)) return;
+    if (!restore.overwrite && (textRef.current.trim() !== "" || attsRef.current.length > 0)) return;
+    if (saveT.current) { clearTimeout(saveT.current); saveT.current = null; }
+    clearPreparation(peer);
+    const m = restore.msg;
+    setText(m.body);
+    setCaret(m.body.length);
+    setSelection({ key: null, index: -1, pick: null });
+    setShownState({ key: null, count: MENU_STEP });
+    setDismissedAt(null);
+    setAtts(m.attachments ?? []);
+    setErr(null);
+    noteDraft(peer, m.body);
+    if (restore.overwrite) {
+      void api.setDraft(peer, m.body, ofs.current.get(peer)).catch(() => {});
+    } else {
+      const ids = m.replies ?? (m.reply_to ? [m.reply_to] : []);
+      if (ids.length) setReplies(peer, ids);
+    }
+    const el = ta.current;
+    if (el) {
+      el.focus();
+      try { el.setSelectionRange(m.body.length, m.body.length); } catch {}
+    }
   }, [restore, peer]);
 
   const one = replies.length === 1 ? replies[0] : null;
@@ -732,6 +755,24 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
                 if (mentionKey) setDismissedAt(mentionKey);
                 return;
               }
+            }
+            // Ctrl+Z (Cmd+Z on macOS) in an EMPTY box (no text, no attachments) unsends your
+            // most recent message in this chat or thread silently if possible; with text it keeps
+            // normal undo, and ArrowUp is untouched (user ruling 2026-12-06 m19676d17bbd9).
+            const undoMod = os === "macos" ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+            if (undoMod && !e.shiftKey && !e.altKey && !e.nativeEvent.isComposing && !mentionOpen && !sending
+              && e.key.toLowerCase() === "z" && text === "" && atts.length === 0 && onUnsendLast && msgs?.length) {
+              for (let i = msgs.length - 1; i >= 0; i--) {
+                if (msgs[i].outgoing) {
+                  if (canCancelMessage(msgs[i], hubs)) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onUnsendLast(msgs[i]);
+                  }
+                  break;
+                }
+              }
+              return;
             }
             if (platform === "desktop" && sendsOnEnter(enter, { key: e.key, shiftKey: e.shiftKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey, isComposing: e.nativeEvent.isComposing })) { e.preventDefault(); void send(); }
             // Escape cancels the reply as its × does; an IME composition or an

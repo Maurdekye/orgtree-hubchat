@@ -787,6 +787,7 @@ impl Shell {
             "hc_send_route" => out(self.engine()?.send_route(&arg::<String>(args, "peer")?).map_err(s)?),
             "hc_set_send_hub" => unit(self.engine()?.set_send_hub(&arg::<String>(args, "peer")?, arg::<Option<String>>(args, "hub")?.as_deref())),
             "hc_delete_message" => unit(self.engine()?.delete_message(&arg::<String>(args, "id")?).await),
+            "hc_cancel_message" => out(self.engine()?.cancel_message(&arg::<String>(args, "id")?).await.map_err(s)?),
             "hc_delete_chat" => unit(self.engine()?.delete_chat(&arg::<String>(args, "peer")?).await),
             "hc_devices" => {
                 let e = self.engine()?;

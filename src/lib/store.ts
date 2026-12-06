@@ -121,12 +121,24 @@ function schedule(k: keyof typeof pending) {
 
 // ------------------------------------------------------- per-chat changes
 const chatSubs = new Map<string, Set<(full: boolean) => void>>();
+const dropSubs = new Map<string, Set<(id: string) => void>>();
 /** `f(full)`: `full` when rows may have joined anywhere in the chat, not only
  *  among its newest (a hub connected later filled it in). */
 export function onChatChange(peer: string, f: (full: boolean) => void): () => void {
   let s = chatSubs.get(peer); if (!s) chatSubs.set(peer, (s = new Set()));
   s.add(f);
   return () => { s!.delete(f); };
+}
+function onDropMessage(peer: string, f: (id: string) => void): () => void {
+  let s = dropSubs.get(peer); if (!s) dropSubs.set(peer, (s = new Set()));
+  s.add(f);
+  return () => { s!.delete(f); };
+}
+/** Immediately drop an unsent message from any mounted timeline for `peer`
+ *  before restoring its question picks into the composer (avoids a 1-frame
+ *  `isSettled` race while `api.chat` re-reads). */
+export function dropMessageLocal(peer: string, id: string) {
+  dropSubs.get(peer)?.forEach((f) => f(id));
 }
 function chatChanged(peer: string, full = false) { chatSubs.get(peer)?.forEach((f) => f(full)); }
 
@@ -200,6 +212,11 @@ export function useMessages(peer: string | null, page = PAGE) {
     return () => { live = false; };
   }, [peer, tick, page]);
   useEffect(() => (peer ? onChatChange(peer, (full) => { if (full) forceFull.current = true; else windowed.current = true; setTick((t) => t + 1); }) : undefined), [peer]);
+  useEffect(() => (peer ? onDropMessage(peer, (id) => {
+    setData((prev) => (prev.peer === peer && prev.msgs.some((m) => m.id === id)
+      ? { ...prev, msgs: prev.msgs.filter((m) => m.id !== id) }
+      : prev));
+  }) : undefined), [peer]);
   // Gaining focus (window or app) re-reads the open chat in full, once per gain.
   useEffect(() => {
     if (!peer) return;
@@ -448,10 +465,27 @@ const subscribeLocal = (f: () => void) => { localSubs.add(f); return () => { loc
 export const submitOutgoing = (m: NewOutgoing) => outgoing.submit(m);
 export const retryLocal = (id: string) => outgoing.retry(id);
 export const isLocalId = (id: string) => outgoing.isLocal(id);
+export async function cancelLocalOutgoing(
+  id: string,
+  forceDrop = false,
+): Promise<{ outcome: "none" | "discarded" | "handed_to_core"; msg: NewOutgoing | null }> {
+  const res = await outgoing.cancelLocal(id, forceDrop);
+  if (res.outcome === "discarded" && res.msg) {
+    noteDraft(res.msg.peer, "");
+    await api.setDraft(res.msg.peer, "", res.msg.of).catch(() => {});
+  }
+  return res;
+}
 /** The recovery draft `d` of `peer` is the text of a send this session still holds: leave the box as the user left it (empty). */
 export const holdsDraft = (peer: string, d: string) => outgoing.holdsBody(peer, d);
-// A discarded message waits here for its chat's composer, which takes it only if it is empty.
-const restores = new Map<string, NewOutgoing>();
+/** A message waiting to be placed back in its chat's composer.
+ *  - `overwrite: false` (Discard of a failed message): fills an EMPTY box only.
+ *  - `overwrite: true` (Unsend): overwrites any existing draft entirely (user ruling 2026-12-06 m3bfa9e7ca7ad). */
+export interface PendingRestore {
+  msg: NewOutgoing;
+  overwrite: boolean;
+}
+const restores = new Map<string, PendingRestore>();
 const restoreSubs = new Set<() => void>();
 const subscribeRestore = (f: () => void) => { restoreSubs.add(f); return () => { restoreSubs.delete(f); }; };
 /** The words when a failed message of a thread that has gone is discarded: it stays, to read and copy. */
@@ -469,10 +503,15 @@ export function discardLocal(id: string) {
   }
   const m = outgoing.discard(id);
   if (!m) return;
-  restores.set(m.peer, m); restoreSubs.forEach((f) => f());
+  restores.set(m.peer, { msg: m, overwrite: false }); restoreSubs.forEach((f) => f());
+}
+/** Put an unsent message back into its conversation's composer, overwriting any existing draft. */
+export function restoreUnsent(msg: NewOutgoing) {
+  restores.set(msg.peer, { msg, overwrite: true });
+  restoreSubs.forEach((f) => f());
 }
 export const usePendingRestore = (peer: string) => useSyncExternalStore(subscribeRestore, () => restores.get(peer) ?? null);
-export function takeRestore(peer: string): NewOutgoing | null {
+export function takeRestore(peer: string): PendingRestore | null {
   const m = restores.get(peer) ?? null;
   if (m) { restores.delete(peer); restoreSubs.forEach((f) => f()); }
   return m;
@@ -532,6 +571,7 @@ function onEvent(e: HcEvent) {
     }
     case "chat": schedule("chats"); chatChanged(e.peer); schedule("transfers"); break;
     case "chat_filled": schedule("chats"); chatChanged(e.peer, true); break;
+    case "unread_removed": schedule("chats"); chatChanged(e.peer, true); schedule("transfers"); break;
     case "incoming": typingEnded(e.peer); schedule("chats"); chatChanged(e.peer); break;
     case "file_lifecycle": schedule("state"); schedule("transfers"); break;
     // a hub that connects brings its threads, one that goes takes them: the list follows either

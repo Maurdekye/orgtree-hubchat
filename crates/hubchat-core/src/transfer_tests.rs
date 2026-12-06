@@ -411,7 +411,24 @@ async fn staged_copies_are_collected_after_success_and_deletion_but_failed_mail_
     store
         .set_state("failed-copy", "failed", Some("offline"))
         .unwrap();
+    // Unsend window stays open while sent/delivered: private copy stays until read or deleted.
     store.set_state("sent-copy", "sent", None).unwrap();
+    engine.clean_staging().await;
+    assert!(
+        store.message("sent-copy").unwrap().unwrap().attachments[0]
+            .staged_path
+            .is_some(),
+        "sent message keeps staged copy until unsend window closes (read)"
+    );
+    store.set_state("sent-copy", "delivered", None).unwrap();
+    engine.clean_staging().await;
+    assert!(
+        store.message("sent-copy").unwrap().unwrap().attachments[0]
+            .staged_path
+            .is_some(),
+        "delivered unread message keeps staged copy until unsend window closes (read)"
+    );
+    store.set_state("sent-copy", "read", None).unwrap();
     engine.delete_message("deleted-copy").await.unwrap();
     engine.clean_staging().await;
     let sent = store
@@ -437,12 +454,12 @@ async fn staged_copies_are_collected_after_success_and_deletion_but_failed_mail_
         b"abc",
         "never delete the user's original"
     );
-    // A process can stop after a successful queue-state transaction, before unlink.
+    // A process can stop after a successful read-state transaction, before unlink.
     engine
         .send(outgoing("restart-clean", &[(&source, 3)]))
         .await
         .unwrap();
-    store.set_state("restart-clean", "sent", None).unwrap();
+    store.set_state("restart-clean", "read", None).unwrap();
     drop(engine);
     drop(store);
     let store = Store::open(&db).unwrap();
@@ -496,7 +513,7 @@ async fn failed_staging_unlink_stays_durable_for_retry() {
     let held = PathBuf::from(&path).with_extension("held");
     std::fs::rename(&path, &held).unwrap();
     std::fs::create_dir(&path).unwrap();
-    store.set_state("cleanup-error", "sent", None).unwrap();
+    store.set_state("cleanup-error", "read", None).unwrap();
     engine.clean_staging().await;
     assert!(
         store.message("cleanup-error").unwrap().unwrap().attachments[0]

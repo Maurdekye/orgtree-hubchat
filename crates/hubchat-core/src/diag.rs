@@ -93,6 +93,7 @@ pub fn err_kind(e: &Error) -> String {
         Error::LocalBusy => "local-busy".into(),
         Error::FilePaused => "file-paused".into(),
         Error::Cancelled => "cancelled".into(),
+        Error::Refused(_) => "refused".into(),
         Error::SaveDownload(e) => format!("save-download:{}", io_kind(e)),
         Error::Io(e) => io_kind(e),
     }

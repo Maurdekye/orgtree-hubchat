@@ -186,7 +186,7 @@ pub fn event(app: &AppHandle, event: &Event) {
             if v.owner == *owner { v.typing.remove(hubchat_core::chat::contact(peer)); }
             drop(v); changed(app);
         }
-        Event::Chat { .. } | Event::Directory | Event::Hub { .. } => changed(app),
+        Event::Chat { .. } | Event::ChatFilled { .. } | Event::UnreadRemoved { .. } | Event::Directory | Event::Hub { .. } => changed(app),
         _ => {}
     }
 }

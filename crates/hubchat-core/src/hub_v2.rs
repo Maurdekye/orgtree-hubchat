@@ -46,6 +46,10 @@ pub struct SyncedMessage {
 /// Mail hub 2.8.0): Read receipts off still syncs our devices.
 pub const PRIVATE_READ: &str = "private_read";
 
+/// The hub can atomically cancel sending an unread message (`POST /api/messages/{id}/cancel`,
+/// Mail hub 2.9.0) and honours `read_receipts` on `delivered` receipts.
+pub const CANCEL_SEND: &str = "cancel_send";
+
 impl SyncedMessage {
     /// Read by its reader on any of the reader's devices: a read receipt, or
     /// (Read receipts off) the private mark. For mail we received.
@@ -165,7 +169,13 @@ fn present_text<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<O
 #[derive(Debug, Clone)]
 pub enum Change {
     Message(Box<SyncedMessage>),
-    Deleted(String),
+    Deleted {
+        id: String,
+        /// Present on recipient cancel tombstones (Mail hub 2.9.0) so lazy-history
+        /// devices can decrement `old_unread` for a message not stored locally.
+        from: Option<String>,
+        thread: Option<String>,
+    },
     /// A change type this client doesn't know (ignored, per the contract).
     Other,
 }
@@ -179,7 +189,11 @@ impl<'de> Deserialize<'de> for Change {
                 _ => Change::Other,
             },
             Some("deleted") => match v.get("id").and_then(|i| i.as_str()) {
-                Some(id) => Change::Deleted(id.to_owned()),
+                Some(id) => Change::Deleted {
+                    id: id.to_owned(),
+                    from: v.get("from").and_then(|f| f.as_str()).map(str::to_owned),
+                    thread: v.get("thread").and_then(|t| t.as_str()).map(str::to_owned),
+                },
                 None => Change::Other,
             },
             _ => Change::Other,
@@ -603,6 +617,46 @@ impl HubClient {
         }).await
     }
 
+    /// Cancel sending an unread message on this hub (Mail hub 2.9.0, feature
+    /// `cancel_send`): removes the message on both sides if still unread.
+    /// 409 maps to `Error::Refused(detail)` with the hub's exact reason.
+    pub async fn cancel_message(&self, me: &Identity, id: &str) -> Result<()> {
+        self.session_work(async {
+            let path = format!("/api/messages/{}/cancel", urlencode(id));
+            let wire = crate::diag::Wire::start(self.address().as_str(), "POST", &path);
+            let resp = match self
+                .http
+                .post(self.address().join(&path))
+                .header("X-Org-Auth", me.auth_header())
+                .timeout(Duration::from_secs(30))
+                .send()
+                .await
+            {
+                Ok(resp) => resp,
+                Err(e) => {
+                    let e = Error::from(e);
+                    wire.failed(&e);
+                    return Err(e);
+                }
+            };
+            let status = resp.status().as_u16();
+            let answer: Result<()> = match check(resp).await {
+                Ok(_) => Ok(()),
+                Err(Error::Hub { status: 409, detail }) => Err(Error::Refused(detail)),
+                Err(Error::Hub { status: 404, .. }) => {
+                    Err(Error::Refused("This message is no longer on the hub".into()))
+                }
+                Err(Error::Hub { status: 405, .. }) => {
+                    Err(Error::Refused("This hub doesn't support unsending messages yet".into()))
+                }
+                Err(e) => Err(e),
+            };
+            wire.answered(status, &answer);
+            answer
+        })
+        .await
+    }
+
     /// Delete our copy of a whole conversation.
     pub async fn delete_conversation(&self, me: &Identity, with: &str) -> Result<u64> {
         self.session_work(async {
@@ -750,6 +804,9 @@ impl HubClient {
                     // a notification names its thread and opens it (Mail hub 2.7.0;
                     // an older hub ignores the key)
                     "threads": true,
+                    // the service worker supports clear/silent retraction pushes on cancel
+                    // (Mail hub 2.9.0; an older hub ignores the key)
+                    "cancel_send": true,
                 }),
                 Duration::from_secs(15),
             )

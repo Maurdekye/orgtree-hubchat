@@ -125,7 +125,9 @@ async fn a_hub_is_handed_the_subscription_once_and_again_when_it_changes() {
             "p256dh": "p".repeat(87), "auth": "a".repeat(22), "vapid": "v".repeat(43), "navigate": "https://chat.example/", "preview": true,
             // 1.6.0: this app opens a thread's own chat, so a 2.7.0 hub titles and links a thread's message by its
             // thread (an older hub ignores the key)
-            "threads": true})
+            "threads": true,
+            // 1.7.0: service worker supports quiet retraction pushes (`clear: true`, `silent: true`) on unsend
+            "cancel_send": true})
     );
     assert_eq!(state(&e), ["registered"]);
     // the same again is not sent again

@@ -422,6 +422,18 @@ export interface NewOutgoing {
   of?: string;
 }
 
+/** Composer state returned by `hc_cancel_message` ("Unsend") so the message box
+ *  is restored exactly as it was before sending. */
+export interface UnsentDraft {
+  peer: string;
+  body: string;
+  reply_to: string | null;
+  replies?: string[];
+  answers?: Answer[];
+  attachments: NewAttachment[];
+  missing_attachments?: string[];
+}
+
 /** A question card's preset options: pick one, or (multiple) one or more. */
 export interface QuestionMeta {
   options: string[];
@@ -459,6 +471,8 @@ export interface Devices {
 export type HcEvent =
   | { type: "file_lifecycle" }
   | { type: "chat"; peer: string }
+  /** An unread incoming message was removed (e.g. cancelled by its sender). */
+  | { type: "unread_removed"; owner: string; peer: string }
   /** A hub connected later filled in older messages of a chat this device
    *  already had, possibly between rows on screen: re-read it in full. */
   | { type: "chat_filled"; peer: string }
@@ -687,6 +701,7 @@ export const makeApi = ({ invoke, listen, mediaUrl }: Transport) => ({
   /** Pin a chat to a hub; null = Automatic. */
   setSendHub: (peer: string, hub: string | null) => invoke<void>("hc_set_send_hub", { peer, hub }),
   deleteMessage: (id: string) => invoke<void>("hc_delete_message", { id }),
+  cancelMessage: (id: string) => invoke<UnsentDraft>("hc_cancel_message", { id }),
   deleteChat: (peer: string) => invoke<void>("hc_delete_chat", { peer }),
   draft: (peer: string) => invoke<string | null>("hc_draft", { peer }),
   /** `of`: the thread the box is open on (`Thread.of`); a save for a thread that has gone is not kept. */

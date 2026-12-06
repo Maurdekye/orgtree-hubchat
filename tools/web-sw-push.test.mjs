@@ -15,18 +15,45 @@ const source = readFileSync(new URL("../web/sw.template.js", import.meta.url), "
 
 /** The worker, started: its listeners, and what it showed, opened and told its pages. */
 function worker(windows = []) {
-  const handlers = {}, shown = [], opened = [], badges = [];
+  const handlers = {}, shown = [], opened = [], badges = [], closed = [];
+  const active = [];
   const self = {
     addEventListener: (name, f) => { handlers[name] = f; },
-    registration: { scope: SCOPE, showNotification: async (title, options) => { shown.push({ title, ...options }); } },
+    registration: {
+      scope: SCOPE,
+      showNotification: async (title, options) => {
+        const entry = { title, ...options };
+        shown.push(entry);
+        const tag = options?.tag;
+        for (let i = active.length - 1; i >= 0; i--) {
+          if (tag && active[i].tag === tag) active.splice(i, 1);
+        }
+        active.push({
+          title,
+          tag,
+          close: () => {
+            closed.push(tag);
+            const idx = active.findIndex((x) => x.tag === tag);
+            if (idx >= 0) active.splice(idx, 1);
+          },
+        });
+      },
+      getNotifications: async (filter) => {
+        const tag = filter?.tag;
+        return tag ? active.filter((n) => n.tag === tag) : [...active];
+      },
+    },
     clients: { matchAll: async () => windows, openWindow: async (url) => { opened.push(url); }, claim: async () => {} },
-    navigator: { setAppBadge: async (n) => { badges.push(n); } },
+    navigator: {
+      setAppBadge: async (n) => { badges.push(n); },
+      clearAppBadge: async () => { badges.push(0); },
+    },
     skipWaiting: async () => {},
   };
   vm.runInNewContext(source, { self, URL, caches: {}, fetch: async () => { throw new Error("no network in this test"); }, Response: { error: () => null } });
   /** Fire one event and wait for what it asked the browser to wait for. */
   const fire = async (name, event) => { let waited = Promise.resolve(); handlers[name]({ ...event, waitUntil: (p) => { waited = p; } }); await waited; };
-  return { fire, shown, opened, badges };
+  return { fire, shown, opened, badges, closed, active };
 }
 // what the worker made lives in its own realm: compared as plain data
 const plain = (v) => JSON.parse(JSON.stringify(v));
@@ -86,4 +113,48 @@ test("a subscription the browser changed: every open window is told", async () =
   const w = worker([{ url: SCOPE, postMessage: (m) => told.push(m) }, { url: SCOPE + "?2", postMessage: (m) => told.push(m) }]);
   await w.fire("pushsubscriptionchange", {});
   assert.deepEqual(plain(told), [{ t: "push-changed" }, { t: "push-changed" }]);
+});
+
+test("a clear push closes matching notifications without showing a cancelled notice, and updates the badge", async () => {
+  const w = worker();
+  await w.fire("push", { data: data(HUB) });
+  assert.equal(w.shown.length, 1);
+  assert.equal(w.active.length, 1);
+
+  await w.fire("push", { data: data({ web_push: 8030, clear: true, tags: ["hc-ann.3f9c2a", "hc-many"], app_badge: 0 }) });
+  assert.equal(w.shown.length, 1, "clear push must not show any fallback or cancelled notification");
+  assert.deepEqual(w.closed, ["hc-ann.3f9c2a"]);
+  assert.equal(w.active.length, 0);
+  assert.deepEqual(w.badges, [3, 0]);
+
+  await w.fire("push", { data: data({ web_push: 8030, clear: true, tags: ["hc-ann.3f9c2a"], app_badge: 2 }) });
+  assert.equal(w.shown.length, 1);
+  assert.deepEqual(w.badges, [3, 0, 2]);
+});
+
+test("a silent replacement push replaces the tag quietly with silent:true and renotify:false", async () => {
+  const w = worker();
+  await w.fire("push", {
+    data: data({
+      web_push: 8030,
+      notification: {
+        title: "Ann Example",
+        body: "Earlier unread",
+        navigate: SCOPE + "#/chat/ann.3f9c2a",
+        tag: "hc-ann.3f9c2a",
+        silent: true,
+      },
+      app_badge: 1,
+    }),
+  });
+  assert.deepEqual(plain(w.shown), [{
+    title: "Ann Example",
+    body: "Earlier unread",
+    tag: "hc-ann.3f9c2a",
+    renotify: false,
+    silent: true,
+    icon: SCOPE + "icons/icon-192.png",
+    data: { navigate: SCOPE + "#/chat/ann.3f9c2a" },
+  }]);
+  assert.deepEqual(w.badges, [1]);
 });

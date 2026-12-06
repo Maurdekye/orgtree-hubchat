@@ -1,0 +1,618 @@
+// Unsend an unread message in Hubchat (docket cancel-sending-a-message-until-it-is-read-mail-h).
+// Real Conversation, ChatRows, MessageView, Composer and CtxMenu mounted in an isolated DOM with a synthetic API:
+// nothing is opened, no window, no network, no live data or real clipboard.
+// Run under the repository Job limiter (HUBCHAT_JOB_CONTAINED=1, an assigned C:/orgtree-build or S:/orgtree/build output).
+// Phase green: every check passes. Phase red (HUBCHAT_PROOF_PHASE=red): new checks fail and control CT1 passes.
+import fs from 'node:fs';
+import path from 'node:path';
+import {boot} from './symmetry-s4-harness.mjs';
+
+const {mod, h, act, checks, settle, render, document, window} = await boot('cancel-send-entry.tsx');
+const {api, store, answers, Conversation, ChatRows, CtxMenu, closeMenu, OsCtx, PlatformCtx, WebCtx, ToastProbe} = mod;
+for (const k of ['getComputedStyle', 'MutationObserver']) Object.defineProperty(globalThis, k, {value: k === 'getComputedStyle' ? window[k].bind(window) : window[k], configurable: true});
+Object.defineProperty(globalThis, 'requestAnimationFrame', {value: f => setTimeout(f, 0), configurable: true, writable: true});
+Object.defineProperty(globalThis, 'cancelAnimationFrame', {value: clearTimeout, configurable: true, writable: true});
+window.HTMLElement.prototype.scrollIntoView = function () {};
+Object.defineProperty(window.navigator, 'clipboard', {value: {writeText: async () => {}}, configurable: true});
+if (!URL.createObjectURL) URL.createObjectURL = () => 'blob:fake-preview';
+if (!URL.revokeObjectURL) URL.revokeObjectURL = () => {};
+
+const HUB_NEW = 'https://new-hub.invalid';
+const HUB_OLD = 'https://old-hub.invalid';
+const MAYA = 'maya.e71f2b';
+const OLD_PEER = 'dan.112233';
+
+const hubs = [
+  {url: HUB_NEW, name: 'modern', state: 'connected', error: null, retry_at_ms: null, max_attachment_bytes: 1e9, features: ['sync', 'delete', 'cancel_send']},
+  {url: HUB_OLD, name: 'legacy', state: 'connected', error: null, retry_at_ms: null, max_attachment_bytes: 1e9, features: ['sync', 'delete']},
+];
+const directory = [
+  {address: MAYA, kind: 'person', org_name: '', username: 'maya', blurb: '', online: true, last_seen: null, hubs: [HUB_NEW]},
+  {address: OLD_PEER, kind: 'person', org_name: '', username: 'dan', blurb: '', online: true, last_seen: null, hubs: [HUB_OLD]},
+];
+
+const mkMsg = (id, peer, body, opts = {}) => ({
+  id,
+  peer,
+  outgoing: opts.outgoing ?? true,
+  body,
+  hub: opts.hub === undefined ? HUB_NEW : opts.hub,
+  kind: opts.kind ?? null,
+  reply_to: opts.reply_to ?? null,
+  replies: opts.replies,
+  question: opts.question,
+  answers: opts.answers,
+  created_at: `2026-12-06T12:00:${String(opts.sec ?? 10).padStart(2, '0')}Z`,
+  sent_at: null,
+  received_at: null,
+  state: opts.state ?? 'sent',
+  attachments: opts.attachments ?? [],
+  error: opts.error ?? null,
+  seen: opts.seen ?? true,
+  fetched_at: opts.state === 'fetched' ? '2026-12-06T12:00:11Z' : null,
+  delivered_at: opts.state === 'delivered' || opts.state === 'read' ? '2026-12-06T12:00:12Z' : null,
+  read_at: opts.state === 'read' ? '2026-12-06T12:00:15Z' : null,
+});
+
+const photoAtt = (local_id, name = 'pic.png') => ({
+  local_id,
+  hub_id: 'h-' + local_id,
+  hub: HUB_NEW,
+  name,
+  bytes: 1234,
+  state: 'ready',
+  saved_path: 'C:/fake/' + name,
+  source: 'C:/fake/' + name,
+  error: null,
+});
+
+const listeners = new Set();
+const emit = (ev) => { for (const fn of [...listeners]) fn(ev); };
+
+let platform = 'desktop';
+let os = 'windows';
+let isWebMode = false;
+let cancelFail = null;
+let cancelMissingAtts = [];
+const cancelCalls = [];
+let chatMsgs = {};
+let drafts = {};
+let draftAnswers = {};
+let sendGate = null;
+
+const resetData = () => {
+  platform = 'desktop';
+  os = 'windows';
+  isWebMode = false;
+  cancelCalls.length = 0;
+  cancelFail = null;
+  cancelMissingAtts = [];
+  sendGate = null;
+  drafts = {};
+  draftAnswers = {};
+  chatMsgs = {
+    [MAYA]: [
+      mkMsg('m-in', MAYA, 'hello from maya', {outgoing: false, state: 'received', seen: true, sec: 1}),
+      mkMsg('m-q', MAYA, 'Ship today?', {outgoing: false, state: 'received', seen: true, kind: 'question', question: {options: ['Yes', 'Wait'], multiple: false}, sec: 2}),
+      mkMsg('m-read', MAYA, 'already read msg', {outgoing: true, state: 'read', sec: 3}),
+      mkMsg('m-fail', MAYA, 'failed msg', {outgoing: true, state: 'failed', error: 'hub refused', sec: 4}),
+      mkMsg('m-queued', MAYA, 'queued msg', {outgoing: true, state: 'queued', hub: null, sec: 5}),
+      mkMsg('m-sent', MAYA, 'sent unread msg', {outgoing: true, state: 'sent', sec: 6}),
+      mkMsg('m-deliv', MAYA, 'delivered unread msg', {outgoing: true, state: 'delivered', sec: 7}),
+      mkMsg('m-photo', MAYA, '', {outgoing: true, state: 'sent', attachments: [photoAtt('att-1')], sec: 8}),
+      mkMsg('m-photo-read', MAYA, '', {outgoing: true, state: 'read', attachments: [photoAtt('att-2')], sec: 9}),
+    ],
+    [OLD_PEER]: [
+      mkMsg('m-old-sent', OLD_PEER, 'old hub sent', {outgoing: true, state: 'sent', hub: HUB_OLD, sec: 1}),
+      mkMsg('m-old-queued', OLD_PEER, 'old hub queued', {outgoing: true, state: 'queued', hub: null, sec: 2}),
+    ],
+  };
+};
+resetData();
+
+const chatSummaries = () => Object.entries(chatMsgs)
+  .filter(([, list]) => list.length > 0)
+  .map(([peer, list]) => ({
+    peer,
+    last: list[list.length - 1],
+    unread: list.filter(m => !m.outgoing && !m.seen).length,
+    needs_answer: 0,
+  }));
+
+Object.assign(api, {
+  state: async () => ({me: {id: 'me', address: 'scratch.123456', name: 'Me', about: ''}, hubs, platform, recovery_saved: true, file_background_hint: null}),
+  chats: async () => chatSummaries(),
+  directory: async () => directory,
+  threads: async () => [],
+  transfers: async () => ({rows: [], next: null}),
+  onEvent: async (fn) => { listeners.add(fn); return () => { listeners.delete(fn); }; },
+  draft: async (peer) => drafts[peer] ?? '',
+  setDraft: async (peer, body) => { drafts[peer] = body; },
+  draftAnswers: async (peer) => draftAnswers[peer] ?? {replies: [], picks: {}},
+  setDraftAnswers: async (peer, a) => { draftAnswers[peer] = a; },
+  cardAnswers: async (peer, ids) => {
+    const set = new Set(ids || []);
+    return (chatMsgs[peer] ?? []).filter(m => {
+      if (set.has(m.id) && m.kind === 'question') return true;
+      const rids = m.replies?.length > 1 ? m.replies : (m.reply_to ? [m.reply_to] : []);
+      return rids.some(id => set.has(id)) || (m.answers ?? []).some(a => set.has(a.question));
+    }).map(m => ({...m}));
+  },
+  setupStatus: async () => null,
+  sendRoute: async () => ({pinned: null, automatic: null, next: null, hubs: []}),
+  loadOlder: async () => ({added: 0, more: [], unreachable: []}),
+  composing: async () => {},
+  chat: async (p, opts) => {
+    const list = (chatMsgs[p] ?? []).map(m => ({...m}));
+    if (opts?.before) {
+      const idx = list.findIndex(m => m.id === opts.before.id);
+      return idx <= 0 ? [] : list.slice(0, idx);
+    }
+    return list;
+  },
+  message: async (id) => {
+    for (const list of Object.values(chatMsgs)) {
+      const hit = list.find(m => m.id === id);
+      if (hit) return {...hit};
+    }
+    return null;
+  },
+  send: async (m) => {
+    if (sendGate) await sendGate;
+    chatMsgs[m.peer] = [...(chatMsgs[m.peer] ?? []), mkMsg(m.id, m.peer, m.body, {
+      outgoing: true,
+      state: 'sent',
+      reply_to: m.reply_to ?? null,
+      replies: m.replies,
+      answers: m.answers,
+      attachments: (m.attachments ?? []).map((a, i) => ({
+        local_id: 'att-sent-' + i,
+        hub_id: 'h-' + i,
+        hub: HUB_NEW,
+        name: a.name,
+        bytes: a.bytes,
+        state: 'uploaded',
+        saved_path: null,
+        source: a.source,
+        error: null,
+      })),
+      sec: 50,
+    })];
+    emit({type: 'chat', peer: m.peer});
+  },
+  cancelMessage: async (id) => {
+    cancelCalls.push(id);
+    if (cancelFail) throw new Error(cancelFail);
+    for (const [peer, list] of Object.entries(chatMsgs)) {
+      const idx = list.findIndex(m => m.id === id);
+      if (idx >= 0) {
+        const [removed] = list.splice(idx, 1);
+        emit({type: 'chat_filled', peer});
+        const keptAtts = (removed.attachments ?? [])
+          .filter(a => !cancelMissingAtts.includes(a.name))
+          .map(a => ({name: a.name, bytes: a.bytes, source: a.source || ('C:/staged/' + a.name)}));
+        const missing = (removed.attachments ?? [])
+          .filter(a => cancelMissingAtts.includes(a.name))
+          .map(a => a.name);
+        return {
+          peer,
+          body: removed.body,
+          reply_to: removed.reply_to ?? null,
+          replies: removed.replies ?? [],
+          answers: removed.answers ?? [],
+          attachments: keptAtts,
+          missing_attachments: missing,
+        };
+      }
+    }
+    throw new Error('Message not found');
+  },
+  markRead: async () => {},
+  localOrgtreeOrgs: async () => [],
+  orgtreeLinks: async () => false,
+  fileInfo: async (src) => ({name: src.split(/[\\/]/).pop() || 'file.bin', bytes: 321}),
+  filePreview: async () => new Uint8Array([137, 80, 78, 71]).buffer,
+  attachmentPreview: async () => new Uint8Array([137, 80, 78, 71]).buffer,
+  mediaUrl: async () => 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+});
+
+await act(async () => { await store.startStore(); });
+await store.refreshAll();
+
+const wait = (ms = 60) => act(async () => { await new Promise(r => setTimeout(r, ms)); });
+const items = () => [...document.querySelectorAll('[role="menuitem"]')];
+const labels = () => items().map(e => e.textContent.trim());
+const pick = (label) => items().find(e => e.textContent.trim() === label);
+const hasUndoIcon = (el) => !!el?.querySelector('svg path[d^="M12.5 8c-2.65 0-5.05.99-6.9 2.6L2 7v9h9"]');
+const toasts = () => document.getElementById('toasts')?.textContent ?? '';
+const composerTa = () => document.querySelector('.composer textarea');
+const noop = () => {};
+const check = (name, ok) => { checks.push({name, ok: !!ok}); console.log((ok ? 'PASS ' : 'FAIL ') + name); };
+
+const group = async (id, fn) => {
+  try { await fn(); }
+  catch (e) { check(id + ' threw: ' + (e?.message || e), false); }
+  finally {
+    await act(async () => { closeMenu(); });
+    answers.forgetDraftAnswers();
+    resetData();
+    await act(async () => {
+      await store.refreshAll();
+      emit({type: 'chat_filled', peer: MAYA});
+      emit({type: 'chat_filled', peer: OLD_PEER});
+    });
+    await render(null);
+    await wait(50);
+  }
+};
+
+const rightClick = async (el) => {
+  await act(async () => { el.dispatchEvent(new window.MouseEvent('contextmenu', {bubbles: true, cancelable: true, clientX: 40, clientY: 40})); });
+  await settle();
+};
+
+const clickEl = async (el) => {
+  if (!el) return;
+  await act(async () => { el.click(); });
+  await settle();
+};
+
+const typeInBox = async (val) => {
+  const ta = composerTa();
+  const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;
+  await act(async () => {
+    setter.call(ta, val);
+    ta.dispatchEvent(new window.Event('input', {bubbles: true}));
+  });
+  await settle();
+};
+
+const keyInBox = async (key, opts = {}) => {
+  const ta = composerTa();
+  await act(async () => {
+    ta.dispatchEvent(new window.KeyboardEvent('keydown', {key, bubbles: true, cancelable: true, ...opts}));
+  });
+  await settle();
+};
+
+const LiveChatRows = ({selected}) => {
+  const snap = store.useSnap();
+  return h('div', {id: 'proof-chat-rows'}, h(ChatRows, {rows: snap.chats, selected, onOpen: noop, onInfo: noop, onCloseDm: noop}));
+};
+
+const wrap = (children) => h(OsCtx.Provider, {value: os},
+  h(PlatformCtx.Provider, {value: platform},
+    h(WebCtx.Provider, {value: isWebMode}, h('div', null, children, h(CtxMenu), h(ToastProbe)))));
+
+const mountConv = async (peer = MAYA) => {
+  await render(wrap(h('div', null,
+    h(LiveChatRows, {selected: peer}),
+    h(Conversation, {peer, onBack: noop, onContact: noop, onMenu: noop, onOpenAddr: noop, onContactInfo: noop}),
+  )));
+  await wait(80);
+};
+
+// CT1: Positive control — desktop right-click has standard entries and hover bar stays clean (no Unsend)
+await group('CT1', async () => {
+  await mountConv(MAYA);
+  const row = document.getElementById('m-m-sent');
+  const bubble = row?.querySelector('.bubble');
+  const hoverTitles = [...(row?.querySelectorAll('.msg-actions button') ?? [])].map(b => b.getAttribute('title'));
+  await rightClick(bubble);
+  const L = labels();
+  check('CT1 control: desktop menu has Reply, Copy text, Message info; hover bar has no Unsend',
+    L.includes('Reply') && L.includes('Copy text') && L.includes('Message info') && !hoverTitles.includes('Unsend'));
+});
+
+// C1: Desktop right-click shows "Unsend" (undo icon, danger/bad style) on queued, sent, delivered
+await group('C1', async () => {
+  await mountConv(MAYA);
+  for (const id of ['m-queued', 'm-sent', 'm-deliv']) {
+    const bubble = document.getElementById('m-' + id)?.querySelector('.bubble');
+    await rightClick(bubble);
+    const L = labels();
+    const item = pick('Unsend');
+    const infoIdx = L.indexOf('Message info');
+    const unsendIdx = L.indexOf('Unsend');
+    check(`C1 ${id}: shows "Unsend" with undo icon & danger class after Message info`,
+      !!item && unsendIdx > infoIdx && hasUndoIcon(item) && item.classList.contains('bad'));
+    await act(async () => { closeMenu(); });
+  }
+});
+
+// C2: Hidden on read, failed, incoming, and sent on older hub without cancel_send (still shown on queued)
+await group('C2', async () => {
+  await mountConv(MAYA);
+  for (const id of ['m-read', 'm-fail', 'm-in']) {
+    const bubble = document.getElementById('m-' + id)?.querySelector('.bubble');
+    await rightClick(bubble);
+    check(`C2 ${id}: "Unsend" hidden`, !pick('Unsend'));
+    await act(async () => { closeMenu(); });
+  }
+  await mountConv(OLD_PEER);
+  await rightClick(document.getElementById('m-m-old-sent')?.querySelector('.bubble'));
+  check('C2 old-hub sent without cancel_send feature: "Unsend" hidden', !pick('Unsend'));
+  await act(async () => { closeMenu(); });
+  await rightClick(document.getElementById('m-m-old-queued')?.querySelector('.bubble'));
+  check('C2 old-hub queued (local only): "Unsend" shown', !!pick('Unsend'));
+});
+
+// C3: Clicking "Unsend" acts immediately (no modal), removes row completely (no placeholder),
+// falls back chat preview, toasts "Message unsent", and restores text + attachments + replies + question picks!
+await group('C3', async () => {
+  chatMsgs[MAYA] = [
+    mkMsg('m-in', MAYA, 'hello from maya', {outgoing: false, state: 'received', seen: true, sec: 1}),
+    mkMsg('m-q', MAYA, 'Ship today?', {outgoing: false, state: 'received', seen: true, kind: 'question', question: {options: ['Yes', 'Wait'], multiple: false}, sec: 2}),
+    mkMsg('m-prev', MAYA, 'previous message', {outgoing: true, state: 'read', sec: 3}),
+    mkMsg('m-last', MAYA, 'unsend me @net:maya.e71f2b', {
+      outgoing: true,
+      state: 'delivered',
+      reply_to: 'm-in',
+      replies: ['m-in', 'm-q'],
+      answers: [{question: 'm-q', picked: ['Yes']}],
+      attachments: [photoAtt('att-restore', 'diagram.png')],
+      sec: 4,
+    }),
+  ];
+  await act(async () => {
+    await store.refreshAll();
+    emit({type: 'chat_filled', peer: MAYA});
+  });
+  await mountConv(MAYA);
+  const bubble = document.getElementById('m-m-last')?.querySelector('.bubble');
+  await rightClick(bubble);
+  await clickEl(pick('Unsend'));
+  await wait(140);
+  const timelineText = document.querySelector('.timeline')?.textContent || '';
+  const listText = document.getElementById('proof-chat-rows')?.textContent || '';
+  const replyText = document.querySelector('.composer .replybar')?.textContent || '';
+  const ansText = document.querySelector('.composer .ansrow')?.textContent || '';
+  const hasAtt = !!document.querySelector('.composer .attrow [title*="diagram.png"]');
+  const c3Parts = {
+    call: cancelCalls.length === 1 && cancelCalls[0] === 'm-last',
+    gone: !document.getElementById('m-m-last'),
+    noDialog: !document.querySelector('[role="dialog"]'),
+    noTimelineText: !timelineText.includes('unsend me'),
+    previewFallback: listText.includes('previous message') && !listText.includes('unsend me'),
+    boxText: composerTa()?.value === 'unsend me @net:maya.e71f2b',
+    reply: replyText.includes('hello from maya'),
+    ans: ansText.includes('Yes'),
+    att: hasAtt,
+    toast: toasts().includes('Message unsent'),
+  };
+  if (!Object.values(c3Parts).every(Boolean)) console.log('C3_DEBUG', JSON.stringify({c3Parts, box: composerTa()?.value, listText, replyText, ansText, toasts: toasts()}));
+  check('C3 unsend removes row (no modal/placeholder), falls back preview, restores text/att/reply/question pick',
+    Object.values(c3Parts).every(Boolean));
+});
+
+// C3b: Unsend OVERWRITES any existing draft in the composer (text, replies, picks) per user ruling m3bfa9e7ca7ad
+await group('C3b', async () => {
+  await mountConv(MAYA);
+  await typeInBox('newer draft text');
+  await act(async () => { answers.addReplies(MAYA, ['m-in']); });
+  await wait(40);
+  const bubble = document.getElementById('m-m-sent')?.querySelector('.bubble');
+  await rightClick(bubble);
+  await clickEl(pick('Unsend'));
+  await wait(120);
+  check('C3b unsend overwrites existing draft text and clears unrelated draft replies (no merge, no undo toast)',
+    composerTa()?.value === 'sent unread msg'
+    && !document.querySelector('.composer .replybar')
+    && !toasts().toLowerCase().includes('undo'));
+});
+
+// C3c: Unsend with a missing local attachment copy names which attachment couldn't be restored
+await group('C3c', async () => {
+  cancelMissingAtts = ['gone.pdf'];
+  chatMsgs[MAYA] = [
+    mkMsg('m-att-miss', MAYA, 'with files', {
+      outgoing: true,
+      state: 'sent',
+      attachments: [photoAtt('a1', 'kept.png'), photoAtt('a2', 'gone.pdf')],
+      sec: 5,
+    }),
+  ];
+  await act(async () => {
+    await store.refreshAll();
+    emit({type: 'chat_filled', peer: MAYA});
+  });
+  await mountConv(MAYA);
+  await rightClick(document.getElementById('m-m-att-miss')?.querySelector('.bubble'));
+  await clickEl(pick('Unsend'));
+  await wait(120);
+  check('C3c missing attachment copy names which attachment could not be restored while restoring kept ones',
+    composerTa()?.value === 'with files'
+    && !!document.querySelector('.composer .attrow [title*="kept.png"]')
+    && !document.querySelector('.composer .attrow [title*="gone.pdf"]')
+    && toasts().includes('gone.pdf'));
+});
+
+// C4: Hub 409 refusals ("Already read..." and "Already delivered...") keep row intact, keep composer untouched, toast exact reason
+await group('C4', async () => {
+  await mountConv(MAYA);
+  await typeInBox('keep my draft');
+  for (const [id, msg] of [
+    ['m-sent', "Already read, so it can't be unsent"],
+    ['m-deliv', "Already delivered, so it can't be unsent"],
+  ]) {
+    cancelFail = msg;
+    await rightClick(document.getElementById('m-' + id)?.querySelector('.bubble'));
+    await clickEl(pick('Unsend'));
+    await wait(80);
+    check(`C4 ${id} refusal: keeps row, preserves composer, and shows exact toast`,
+      !!document.getElementById('m-' + id) && composerTa()?.value === 'keep my draft' && toasts().includes(msg));
+  }
+});
+
+// C5: Android single-message selection bar shows "Unsend" (undo icon) on cancellable outgoing, hides on read
+await group('C5', async () => {
+  platform = 'android';
+  await mountConv(MAYA);
+  const sentBubble = document.getElementById('m-m-sent')?.querySelector('.bubble');
+  await act(async () => {
+    sentBubble.dispatchEvent(new window.MouseEvent('pointerdown', {bubbles: true, cancelable: true, clientX: 20, clientY: 20}));
+  });
+  await wait(520);
+  await act(async () => {
+    sentBubble.dispatchEvent(new window.MouseEvent('pointerup', {bubbles: true, cancelable: true, clientX: 20, clientY: 20}));
+  });
+  const btn = document.querySelector('.appbar.select button[aria-label="Unsend"]');
+  check('C5 android selection bar: shows Unsend button with undo icon for outgoing unread',
+    !!btn && hasUndoIcon(btn));
+  if (btn) {
+    await clickEl(btn);
+    await wait(100);
+  }
+  check('C5 android unsend: unsends immediately, restores text into box, and clears selection',
+    cancelCalls.includes('m-sent') && !document.getElementById('m-m-sent') && composerTa()?.value === 'sent unread msg' && !document.querySelector('.appbar.select'));
+
+  const readBubble = document.getElementById('m-m-read')?.querySelector('.bubble');
+  await act(async () => {
+    readBubble.dispatchEvent(new window.MouseEvent('pointerdown', {bubbles: true, cancelable: true, clientX: 20, clientY: 20}));
+  });
+  await wait(520);
+  await act(async () => {
+    readBubble.dispatchEvent(new window.MouseEvent('pointerup', {bubbles: true, cancelable: true, clientX: 20, clientY: 20}));
+  });
+  check('C5 android selection bar: hidden on read message',
+    !!document.querySelector('.appbar.select') && !document.querySelector('.appbar.select button[aria-label="Unsend"]'));
+});
+
+// C6: Android picture long-press sheet shows Unsend on unread outgoing photo and hides on read photo
+await group('C6', async () => {
+  platform = 'android';
+  await mountConv(MAYA);
+  const unreadPic = document.querySelector('#m-m-photo .att-img[data-att]');
+  await rightClick(unreadPic);
+  check('C6 android picture sheet: shows Unsend on unread outgoing photo', !!pick('Unsend'));
+  await act(async () => { closeMenu(); });
+  const readPic = document.querySelector('#m-m-photo-read .att-img[data-att]');
+  await rightClick(readPic);
+  check('C6 android picture sheet: hides Unsend on read outgoing photo', !pick('Unsend'));
+});
+
+// C7: Local optimistic message (submitted before api.send resolves) unsends cleanly and restores into box
+await group('C7', async () => {
+  let releaseSend = null;
+  sendGate = new Promise(r => { releaseSend = r; });
+  await mountConv(MAYA);
+  await act(async () => {
+    store.submitOutgoing({id: 'm-opt', peer: MAYA, body: 'optimistic msg', attachments: []});
+  });
+  await wait(60);
+  const optBubble = document.getElementById('m-m-opt')?.querySelector('.bubble');
+  await rightClick(optBubble);
+  const btn = pick('Unsend');
+  check('C7 optimistic row: shows Unsend while sending', !!btn);
+  if (btn) {
+    const p = clickEl(btn);
+    releaseSend();
+    await p;
+    await wait(120);
+  } else {
+    releaseSend();
+  }
+  check('C7 optimistic row: unsent cleanly and restored text into composer',
+    !document.getElementById('m-m-opt') && composerTa()?.value === 'optimistic msg' && toasts().includes('Message unsent'));
+});
+
+// C8: Ctrl+Z (Cmd+Z on macOS) in EMPTY box unsends latest outgoing message silently; Up arrow left untouched
+await group('C8', async () => {
+  // C8a: Desktop Windows Ctrl+Z in empty box unsends newest outgoing unread message
+  chatMsgs[MAYA] = [
+    mkMsg('m-prev', MAYA, 'older read', {outgoing: true, state: 'read', sec: 1}),
+    mkMsg('m-latest', MAYA, 'latest unread', {outgoing: true, state: 'sent', sec: 2}),
+    mkMsg('m-reply', MAYA, 'peer replied after', {outgoing: false, state: 'received', sec: 3}),
+  ];
+  await act(async () => { await store.refreshAll(); emit({type: 'chat_filled', peer: MAYA}); });
+  await mountConv(MAYA);
+  // Up arrow must NOT unsend (left untouched per m19676d17bbd9)
+  await keyInBox('ArrowUp');
+  await wait(60);
+  check('C8e ArrowUp in empty box leaves messages untouched', cancelCalls.length === 0 && !!document.getElementById('m-m-latest'));
+
+  // With text in box, Ctrl+Z must NOT unsend (keeps normal undo)
+  await typeInBox('typing something');
+  await keyInBox('z', {ctrlKey: true});
+  await wait(60);
+  check('C8b Ctrl+Z with text in box does not unsend', cancelCalls.length === 0 && !!document.getElementById('m-m-latest'));
+
+  // Clear box -> empty -> Ctrl+Z unsends m-latest and restores it into box
+  await typeInBox('');
+  await keyInBox('z', {ctrlKey: true});
+  await wait(120);
+  check('C8a Ctrl+Z in empty box unsends most recent outgoing message and restores it',
+    cancelCalls.length === 1 && cancelCalls[0] === 'm-latest' && !document.getElementById('m-m-latest') && composerTa()?.value === 'latest unread');
+});
+
+await group('C8c-att-blocks-ctrlz', async () => {
+  // With an attachment already in the box (no text), box is NOT empty -> Ctrl+Z must NOT unsend
+  chatMsgs[MAYA] = [
+    mkMsg('m-att1', MAYA, '', {outgoing: true, state: 'sent', attachments: [photoAtt('a-keep', 'first.png')], sec: 1}),
+    mkMsg('m-other', MAYA, 'second unread', {outgoing: true, state: 'sent', sec: 2}),
+  ];
+  await act(async () => { await store.refreshAll(); emit({type: 'chat_filled', peer: MAYA}); });
+  await mountConv(MAYA);
+  // Unsend m-att1 via menu so the composer now holds an attachment with empty text
+  await rightClick(document.getElementById('m-m-att1')?.querySelector('.bubble'));
+  await clickEl(pick('Unsend'));
+  await wait(120);
+  cancelCalls.length = 0;
+  // Now box has text === '' and 1 attachment (first.png) -> Ctrl+Z must NOT unsend m-other
+  await keyInBox('z', {ctrlKey: true});
+  await wait(80);
+  check('C8c Ctrl+Z with attachment in box (no text) does not unsend',
+    cancelCalls.length === 0 && !!document.getElementById('m-m-other') && !!document.querySelector('.composer .attrow [title*="first.png"]'));
+});
+
+await group('C8-mac-web', async () => {
+  // macOS Cmd+Z on Web
+  os = 'macos';
+  isWebMode = true;
+  chatMsgs[MAYA] = [
+    mkMsg('m-mac', MAYA, 'sent on mac web', {outgoing: true, state: 'delivered', sec: 1}),
+  ];
+  await act(async () => { await store.refreshAll(); emit({type: 'chat_filled', peer: MAYA}); });
+  await mountConv(MAYA);
+  await keyInBox('z', {metaKey: true});
+  await wait(120);
+  check('C8a-mac Cmd+Z in empty box on macOS Web unsends and restores',
+    cancelCalls.length === 1 && cancelCalls[0] === 'm-mac' && composerTa()?.value === 'sent on mac web');
+});
+
+await group('C8d-silent-read', async () => {
+  // Silent when unsend not possible (latest outgoing is read)
+  chatMsgs[MAYA] = [
+    mkMsg('m-read-only', MAYA, 'already read', {outgoing: true, state: 'read', sec: 1}),
+  ];
+  await act(async () => { await store.refreshAll(); emit({type: 'chat_filled', peer: MAYA}); });
+  await mountConv(MAYA);
+  await wait(40);
+  const toastsBefore = toasts();
+  await keyInBox('z', {ctrlKey: true});
+  await wait(80);
+  check('C8d Ctrl+Z when latest outgoing is read silently does nothing (no call, no toast)',
+    cancelCalls.length === 0 && composerTa()?.value === '' && toasts() === toastsBefore);
+});
+
+await group('C8d-silent-409', async () => {
+  // Silent on hub 409 refusal too (e.g. delivered to no-read-receipts recipient)
+  chatMsgs[MAYA] = [
+    mkMsg('m-norr', MAYA, 'delivered no-rr', {outgoing: true, state: 'delivered', sec: 1}),
+  ];
+  cancelFail = "Already delivered, so it can't be unsent";
+  await act(async () => { await store.refreshAll(); emit({type: 'chat_filled', peer: MAYA}); });
+  await mountConv(MAYA);
+  const toastsBefore409 = toasts();
+  await keyInBox('z', {ctrlKey: true});
+  await wait(80);
+  check('C8d-409 Ctrl+Z on hub 409 refusal silently does nothing (no toast, keeps row)',
+    cancelCalls.includes('m-norr') && !!document.getElementById('m-m-norr') && composerTa()?.value === '' && toasts() === toastsBefore409);
+});
+
+const out = process.env.HUBCHAT_RENDERER_OUT;
+const passed = checks.every(c => c.ok);
+const phase = process.env.HUBCHAT_PROOF_PHASE || 'green';
+fs.writeFileSync(path.join(out, 'result.json'), JSON.stringify({phase, passed, checks}, null, 2));
+console.log(JSON.stringify({phase, passed, total: checks.length, failed: checks.filter(c => !c.ok).map(c => c.name)}));
+process.exit(passed ? 0 : 1);

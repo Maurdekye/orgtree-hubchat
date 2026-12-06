@@ -14,7 +14,7 @@ import { pickFile, pickFilesToSend, pickedText } from "./files";
 import { saveFile, saveText } from "./save";
 import { scanQr } from "./scan";
 import { serverName, suggestedHubs } from "./suggest";
-import { disablePush, enablePush, pendingChat, showUnread, syncPush, takePendingChat, watchPush } from "./push";
+import { clearWebNotifications, disablePush, enablePush, pendingChat, showUnread, syncPush, takePendingChat, watchPush } from "./push";
 import { afterForgettingPush, pushOffTellsHubs } from "../lib/signOut";
 import { newerBuild } from "./update";
 import { sentence, type FromCore, type ToCore } from "./wire";
@@ -281,17 +281,29 @@ export async function openCore(takeOver = false): Promise<Core | null> {
   // a hub that was removed without being told still holds the subscription: a new one replaces it
   // the unread count on the app's icon and in the tab's title, while the app is open
   let counting: number | null = null;
-  const countUnread = () => {
+  const pendingClear = new Set<string>();
+  const countUnread = (clearPeer?: string) => {
+    if (clearPeer) pendingClear.add(clearPeer);
     if (counting !== null) return;
     counting = window.setTimeout(() => {
       counting = null;
-      void call<{ unread?: number }[]>("hc_chats").then((chats) => showUnread(chats.reduce((n, c) => n + (c.unread ?? 0), 0)), () => { /* no identity yet */ });
+      const peers = [...pendingClear];
+      pendingClear.clear();
+      void call<{ peer?: string; unread?: number }[]>("hc_chats").then((chats) => {
+        const total = chats.reduce((n, c) => n + (c.unread ?? 0), 0);
+        showUnread(total);
+        for (const p of peers) {
+          const left = chats.find((c) => c.peer === p)?.unread ?? 0;
+          if (left === 0) void clearWebNotifications(p, total);
+        }
+      }, () => { /* no identity yet */ });
     }, 400);
   };
-  void listen<{ type?: string }>("hc", (e) => {
+  void listen<{ type?: string; peer?: string }>("hc", (e) => {
     const type = e.payload?.type;
     if (type === "hub") void syncPush(call, true).catch(() => { /* next start */ });
-    else if (type === "chat" || type === "chat_filled" || type === "incoming") countUnread();
+    else if (type === "chat" || type === "chat_filled" || type === "unread_removed") countUnread(e.payload?.peer);
+    else if (type === "incoming") countUnread();
   });
   countUnread();
   if (pendingChat()) window.dispatchEvent(new Event("hc-pending"));

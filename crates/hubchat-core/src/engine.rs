@@ -121,6 +121,10 @@ pub fn now() -> String {
 pub enum Event {
     /// A chat's messages or unread count changed.
     Chat { peer: String },
+    /// An unread incoming message was removed (e.g. cancelled by its sender):
+    /// the shell clears the OS notification when unread drops to zero, or
+    /// silently replaces it with the remaining newest unread message.
+    UnreadRemoved { owner: String, peer: String },
     /// A hub this device just connected filled in older messages of a chat
     /// it already had, possibly between rows on screen: the shell re-reads
     /// the chat's whole loaded range, not only its newest rows.
@@ -282,6 +286,10 @@ pub struct Engine {
     stopped: std::sync::atomic::AtomicBool,
     transfers: Mutex<HashMap<String, CancelFlag>>,
     send_writers: Mutex<std::collections::HashSet<String>>,
+    /// Message ids whose cancel is racing an active send worker (`engine_cancel_send`).
+    cancelling: Mutex<std::collections::HashSet<String>>,
+    /// Notified whenever a `SendWriter` finishes so `cancel_message` wakes immediately.
+    send_done: Arc<Notify>,
     download_publication: tokio::sync::Mutex<()>,
     file_slots: Arc<transfer_slots::TransferSlots>,
     preview_slots: tokio::sync::Semaphore,
@@ -317,9 +325,16 @@ pub struct Engine {
     last_stamp: Mutex<u64>,
 }
 
-struct SendWriter<'a> { writers:&'a Mutex<std::collections::HashSet<String>>, id:String }
+struct SendWriter<'a> {
+    writers: &'a Mutex<std::collections::HashSet<String>>,
+    done: &'a Notify,
+    id: String,
+}
 impl Drop for SendWriter<'_> {
-    fn drop(&mut self) {self.writers.lock().unwrap().remove(&self.id);}
+    fn drop(&mut self) {
+        self.writers.lock().unwrap().remove(&self.id);
+        self.done.notify_waiters();
+    }
 }
 
 fn unix_ms() -> u64 {
@@ -348,6 +363,8 @@ impl Engine {
             stopped: std::sync::atomic::AtomicBool::new(false),
             transfers: Mutex::new(HashMap::new()),
             send_writers: Mutex::new(std::collections::HashSet::new()),
+            cancelling: Mutex::new(std::collections::HashSet::new()),
+            send_done: Arc::new(Notify::new()),
             download_publication: tokio::sync::Mutex::new(()),
             file_slots: Arc::new(transfer_slots::TransferSlots::default()),
             preview_slots: tokio::sync::Semaphore::new(2),
@@ -1147,11 +1164,18 @@ impl Engine {
                 self.set_status_for(url, stop, |s| s.version = v);
             }
             self.admit_roster_batch(client,&p.roster,true,&[],None,None,None)?;
+            let mut read_closed = false;
             for r in &p.receipts {
                 self.store.apply_receipt(r)?;
+                if r.state == "read" {
+                    read_closed = true;
+                }
                 if let Some(m) = self.store.message(&r.id)? {
                     self.host.event(Event::Chat { peer: m.peer });
                 }
+            }
+            if read_closed {
+                self.clean_staging().await;
             }
             if p.messages.is_empty() {
                 self.answered(url, stop);
@@ -1182,11 +1206,12 @@ impl Engine {
                 ids.push(m.id.clone());
             }
             client.ack(&self.me, &ids).await?;
+            let rr = self.read_receipts.load(std::sync::atomic::Ordering::Relaxed);
             let rec: Vec<_> = ids
                 .iter()
-                .map(|id| (id.clone(), "delivered", t.clone()))
+                .map(|id| (id.clone(), "delivered", t.clone(), Some(rr)))
                 .collect();
-            client.receipts(&self.me, &rec).await?;
+            client.receipts_with_flags(&self.me, &rec).await?;
             self.answered(url, stop);
         }
         Ok(())
@@ -1376,8 +1401,13 @@ impl Engine {
                 self.admit_active_now(client, active)?;
             }
             let t = now();
-            let mut to_deliver = Vec::new();
+            let rr = self.read_receipts.load(std::sync::atomic::Ordering::Relaxed);
+            let cancel_send_hub = features.iter().any(|f| f == crate::hub_v2::CANCEL_SEND);
+            let mut to_deliver: Vec<(String, &str, String, Option<bool>)> = Vec::new();
             let mut peers = std::collections::BTreeSet::new();
+            let mut filled_peers = std::collections::BTreeSet::new();
+            let mut unread_removed = std::collections::BTreeSet::new();
+            let mut read_closed = false;
             // who wrote to us in this answer: their message wins over a
             // typing row in the same answer
             let mut just_wrote = std::collections::BTreeSet::new();
@@ -1407,6 +1437,9 @@ impl Engine {
                         let fresh = self.store.upsert_live_synced_at(url, &me, m, self.offset(url))?;
                         self.body_changed.notify_one();
                         let incoming = m.env.from != me;
+                        if !incoming && m.read_at.is_some() {
+                            read_closed = true;
+                        }
                         if incoming {
                             just_wrote.insert(m.chat_key(&me));
                         }
@@ -1416,8 +1449,10 @@ impl Engine {
                         if incoming && fresh {
                             self.note_setup_reply(&m.env.from, &m.env.id, &m.env.body);
                         }
-                        if incoming && m.delivered_at.is_none() {
-                            to_deliver.push((m.env.id.clone(), "delivered", t.clone()));
+                        // Tell the hub our Read receipts setting on delivery (Mail hub 2.9.0):
+                        // also latch silently on a second no-rr device receiving a live unread message.
+                        if incoming && (m.delivered_at.is_none() || (fresh && !catching_up && !rr && !m.read_by_reader() && cancel_send_hub)) {
+                            to_deliver.push((m.env.id.clone(), "delivered", t.clone(), Some(rr)));
                         }
                         if fresh && !catching_up {
                             // now, or once its translation came (engine_translation)
@@ -1427,25 +1462,55 @@ impl Engine {
                         }
                         peers.insert(m.chat_key(&me));
                     }
-                    crate::hub_v2::Change::Deleted(id) => {
+                    crate::hub_v2::Change::Deleted { id, from, thread } => {
+                        self.drop_held(id);
+                        to_deliver.retain(|(mid, _, _, _)| mid != id);
                         if let Some(m) = self.store.message(id)? {
-                            self.store.delete_message(id)?;
-                            if !m.attachments.is_empty() || m.body.len() as u64 > BODY_INLINE_MAX { self.host.file_work_changed(); }
+                            let lids = self.store.cancel_local_message(id)?;
+                            self.cancel_transfers(&lids);
+                            if !m.attachments.is_empty() || m.body.len() as u64 > BODY_INLINE_MAX {
+                                self.host.file_work_changed();
+                            }
+                            if !m.outgoing && !m.seen {
+                                unread_removed.insert(m.peer.clone());
+                            }
+                            filled_peers.insert(m.peer.clone());
                             peers.insert(m.peer);
+                        } else if let Some(sender) = from.as_deref().filter(|s| *s != me) {
+                            let key = crate::chat::key(
+                                sender,
+                                thread.as_deref().filter(|t| crate::chat::valid_thread(t)),
+                            );
+                            if self.store.uncount_read_elsewhere(url, &key, id)? {
+                                unread_removed.insert(key.clone());
+                                peers.insert(key);
+                            }
                         }
                     }
                     crate::hub_v2::Change::Other => {}
                 }
             }
+            if read_closed {
+                self.clean_staging().await;
+            }
+            for p in filled_peers {
+                self.host.event(Event::ChatFilled { peer: p });
+            }
             for p in peers {
                 self.host.event(Event::Chat { peer: p });
+            }
+            for p in unread_removed {
+                self.host.event(Event::UnreadRemoved {
+                    owner: me.clone(),
+                    peer: p,
+                });
             }
             if let Some(rows) = &r.typing {
                 self.typing_beats(rows, &just_wrote);
             }
             typing_seen = r.typing_seq.or(typing_seen);
             if !to_deliver.is_empty() {
-                client.receipts(&self.me, &to_deliver).await?;
+                client.receipts_with_flags(&self.me, &to_deliver).await?;
             }
             // Persist the cursor only after everything before it is stored.
             self.store.set_meta(&key, &r.cursor)?;
@@ -2405,12 +2470,12 @@ impl Engine {
         let (m,_writer)={
             let mut writers=self.send_writers.lock().unwrap();
             // A duplicate launch is handled without changing the active worker's queue state.
-            if writers.contains(id) {return Ok(true);}
+            if writers.contains(id) || self.is_cancelling(id) {return Ok(true);}
             let Some(m)=self.store.message(id)? else{return Ok(false)};
             if !m.outgoing || !matches!(m.state.as_str(),"queued"|"sending") {return Ok(false)}
             self.store.set_state(id,"sending",None)?;
             writers.insert(id.to_owned());
-            (m,SendWriter{writers:&self.send_writers,id:id.to_owned()})
+            (m,SendWriter{writers:&self.send_writers,done:&self.send_done,id:id.to_owned()})
         };
         let total: u64 = m.body.len() as u64 + m.attachments.iter().map(|a| a.bytes).sum::<u64>();
         if !m.attachments.is_empty() && total > max {
@@ -2550,6 +2615,10 @@ impl Engine {
                     return Ok(false);
                 }
                 Err(e) => {
+                    if self.is_cancelling(id) {
+                        let _ = self.store.requeue_send(id);
+                        return Ok(true);
+                    }
                     crate::diag::failure("upload failed", &e);
                     let what = if cancel.is_cancelled() {
                         "cancelled"
@@ -2656,6 +2725,10 @@ impl Engine {
             attachments: hub_ids,
             meta,
         };
+        if self.is_cancelling(id) {
+            let _ = self.store.requeue_send(id);
+            return Ok(true);
+        }
         let sent = match thread {
             Some(_) => client.send_in_thread(&self.me, &out).await,
             None => client.send(&self.me, &out).await,
@@ -2669,6 +2742,10 @@ impl Engine {
                 }
                 self.clean_staging().await;
                 self.host.event(Event::Chat { peer: m.peer });
+                Ok(true)
+            }
+            Err(_) if self.is_cancelling(id) => {
+                let _ = self.store.requeue_send(id);
                 Ok(true)
             }
             Err(e) if matches!(e.status(), Some(422) | Some(413) | Some(403)) => {
@@ -3420,6 +3497,9 @@ mod engine_threads;
 
 #[path = "engine_read_sync.rs"]
 mod engine_read_sync;
+#[path = "engine_cancel_send.rs"]
+mod engine_cancel_send;
+pub use engine_cancel_send::UnsentDraft;
 pub use engine_threads::Created;
 
 #[path = "engine_status.rs"]
@@ -3470,3 +3550,7 @@ mod leave_tests;
 #[cfg(test)]
 #[path = "engine_mark_read_tests.rs"]
 mod mark_read_tests;
+
+#[cfg(test)]
+#[path = "engine_cancel_send_tests.rs"]
+mod cancel_send_tests;

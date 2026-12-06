@@ -529,6 +529,7 @@ pub fn run() {
             commands::hc_send_route,
             commands::hc_set_send_hub,
             commands::hc_delete_message,
+            commands::hc_cancel_message,
             commands::hc_delete_chat,
             commands::hc_devices,
             commands::hc_save_recovery,

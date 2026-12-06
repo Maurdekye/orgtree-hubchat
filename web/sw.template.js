@@ -51,38 +51,67 @@ self.addEventListener("fetch", (e) => {
   e.respondWith(caches.open(CACHE).then(async (c) => (await c.match(at(file))) || fetch(r)));
 });
 
-/** What a push says: the hub's JSON (docs: Mail hub, "Web Push for browsers"). Anything else, or
- *  nothing: a plain notice. A push ALWAYS shows a notification: a browser takes the subscription
- *  away from an app whose pushes show nothing. */
-function notice(data) {
+/** What a push says: the hub's JSON (docs: Mail hub, "Web Push for browsers").
+ *  A `clear: true` retraction push (Mail hub 2.9.0, opt-in `cancel_send: true`)
+ *  closes matching notifications and updates the app badge without showing any
+ *  cancellation notice. Any other push shows a notification. */
+function parsePush(data) {
+  let p = null;
+  try { p = data ? data.json() : null; } catch { /* not JSON */ }
+  if (p && p.web_push === 8030 && p.clear === true) {
+    const tags = Array.isArray(p.tags) ? p.tags.filter((t) => typeof t === "string") : [];
+    const badge = typeof p.app_badge === "number" ? p.app_badge : null;
+    return { clear: true, tags, badge };
+  }
   let n = null, badge = null;
-  try {
-    const p = data ? data.json() : null;
-    if (p && p.web_push === 8030 && p.notification && typeof p.notification.title === "string") { n = p.notification; badge = p.app_badge; }
-  } catch { /* not JSON */ }
+  if (p && p.web_push === 8030 && p.notification && typeof p.notification.title === "string") {
+    n = p.notification;
+    badge = p.app_badge;
+  }
   const scope = self.registration.scope;
   // only this app's own pages are opened, whatever the push says
   const to = n && typeof n.navigate === "string" && n.navigate.startsWith(scope) ? n.navigate : scope;
+  const silent = !!(n && n.silent === true);
+  const options = {
+    body: n && typeof n.body === "string" ? n.body : "New message",
+    tag: n && typeof n.tag === "string" ? n.tag : "hc-new",
+    // a chat's next message replaces its notification (the tag) and alerts again;
+    // a silent replacement after cancel swaps quietly with silent: true, renotify: false
+    renotify: !silent,
+    ...(silent ? { silent: true } : {}),
+    icon: at("icons/icon-192.png"),
+    data: { navigate: to },
+  };
   return {
+    clear: false,
     title: n ? n.title : "Hubchat",
-    options: {
-      body: n && typeof n.body === "string" ? n.body : "New message",
-      tag: n && typeof n.tag === "string" ? n.tag : "hc-new",
-      // a chat's next message replaces its notification (the tag); it alerts again, where a browser
-      // would otherwise swap it in silently, with no banner and no sound
-      renotify: true,
-      icon: at("icons/icon-192.png"),
-      data: { navigate: to },
-    },
+    options,
     badge: typeof badge === "number" ? badge : null,
   };
 }
 
+async function applyBadge(badge) {
+  if (badge === null) return;
+  try {
+    if (badge === 0 && self.navigator.clearAppBadge) await self.navigator.clearAppBadge();
+    else if (self.navigator.setAppBadge) await self.navigator.setAppBadge(badge);
+  } catch { /* no badge here */ }
+}
+
 self.addEventListener("push", (e) => {
-  const n = notice(e.data);
+  const p = parsePush(e.data);
   e.waitUntil((async () => {
-    await self.registration.showNotification(n.title, n.options);
-    try { if (n.badge !== null && self.navigator.setAppBadge) await self.navigator.setAppBadge(n.badge); } catch { /* no badge here */ }
+    if (p.clear) {
+      if (self.registration.getNotifications) {
+        for (const tag of p.tags) {
+          for (const existing of await self.registration.getNotifications({ tag })) existing.close();
+        }
+      }
+      await applyBadge(p.badge);
+      return;
+    }
+    await self.registration.showNotification(p.title, p.options);
+    await applyBadge(p.badge);
   })());
 });
 

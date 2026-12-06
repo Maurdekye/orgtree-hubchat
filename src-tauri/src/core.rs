@@ -404,7 +404,57 @@ impl Host for ShellHost {
                 self.platform.clear_notification(peer);
             }
         }
-        if matches!(&ev, Event::Incoming { .. } | Event::Chat { .. } | Event::Directory) {
+        // an unread incoming message was cancelled/removed: clear if none remain,
+        // or silently replace with the remaining newest unread (no "Message cancelled" text)
+        if let Event::UnreadRemoved { owner, peer } = &ev {
+            let unread = self.store.unread(peer).unwrap_or(0);
+            if unread == 0 {
+                self.platform.clear_notification(peer);
+            } else {
+                let showing = self.foreground.load(Ordering::Relaxed)
+                    && self.open_chat.lock().unwrap().as_deref() == Some(peer.as_str());
+                let now = self.notify_settings_now();
+                if !showing && now.enabled {
+                    match self.store.newest_unread_incoming(peer).ok().flatten() {
+                        Some(m) => {
+                            let of = self.store.notice_target(&m.id, peer).map(|(_, w)| w).unwrap_or_default();
+                            let body = m
+                                .translation
+                                .as_ref()
+                                .filter(|t| t.status == "translated")
+                                .and_then(|t| t.body.as_deref())
+                                .unwrap_or(&m.body);
+                            let preview = if !body.trim().is_empty() {
+                                hubchat_core::text::plain_preview(body, 140)
+                            } else if let Some(first) = m.attachments.first() {
+                                if m.attachments.len() == 1 {
+                                    format!("Sent a file: {}", first.name)
+                                } else {
+                                    format!("Sent {} files", m.attachments.len())
+                                }
+                            } else {
+                                "New message".to_string()
+                            };
+                            let synthetic = Event::Incoming {
+                                owner: owner.clone(),
+                                peer: peer.clone(),
+                                id: m.id,
+                                of,
+                                preview,
+                                quiet: false,
+                            };
+                            if let Some(n) = hubchat_core::notification_reply::incoming_notice(&synthetic, &self.store, now.preview) {
+                                let reply_owner = if n.can_reply() { n.owner.as_str() } else { "" };
+                                // sound=false: quiet replacement with remaining newest unread
+                                self.platform.notify_incoming(reply_owner, &n.title, &n.body, &n.peer, &n.of, false);
+                            }
+                        }
+                        None => self.platform.clear_notification(peer),
+                    }
+                }
+            }
+        }
+        if matches!(&ev, Event::Incoming { .. } | Event::Chat { .. } | Event::ChatFilled { .. } | Event::UnreadRemoved { .. } | Event::Directory) {
             self.platform.shortcuts_changed();
         }
         // A contact picture whose bytes were unavailable can be fetched after

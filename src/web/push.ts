@@ -162,3 +162,19 @@ export function showUnread(count: number): void {
     else void n.clearAppBadge?.()?.catch(() => { /* no badge here */ });
   } catch { /* no badge here */ }
 }
+
+/** Close open browser notifications for `peer` when its unread count drops to zero while the tab is open. */
+export async function clearWebNotifications(peer: string, totalUnread: number): Promise<void> {
+  try {
+    const registration = await workerRegistration();
+    if (!registration?.getNotifications) return;
+    const tags = new Set(["hc-" + peer]);
+    if (totalUnread === 0) {
+      tags.add("hc-new");
+      tags.add("hc-many");
+    }
+    for (const tag of tags) {
+      for (const n of await registration.getNotifications({ tag })) n.close();
+    }
+  } catch { /* browser does not expose notifications */ }
+}

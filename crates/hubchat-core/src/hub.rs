@@ -634,8 +634,23 @@ impl HubClient {
     }
 
     /// Tell senders we delivered/read their messages. `state` is
-    /// "delivered" or "read"; `at` is an ISO timestamp.
+    /// "delivered", "read" or "seen"; `at` is an ISO timestamp.
     pub async fn receipts(&self, me: &Identity, items: &[(String, &str, String)]) -> Result<u64> {
+        let flagged: Vec<(String, &str, String, Option<bool>)> = items
+            .iter()
+            .map(|(id, state, at)| (id.clone(), *state, at.clone(), None))
+            .collect();
+        self.receipts_with_flags(me, &flagged).await
+    }
+
+    /// Like `receipts`, with optional `read_receipts` boolean per entry
+    /// (sent on `delivered` receipts so Mail hub 2.9.0+ records whether read
+    /// receipts were OFF at delivery, ending the cancel window there).
+    pub async fn receipts_with_flags(
+        &self,
+        me: &Identity,
+        items: &[(String, &str, String, Option<bool>)],
+    ) -> Result<u64> {
         self.session_work(async {
         #[derive(Deserialize)]
         struct R {
@@ -643,7 +658,13 @@ impl HubClient {
         }
         let list: Vec<_> = items
             .iter()
-            .map(|(id, state, at)| serde_json::json!({"id": id, "state": state, "at": at}))
+            .map(|(id, state, at, rr)| {
+                let mut obj = serde_json::json!({"id": id, "state": state, "at": at});
+                if let Some(on) = rr {
+                    obj["read_receipts"] = serde_json::json!(on);
+                }
+                obj
+            })
             .collect();
         let r: R = self
             .post_json(
