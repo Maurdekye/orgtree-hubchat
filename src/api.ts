@@ -316,6 +316,8 @@ export interface Thread {
   /** The contact's DM was closed on this device ("Close DM"): none of its chats is listed until mail comes. Apart
    *  from that an open thread shows with its contact, even one nothing was ever written in. */
   closed_dm: boolean;
+  /** Active winning thread picture metadata across hubs (Mail hub 2.9.0+, `thread_pictures`). */
+  picture?: PictureMeta | null;
 }
 
 export interface ChatSummary {
@@ -664,6 +666,11 @@ export const makeApi = ({ invoke, listen, mediaUrl }: Transport) => ({
   /** Close (`open` false) or reopen a thread, for both sides: shown at once, told to every hub that holds it. */
   /** `of`: the `Thread.of` of the row it was picked on, so a thread that took the name since is not changed. */
   setThreadOpen: (contact: string, thread: string, open: boolean, of?: string) => invoke<void>("hc_set_thread_open", { contact, thread, open, of: of ?? null }),
+  /** Cached or on-demand verified picture bytes for one thread (Mail hub 2.9.0+, `thread_pictures`). */
+  threadPicture: (contact: string, thread: string) => invoke<PictureRecord | null>("hc_thread_picture", { contact, thread }),
+  /** Set (`data` base64 input + optional `crop`) or remove (`data` null) a thread's picture. */
+  setThreadPicture: (contact: string, thread: string, of: string | null, data: string | null, crop?: PictureCrop) =>
+    invoke<PictureRecord>("hc_set_thread_picture", { contact, thread, of, data, crop: crop ?? null }),
   /** Hide a DM from the chat list, keeping every message and file. */
   closeDm: (peer: string) => invoke<void>("hc_close_dm", { peer }),
   /** Explicitly opening a DM restores its chat-list entry. */

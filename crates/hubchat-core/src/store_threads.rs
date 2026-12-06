@@ -5,6 +5,7 @@
 use super::*;
 
 use crate::hub_threads::{HubThread, ThreadActiveMap, ThreadChange};
+use crate::pictures::{PictureMeta, PictureRecord};
 
 /// A thread as the window shows it: one row for the same name with the same
 /// contact, whichever of our hubs hold it.
@@ -45,6 +46,10 @@ pub struct Thread {
     /// shows with its contact even when no message was ever exchanged
     /// (review 2026-12-04, finding 4).
     pub closed_dm: bool,
+    /// Active winning picture metadata across hubs (Mail hub 2.8.0+, `thread_pictures`);
+    /// None when unset or when the winning revision is a removal tombstone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<PictureMeta>,
 }
 
 /// One hub's copy of a thread.
@@ -60,6 +65,43 @@ pub struct ThreadOn {
     /// The close (false) or reopen (true) the hub is being asked for right
     /// now: its answer has not come yet.
     pub telling: Option<bool>,
+    pub peer_owner: Option<String>,
+    pub picture: Option<PictureMeta>,
+}
+
+fn thread_owner_matches(c: &rusqlite::Connection, owner: &str) -> rusqlite::Result<bool> {
+    Ok(c.query_row("SELECT value FROM meta WHERE key='identity.address'", [], |r| r.get::<_, String>(0))
+        .optional()?
+        .as_deref()
+        == Some(owner))
+}
+
+fn parse_pic_meta(raw: Option<String>) -> Option<PictureMeta> {
+    raw.and_then(|s| serde_json::from_str::<PictureMeta>(&s).ok())
+        .map(|mut m| { m.picture_owner = None; m })
+        .filter(PictureMeta::valid)
+}
+
+fn thread_pic_data_key(owner: &str, contact: &str, thread: &str, hub: &str, id: &str, peer_owner: &str) -> String {
+    format!("thread_picture.data.{owner}\n{}\n{hub}\n{id}\n{peer_owner}", crate::chat::key(contact, Some(thread)))
+}
+
+fn purge_thread_pic_data_for_chat(tx: &rusqlite::Transaction<'_>, contact: &str, thread: &str) -> rusqlite::Result<()> {
+    let needle = format!("\n{}\n", crate::chat::key(contact, Some(thread)));
+    tx.execute("DELETE FROM meta WHERE key LIKE 'thread_picture.data.%' AND instr(key, ?1) > 0", [needle])?;
+    Ok(())
+}
+
+fn purge_thread_pic_data_for_row(tx: &rusqlite::Transaction<'_>, hub: &str, contact: &str, thread: &str) -> rusqlite::Result<()> {
+    let needle = format!("\n{}\n{hub}\n", crate::chat::key(contact, Some(thread)));
+    tx.execute("DELETE FROM meta WHERE key LIKE 'thread_picture.data.%' AND instr(key, ?1) > 0", [needle])?;
+    Ok(())
+}
+
+fn purge_thread_pic_data_for_hub(tx: &rusqlite::Transaction<'_>, hub: &str) -> rusqlite::Result<()> {
+    let needle = format!("\n{hub}\n");
+    tx.execute("DELETE FROM meta WHERE key LIKE 'thread_picture.data.%' AND instr(key, ?1) > 0", [needle])?;
+    Ok(())
 }
 
 /// Where this device's thread news from the hub stands (its cursor).
@@ -136,6 +178,7 @@ fn dissolve(tx: &rusqlite::Transaction<'_>, contact: &str, thread: &str) -> rusq
     let key = crate::chat::key(contact, Some(thread));
     // the conversation ends here: a thread made later under the name is another (`Thread.of`)
     tx.execute("DELETE FROM meta WHERE key=?", [of_key(contact, thread)])?;
+    purge_thread_pic_data_for_chat(tx, contact, thread)?;
     let unsent: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM messages WHERE peer=?1 AND outgoing=1 AND state IN ('queued','sending','failed'))
              OR EXISTS(SELECT 1 FROM drafts WHERE peer=?1) OR EXISTS(SELECT 1 FROM draft_answers WHERE peer=?1)",
@@ -191,6 +234,7 @@ pub(crate) fn forget_hub(tx: &rusqlite::Transaction<'_>, url: &str) -> rusqlite:
         rows.collect::<rusqlite::Result<_>>()?
     };
     tx.execute("DELETE FROM threads WHERE hub=?", [url])?;
+    purge_thread_pic_data_for_hub(tx, url)?;
     let mut touched = std::collections::BTreeSet::new();
     for (contact, thread) in held {
         if !held_elsewhere(tx, url, &contact, &thread)? {
@@ -261,32 +305,79 @@ fn held_elsewhere(tx: &rusqlite::Transaction<'_>, hub: &str, contact: &str, thre
 
 /// Returns whether an earlier thread of the name was dissolved (its history joined the main conversation).
 fn put(tx: &rusqlite::Transaction<'_>, hub: &str, t: &HubThread) -> rusqlite::Result<bool> {
+    let inc_owner = t.peer_owner.as_deref().filter(|s| crate::pictures::valid_owner(s));
+    let inc_pic = t.picture.as_ref().and_then(|p| {
+        let mut p = p.clone();
+        p.picture_owner = None;
+        p.valid().then_some(p)
+    });
     // the same name under another id is another thread: the old one went
     // while this device was away
-    let old: Option<String> = tx
-        .query_row("SELECT id FROM threads WHERE hub=? AND contact=? AND thread=?", [hub, &t.with, &t.thread], |r| r.get(0))
+    let old: Option<(String, Option<String>, Option<String>)> = tx
+        .query_row("SELECT id, peer_owner, picture_meta FROM threads WHERE hub=? AND contact=? AND thread=?", [hub, &t.with, &t.thread], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
         .optional()?;
     let mut dissolved = false;
-    if old.as_deref().is_some_and(|id| id != t.id) {
-        tx.execute("DELETE FROM threads WHERE hub=? AND contact=? AND thread=?", [hub, &t.with, &t.thread])?;
-        if !held_elsewhere(tx, hub, &t.with, &t.thread)? {
-            dissolve(tx, &t.with, &t.thread)?;
-            dissolved = true;
+    let mut clear_pic_bytes = false;
+    let mut same_row_old: Option<(Option<String>, Option<PictureMeta>)> = None;
+    if let Some((old_id, old_owner, old_pic_raw)) = old {
+        if old_id != t.id {
+            tx.execute("DELETE FROM threads WHERE hub=? AND contact=? AND thread=?", [hub, &t.with, &t.thread])?;
+            purge_thread_pic_data_for_row(tx, hub, &t.with, &t.thread)?;
+            if !held_elsewhere(tx, hub, &t.with, &t.thread)? {
+                dissolve(tx, &t.with, &t.thread)?;
+                dissolved = true;
+            }
+        } else {
+            same_row_old = Some((old_owner, parse_pic_meta(old_pic_raw)));
         }
     }
-    tx.execute(
-        "INSERT INTO threads(hub, contact, thread, id, open, rev, created_by, created_at, state_by, state_at, active_at)
-         VALUES(?,?,?,?,?,?,?,?,?,?,?)
+    let (next_owner, next_pic) = match same_row_old {
+        None => (inc_owner.map(str::to_owned), inc_pic),
+        Some((old_owner, old_pic)) => {
+            if let (Some(inc), Some(prev)) = (inc_owner, old_owner.as_deref()) {
+                if inc != prev {
+                    // Peer address turnover on this hub: never inherit previous owner's picture or bytes.
+                    clear_pic_bytes = true;
+                    (Some(inc.to_owned()), inc_pic)
+                } else {
+                    let chosen = match (old_pic, inc_pic) {
+                        (Some(o), Some(n)) if n.revision > o.revision => { clear_pic_bytes = true; Some(n) }
+                        (None, Some(n)) => { clear_pic_bytes = true; Some(n) }
+                        (o, _) => o,
+                    };
+                    (Some(prev.to_owned()), chosen)
+                }
+            } else {
+                let merged_owner = inc_owner.map(str::to_owned).or(old_owner);
+                let chosen = match (old_pic, inc_pic) {
+                    (Some(o), Some(n)) if n.revision > o.revision => { clear_pic_bytes = true; Some(n) }
+                    (None, Some(n)) => { clear_pic_bytes = true; Some(n) }
+                    (o, _) => o,
+                };
+                (merged_owner, chosen)
+            }
+        }
+    };
+    let next_pic_json = next_pic.as_ref().map(|p| serde_json::to_string(p).unwrap());
+    let updated = tx.execute(
+        "INSERT INTO threads(hub, contact, thread, id, open, rev, created_by, created_at, state_by, state_at, active_at, peer_owner, picture_meta)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
          ON CONFLICT(hub, contact, thread) DO UPDATE SET open=excluded.open, rev=excluded.rev,
            created_by=excluded.created_by, created_at=excluded.created_at, state_by=excluded.state_by,
-           state_at=excluded.state_at, active_at=excluded.active_at, stale=0,
+           state_at=excluded.state_at, active_at=excluded.active_at, peer_owner=excluded.peer_owner,
+           picture_meta=excluded.picture_meta, stale=0,
            -- what was picked here is done once the hub says the same
            owed=CASE WHEN threads.owed=excluded.open THEN NULL ELSE threads.owed END,
            owed_rev=CASE WHEN threads.owed=excluded.open THEN NULL ELSE threads.owed_rev END
          -- a row from before the hub's news started over takes its word whatever its rev
          WHERE excluded.rev >= threads.rev OR threads.stale=1",
-        params![hub, t.with, t.thread, t.id, t.open(), t.rev, t.created_by, t.created_at, t.state_by, t.state_at, t.active_at],
+        params![hub, t.with, t.thread, t.id, t.open(), t.rev, t.created_by, t.created_at, t.state_by, t.state_at, t.active_at, next_owner, next_pic_json],
     )?;
+    if updated > 0 && clear_pic_bytes {
+        purge_thread_pic_data_for_row(tx, hub, &t.with, &t.thread)?;
+    }
     // the conversation's own word, made once and kept while any hub holds the thread
     tx.execute("INSERT OR IGNORE INTO meta(key, value) VALUES(?, ?)", params![of_key(&t.with, &t.thread), uuid::Uuid::new_v4().simple().to_string()])?;
     Ok(dissolved)
@@ -325,6 +416,9 @@ impl Store {
                         // every row is stale until the hub names it again. What a reset does not name again
                         // goes when its snapshot ends (`threads_snapshot_done`; review 2026-12-04)
                         let n = tx.execute("DELETE FROM threads WHERE hub=? AND contact=? AND thread=? AND id=?", [hub, with, thread, id])?;
+                        if n > 0 {
+                            purge_thread_pic_data_for_row(&tx, hub, with, thread)?;
+                        }
                         if n > 0 && !held_elsewhere(&tx, hub, with, thread)? {
                             dissolve(&tx, with, thread)?;
                             touched.insert(with.clone());
@@ -350,6 +444,7 @@ impl Store {
             let mut touched = Vec::new();
             for (contact, thread) in gone {
                 tx.execute("DELETE FROM threads WHERE hub=? AND contact=? AND thread=?", [hub, &contact, &thread])?;
+                purge_thread_pic_data_for_row(&tx, hub, &contact, &thread)?;
                 if !held_elsewhere(&tx, hub, &contact, &thread)? {
                     dissolve(&tx, &contact, &thread)?;
                     touched.push(contact.clone());
@@ -523,7 +618,8 @@ impl Store {
                 "SELECT contact, thread, hub, COALESCE(owed, telling, open), active_now, active_at, created_by, created_at, state_by, state_at,
                         EXISTS(SELECT 1 FROM closed_dms d WHERE d.peer=threads.contact),
                         COALESCE((SELECT value FROM meta WHERE key='threads.of.' || threads.contact || '/' || threads.thread), ''),
-                        COALESCE((SELECT CAST(value AS INTEGER) FROM meta WHERE key='hub.clock_offset_ms.' || threads.hub), 0)
+                        COALESCE((SELECT CAST(value AS INTEGER) FROM meta WHERE key='hub.clock_offset_ms.' || threads.hub), 0),
+                        picture_meta
                  FROM threads ORDER BY contact, thread, hub",
             )?;
             let rows = st.query_map([], |r| {
@@ -541,17 +637,20 @@ impl Store {
                     r.get::<_, bool>(10)?,
                     r.get::<_, String>(11)?,
                     r.get::<_, i64>(12)?,
+                    r.get::<_, Option<String>>(13)?,
                 ))
             })?;
             let mut out: Vec<Thread> = Vec::new();
             let mut best_adj: Option<i64> = None;
+            let mut best_pic: Option<PictureMeta> = None;
             let adjusted = |at: Option<&str>, offset_ms: i64| -> Option<i64> {
                 at.and_then(history_ms).map(|ms| ms.saturating_sub(offset_ms))
             };
             for row in rows {
-                let (contact, thread, hub, open, active, active_at, created_by, created_at, state_by, state_at, closed_dm, of, offset_ms) = row?;
+                let (contact, thread, hub, open, active, active_at, created_by, created_at, state_by, state_at, closed_dm, of, offset_ms, pic_raw) = row?;
                 let active = active.unwrap_or(false);
                 let cand_adj = adjusted(active_at.as_deref(), offset_ms);
+                let cand_pic = parse_pic_meta(pic_raw);
                 match out.last_mut() {
                     Some(t) if t.contact == contact && t.thread == thread => {
                         t.open |= open;
@@ -577,10 +676,18 @@ impl Store {
                             t.created_at = created_at;
                             t.created_by = created_by;
                         }
+                        if let Some(p) = cand_pic {
+                            if best_pic.as_ref().is_none_or(|b| p.revision > b.revision) {
+                                t.picture = p.sha256.is_some().then(|| p.clone());
+                                best_pic = Some(p);
+                            }
+                        }
                     }
                     _ => {
                         let active_hub = active_at.as_ref().map(|_| hub.clone());
                         best_adj = cand_adj;
+                        let picture = cand_pic.as_ref().filter(|p| p.sha256.is_some()).cloned();
+                        best_pic = cand_pic;
                         out.push(Thread {
                             key: crate::chat::key(&contact, Some(&thread)),
                             contact,
@@ -596,6 +703,7 @@ impl Store {
                             created_at,
                             state_by,
                             state_at,
+                            picture,
                         })
                     }
                 }
@@ -608,9 +716,141 @@ impl Store {
     /// word on it.
     pub fn thread_hubs(&self, contact: &str, thread: &str) -> Result<Vec<ThreadOn>> {
         self.with(|c| {
-            let mut st = c.prepare("SELECT hub, id, open, rev, owed, telling FROM threads WHERE contact=? AND thread=? ORDER BY hub")?;
-            let rows = st.query_map([contact, thread], |r| Ok(ThreadOn { hub: r.get(0)?, id: r.get(1)?, open: r.get(2)?, rev: r.get(3)?, owed: r.get(4)?, telling: r.get(5)? }))?;
+            let mut st = c.prepare("SELECT hub, id, open, rev, owed, telling, peer_owner, picture_meta FROM threads WHERE contact=? AND thread=? ORDER BY hub")?;
+            let rows = st.query_map([contact, thread], |r| {
+                Ok(ThreadOn {
+                    hub: r.get(0)?,
+                    id: r.get(1)?,
+                    open: r.get(2)?,
+                    rev: r.get(3)?,
+                    owed: r.get(4)?,
+                    telling: r.get(5)?,
+                    peer_owner: r.get(6)?,
+                    picture: parse_pic_meta(r.get(7)?),
+                })
+            })?;
             rows.collect()
+        })
+    }
+
+    /// Highest observed picture revision across hubs holding `(contact, thread)`, including tombstones,
+    /// so explicit edits always mint strictly above any prior active picture or removal.
+    pub fn thread_picture_meta_all(&self, contact: &str, thread: &str) -> Result<Option<PictureMeta>> {
+        self.with(|c| {
+            let mut st = c.prepare("SELECT picture_meta FROM threads WHERE contact=? AND thread=?")?;
+            let rows = st.query_map([contact, thread], |r| r.get::<_, Option<String>>(0))?;
+            let mut best: Option<PictureMeta> = None;
+            for raw in rows {
+                if let Some(p) = parse_pic_meta(raw?) {
+                    if best.as_ref().is_none_or(|b| p.revision > b.revision) {
+                        best = Some(p);
+                    }
+                }
+            }
+            Ok(best)
+        })
+    }
+
+    /// Cached verified bytes for the winning active picture of `(contact, thread)`, scoped to `owner`, `hub`, `id`, and `peer_owner`.
+    pub fn thread_picture(&self, owner: &str, contact: &str, thread: &str) -> Result<Option<PictureRecord>> {
+        self.with(|c| {
+            if !thread_owner_matches(c, owner)? {
+                return Ok(None);
+            }
+            let mut st = c.prepare("SELECT hub, id, peer_owner, picture_meta FROM threads WHERE contact=? AND thread=? ORDER BY hub")?;
+            let rows: Vec<(String, String, Option<String>, Option<PictureMeta>)> = st
+                .query_map([contact, thread], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, parse_pic_meta(r.get(3)?)))
+                })?
+                .collect::<rusqlite::Result<_>>()?;
+            let Some(best_rev) = rows.iter().filter_map(|(_, _, _, m)| m.as_ref()).map(|m| m.revision.clone()).max() else {
+                return Ok(None);
+            };
+            for (hub, id, peer_owner, meta) in rows {
+                let Some(meta) = meta else { continue };
+                if meta.revision != best_rev {
+                    continue;
+                }
+                if meta.sha256.is_none() {
+                    return Ok(None);
+                }
+                let Some(po) = peer_owner.as_deref().filter(|s| crate::pictures::valid_owner(s)) else {
+                    continue;
+                };
+                let key = thread_pic_data_key(owner, contact, thread, &hub, &id, po);
+                if let Some(data) = c.query_row("SELECT value FROM meta WHERE key=?", [key], |r| r.get::<_, String>(0)).optional()? {
+                    return Ok(Some(PictureRecord { meta, data: Some(data) }));
+                }
+            }
+            Ok(None)
+        })
+    }
+
+    /// Verify and store a fetched or uploaded thread picture for `(hub, contact, thread)`, bounded to 80 cached entries.
+    /// Returns true if metadata or cached bytes changed.
+    pub fn merge_thread_picture(
+        &self,
+        owner: &str,
+        hub: &str,
+        contact: &str,
+        thread: &str,
+        id: &str,
+        peer_owner: &str,
+        record: &PictureRecord,
+    ) -> Result<bool> {
+        if !crate::pictures::valid_owner(peer_owner) {
+            return Ok(false);
+        }
+        let mut clean = record.clone();
+        clean.meta.picture_owner = None;
+        clean.decoded()?;
+        self.with(|c| {
+            let tx = c.transaction()?;
+            if !thread_owner_matches(&tx, owner)? {
+                return Ok(false);
+            }
+            let row: Option<(String, Option<String>, Option<String>)> = tx
+                .query_row("SELECT id, peer_owner, picture_meta FROM threads WHERE hub=? AND contact=? AND thread=?", [hub, contact, thread], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })
+                .optional()?;
+            let Some((cur_id, cur_owner, cur_pic_raw)) = row else {
+                return Ok(false);
+            };
+            if cur_id != id {
+                return Ok(false);
+            }
+            if cur_owner.as_deref().is_some_and(|o| o != peer_owner) {
+                return Ok(false);
+            }
+            let old_pic = parse_pic_meta(cur_pic_raw);
+            if let Some(old) = &old_pic {
+                if old.revision > clean.meta.revision || (old.revision == clean.meta.revision && old != &clean.meta) {
+                    return Ok(false);
+                }
+            }
+            let meta_changed = old_pic.as_ref().is_none_or(|o| clean.meta.revision > o.revision) || cur_owner.is_none();
+            if meta_changed {
+                let meta_json = serde_json::to_string(&clean.meta).unwrap();
+                tx.execute(
+                    "UPDATE threads SET peer_owner=?, picture_meta=? WHERE hub=? AND contact=? AND thread=? AND id=?",
+                    params![peer_owner, meta_json, hub, contact, thread, id],
+                )?;
+                purge_thread_pic_data_for_row(&tx, hub, contact, thread)?;
+            }
+            let key = thread_pic_data_key(owner, contact, thread, hub, id, peer_owner);
+            let had_data: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM meta WHERE key=?)", [key.as_str()], |r| r.get(0))?;
+            if let Some(data) = &clean.data {
+                tx.execute("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", params![key, data])?;
+                tx.execute(
+                    "DELETE FROM meta WHERE key IN (SELECT key FROM meta WHERE key LIKE 'thread_picture.data.%' ORDER BY rowid DESC LIMIT -1 OFFSET 80)",
+                    [],
+                )?;
+            } else {
+                purge_thread_pic_data_for_row(&tx, hub, contact, thread)?;
+            }
+            tx.commit()?;
+            Ok(meta_changed || (!had_data && clean.data.is_some()))
         })
     }
 
@@ -1399,5 +1639,90 @@ mod tests {
             (Some("2026-12-05T11:58:00.000Z"), Some(hub_slow)),
             "slow hub's genuinely newest event must win and keep its original timestamp + hub"
         );
+    }
+
+    fn png_1x1(rgba: [u8; 4]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut enc = png::Encoder::new(&mut bytes, 1, 1);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header().unwrap().write_image_data(&rgba).unwrap();
+        bytes
+    }
+
+    #[test]
+    fn thread_picture_lww_tombstone_turnover_and_cache_cap() {
+        let s = store();
+        s.set_meta("identity.address", ME).unwrap();
+        let po_a = "a".repeat(64);
+        let po_b = "b".repeat(64);
+        let rev1 = "00000000000000000100-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string();
+        let rev2 = "00000000000000000200-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_string();
+        let pic1 = crate::pictures::from_png(rev1.clone(), png_1x1([10, 20, 30, 255]), 1).unwrap();
+        let tomb2 = PictureRecord::removed(rev2.clone());
+
+        let mut on1 = t("id-1", "design", "open", 1);
+        on1.peer_owner = Some(po_a.clone());
+        on1.picture = Some(pic1.meta.clone());
+        let mut on2 = t("id-2", "design", "open", 1);
+        on2.peer_owner = Some(po_a.clone());
+        on2.picture = Some(tomb2.meta.clone());
+
+        s.hear_threads(HUB, &[ThreadChange::Is(on1.clone())], false).unwrap();
+        assert!(s.merge_thread_picture(ME, HUB, ORG, "design", "id-1", &po_a, &pic1).unwrap());
+        assert_eq!(s.thread_picture(ME, ORG, "design").unwrap(), Some(pic1.clone()));
+        assert_eq!(s.threads().unwrap()[0].picture, Some(pic1.meta.clone()));
+
+        // Wrong peer_owner or wrong id is rejected.
+        assert!(!s.merge_thread_picture(ME, HUB, ORG, "design", "id-1", &po_b, &pic1).unwrap());
+        assert!(!s.merge_thread_picture(ME, HUB, ORG, "design", "other-id", &po_a, &pic1).unwrap());
+
+        // Winning tombstone on HUB2 suppresses older active picture on HUB.
+        s.hear_threads(HUB2, &[ThreadChange::Is(on2)], false).unwrap();
+        assert_eq!(s.threads().unwrap()[0].picture, None);
+        assert_eq!(s.thread_picture(ME, ORG, "design").unwrap(), None);
+        assert_eq!(s.thread_picture_meta_all(ORG, "design").unwrap(), Some(tomb2.meta.clone()));
+
+        // Peer address turnover on HUB clears prior owner's picture + cached bytes.
+        s.hear_threads(HUB2, &[ThreadChange::Gone { id: "id-2".into(), with: ORG.into(), thread: "design".into() }], false).unwrap();
+        assert_eq!(s.threads().unwrap()[0].picture, Some(pic1.meta.clone()));
+        assert!(s.thread_picture(ME, ORG, "design").unwrap().is_some());
+        let mut turned = t("id-1", "design", "open", 2);
+        turned.peer_owner = Some(po_b.clone());
+        turned.picture = None;
+        s.hear_threads(HUB, &[ThreadChange::Is(turned)], false).unwrap();
+        assert_eq!(s.threads().unwrap()[0].picture, None);
+        assert_eq!(s.thread_picture(ME, ORG, "design").unwrap(), None);
+
+        // New thread id under the same name never inherits old picture.
+        let mut with_pic = t("id-1", "design", "open", 3);
+        with_pic.peer_owner = Some(po_b.clone());
+        with_pic.picture = Some(pic1.meta.clone());
+        s.hear_threads(HUB, &[ThreadChange::Is(with_pic)], false).unwrap();
+        assert!(s.merge_thread_picture(ME, HUB, ORG, "design", "id-1", &po_b, &pic1).unwrap());
+        assert!(s.thread_picture(ME, ORG, "design").unwrap().is_some());
+        let mut replaced = t("id-99", "design", "open", 1);
+        replaced.peer_owner = Some(po_b.clone());
+        replaced.picture = None;
+        s.hear_threads(HUB, &[ThreadChange::Is(replaced)], false).unwrap();
+        assert_eq!(s.threads().unwrap()[0].picture, None);
+        assert_eq!(s.thread_picture(ME, ORG, "design").unwrap(), None);
+
+        // Cache cap stays <= 80 entries and switching identity hides cached bytes.
+        for i in 0..85u32 {
+            let name = format!("t-{i}");
+            let mut row = t(&format!("tid-{i}"), &name, "open", 1);
+            row.peer_owner = Some(po_a.clone());
+            s.hear_threads(HUB, &[ThreadChange::Is(row)], false).unwrap();
+            let rec = crate::pictures::from_png(
+                format!("{:020}-{:032x}", i + 1, i + 1),
+                png_1x1([i as u8, 10, 20, 255]),
+                1,
+            ).unwrap();
+            assert!(s.merge_thread_picture(ME, HUB, ORG, &name, &format!("tid-{i}"), &po_a, &rec).unwrap());
+        }
+        let cached: i64 = s.with(|c| c.query_row("SELECT COUNT(*) FROM meta WHERE key LIKE 'thread_picture.data.%'", [], |r| r.get(0))).unwrap();
+        assert!(cached <= 80, "expected <= 80 cached thread pictures, got {cached}");
+        assert!(s.thread_picture("other.999999", ORG, "t-84").unwrap().is_none());
     }
 }

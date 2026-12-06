@@ -20,10 +20,12 @@ import { useLayoutEffect, useState, type ReactNode, type RefObject } from "react
 import { createPortal } from "react-dom";
 import type { PictureMeta } from "../api";
 import { avatarFallback } from "../lib/avatarFallback";
+import { chatKey } from "../lib/chatkey";
 import { Icon } from "../lib/icons";
 import { mentionReach } from "../lib/mentions";
+import { chipThread, type OrefContext } from "../lib/orgtreeRefs";
 import { kindBase, kindOf, type Kind } from "../lib/peers";
-import { usePicture } from "../lib/pictures";
+import { usePicture, useThreadPicture } from "../lib/pictures";
 import { useSnap } from "../lib/store";
 
 /** The DM list's avatar at text size: the same picture, kind colours and shape. */
@@ -95,4 +97,49 @@ export function useMentionMarks(root: RefObject<HTMLElement | null>): ReactNode[
     setHosts((prev) => (prev.length === next.length && prev.every((p, i) => p.host === next[i].host && p.address === next[i].address) ? prev : next));
   });
   return hosts.map((h, i) => createPortal(<MentionLink anchor={h.anchor} address={h.address} />, h.host, i + ":" + h.address));
+}
+
+function ThreadRefPic({ anchor, contact, thread }: { anchor: HTMLElement; contact: string; thread: string }) {
+  const snap = useSnap();
+  const key = chatKey(contact, thread);
+  const info = snap.threads.find((t) => t.key === key);
+  const src = useThreadPicture(info?.contact, info?.thread, info?.of, info?.picture);
+  const [failed, setFailed] = useState<string | null>(null);
+  const shown = src && src !== failed ? src : null;
+  useLayoutEffect(() => {
+    anchor.classList.toggle("has-tpic", !!shown);
+    return () => { anchor.classList.remove("has-tpic"); };
+  }, [anchor, shown]);
+  return shown ? <img className="omark-pic" src={shown} alt="" aria-hidden="true" onError={() => setFailed(shown)} /> : null;
+}
+
+interface ThreadHost { host: HTMLElement; anchor: HTMLElement; contact: string; thread: string }
+
+/** Replaces the default SVG thread mark inside own `@thread:` chips with the thread's rounded-square
+ *  picture when set, keeping the SVG fallback when unset and preserving copyable text unchanged. */
+export function useThreadRefMarks(root: RefObject<HTMLElement | null>, oref: OrefContext): ReactNode[] {
+  const [hosts, setHosts] = useState<ThreadHost[]>([]);
+  useLayoutEffect(() => {
+    const links = root.current ? [...root.current.querySelectorAll<HTMLElement>("a.oref.k-thread[data-oref]")] : [];
+    const next: ThreadHost[] = [];
+    for (const anchor of links) {
+      const own = chipThread(anchor.dataset.oref || "", oref);
+      if (!own || !own.known) continue;
+      let host = anchor.querySelector<HTMLElement>(":scope > .tmark-host");
+      if (!host) {
+        host = document.createElement("span");
+        host.className = "tmark-host";
+        host.setAttribute("aria-hidden", "true");
+        const svg = anchor.querySelector(":scope > .omark");
+        if (svg) svg.after(host); else anchor.prepend(host);
+      }
+      next.push({ host, anchor, contact: own.contact, thread: own.thread });
+    }
+    setHosts((prev) =>
+      prev.length === next.length && prev.every((p, i) => p.host === next[i].host && p.contact === next[i].contact && p.thread === next[i].thread)
+        ? prev
+        : next,
+    );
+  });
+  return hosts.map((h, i) => createPortal(<ThreadRefPic anchor={h.anchor} contact={h.contact} thread={h.thread} />, h.host, i + ":" + h.contact + "/" + h.thread));
 }

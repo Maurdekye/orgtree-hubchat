@@ -14,6 +14,8 @@ use crate::{Error, Identity, Result};
 
 /// The hub feature.
 pub const FEATURE: &str = "threads";
+/// The hub feature for thread pictures (Mail hub 2.8.0+).
+pub const FEATURE_PICTURES: &str = "thread_pictures";
 
 /// A thread as a hub tells it.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -22,6 +24,9 @@ pub struct HubThread {
     pub id: String,
     /// The other side's address.
     pub with: String,
+    /// Scoped peer identity token on this hub (address turnover guard).
+    #[serde(default)]
+    pub peer_owner: Option<String>,
     /// Its name.
     pub thread: String,
     /// `open` or `closed`.
@@ -40,6 +45,20 @@ pub struct HubThread {
     /// feature `client_kinds`; absent on older hubs or under lockdown).
     #[serde(default)]
     pub active_at: Option<String>,
+    /// Thread picture metadata (Mail hub 2.8.0+, feature `thread_pictures`).
+    #[serde(default)]
+    pub picture: Option<crate::pictures::PictureMeta>,
+}
+
+/// Verified answer from `GET` or `POST /api/threads/picture`.
+#[derive(Debug, Clone)]
+pub struct ThreadPictureAnswer {
+    pub id: String,
+    pub with: String,
+    pub peer_owner: String,
+    pub thread: String,
+    pub picture: Option<crate::pictures::PictureRecord>,
+    pub thread_row: Option<HubThread>,
 }
 
 impl HubThread {
@@ -287,6 +306,101 @@ impl HubClient {
         let _: serde_json::Value = self.post_json(me, "/api/typing", &serde_json::json!({ "to": [to], "thread": thread }), timeout).await?;
         Ok(())
     }
+
+    /// Fetch the picture bytes for one thread on this hub (`GET /api/threads/picture`), bounded and validated.
+    pub async fn thread_picture(&self, me: &Identity, with: &str, thread: &str, thread_ref: Option<&str>) -> Result<ThreadPictureAnswer> {
+        self.session_work(async {
+            let asked = self.address().join("/api/threads/picture");
+            let mut q: Vec<(&str, &str)> = vec![("with", with), ("thread", thread)];
+            if let Some(id) = thread_ref {
+                q.push(("thread_ref", id));
+            }
+            let response = crate::hub::picture_http()
+                .get(&asked)
+                .query(&q)
+                .header("X-Org-Auth", me.auth_header())
+                .timeout(crate::hub::PICTURE_WHOLE)
+                .send()
+                .await?;
+            if crate::hub::picture_redirected(&response, &asked) {
+                return Err(crate::hub::picture_refused());
+            }
+            let body = crate::hub::read_picture_wire(response, "Thread picture request failed").await?;
+            parse_thread_picture_answer(&body, with, thread, thread_ref, false)
+        })
+        .await
+    }
+
+    /// Set or remove the picture of one thread on this hub (`POST /api/threads/picture`).
+    pub async fn set_thread_picture(&self, me: &Identity, with: &str, thread: &str, thread_ref: Option<&str>, record: &crate::pictures::PictureRecord) -> Result<ThreadPictureAnswer> {
+        self.session_work(async {
+            record.decoded()?;
+            let asked = self.address().join("/api/threads/picture");
+            let mut payload = serde_json::json!({ "with": with, "thread": thread, "picture": record });
+            if let Some(id) = thread_ref {
+                payload["thread_ref"] = id.into();
+            }
+            let response = crate::hub::picture_http()
+                .post(&asked)
+                .header("X-Org-Auth", me.auth_header())
+                .json(&payload)
+                .timeout(crate::hub::PICTURE_WHOLE)
+                .send()
+                .await?;
+            if crate::hub::picture_redirected(&response, &asked) {
+                return Err(crate::hub::picture_refused());
+            }
+            let body = crate::hub::read_picture_wire(response, "Thread picture request failed").await?;
+            parse_thread_picture_answer(&body, with, thread, thread_ref, true)
+        })
+        .await
+    }
+}
+
+fn parse_thread_picture_answer(body: &[u8], expected_with: &str, expected_thread: &str, expected_ref: Option<&str>, require_record: bool) -> Result<ThreadPictureAnswer> {
+    #[derive(Deserialize)]
+    struct Raw {
+        id: String,
+        with: String,
+        peer_owner: String,
+        thread: serde_json::Value,
+        picture: Option<crate::pictures::PictureRecord>,
+    }
+    let mut raw: Raw = serde_json::from_slice(body).map_err(|_| Error::Invalid("Invalid thread picture response".into()))?;
+    if raw.id.is_empty() || raw.with != expected_with || !crate::pictures::valid_owner(&raw.peer_owner) {
+        return Err(Error::Invalid("Mismatched thread picture identity".into()));
+    }
+    if expected_ref.is_some_and(|r| r != raw.id) {
+        return Err(Error::Invalid("Thread changed on the hub".into()));
+    }
+    let (thread, thread_row) = match raw.thread {
+        serde_json::Value::String(s) => (s, None),
+        v @ serde_json::Value::Object(_) => {
+            let row: HubThread = serde_json::from_value(v).map_err(|_| Error::Invalid("Invalid thread picture response".into()))?;
+            if row.id != raw.id || row.with != raw.with {
+                return Err(Error::Invalid("Mismatched thread picture identity".into()));
+            }
+            (row.thread.clone(), Some(row))
+        }
+        _ => return Err(Error::Invalid("Invalid thread picture response".into())),
+    };
+    if thread != expected_thread {
+        return Err(Error::Invalid("Mismatched thread picture name".into()));
+    }
+    if let Some(p) = &mut raw.picture {
+        p.meta.picture_owner = None;
+        p.decoded()?;
+    } else if require_record {
+        return Err(Error::Invalid("Missing thread picture acknowledgement".into()));
+    }
+    Ok(ThreadPictureAnswer {
+        id: raw.id,
+        with: raw.with,
+        peer_owner: raw.peer_owner,
+        thread,
+        picture: raw.picture,
+        thread_row,
+    })
 }
 
 fn urlencode(s: &str) -> String {
@@ -320,5 +434,16 @@ mod tests {
         assert_eq!(Scope::Pair.query(), "");
         assert_eq!(Scope::Main.query(), "&main=1");
         assert_eq!(Scope::Thread("release-notes").query(), "&thread=release-notes");
+    }
+
+    #[test]
+    fn thread_pictures_feature_and_metadata_parse() {
+        assert_eq!(FEATURE_PICTURES, "thread_pictures");
+        let t: HubThread = serde_json::from_value(serde_json::json!({
+            "id": "3", "with": "acme.111111", "peer_owner": "a".repeat(64), "thread": "release-notes", "state": "open", "rev": 2,
+            "picture": { "revision": "00000000000000000100-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "sha256": "c".repeat(64), "width": 64, "height": 64, "bytes": 120 }
+        })).unwrap();
+        assert_eq!(t.peer_owner.as_deref(), Some("a".repeat(64).as_str()));
+        assert_eq!(t.picture.as_ref().and_then(|p| p.sha256.as_deref()), Some("c".repeat(64).as_str()));
     }
 }

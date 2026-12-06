@@ -33,6 +33,7 @@ import { MessageInfoBody } from "./MessageInfo";
 import { MessageView } from "./MessageView";
 import { NewChatInput, NewChatResults, useResolve } from "./NewChat";
 import { SettingsModal, type SetTab } from "./Settings";
+import { ThreadPictureModalHost } from "./ThreadPictureModal";
 import { ImageViewer } from "./AttImage";
 import { SketchHost } from "./Sketch";
 import { Addr, Modal, ModalHead, Toasts } from "./ui";
@@ -231,7 +232,7 @@ export function Desktop() {
       }
       else if (e.key === "Escape") {
         intent.invalidate();
-        if (document.querySelector(".modal.confirm, .modal.link3")) return;
+        if (document.querySelector(".modal.confirm, .modal.link3, .modal.tpic-modal")) return;
         if (ov) { e.preventDefault(); setOv(null); } else if (info) setInfo(null);
       }
     };
@@ -322,6 +323,7 @@ export function Desktop() {
       {ov?.k === "link" ? <LinkDeviceModal initial={ov.tab} input={ov.input} onClose={() => setOv(null)} onRecovery={() => settings("recovery")} /> : null}
       {ov?.k === "settings" ? <SettingsModal tab={ov.tab} setTab={(t) => setOv({ k: "settings", tab: t })} onClose={() => setOv(null)} onOpenChat={open} /> : null}
       {join ? <JoinFlow key={join.n} req={join} /> : null}
+      <ThreadPictureModalHost />
       <ImageViewer />
       <SketchHost />
       <Toasts />

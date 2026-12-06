@@ -18,7 +18,7 @@ import { refreshChats, useSnap } from "../lib/store";
 import { toast } from "../lib/toast";
 import { ContactRow, isLinkWaiting, listed } from "./Directory";
 import { useResolve } from "./NewChat";
-import { Modal, ModalHead, pressKeys, usePlatform } from "./ui";
+import { Modal, ModalHead, ThreadMark, pressKeys, usePlatform } from "./ui";
 import { chatKey, contactOf, threadOf } from "../lib/chatkey";
 import { findThread, forwardThreads } from "../lib/threads";
 
@@ -170,7 +170,7 @@ export function ForwardTo({ ids, from, onClose, onDone }: Props) {
     return (
       <div key={t.key} className={"nc-row dir-row pick thread-pick" + (on ? " on" : "") + (why ? " off" : "")} data-pick={t.key} onClick={pick} role="checkbox" aria-checked={on} aria-disabled={why ? true : undefined}
         title={why ?? "Thread " + t.thread} tabIndex={0} onKeyDown={pressKeys(pick)}>
-        <Icon name="thread" />
+        <span className={"thread-pick-mark" + (t.picture?.sha256 ? " has-pic" : "")}><ThreadMark t={t} size="chip" /></span>
         <div className="t"><div className="t1">{t.thread}</div>{why ? <div className="t3 pick-why">{why}</div> : null}</div>
         <span className="pick-mark" aria-hidden="true">{on ? <Icon name="check_circle" /> : null}</span>
       </div>

@@ -695,6 +695,37 @@ pub fn hc_set_thread_open(contact: String, thread: String, open: bool, of: Optio
 }
 
 #[tauri::command]
+pub async fn hc_thread_picture(contact: String, thread: String) -> R<Option<hubchat_core::pictures::PictureRecord>> {
+    let e = engine()?;
+    on_core(async move { e.thread_picture(&contact, &thread).await.map_err(s) }).await
+}
+
+#[tauri::command]
+pub async fn hc_set_thread_picture(
+    contact: String,
+    thread: String,
+    of: Option<String>,
+    data: Option<String>,
+    crop: Option<hubchat_core::picture_image::Crop>,
+) -> R<hubchat_core::pictures::PictureRecord> {
+    let e = engine()?;
+    let normalized = if let Some(data) = data {
+        let permit = PICTURE_DECODE.acquire().await.map_err(s)?;
+        let decoded = tauri::async_runtime::spawn_blocking(move || {
+            let _permit = permit;
+            let bytes = hubchat_core::picture_image::decode_input(&data).map_err(s)?;
+            hubchat_core::picture_image::normalize(&bytes, crop.unwrap_or_default()).map_err(s)
+        })
+        .await
+        .map_err(s)??;
+        Some(decoded)
+    } else {
+        None
+    };
+    on_core(async move { e.set_thread_picture(&contact, &thread, of.as_deref(), normalized).await.map_err(s) }).await
+}
+
+#[tauri::command]
 pub fn hc_shortcut_theme(dark: bool) -> R<()> {
     #[cfg(target_os = "android")]
     { crate::android::shortcut_theme(dark) }

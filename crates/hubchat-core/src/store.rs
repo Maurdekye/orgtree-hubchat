@@ -383,6 +383,11 @@ END;
          INSERT OR IGNORE INTO staging_gc(path) SELECT staged_path FROM attachments
            WHERE message_id=NEW.id AND staged_path IS NOT NULL;
        END;"#,
+    // 29: thread pictures (Mail hub 2.9.0+, feature `thread_pictures`):
+    // per-hub peer identity token (`peer_owner`) and verified picture metadata
+    // (`picture_meta`, JSON PictureMeta including tombstones) on `threads`.
+    r#"ALTER TABLE threads ADD COLUMN peer_owner TEXT;
+       ALTER TABLE threads ADD COLUMN picture_meta TEXT;"#,
 ];
 
 pub struct Store {

@@ -33,9 +33,10 @@
 
 use std::borrow::Cow;
 
-use super::{Engine, Event};
-use crate::hub_threads::{Refused, Scope, ThreadNews, FEATURE};
+use super::{Engine, Event, HubState};
+use crate::hub_threads::{Refused, Scope, ThreadNews, FEATURE, FEATURE_PICTURES};
 use crate::hub_v2::SyncedMessage;
+use crate::pictures::{from_png, next_revision, PictureRecord};
 use crate::store::{threads_cursor_key, threads_refile_key, Thread};
 use crate::{chat, Error, HubClient, Result};
 
@@ -303,6 +304,159 @@ impl Engine {
         Ok(())
     }
 
+    fn admit_thread_picture(&self, client: &HubClient, answer: &crate::hub_threads::ThreadPictureAnswer) -> Result<bool> {
+        client
+            .session_commit(|| {
+                if self.stopped.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Err(Error::Cancelled);
+                }
+                let url = client.address().as_str();
+                let mut changed = false;
+                if let Some(row) = &answer.thread_row {
+                    self.store.put_thread(url, row)?;
+                    changed = true;
+                }
+                if let Some(pic) = &answer.picture {
+                    let owner = self.me.address();
+                    changed |= self.store.merge_thread_picture(&owner, url, &answer.with, &answer.thread, &answer.id, &answer.peer_owner, pic)?;
+                }
+                if changed {
+                    self.host.event(Event::Threads);
+                }
+                Ok(changed)
+            })
+            .ok_or(Error::FilePaused)?
+    }
+
+    /// On-demand picture bytes for `(contact, thread)`: returns the verified cached copy when present,
+    /// or queries connected hubs holding the thread that advertise `thread_pictures`.
+    pub async fn thread_picture(&self, contact: &str, thread: &str) -> Result<Option<PictureRecord>> {
+        if self.stopped.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
+        let owner = self.me.address();
+        if let Some(cached) = self.store.thread_picture(&owner, contact, thread)? {
+            return Ok(Some(cached));
+        }
+        let best_meta = self.store.thread_picture_meta_all(contact, thread)?;
+        if best_meta.as_ref().is_some_and(|m| m.sha256.is_none()) {
+            return Ok(None);
+        }
+        let mut rows = self.store.thread_hubs(contact, thread)?;
+        if rows.is_empty() {
+            return Ok(None);
+        }
+        // Prefer hubs whose known metadata matches the winning active revision.
+        if let Some(target_rev) = best_meta.as_ref().map(|m| m.revision.as_str()) {
+            rows.sort_by_key(|r| r.picture.as_ref().map(|p| p.revision.as_str()) != Some(target_rev));
+        }
+        let clients: Vec<(HubClient, String)> = {
+            let hubs = self.hubs.lock().unwrap();
+            rows.into_iter()
+                .filter_map(|r| {
+                    let h = hubs.get(&r.hub)?;
+                    if h.status.state == HubState::Connected && h.status.features.iter().any(|f| f == FEATURE_PICTURES) {
+                        Some((h.client.clone(), r.id))
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        };
+        for (client, id) in clients {
+            if let Ok(answer) = client.thread_picture(&self.me, contact, thread, Some(&id)).await {
+                let _ = self.admit_thread_picture(&client, &answer);
+                if let Some(cached) = self.store.thread_picture(&owner, contact, thread)? {
+                    return Ok(Some(cached));
+                }
+            }
+        }
+        self.store.thread_picture(&owner, contact, thread)
+    }
+
+    /// Set (`Some((png, size))`) or remove (`None`) a thread's picture across connected hubs holding
+    /// the thread that support `thread_pictures`. Refuses cleanly on older hubs or replaced threads.
+    pub async fn set_thread_picture(
+        &self,
+        contact: &str,
+        thread: &str,
+        of: Option<&str>,
+        normalized: Option<(Vec<u8>, u32)>,
+    ) -> Result<PictureRecord> {
+        if self.stopped.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
+        let Some(cur_of) = self.store.thread_of(contact, thread)? else {
+            return Err(Error::Invalid("None of your hubs has this thread any more.".into()));
+        };
+        if of.is_some_and(|expected| expected != cur_of) {
+            self.host.event(Event::Threads);
+            return Err(Error::Invalid(crate::chat::THREAD_REPLACED.into()));
+        }
+        let rows = self.store.thread_hubs(contact, thread)?;
+        if rows.is_empty() {
+            return Err(Error::Invalid("None of your hubs has this thread any more.".into()));
+        }
+        let mut any_connected = false;
+        let targets: Vec<(HubClient, String)> = {
+            let hubs = self.hubs.lock().unwrap();
+            rows.into_iter()
+                .filter_map(|r| {
+                    let h = hubs.get(&r.hub)?;
+                    if h.status.state != HubState::Connected {
+                        return None;
+                    }
+                    any_connected = true;
+                    if h.status.features.iter().any(|f| f == FEATURE_PICTURES) {
+                        Some((h.client.clone(), r.id))
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        };
+        if targets.is_empty() {
+            return Err(Error::Invalid(
+                if any_connected {
+                    "This thread's hub doesn't support thread pictures yet (needs Mail hub 2.9.0 or later)."
+                } else {
+                    "None of your hubs that hold this thread is connected."
+                }
+                .into(),
+            ));
+        }
+        let observed = self.store.thread_picture_meta_all(contact, thread)?;
+        let rev = next_revision(observed.as_ref())?;
+        let record = match normalized {
+            Some((png, size)) => from_png(rev, png, size)?,
+            None => PictureRecord::removed(rev),
+        };
+        let mut winning: Option<PictureRecord> = None;
+        let mut first_err: Option<Error> = None;
+        for (client, id) in targets {
+            match client.set_thread_picture(&self.me, contact, thread, Some(&id), &record).await {
+                Ok(answer) => {
+                    self.admit_thread_picture(&client, &answer)?;
+                    if let Some(pic) = answer.picture {
+                        if winning.as_ref().is_none_or(|w| pic.meta.revision > w.meta.revision) {
+                            winning = Some(pic);
+                        }
+                    }
+                }
+                Err(e) => {
+                    if first_err.is_none() {
+                        first_err = Some(e);
+                    }
+                }
+            }
+        }
+        if let Some(pic) = winning {
+            Ok(pic)
+        } else {
+            Err(first_err.unwrap_or_else(|| Error::Invalid("Could not update thread picture.".into())))
+        }
+    }
+
     /// Sort the thread mail this device stored flat into its threads, once
     /// per hub (store migration 26 asks for it; a hub added later owes
     /// nothing): each of the hub's threads is read again from its newest
@@ -359,5 +513,181 @@ mod tests {
         // a hub without threads: as it came
         assert_eq!(placed(&msg(None), Scope::Pair).thread, None);
         assert!(matches!(placed(&msg(Some("release-notes")), Scope::Thread("release-notes")), Cow::Borrowed(_)));
+    }
+
+    struct StubHost;
+    impl crate::engine::Host for StubHost {
+        fn event(&self, _: Event) {}
+        fn open_source(&self, _: &str) -> std::io::Result<std::fs::File> {
+            Err(std::io::ErrorKind::NotFound.into())
+        }
+        fn download_dir(&self) -> std::path::PathBuf {
+            std::path::PathBuf::new()
+        }
+    }
+
+    fn test_engine() -> std::sync::Arc<Engine> {
+        let s = std::sync::Arc::new(crate::store::Store::open_in_memory().unwrap());
+        let me = crate::Identity::generate("tpic-test").unwrap();
+        s.set_meta("identity.address", &me.address()).unwrap();
+        Engine::new(s, me, crate::hub::Profile { kind: "person".into(), ..Default::default() }, std::sync::Arc::new(StubHost))
+    }
+
+    fn attach_hub(e: &Engine, url: &str, features: Vec<&str>) -> HubClient {
+        let stop = crate::hub::CancelFlag::default();
+        let client = HubClient::new(crate::HubAddress::parse(url).unwrap()).bind_stop(stop.clone());
+        e.store.add_hub(url, "tpic").unwrap();
+        e.hubs.lock().unwrap().insert(
+            url.to_string(),
+            crate::engine::HubRuntime {
+                client: client.clone(),
+                stop,
+                retry_now: std::sync::Arc::new(tokio::sync::Notify::new()),
+                kick: std::sync::Arc::new(tokio::sync::Notify::new()),
+                fill: std::sync::Arc::new(tokio::sync::Notify::new()),
+                status: crate::engine::HubStatus {
+                    url: url.to_string(),
+                    name: "tpic".into(),
+                    state: HubState::Connected,
+                    error: None,
+                    retry_at_ms: None,
+                    max_attachment_bytes: 1_000_000,
+                    features: features.into_iter().map(str::to_owned).collect(),
+                    version: None,
+                    answered_ms: None,
+                    waiting_since_ms: None,
+                    translation: None,
+                    clock_offset_ms: None,
+                },
+            },
+        );
+        client
+    }
+
+    fn tiny_png() -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut enc = png::Encoder::new(&mut bytes, 1, 1);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header().unwrap().write_image_data(&[42, 128, 220, 255]).unwrap();
+        bytes
+    }
+
+    async fn mock_hub(answers: Vec<serde_json::Value>) -> (String, tokio::task::JoinHandle<Vec<(String, serde_json::Value)>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        let handle = tokio::spawn(async move {
+            let mut seen = Vec::new();
+            for ans in answers {
+                let (mut sock, _) = tokio::time::timeout(std::time::Duration::from_secs(5), l.accept()).await.unwrap().unwrap();
+                let mut bytes = Vec::new();
+                let mut buf = [0u8; 8192];
+                let split = loop {
+                    let n = sock.read(&mut buf).await.unwrap();
+                    assert!(n > 0);
+                    bytes.extend_from_slice(&buf[..n]);
+                    if let Some(at) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break at + 4;
+                    }
+                };
+                let headers = String::from_utf8_lossy(&bytes[..split]).to_string();
+                let len = headers
+                    .lines()
+                    .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|n| n.trim().parse::<usize>().unwrap()))
+                    .unwrap_or(0);
+                while bytes.len() < split + len {
+                    let n = sock.read(&mut buf).await.unwrap();
+                    assert!(n > 0);
+                    bytes.extend_from_slice(&buf[..n]);
+                }
+                let body = if len > 0 { serde_json::from_slice(&bytes[split..split + len]).unwrap() } else { serde_json::Value::Null };
+                let req_line = headers.lines().next().unwrap().to_owned();
+                seen.push((req_line, body));
+                let data = ans.to_string();
+                sock.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", data.len(), data).as_bytes())
+                    .await
+                    .unwrap();
+            }
+            seen
+        });
+        (url, handle)
+    }
+
+    #[tokio::test]
+    async fn thread_picture_fetch_set_remove_and_old_hub_refusal() {
+        let e = test_engine();
+        let peer = "acme.111111";
+        let po = "a".repeat(64);
+        let wrong_po = "b".repeat(64);
+        let initial = from_png(next_revision(None).unwrap(), tiny_png(), 1).unwrap();
+
+        // 1) Old hub without `thread_pictures`: set_thread_picture refuses cleanly.
+        let old_url = "http://127.0.0.1:7991";
+        attach_hub(&e, old_url, vec!["threads"]);
+        let old_row: crate::hub_threads::HubThread = serde_json::from_value(serde_json::json!({
+            "id": "old-1", "with": peer, "peer_owner": po, "thread": "legacy", "state": "open", "rev": 1
+        })).unwrap();
+        e.store.put_thread(old_url, &old_row).unwrap();
+        let err = e.set_thread_picture(peer, "legacy", None, Some((tiny_png(), 1))).await.unwrap_err();
+        assert!(err.to_string().contains("doesn't support thread pictures"), "got: {err}");
+
+        // 2) Capable hub: GET rejects mismatched peer_owner, accepts matching peer_owner & caches,
+        //    POST refuses stale `of`, then succeeds for set & remove.
+        let removed_ans = PictureRecord::removed("00000009000000000002-cccccccccccccccccccccccccccccccc".into());
+        let uploaded_ans = from_png("00000009000000000001-dddddddddddddddddddddddddddddddd".into(), tiny_png(), 1).unwrap();
+        let (url, server) = mock_hub(vec![
+            // First GET: wrong peer_owner -> ignored, not cached
+            serde_json::json!({ "id": "t-1", "with": peer, "peer_owner": wrong_po, "thread": "design", "picture": initial }),
+            // Second GET: matching peer_owner -> accepted & cached
+            serde_json::json!({ "id": "t-1", "with": peer, "peer_owner": po, "thread": "design", "picture": initial }),
+            // First POST (set): returns updated thread + picture
+            serde_json::json!({
+                "changed": true, "id": "t-1", "with": peer, "peer_owner": po,
+                "thread": { "id": "t-1", "with": peer, "peer_owner": po, "thread": "design", "state": "open", "rev": 2, "picture": uploaded_ans.meta },
+                "picture": uploaded_ans
+            }),
+            // Second POST (remove): returns tombstone
+            serde_json::json!({
+                "changed": true, "id": "t-1", "with": peer, "peer_owner": po,
+                "thread": { "id": "t-1", "with": peer, "peer_owner": po, "thread": "design", "state": "open", "rev": 3, "picture": removed_ans.meta },
+                "picture": removed_ans
+            }),
+        ]).await;
+        attach_hub(&e, &url, vec!["threads", "thread_pictures"]);
+        let row: crate::hub_threads::HubThread = serde_json::from_value(serde_json::json!({
+            "id": "t-1", "with": peer, "peer_owner": po, "thread": "design", "state": "open", "rev": 1, "picture": initial.meta
+        })).unwrap();
+        e.store.put_thread(&url, &row).unwrap();
+        let cur_of = e.store.thread_of(peer, "design").unwrap().unwrap();
+
+        assert!(e.thread_picture(peer, "design").await.unwrap().is_none(), "mismatched peer_owner must not cache");
+        let got = e.thread_picture(peer, "design").await.unwrap().unwrap();
+        assert_eq!(got, initial);
+        // Cached hit does not trigger another request.
+        assert_eq!(e.thread_picture(peer, "design").await.unwrap().unwrap(), initial);
+
+        // Wrong `of` refuses without contacting the hub.
+        let replaced_err = e.set_thread_picture(peer, "design", Some("stale-of"), Some((tiny_png(), 1))).await.unwrap_err();
+        assert!(replaced_err.to_string().contains(crate::chat::THREAD_REPLACED), "got: {replaced_err}");
+
+        // Set picture succeeds.
+        let set_res = e.set_thread_picture(peer, "design", Some(&cur_of), Some((tiny_png(), 1))).await.unwrap();
+        assert_eq!(set_res, uploaded_ans);
+        assert_eq!(e.threads().unwrap().into_iter().find(|t| t.thread == "design").unwrap().picture, Some(uploaded_ans.meta.clone()));
+
+        // Remove picture succeeds and clears active metadata + cache.
+        let rm_res = e.set_thread_picture(peer, "design", Some(&cur_of), None).await.unwrap();
+        assert_eq!(rm_res.meta.sha256, None);
+        assert_eq!(e.threads().unwrap().into_iter().find(|t| t.thread == "design").unwrap().picture, None);
+        assert_eq!(e.thread_picture(peer, "design").await.unwrap(), None);
+
+        let seen = server.await.unwrap();
+        assert_eq!(seen.len(), 4);
+        assert!(seen[0].0.starts_with("GET /api/threads/picture?"));
+        assert!(seen[2].0.starts_with("POST /api/threads/picture "));
+        assert_eq!(seen[2].1["thread_ref"], "t-1");
+        assert!(seen[3].1["picture"]["data"].is_null());
+        e.shutdown();
     }
 }

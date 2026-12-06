@@ -127,6 +127,14 @@ thread has no row in the chat list; what is left of a removed thread has one, an
 
 On Mail hub 2.8.0+ (`client_kinds`), each thread carries per-thread peer `"active now"` / `"last seen <ago>"` (`thread_active` + `active_at`; `src/lib/peers.ts` `threadLastSeen`), shown on the thread header's presence line and offline note (falling back to the contact's last seen when a thread has no per-thread activity yet). While Hubchat is active in the foreground on a thread, `/api/devices/active` reports `{ with, thread }` to `client_kinds` hubs.
 
+### Thread pictures
+
+A thread may carry an optional picture (Mail hub 2.9.0+, hub feature `thread_pictures`), shared with both sides and editable by either participant. It reuses the profile-picture limits and crop pipeline (static PNG/JPEG/WebP up to 5 MiB and 16 MP, normalized to a static 8-bit square PNG up to 512×512 and 256 KiB). When unset, every surface keeps today's thread icon.
+
+- Shown as a rounded square in thread rows (`.crow-tmark`), Forward-to rows, the conversation header's `.tname` chip (beside the contact's `PeerAvatar` + presence dot on the left), and own `@thread:` chips in messages (`MentionMark.tsx::useThreadRefMarks`).
+- Edited from the thread row menu, conversation header `.tname` click / header menu, or Android's `⋮` sheet (`ThreadPictureModal.tsx`). Hubs lacking `thread_pictures` disable the edit action with an explanation.
+- Cached bytes are verified on receipt, bounded to 80 entries, and scoped to `(owner, contact, thread, hub, id, peer_owner)` so identity switches, thread replacement, and peer address turnover never inherit stale images.
+
 ### Links and notifications
 
 - `hubchat://chat?to=<address>&thread=<name>` names a thread (`chatLink(address, thread)`). The chat's key in `to` is

@@ -73,8 +73,10 @@
 /* a double click on a contact's row folds its threads: it must not select the row's text */
 .crow { user-select: none; -webkit-user-select: none; }
 /* a thread's name in its conversation's app bar, after the contact's */
-.tname { display: inline-flex; align-items: center; gap: 3px; min-width: 0; margin-left: 6px; font-weight: 600; }
+.tname { display: inline-flex; align-items: center; gap: 5px; min-width: 0; margin-left: 6px; font-weight: 600; }
 .tname .ic { width: 16px; height: 16px; flex: none; color: var(--dim); }
+.tname .tpic-chip { width: 18px; height: 18px; border-radius: 5px; }
+.dialog.tpic-dialog { max-height: calc(100% - 48px); overflow-y: auto; }
 .fab { position: absolute; right: 18px; bottom: 30px; height: 56px; min-width: 56px; padding: 0 18px 0 16px; border-radius: 16px; border: 0; background: var(--accent); color: var(--accent-ink); display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 14.5px; box-shadow: 0 4px 14px rgba(0, 0, 0, .35); z-index: 4; }
 .fab .ic { width: 24px; height: 24px; }
 .empty { text-align: center; color: var(--dim); padding: 50px 30px; font-size: 14px; }

@@ -3,7 +3,7 @@ import { lockBadge } from "../lib/lockdown";
 import { createContext, useContext, useEffect, useId, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyEvent, type ReactNode } from "react";
 import QRCode from "qrcode";
 import type { Contact, HubStatus, Message, PictureMeta, Thread } from "../api";
-import { usePicture } from "../lib/pictures";
+import { usePicture, useThreadPicture } from "../lib/pictures";
 import { useSnap } from "../lib/store";
 import { Icon, type IconName } from "../lib/icons";
 import { avatarFallback } from "../lib/avatarFallback";
@@ -77,6 +77,16 @@ export function Avatar({ kind, name, size, pres, presTitle, address, picture, lo
 export function PeerAvatar({ address, c, hubs, size, withPres = true, dm = false, thread }: { address: string; c: Contact | undefined; hubs: HubStatus[]; size: number; withPres?: boolean; /** their DM or Contact info: a block shows (dmPresence) */ dm?: boolean; thread?: Thread }) {
   const p = dm ? dmPresence(c, hubs, thread) : presence(c, hubs, thread);
   return <Avatar kind={kindOf(c)} name={displayName(c, address)} address={address} picture={c?.picture} size={size} pres={withPres ? p.state : undefined} presTitle={p.text} lock={p.state !== "blocked" && lockBadge(c)} />;
+}
+
+/** A thread's optional picture (rounded square) or today's thread icon when unset or failed. */
+export function ThreadMark({ t, size = "row" }: { t: Thread | null | undefined; size?: "row" | "chip" | "modal" }) {
+  const src = useThreadPicture(t?.contact, t?.thread, t?.of, t?.picture);
+  const [failed, setFailed] = useState<string | null>(null);
+  if (src && src !== failed) {
+    return <img className={"tpic tpic-" + size} src={src} alt="" onError={() => setFailed(src)} />;
+  }
+  return <Icon name="thread" />;
 }
 
 /** maya.<span class="tg">e71f2b</span> */

@@ -26,7 +26,7 @@ import { toast } from "../lib/toast";
 import { languageInEnglish, toggleOriginal, translatedText, untranslatedReason, useShowingOriginal } from "../lib/translation";
 import { AttImage } from "./AttImage";
 import { AttMedia } from "./AttMedia";
-import { useMentionMarks } from "./MentionMark";
+import { useMentionMarks, useThreadRefMarks } from "./MentionMark";
 import { pressKeys, useIsWindowsDesktop, usePlatform } from "./ui";
 import { chatKey, contactOf, isLeftover, threadOf } from "../lib/chatkey";
 
@@ -162,6 +162,7 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
   // makes a `@thread:` reference to the reader's own thread with that org Hubchat's to open, on every platform)
   const oref = useMemo(() => orefContext({ peer: contactOf(m.peer), peerKind, peerName, outgoing: m.outgoing, desktop,
     links: localOrgtree.links, orgs: localOrgtree.orgs, windows: isWin, me: ownThreads?.me, threads: ownThreads?.has }), [m.peer, peerKind, peerName, m.outgoing, desktop, localOrgtree, isWin, ownThreads]);
+  const threadMarks = useThreadRefMarks(bubble, oref);
   // a chip opens its target in Orgtree, navigation only; elsewhere a tap says where it opens. The reader's own
   // thread opens here, as its chat; one this device does not have opens nothing (never the main conversation)
   const openChip = (chip: HTMLElement) => {
@@ -402,6 +403,7 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
           {body}
           {trLine}
           {marks}
+          {threadMarks}
           {qopts}
           {qfoot}
           {metaLast ? <div className="meta-line" dangerouslySetInnerHTML={{ __html: meta }} /> : null}

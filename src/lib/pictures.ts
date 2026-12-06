@@ -1,14 +1,22 @@
 import { useEffect, useState } from "react";
-import { api, type PictureMeta } from "../api";
+import { api, type PictureMeta, type PictureRecord } from "../api";
 import { getSnap, useSnap } from "./store";
 
-// Only native-verified PNG data enters this cache. Scope every entry and late
+// Only native-verified PNG data enters these caches. Scope every entry and late
 // completion to its identity; never retain bytes after an identity switch.
 const cache = new Map<string, string>();
 const pending = new Map<string, Promise<string | null>>();
+const threadCache = new Map<string, string>();
+const threadPending = new Map<string, Promise<string | null>>();
 let cacheOwner: string | null = null;
 function scope(owner: string | null) {
-  if (cacheOwner !== owner) { cacheOwner = owner; cache.clear(); pending.clear(); }
+  if (cacheOwner !== owner) {
+    cacheOwner = owner;
+    cache.clear();
+    pending.clear();
+    threadCache.clear();
+    threadPending.clear();
+  }
 }
 export function usePicture(peer: string | undefined, meta: PictureMeta | null | undefined): string | null {
   const snap = useSnap();
@@ -40,4 +48,58 @@ export function usePicture(peer: string | undefined, meta: PictureMeta | null | 
     return () => { live = false; };
   }, [key, peer, identity, revision, hash, owner, hubs]);
   return key && shown?.key === key ? shown.src : null;
+}
+
+export function seedThreadPicture(
+  owner: string | null | undefined,
+  contact: string,
+  thread: string,
+  of: string,
+  record: PictureRecord | null | undefined,
+): void {
+  if (!owner || !record?.data || !record.sha256 || !record.revision) return;
+  if (getSnap().state?.me?.address !== owner) return;
+  scope(owner);
+  const key = JSON.stringify([owner, contact, thread, of, record.revision, record.sha256]);
+  threadCache.set(key, "data:image/png;base64," + record.data);
+  while (threadCache.size > 80) threadCache.delete(threadCache.keys().next().value!);
+}
+
+export function useThreadPicture(
+  contact: string | undefined,
+  thread: string | undefined,
+  of: string | undefined,
+  meta: PictureMeta | null | undefined,
+): string | null {
+  const snap = useSnap();
+  const owner = snap.state?.me?.address ?? null;
+  const revision = meta?.revision;
+  const hash = meta?.sha256;
+  const hubs = snap.state?.hubs.map(h => h.url + ":" + h.state).join("|") ?? "";
+  const key = owner && contact && thread && of !== undefined && revision && hash
+    ? JSON.stringify([owner, contact, thread, of, revision, hash])
+    : null;
+  const [shown, setShown] = useState<{ key: string; src: string } | null>(null);
+  scope(owner);
+  const cached = key ? threadCache.get(key) ?? null : null;
+  useEffect(() => {
+    let live = true;
+    if (!key || !contact || !thread) return;
+    if (threadCache.has(key)) { setShown({ key, src: threadCache.get(key)! }); return; }
+    let promise = threadPending.get(key);
+    if (!promise) {
+      promise = api.threadPicture(contact, thread).then(p => {
+        if (!p?.data || p.revision !== revision || p.sha256 !== hash || getSnap().state?.me?.address !== owner) return null;
+        const src = "data:image/png;base64," + p.data;
+        scope(owner);
+        threadCache.set(key, src);
+        while (threadCache.size > 80) threadCache.delete(threadCache.keys().next().value!);
+        return src;
+      }, () => null).finally(() => { if (threadPending.get(key) === promise) threadPending.delete(key); });
+      threadPending.set(key, promise);
+    }
+    promise.then(src => { if (live && src && getSnap().state?.me?.address === owner) setShown({ key, src }); });
+    return () => { live = false; };
+  }, [key, contact, thread, revision, hash, owner, hubs]);
+  return cached ?? (key && shown?.key === key ? shown.src : null);
 }

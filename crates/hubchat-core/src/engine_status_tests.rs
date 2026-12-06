@@ -524,6 +524,7 @@ async fn report_active_sends_per_hub_thread_ref_and_skips_unheld_or_replaced_thr
     let make_thread = |id: &str| HubThread {
         id: id.into(),
         with: "acme.111111".into(),
+        peer_owner: None,
         thread: "work".into(),
         state: "open".into(),
         rev: 1,
@@ -532,6 +533,7 @@ async fn report_active_sends_per_hub_thread_ref_and_skips_unheld_or_replaced_thr
         state_by: None,
         state_at: None,
         active_at: None,
+        picture: None,
     };
 
     // Only hub A holds the thread (id = "42"); hub B does not hold it

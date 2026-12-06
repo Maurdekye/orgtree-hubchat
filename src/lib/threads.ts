@@ -83,6 +83,23 @@ export function newThreadOff(listed: readonly { name: string; features?: readonl
     : "None of the hubs that list this contact has threads yet: they need Mail hub 2.7.0 or later.";
 }
 
+/** Why a thread's picture cannot be edited now, or null when at least one connected hub holding the thread
+ *  advertises `thread_pictures` (Mail hub 2.9.0+). */
+export function threadPictureWhyNot(
+  t: Pick<Thread, "hubs"> | null | undefined,
+  hubs: readonly { url: string; name: string; state: string; features?: readonly string[] | null }[],
+): string | null {
+  if (!t || !t.hubs.length) return "None of your hubs has this thread any more.";
+  const held = hubs.filter((h) => t.hubs.includes(h.url));
+  const connected = held.filter((h) => h.state === "connected");
+  if (!connected.length) return "None of your hubs that hold this thread is connected.";
+  if (connected.some((h) => (h.features || []).includes("thread_pictures"))) return null;
+  const names = connected.map((h) => h.name).filter(Boolean);
+  return names.length === 1
+    ? "Hub " + names[0] + " doesn't support thread pictures yet (needs Mail hub 2.9.0 or later)."
+    : "None of the hubs holding this thread supports thread pictures yet (needs Mail hub 2.9.0 or later).";
+}
+
 // ---------------------------------------------------------------- the list
 
 export type ChatFilter = "all" | "agents" | "people" | "other";

@@ -99,7 +99,7 @@ const st: State = {
 
 function seedHubs(): HubStatus[] {
   return [
-    { url: OFFICE, name: "office", state: "connected", error: null, retry_at_ms: null, max_attachment_bytes: GB, features: ["v2", "threads"], version: "1.4.0" },
+    { url: OFFICE, name: "office", state: "connected", error: null, retry_at_ms: null, max_attachment_bytes: GB, features: ["v2", "threads", "thread_pictures"], version: "2.9.0" },
     params.get("lab") === "up"
       ? { url: LAB, name: "lab", state: "connected", error: null, retry_at_ms: null, max_attachment_bytes: 25 * 1048576, features: [] }
       : { url: LAB, name: "lab", state: "disconnected", error: "connection refused (os error 10061)", retry_at_ms: now() + 14000, max_attachment_bytes: 25 * 1048576, features: [] },
@@ -136,6 +136,7 @@ for (const s of params.getAll("seen")) {
 
 const msgs: Message[] = [];
 const drafts: Record<string, string> = {};
+const mockThreadPictures = new Map<string, { revision: string; sha256: string | null; width: number; height: number; bytes: number; data: string | null }>();
 // window.__hcCards, for the question-card proof: hold() makes cardAnswers
 // wait until release(), fail() makes it fail, and card() adds a card from a
 // chat's other side as if it had just come in
@@ -828,6 +829,24 @@ export const mockApi: Api = {
     if (of !== undefined && t.of !== of) throw "This thread was removed, and another one has its name now. Nothing was changed.";
     t.open = open; t.state_by = st.me?.address ?? null; t.state_at = new Date().toISOString();
     emit({ type: "threads" });
+  },
+  threadPicture: async (contact, thread) => clone(mockThreadPictures.get(contact + "/" + thread) ?? null),
+  setThreadPicture: async (contact, thread, of, data) => {
+    const t = mockThreads.find((x) => x.contact === contact && x.thread === thread);
+    if (!t) throw "None of your hubs has this thread any more.";
+    if (of != null && t.of !== of) throw "This thread was removed, and another one has its name now. Nothing was changed.";
+    const rev = String(Date.now()).padStart(20, "0") + "-" + uid() + uid();
+    if (!data) {
+      mockThreadPictures.delete(t.key);
+      t.picture = null;
+      emit({ type: "threads" });
+      return { revision: rev, sha256: null, width: 0, height: 0, bytes: 0, data: null };
+    }
+    const rec = { revision: rev, sha256: (uid() + uid() + uid() + uid()).slice(0, 64), width: 128, height: 128, bytes: Math.ceil(data.length * 3 / 4), data };
+    mockThreadPictures.set(t.key, rec);
+    t.picture = { revision: rec.revision, sha256: rec.sha256, width: rec.width, height: rec.height, bytes: rec.bytes };
+    emit({ type: "threads" });
+    return clone(rec);
   },
   closeDm: async (peer) => { dmVisibility(peer, true); chatEv(peer); },
   openDm: async (peer) => { if (dmVisibility(peer, false)) chatEv(peer); },

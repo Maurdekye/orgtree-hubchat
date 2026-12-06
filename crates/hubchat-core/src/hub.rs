@@ -101,6 +101,7 @@ impl std::fmt::Display for HubAddress {
 
 #[path = "hub_pictures.rs"]
 mod hub_pictures;
+pub(crate) use hub_pictures::{picture_http, picture_redirected, picture_refused, read_picture_wire, PICTURE_WHOLE};
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Health {

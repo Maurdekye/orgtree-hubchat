@@ -12,7 +12,8 @@ import { copyText, errText } from "./native";
 import { displayName, notOnYourHubs, peerHubs } from "./peers";
 import { REFETCH_LABEL, refetchChat } from "./refetch";
 import { getSnap, refreshThreads, subscribeSnap } from "./store";
-import { draftReduce, FOLD_KEY, newThreadOff, readFolded, setFolded, submitDraft, writeFolded, type DraftEvent, type DraftResult, type ThreadDraft } from "./threads";
+import { draftReduce, FOLD_KEY, newThreadOff, readFolded, setFolded, submitDraft, threadPictureWhyNot, writeFolded, type DraftEvent, type DraftResult, type ThreadDraft } from "./threads";
+import { seedThreadPicture } from "./pictures";
 import { toast } from "./toast";
 
 const subscriber = (subs: Set<() => void>) => (f: () => void) => { subs.add(f); return () => { subs.delete(f); }; };
@@ -76,13 +77,30 @@ export function useDraftStart(f: (contact: string) => void): void {
     return () => { startSubs.delete(g); };
   }, []);
 }
-// another identity on this device: its draft is not this one's
+// another identity on this device: its draft and picture modal are not this one's
 let owner = "";
+let picTarget: { contact: string; thread: string } | null = null;
+const picSubs = new Set<() => void>();
+const subscribePic = subscriber(picSubs);
+export function useThreadPictureModal(): { contact: string; thread: string } | null {
+  return useSyncExternalStore(subscribePic, () => picTarget);
+}
+export function openThreadPictureModal(contact: string, thread: string): void {
+  picTarget = { contact, thread };
+  picSubs.forEach((f) => f());
+}
+export function closeThreadPictureModal(): boolean {
+  if (!picTarget) return false;
+  picTarget = null;
+  picSubs.forEach((f) => f());
+  return true;
+}
 subscribeSnap(() => {
   const now = me();
   if (now === owner) return;
   owner = now;
   if (draft) { draft = null; draftSubs.forEach((f) => f()); }
+  if (picTarget) { picTarget = null; picSubs.forEach((f) => f()); }
 });
 
 /** Enter or the checkmark on the draft row. The thread it made is in the catalog before the row goes, so the chat
@@ -140,16 +158,50 @@ export async function setThreadOpen(t: Pick<Thread, "contact" | "thread" | "of">
     await refreshThreads();
   } catch (e) { toast(errText(e)); }
 }
+/** Remove a thread's picture on all capable connected hubs; shows a toast on result or error. */
+export async function removeThreadPicture(t: Pick<Thread, "contact" | "thread" | "of">): Promise<void> {
+  try {
+    const rec = await api.setThreadPicture(t.contact, t.thread, t.of, null);
+    seedThreadPicture(me(), t.contact, t.thread, t.of, rec);
+    await refreshThreads();
+    toast("Thread picture removed");
+  } catch (e) { toast(errText(e)); }
+}
+/** Set/Change (and Remove when set) thread picture entries, disabled with reason on older hubs. */
+export function threadPictureEntries(t: Thread, hubs: HubStatus[]): MenuItem[] {
+  const off = threadPictureWhyNot(t, hubs);
+  const has = !!t.picture?.sha256;
+  const out: MenuItem[] = [
+    {
+      label: has ? "Change thread picture…" : "Set thread picture…",
+      icon: "image",
+      disabled: !!off,
+      title: off ?? undefined,
+      run: () => openThreadPictureModal(t.contact, t.thread),
+    },
+  ];
+  if (has) {
+    out.push({
+      label: "Remove thread picture",
+      icon: "delete",
+      disabled: !!off,
+      title: off ?? undefined,
+      run: () => void removeThreadPicture(t),
+    });
+  }
+  return out;
+}
 /** "Close thread" or "Reopen thread", by what the thread is now. */
 export function threadOpenEntry(t: Thread): MenuItem {
   return t.open ? { label: "Close thread", icon: "check_circle", run: () => void setThreadOpen(t, false) }
     : { label: "Reopen thread", icon: "restart", run: () => void setThreadOpen(t, true) };
 }
 /** A thread row's menu: Open, Mark read (when unread), Copy link and Re-fetch (not for what is left of a removed
- *  thread), Close or Reopen (not for a thread no hub
+ *  thread), Set/Change/Remove thread picture, Close or Reopen (not for a thread no hub
  *  holds any more). No Block and no Contact info: those are the contact's. */
 export function threadEntries(key: string, t: Thread | null | undefined, unread: number, onOpen: (key: string) => void): MenuEntry[] {
   const contact = contactOf(key), name = threadOf(key) ?? "";
+  const hubs = getSnap().state?.hubs || [];
   return [
     { label: "Open", icon: "forum", run: () => onOpen(key) },
     ...(unread > 0 ? [markReadEntry(key)] : []),
@@ -158,7 +210,7 @@ export function threadEntries(key: string, t: Thread | null | undefined, unread:
       { label: "Copy link", icon: "link", run: () => void copyText(chatLink(contact, name), "Link copied") } as MenuEntry,
       { label: REFETCH_LABEL, icon: "history", run: () => void refetchChat(key) } as MenuEntry,
     ]),
-    ...(t ? [threadOpenEntry(t)] : []),
+    ...(t ? [...threadPictureEntries(t, hubs), threadOpenEntry(t)] : []),
   ];
 }
 export function threadMenu(e: { preventDefault(): void; clientX: number; clientY: number }, key: string, t: Thread | null | undefined, unread: number, onOpen: (key: string) => void): void {

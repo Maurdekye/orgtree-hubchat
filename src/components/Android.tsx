@@ -11,7 +11,7 @@ import { useNavigationIntent } from "../lib/navigationIntent";
 import { chatLinkGo } from "../lib/chatlink";
 import { contactOf, isLeftover, threadOf } from "../lib/chatkey";
 import { findThread, leaveClosedThread, THREAD_NOT_HERE } from "../lib/threads";
-import { chatLinkHere, hasChat, newThreadEntry, setThreadOpen, useDraftStart, useThreadDraft } from "../lib/threadui";
+import { chatLinkHere, closeThreadPictureModal, hasChat, newThreadEntry, setThreadOpen, threadPictureEntries, useDraftStart, useThreadDraft } from "../lib/threadui";
 import { useLauncherTheme } from "../lib/shortcutAvatars";
 import { installKeyboardImages } from "../lib/keyboardImages";
 import { startTake, useActive, useForeground, useLastChat, useMessage, usePendingLink, useReadTracking } from "../lib/visibility";
@@ -40,6 +40,7 @@ import { mentionWireToken } from "../lib/mentions";
 import { toast } from "../lib/toast";
 import { closeMenu as closeContextMenu } from "../lib/ctxmenu";
 import { SettingsList, SettingsSection, TABS, type SetTab } from "./Settings";
+import { ThreadPictureModalHost } from "./ThreadPictureModal";
 import { ImageViewer } from "./AttImage";
 import { SketchHost } from "./Sketch";
 import { AppVersion, Toasts } from "./ui";
@@ -60,6 +61,7 @@ let backOpenScreen: (() => boolean) | null = null;
 (window as unknown as { __hcBack: () => boolean }).__hcBack = () => {
   cancelPendingNavigation?.();
   if (closeContextMenu()) return true;
+  if (closeThreadPictureModal()) return true;
   if (closeOpenMenu?.()) return true;
   const s = history.state as Record<string, unknown> | null;
   if (s && Object.keys(s).some((k) => k !== "hc")) { history.back(); return true; }
@@ -162,6 +164,11 @@ export function ConvMenu({ peer, onContact, onClose, onCloseDm }: { peer: string
         <button className="mi" role="menuitem" onClick={() => { onClose(); void copyText(mentionWireToken(contact), "Mention copied"); }}><Icon name="copy" />Copy mention</button>
         {/* off, it says why under its name: a phone has no hover for a title (as Contact info does) */}
         <button className="mi" role="menuitem" disabled={fresh.disabled} title={fresh.title} onClick={() => { onClose(); fresh.run(); }}><Icon name="thread" />{fresh.label}{fresh.disabled && fresh.title ? <span className="s mi-why">{fresh.title}</span> : null}</button>
+        {thread ? threadPictureEntries(thread, snap.state?.hubs || []).map((entry) => (
+          <button key={entry.label} className="mi" role="menuitem" disabled={entry.disabled} title={entry.title} onClick={() => { onClose(); entry.run(); }}>
+            {entry.icon ? <Icon name={entry.icon} /> : null}{entry.label}{entry.disabled && entry.title ? <span className="s mi-why">{entry.title}</span> : null}
+          </button>
+        )) : null}
         {thread ? <button className="mi" role="menuitem" onClick={() => { onClose(); void setThreadOpen(thread, !thread.open); }}><Icon name={thread.open ? "check_circle" : "restart"} />{thread.open ? "Close thread" : "Reopen thread"}</button> : null}
         {unread > 0 ? <button className="mi" role="menuitem" onClick={() => { onClose(); void markChatRead(peer); }}><Icon name="done_all" />{MARK_READ_LABEL}</button> : null}
         {isLeftover(threadOf(peer) ?? "") ? null : <button className="mi" role="menuitem" onClick={() => { onClose(); void refetchChat(peer); }}><Icon name="history" />{REFETCH_LABEL}</button>}
@@ -496,6 +503,7 @@ function Shell({ dir, k, children }: { dir: string; k: string; children: React.R
   return (
     <div className="screen">
       <div className="viewport"><div key={k} className={"scr-anim " + dir} style={{ position: "absolute", inset: 0 }}>{children}</div></div>
+      <ThreadPictureModalHost />
       <ImageViewer />
       <SketchHost />
       <Toasts />

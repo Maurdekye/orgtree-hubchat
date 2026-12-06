@@ -29,10 +29,10 @@ import { refreshKey, useRestoredRefreshState, useRefreshState } from "../lib/ref
 import { HubHelpLink } from "./HubHelp";
 import { HubChip, routeLabel, routeVia } from "./HubPicker";
 import { MessageView } from "./MessageView";
-import { Addr, KindChip, KindGlyph, NoteCard, PeerAvatar, PresText, pressKeys, useIsWindowsDesktop, useNow, usePlatform, useSeenTick } from "./ui";
+import { Addr, KindChip, KindGlyph, NoteCard, PeerAvatar, PresText, ThreadMark, pressKeys, useIsWindowsDesktop, useNow, usePlatform, useSeenTick } from "./ui";
 import { contactOf, isLeftover, shownThread, threadOf } from "../lib/chatkey";
-import { findThread, threadNames, threadStatus, THREAD_CLOSED_NOTE, THREAD_GONE_NOTE, THREAD_LEFT_NOTE } from "../lib/threads";
-import { newThreadEntry, setThreadOpen, threadOpenEntry } from "../lib/threadui";
+import { findThread, threadNames, threadPictureWhyNot, threadStatus, THREAD_CLOSED_NOTE, THREAD_GONE_NOTE, THREAD_LEFT_NOTE } from "../lib/threads";
+import { newThreadEntry, openThreadPictureModal, setThreadOpen, threadOpenEntry, threadPictureEntries } from "../lib/threadui";
 
 const GROUP_GAP = 5 * 60000;
 /** Loaded rows past which returning to the newest message drops the older ones, and how many it keeps. */
@@ -675,12 +675,34 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onLeaveClosed, 
       ...(unread > 0 ? [markReadEntry(peer)] : []),
       // (what is left of a removed thread is on no hub: there is nothing to fetch again)
       ...(threadName && isLeftover(threadName) ? [] : [{ label: REFETCH_LABEL, icon: "history" as const, run: () => void refetchChat(peer) }]),
-      ...(threadInfo ? [threadOpenEntry(threadInfo)] : []),
+      ...(threadInfo ? [...threadPictureEntries(threadInfo, hubs), threadOpenEntry(threadInfo)] : []),
       ...(onCloseDm ? [{ label: "Close DM", icon: "close" as const, run: onCloseDm }] : []),
       "sep" as const,
       blockEntry(contact, c, hubs),
     ]);
   };
+
+  const picOff = threadInfo ? threadPictureWhyNot(threadInfo, hubs) : null;
+  const threadChip = threadName ? (
+    threadInfo ? (
+      <button
+        type="button"
+        className={"tname tname-btn" + (picOff ? " off" : "")}
+        title={picOff ? "Thread " + shownThread(threadName) + " · " + picOff : "Thread " + shownThread(threadName) + " · Edit thread picture"}
+        aria-label={"Thread " + shownThread(threadName) + (picOff ? "" : ", edit thread picture")}
+        onClick={(e) => {
+          e.stopPropagation();
+          if (picOff) toast(picOff);
+          else openThreadPictureModal(threadInfo.contact, threadInfo.thread);
+        }}
+      >
+        <ThreadMark t={threadInfo} size="chip" />
+        <span className="ell">{shownThread(threadName)}</span>
+      </button>
+    ) : (
+      <span className="tname" title={"Thread " + shownThread(threadName)}><Icon name="thread" /><span className="ell">{shownThread(threadName)}</span></span>
+    )
+  ) : null;
 
   if (platform === "android") {
     const selMsg = sel.length === 1 ? byId.get(sel[0]) : undefined;
@@ -704,7 +726,7 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onLeaveClosed, 
             <div className="who" onClick={onContact} role="button" tabIndex={0} title="Contact info" onKeyDown={onContact ? pressKeys(onContact) : undefined}>
               <PeerAvatar address={contact} c={c} hubs={hubs} size={40} dm thread={threadInfo} />
               <div className="t">
-                <span className="n"><span className="ell">{name}</span> <KindGlyph kind={kind} />{threadName ? <span className="tname" title={"Thread " + shownThread(threadName)}><Icon name="thread" /><span className="ell">{shownThread(threadName)}</span></span> : null}</span>
+                <span className="n"><span className="ell">{name}</span> <KindGlyph kind={kind} />{threadChip}</span>
                 <span className="s">{p.state === "disconnected" ? <Icon name="cloud_off" /> : null}{p.short}{tstatus ? " · " + tstatus.text : ""}{viaLabel && hubs.length > 1 ? " · " + viaLabel : ""}</span>
               </div>
             </div>
@@ -733,7 +755,7 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onLeaveClosed, 
         <span className="conv-av" onClick={onContact} onContextMenu={headMenu} title="Contact info"><PeerAvatar address={contact} c={c} hubs={hubs} size={40} dm thread={threadInfo} /></span>
         <div className="who" onClick={onContact} onContextMenu={headMenu} title="Contact info">
           <div className="n1"><span className="name">{name}</span>{c ? <KindChip kind={kind} /> : null}
-            {threadName ? <span className="tname" title={"Thread " + shownThread(threadName)}><Icon name="thread" /><span className="ell">{shownThread(threadName)}</span></span> : null}
+            {threadChip}
             {tstatus ? <span className={"crow-tstat " + tstatus.kind}>{tstatus.text}</span> : null}</div>
           <div className="n2" ref={line}>
             <PresText c={c} hubs={hubs} dm thread={threadInfo} />

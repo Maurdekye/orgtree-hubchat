@@ -492,6 +492,8 @@ pub fn run() {
             commands::hc_threads,
             commands::hc_create_thread,
             commands::hc_set_thread_open,
+            commands::hc_thread_picture,
+            commands::hc_set_thread_picture,
             commands::hc_own_lockdown,
             commands::hc_set_language,
             commands::hc_set_device_name,

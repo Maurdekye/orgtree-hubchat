@@ -611,6 +611,30 @@ impl Shell {
                 let peer: String = arg(args, "peer")?;
                 out(self.engine()?.picture(&peer).await.map_err(s)?)
             }
+            "hc_picture_preview" => {
+                let data: String = arg(args, "data")?;
+                let bytes = hubchat_core::picture_image::decode_input(&data).map_err(s)?;
+                out(hubchat_core::picture_image::preview(&bytes).map_err(s)?)
+            }
+            "hc_thread_picture" => {
+                let contact: String = arg(args, "contact")?;
+                let thread: String = arg(args, "thread")?;
+                out(self.engine()?.thread_picture(&contact, &thread).await.map_err(s)?)
+            }
+            "hc_set_thread_picture" => {
+                let contact: String = arg(args, "contact")?;
+                let thread: String = arg(args, "thread")?;
+                let of: Option<String> = arg(args, "of")?;
+                let data: Option<String> = arg(args, "data")?;
+                let crop: Option<hubchat_core::picture_image::Crop> = arg(args, "crop")?;
+                let normalized = data
+                    .map(|raw| {
+                        let bytes = hubchat_core::picture_image::decode_input(&raw).map_err(s)?;
+                        hubchat_core::picture_image::normalize(&bytes, crop.unwrap_or_default()).map_err(s)
+                    })
+                    .transpose()?;
+                out(self.engine()?.set_thread_picture(&contact, &thread, of.as_deref(), normalized).await.map_err(s)?)
+            }
             "hc_set_notifications" => {
                 let v = |on: bool| if on { "on" } else { "off" };
                 for (k, name) in [("settings.notify", "enabled"), ("settings.notify_preview", "preview"), ("settings.notify_sound", "sound")] {
@@ -1097,6 +1121,22 @@ pub(crate) mod tests {
         let err = sh.call("hc_forward", &json!({ "id": "f1", "peer": "bo.222222", "source": "m1" })).await.unwrap_err();
         assert!(err.contains("not sent"), "{err}");
         assert_eq!(sh.call("hc_message", &json!({ "id": "f1" })).await.unwrap(), Value::Null);
+        sh.shutdown();
+    }
+
+    #[tokio::test]
+    async fn web_shell_handles_picture_preview_and_thread_picture_commands() {
+        let (sh, _) = fresh();
+        take(&sh, "hc_create_identity", json!({ "id": "maya", "name": "Maya" })).await;
+        const PNG_1X1: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGPgEpH7DwABpAE8k4sOtwAAAABJRU5ErkJggg==";
+        let prev = sh.call("hc_picture_preview", &json!({ "data": PNG_1X1 })).await.unwrap();
+        assert_eq!((prev["width"].as_u64(), prev["height"].as_u64()), (Some(1), Some(1)));
+        assert_eq!(sh.call("hc_thread_picture", &json!({ "contact": "ann.111111", "thread": "design" })).await.unwrap(), Value::Null);
+        let err = sh
+            .call("hc_set_thread_picture", &json!({ "contact": "ann.111111", "thread": "design", "of": null, "data": null, "crop": null }))
+            .await
+            .unwrap_err();
+        assert!(err.contains("None of your hubs has this thread"), "{err}");
         sh.shutdown();
     }
 
