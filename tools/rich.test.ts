@@ -101,3 +101,12 @@ test("a start is a cheap hint: the first place a rule could begin (marked asks t
   assert.equal(highlightStart("\\==x=="), undefined);
   assert.equal(highlightStart("a ==b"), 2); // no closing mark: still only a hint
 });
+
+test("code spans pair backtick runs of equal length (CommonMark): double-backtick spans hold == and ]{ too", () => {
+  // Orgtree's copy of these rules (apps/desktop/renderer/src/canvas/rich.ts) carries the same test
+  assert.equal(highlightAt("==a ``b== c`` d== e")?.text, "a ``b== c`` d");
+  assert.equal(highlightAt("==a ``b== c``"), undefined);
+  assert.equal(highlightAt("==``x``==")?.text, "``x``");
+  assert.equal(spanAt("[a ``b]{.red} c``"), undefined);
+  assert.equal(spanAt("[run ``a ` b``]{.green}")?.text, "run ``a ` b``");
+});
