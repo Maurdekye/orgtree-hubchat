@@ -2,12 +2,12 @@
 // options picked on question cards, attachments (up to 10, picked or dropped
 // on the chat) and a size check against the hub's limit before anything is
 // sent.
-import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
+import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type Ref } from "react";
 import { api, isWeb, newId, type Contact, type HubStatus, type Message, type NewAttachment, type NewOutgoing } from "../api";
 import { Icon } from "../lib/icons";
 import { bytes, fileTitle, isLong, MAX_FILES, num, utf8Len } from "../lib/format";
-import { isImage, isPastedImage, MAX_PASTED_BYTES, needsNativePaste, pastedFiles, pastedName, thumbable, useFilePreview } from "../lib/images";
-import { pasteInto } from "../lib/ctxmenu";
+import { imageType, isImage, isPastedImage, MAX_PASTED_BYTES, needsNativePaste, pastedFiles, pastedName, thumbable, useFilePreview } from "../lib/images";
+import { openMenu, pasteInto } from "../lib/ctxmenu";
 import { errText, pickFiles } from "../lib/native";
 import { displayName, kindOf, limitFor, msgTime, preview } from "../lib/peers";
 // `peer` is the chat's key (docs/threads.md): drafts, sends and typing go by it; who the chat is with is its contact
@@ -26,8 +26,7 @@ import { foldAt } from "../lib/replies";
 import { cardOf, type CardKnown } from "../lib/questions";
 import { noteDraft, usePreparation, getPreparation, submitOutgoing, clearPreparation, getSnap, useSnap, usePendingRestore, takeRestore, holdsDraft } from "../lib/store";
 import { addReplies, setReplies } from "../lib/answers";
-import { registerBox, requestSketch, useSketchRequest } from "../lib/sketch";
-import { Sketch } from "./Sketch";
+import { isSketchName, registerBox, requestSketch, type Made } from "../lib/sketch";
 import { KindGlyph, PeerAvatar, useOs, usePlatform, useWeb } from "./ui";
 import { refreshKey, useRestoredRefreshState, useRefreshState } from "../lib/refresh";
 import { sendsOnEnter, useEnterKey } from "../lib/enterKey";
@@ -86,12 +85,14 @@ function AttChip({ a, onRemove, disabled }: { a: NewAttachment; onRemove: () => 
 
 /** An image waiting to be sent, as a thumbnail (user 2026-10-09 07:06Z);
  *  the file chip if it can't be read. */
-function AttThumb({ a, onRemove, disabled }: { a: NewAttachment; onRemove: () => void; disabled?: boolean }) {
+function AttThumb({ a, onRemove, onEdit, editLabel, disabled }: { a: NewAttachment; onRemove: () => void; onEdit?: () => void; editLabel?: string; disabled?: boolean }) {
   const url = useFilePreview(a.source, a.name);
   if (url === "failed") return <AttChip a={a} onRemove={onRemove} disabled={disabled} />;
   return (
     <span className="attthumb" title={fileTitle(a.name, a.bytes)}>
-      {url ? <img src={url} alt={a.name} draggable={false} /> : <span className="ph"><Icon name="image" /></span>}
+      {url ? <img src={url} alt={a.name} draggable={false} onClick={disabled ? undefined : onEdit} style={onEdit ? { cursor: "pointer" } : undefined} /> : <span className="ph"><Icon name="image" /></span>}
+      {/* a picture attached here and not sent yet takes the pencil (user 2026-12-06 14:20Z, 14:33Z) */}
+      {onEdit ? <button className="icon-btn att-edit" title={editLabel} aria-label={editLabel + " " + a.name} disabled={disabled} onClick={onEdit}><Icon name="edit" /></button> : null}
       <button className="icon-btn" title="Remove" aria-label={"Remove " + a.name} disabled={disabled} onClick={onRemove}><Icon name="close" /></button>
     </span>
   );
@@ -450,7 +451,7 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
     }
     setAtts(next);
   };
-  useImperativeHandle(ref, () => ({ addFiles: (sources) => { if (!document.querySelector(".modal.sketch")) void addFiles(sources); }, focus: () => ta.current?.focus(), busy: () => sending }));
+  useImperativeHandle(ref, () => ({ addFiles: (sources) => { if (!document.querySelector(".modal.sketch, .sketch-scr")) void addFiles(sources); }, focus: () => ta.current?.focus(), busy: () => sending }));
   // a file pasted into the box joins the attachments, an image since user 23:40Z and any file now (symmetry audit
   // ux10 S4, as Orgtree's composer); text still pastes as text. A file is read into memory to hand it to the app, so
   // one over MAX_PASTED_BYTES is refused with a pointer to the picker.
@@ -458,7 +459,7 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
     const when = new Date();
     const paths: string[] = [];
     for (const [i, f] of files.entries()) {
-      const image = isPastedImage(f) && !/^sketch-|-drawn\.png$/.test(f.name);
+      const image = isPastedImage(f) && !isSketchName(f.name);
       const name = image ? pastedName(f.type, when, i + 1) : f.name || "pasted-file";
       const label = image ? "pasted image" : "\u201c" + name + "\u201d";
       if (f.size > MAX_PASTED_BYTES) { setErr("Can't attach " + label + ": it is too large to paste (over " + bytes(MAX_PASTED_BYTES) + "). Attach it with the paperclip or drop it on the chat."); continue; }
@@ -467,20 +468,52 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
     }
     if (paths.length) await addFiles(paths);
   };
-  // drawings (fork): a blank page from the box's own button, or lines over a picture asked for by the viewer
-  const [blank, setBlank] = useState<string | null>(null);
-  useEffect(() => setBlank(null), [peer]);
-  const asked = useSketchRequest(peer);
-  useEffect(() => (off ? undefined : registerBox(peer)), [peer, off]);
-  const drawing = asked ? { over: asked.doc ? null : asked, edit: asked.doc ?? null } : blank === peer ? { over: null, edit: null } : null;
-  const endDrawing = () => { setBlank(null); requestSketch(null); };
-  const drawn = (png: File, notes: string[]) => {
-    // the drawing goes out as a reply to the message whose picture it is drawn on
-    if (asked) addReplies(peer, [asked.reply]);
-    endDrawing();
-    // the pins' notes join what is being written
-    if (notes.length) change((textRef.current.trim() ? textRef.current.trimEnd() + "\n" : "") + notes.join("\n"));
-    void paste([png]).then(() => ta.current?.focus());
+  // sketches (docs/sketches.md): the sheet at the layout root hands its png here, and stays open until it is taken
+  // sketches attached here and not sent yet, by file: what they were made from, so a tap reopens them (user 14:20Z)
+  const made = useRef(new Map<string, Made & { notes: string[]; reply: string | null }>());
+  const takeSketch = async (png: File, notes: string[], reply: string | null, m: Made) => {
+    if (sending) throw new Error("the message is being sent");
+    const replaced = m.replaces && attsRef.current.some((a) => a.source === m.replaces!.source) ? m.replaces : null;
+    if (!replaced && attsRef.current.length >= MAX_FILES) throw new Error("up to " + MAX_FILES + " files per message: remove one first");
+    const path = await api.savePasted(png.name, new Uint8Array(await png.arrayBuffer()));
+    const info = await api.fileInfo(path);
+    const att = { name: info.name, bytes: info.bytes, source: path };
+    setAtts(replaced ? attsRef.current.map((a) => (a.source === replaced.source ? att : a)) : [...attsRef.current, att]);
+    if (replaced) made.current.delete(replaced.source);
+    made.current.set(path, { ...m, notes, reply });
+    // a sketch on a picture answers the message the picture came in
+    if (reply) addReplies(peer, [reply]);
+    // its pins' notes join what is being written; reopened, its old lines give way to the new ones, words stay
+    let text = textRef.current;
+    if (replaced) text = replaced.notes.reduce((t, line) => t.replace(new RegExp("(^|\\n)" + line.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(?=\\n|$)"), ""), text).replace(/^\n+/, "");
+    if (notes.length) text = (text.trim() ? text.trimEnd() + "\n" : "") + notes.join("\n");
+    if (text !== textRef.current) change(text);
+    ta.current?.focus();
+  };
+  // every picture attached and not sent yet takes the pencil (user 2026-12-06 14:33Z): a sketch made here opens again
+  // (Edit sketch); any other picture opens Sketch on it, and saving replaces it (Cancel keeps it)
+  const reopen = (a: NewAttachment) => {
+    const m = made.current.get(a.source);
+    if (m) {
+      requestSketch({ peer, mode: "edit", doc: m.doc, reply: m.reply, attached: { source: a.source, notes: m.notes },
+        ...(m.picture ? { picture: { url: URL.createObjectURL(m.picture.blob), name: m.picture.name, bg: m.picture.bg } } : {}) });
+      return;
+    }
+    void api.filePreview(a.source, a.name).then((buf) => {
+      const url = URL.createObjectURL(new Blob([buf], { type: imageType(a.name) }));
+      requestSketch({ peer, mode: "over", url, name: a.name, reply: null, attached: { source: a.source, notes: [] } });
+    }, (e) => setErr("Can't open " + a.name + ": " + errText(e)));
+  };
+  const takeRef = useRef(takeSketch);
+  takeRef.current = takeSketch;
+  useEffect(() => (off ? undefined : registerBox(peer, (png, notes, reply, m) => takeRef.current(png, notes, reply, m))), [peer, off]);
+  // the paperclip folds out: attach files, or sketch (user 2026-12-06 m346a6419701e)
+  const clip = (e: ReactMouseEvent<HTMLButtonElement>) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    openMenu(r.left, r.top, [
+      { label: "Attach files", icon: "upload", run: () => void attach() },
+      { label: "Sketch", icon: "edit", run: () => requestSketch({ peer, mode: "blank" }) },
+    ]);
   };
   const attach = async () => {
     setErr(null);
@@ -612,7 +645,8 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
         <div className="attrow">
           {atts.map((a) => {
             const remove = () => { clearPreparation(peer); setAtts(atts.filter((x) => x !== a)); };
-            return thumbable(a.name, a.bytes) ? <AttThumb key={a.source} a={a} onRemove={remove} disabled={sending} /> : <AttChip key={a.source} a={a} onRemove={remove} disabled={sending} />;
+            const edit = () => reopen(a);
+            return thumbable(a.name, a.bytes) ? <AttThumb key={a.source} a={a} onRemove={remove} onEdit={edit} editLabel={made.current.has(a.source) ? "Edit sketch" : "Sketch on it"} disabled={sending} /> : <AttChip key={a.source} a={a} onRemove={remove} disabled={sending} />;
           })}
         </div>
       ) : null}
@@ -621,7 +655,6 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
       </div> : sending ? <div className="comp-preparing" role="status">Queuing message...</div> : null}
       {err || preparation?.error ? <div className="comp-err" role="alert"><Icon name="error" />{err || preparation?.error}</div> : null}
       {!below ? mentionList : null}
-      {drawing ? <Sketch over={drawing.over} edit={drawing.edit} busy={sending} onDone={drawn} onClose={endDrawing} /> : null}
     </>
   );
   const meta = over
@@ -638,8 +671,7 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
   const row = (
     <div className="comp-row">
       <div className="comp-box">
-        <button className="icon-btn" disabled={sending} onClick={attach} title="Attach files" aria-label="Attach files"><Icon name="attach" /></button>
-        <button className="icon-btn" disabled={sending} onClick={() => setBlank(peer)} title="Draw" aria-label="Draw"><Icon name="edit" /></button>
+        <button className="icon-btn" disabled={sending} onClick={clip} title="Attach or sketch" aria-label="Attach or sketch" aria-haspopup="menu"><Icon name="attach" /></button>
         <textarea disabled={sending} ref={ta} rows={1} value={text} spellCheck dir="auto" aria-label={"Message " + displayName(c, contactOf(peer))} placeholder={"Message " + displayName(c, contactOf(peer))}
           onChange={(e) => { setCaret(e.target.selectionStart ?? e.target.value.length); setDismissedAt(null); change(e.target.value); }}
           onSelect={syncCaret}

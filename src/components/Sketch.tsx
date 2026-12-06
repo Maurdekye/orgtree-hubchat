@@ -1,162 +1,467 @@
-// Fork: the drawing sheet (user 2026-12-05): pen, line, arrow and box on a white page or over a picture.
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+// The sketch sheet (Itamar's fork, taken in hardened for Hubchat 1.7.0; docs/sketches.md): pen, line, arrow, box,
+// text and numbered pins, and Pan/Crop, on a white page, over a picture ("Sketch on it"), or a sketch opened again
+// ("Edit sketch"). Mounted ONCE at the layout root (SketchHost, beside ImageViewer). User rulings 2026-12-06 (docket
+// hubchat-take-in-itamar-s-sketch-sketch-on-it-fea): desktop is a centred modal with tool icons down the left and
+// the tool's own options (colour; width for pen, line, arrow, box) and Clear down the right, Undo/Redo in the header;
+// phones show tool, colour and width as compact pickers and Cancel/Attach at the bottom. Pin notes and text are typed
+// in place; a pin drags with its note, a tap edits it, its × deletes it and the others renumber. The result goes to
+// the chat's message box (lib/sketch.ts registerBox); the sheet closes only once the box took it.
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type PointerEvent as ReactPointerEvent } from "react";
 import { errText } from "../lib/native";
+import { Icon, type IconName } from "../lib/icons";
 import { addTextChunk, ascii } from "../lib/pngmeta";
-import { extend, paintStroke, pinNotes, sheetSize, sketchName, SKETCH_KEY, type Pt, type SketchDoc, type Stroke, type Tool } from "../lib/sketch";
+import {
+  COLORS, extendInPlace, LABEL_MAX, MAX_SIDE, nextPin, paintStroke, pinNotes, requestSketch, sheetSize, sketchName, sketchTaker, SKETCH_KEY, WIDTHS,
+  useSketchRequest, type Bg, type Pt, type SketchDoc, type SketchRequest, type Stroke, type Tool,
+} from "../lib/sketch";
 import { useBackCloses } from "./HubHelp";
 import { Modal, ModalHead, usePlatform } from "./ui";
 import "../styles/sketch.css";
 
-const COLORS = [["#e5322d", "Red"], ["#1668dc", "Blue"], ["#1a9c46", "Green"], ["#111111", "Black"], ["#ffffff", "White"], ["#ffcc00", "Yellow"]] as const;
-const TOOLS: [Tool, string][] = [["pen", "Pen"], ["line", "Line"], ["arrow", "Arrow"], ["box", "Box"], ["text", "Text"], ["pin", "Pin"]];
-const WIDTHS: [number, string][] = [[1, "Thin"], [2.2, "Medium"], [5, "Thick"]];
+type SheetTool = Tool | "crop";
+const TOOL_INFO: [SheetTool, string, IconName][] = [["pen", "Pen", "edit"], ["line", "Line", "sk_line"], ["arrow", "Arrow", "sk_arrow"], ["box", "Box", "sk_box"], ["text", "Text", "sk_text"], ["pin", "Pin", "sk_pin"], ["crop", "Pan and crop", "sk_crop"]];
+/** Which options a tool has (user 14:29Z, 14:30Z): every drawing tool a colour, the shapes also a width. */
+const HAS_COLOR = (t: SheetTool) => t !== "crop";
+const HAS_WIDTH = (t: SheetTool) => t === "pen" || t === "line" || t === "arrow" || t === "box";
+/** The largest png a sketch is sent as; a bigger one is drawn again smaller, and says so. */
+export const SEND_MAX = 12 * 1024 * 1024;
+const MIN_SIDE = 100;
 
-interface Props {
-  /** The chat is preparing a send: it cannot take the drawing yet. */
-  busy?: boolean;
-  /** A picture to draw over; none for a blank page. */
-  over?: { url: string; name: string } | null;
-  /** A sketch to change: its page and shapes (a blank page only). */
-  edit?: SketchDoc | null;
-  /** The drawing as a png, and the pins' notes as lines for the message. */
-  onDone: (png: File, notes: string[]) => void;
-  onClose: () => void;
+/** The sheet for the open request, if any. */
+export function SketchHost() {
+  const r = useSketchRequest();
+  return r ? <Sketch key={r.peer + "/" + r.mode} req={r} onClose={() => requestSketch(null)} /> : null;
 }
 
-export function Sketch({ over, edit, busy, onDone, onClose }: Props) {
+const TITLE = { blank: "Sketch", over: "Sketch on it", edit: "Edit sketch" } as const;
+/** The page: its size, where the picture under it sits, and the shapes. Undo steps through whole pages. */
+type Page = { w: number; h: number; bg: Bg | null; strokes: Stroke[] };
+/** A label being typed in place: a new pin or text at `at`, or the placed one at `index`. */
+type Editing = { index: number | null; tool: "pin" | "text"; at: Pt; value: string };
+type Handle = "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw";
+/** What the pointer is doing: drawing, pressing a pin (a tap edits, a drag moves it), or panning/cropping the page. */
+type Gesture =
+  | { kind: "draw" }
+  | { kind: "pin"; index: number; from: Pt; moved: boolean; origin: Page }
+  | { kind: "pan"; from: Pt; origin: Page }
+  | { kind: "crop"; handle: Handle; from: Pt; origin: Page };
+
+const shift = (strokes: Stroke[], dx: number, dy: number): Stroke[] =>
+  strokes.map((s) => ({ ...s, pts: s.pts.map((p) => ({ x: Math.round((p.x + dx) * 10) / 10, y: Math.round((p.y + dy) * 10) / 10 })) }));
+const clampSide = (n: number) => Math.round(Math.min(MAX_SIDE, Math.max(MIN_SIDE, n)));
+/** The page after dragging `handle` by (dx, dy): a left or top edge moves the content with it, so it stays put on screen. */
+function cropped(o: Page, handle: Handle, dx: number, dy: number): Page {
+  let w = o.w, h = o.h, ox = 0, oy = 0;
+  if (handle.includes("e")) w = clampSide(o.w + dx);
+  if (handle.includes("s")) h = clampSide(o.h + dy);
+  if (handle.includes("w")) { w = clampSide(o.w - dx); ox = w - o.w; }
+  if (handle.includes("n")) { h = clampSide(o.h - dy); oy = h - o.h; }
+  return { w, h, bg: o.bg && { ...o.bg, x: o.bg.x + ox, y: o.bg.y + oy }, strokes: ox || oy ? shift(o.strokes, ox, oy) : o.strokes };
+}
+const panned = (o: Page, dx: number, dy: number): Page => ({ ...o, bg: o.bg && { ...o.bg, x: o.bg.x + dx, y: o.bg.y + dy }, strokes: shift(o.strokes, dx, dy) });
+
+function labelHit(g: CanvasRenderingContext2D | null, s: Stroke, p: Pt): boolean {
+  const a = s.pts[0]!;
+  if (s.tool === "pin") {
+    const r = s.width * 5;
+    if (Math.hypot(p.x - a.x, p.y - a.y) <= r * 1.2) return true;
+    if (!s.text || !g) return false;
+    g.font = `600 ${s.width * 5}px sans-serif`;
+    const w = g.measureText(s.text).width, x = a.x + r * 1.4;
+    return p.x >= x - 4 && p.x <= x + w + 4 && Math.abs(p.y - a.y) <= s.width * 4;
+  }
+  if (s.tool === "text" && g) {
+    g.font = `600 ${s.width * 6}px sans-serif`;
+    const w = g.measureText(s.text ?? "").width;
+    return p.x >= a.x - 4 && p.x <= a.x + w + 4 && Math.abs(p.y - a.y) <= s.width * 4.5;
+  }
+  return false;
+}
+
+/** A phone picker: shows only the current choice until tapped, then its options in a list below it. */
+function Picker({ label, current, open, setOpen, children }: { label: string; current: ReactNode; open: boolean; setOpen: (o: boolean) => void; children: ReactNode }) {
+  return (
+    <div className="sk-pick">
+      <button type="button" className="btn sk-pickbtn" aria-haspopup="listbox" aria-expanded={open} aria-label={label} onClick={() => setOpen(!open)}>
+        {current}<Icon name={open ? "expand_less" : "expand_more"} />
+      </button>
+      {open ? <div className="sk-picklist" role="listbox" aria-label={label}>{children}</div> : null}
+    </div>
+  );
+}
+
+export function Sketch({ req, onClose }: { req: SketchRequest; onClose: () => void }) {
   const android = usePlatform() === "android";
-  const canvas = useRef<HTMLCanvasElement>(null);
-  const [size, setSize] = useState<{ w: number; h: number } | null>(() =>
-    over ? null : edit ? { w: edit.w, h: edit.h } : window.innerHeight > window.innerWidth ? { w: 1200, h: 1600 } : { w: 1600, h: 1200 });
+  const base = useRef<HTMLCanvasElement>(null), top = useRef<HTMLCanvasElement>(null);
+  const edit = req.mode === "edit" ? req.doc : null;
+  const pictureUrl = req.mode === "over" ? req.url : req.mode === "edit" ? req.picture?.url : undefined;
+  const [pg, setPg] = useState<Page | null>(() =>
+    pictureUrl ? null : edit ? { w: edit.w, h: edit.h, bg: null, strokes: edit.strokes }
+      : window.innerHeight > window.innerWidth ? { w: 1200, h: 1600, bg: null, strokes: [] } : { w: 1600, h: 1200, bg: null, strokes: [] });
   const picture = useRef<HTMLImageElement | null>(null);
-  const [strokes, setStrokes] = useState<Stroke[]>(() => edit?.strokes ?? []);
-  const [label, setLabel] = useState("");
-  const [live, setLive] = useState<Stroke | null>(null);
-  const liveRef = useRef<Stroke | null>(null);
+  const pictureBlob = useRef<Blob | null>(null);
+  const [past, setPast] = useState<Page[]>([]);
+  const [future, setFuture] = useState<Page[]>([]);
+  // pins placed, moved or edited here: their notes go into the message (Edit sketch never copies the notes it opened
+  // with, review S3); a reopened attached sketch's own pins are the user's
+  const mine = useRef(new WeakSet<Stroke>(req.mode === "edit" && req.attached ? (edit?.strokes ?? []).filter((s) => s.tool === "pin") : []));
+  const live = useRef<Stroke | null>(null);
+  const gesture = useRef<Gesture | null>(null);
   const pointer = useRef<number | null>(null);
-  const [tool, setTool] = useState<Tool>("pen");
+  const [tool, setTool] = useState<SheetTool>(edit ? "pin" : "pen");
   const [color, setColor] = useState<string>(COLORS[0][0]);
   const [thick, setThick] = useState(WIDTHS[1]![0]);
+  const [editing, setEditing] = useState<Editing | null>(null);
+  const [moving, setMoving] = useState<number | null>(null);
+  const [pick, setPick] = useState<"tool" | "color" | "width" | null>(null);
   const [asked, setAsked] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const strokes = pg?.strokes ?? [];
 
   useEffect(() => {
-    if (!over) return;
+    if (!pictureUrl) return;
     let alive = true;
+    void fetch(pictureUrl).then((r) => r.blob()).then((b) => { pictureBlob.current = b; }, () => {});
     const img = new Image();
-    img.src = over.url;
+    img.src = pictureUrl;
     img.decode().then(() => {
       if (!alive) return;
+      if (img.naturalWidth * img.naturalHeight > 40_000_000) { setErr("This picture is too large to sketch on."); return; }
       picture.current = img;
-      setSize(sheetSize(img.naturalWidth, img.naturalHeight));
+      const s = sheetSize(img.naturalWidth, img.naturalHeight);
+      const bg = req.mode === "edit" && req.picture ? req.picture.bg : { x: 0, y: 0, w: s.w, h: s.h };
+      setPg(edit ? { w: edit.w, h: edit.h, bg, strokes: edit.strokes } : { w: s.w, h: s.h, bg, strokes: [] });
     }, (e) => { if (alive) setErr("Can't open the picture: " + errText(e)); });
     return () => { alive = false; };
-  }, [over?.url]);
+  }, [req]);
 
-  useEffect(() => {
-    const g = canvas.current?.getContext("2d");
-    if (!g || !size) return;
+  const paintPage = (g: CanvasRenderingContext2D, p: Page, skip: number | null) => {
     g.fillStyle = "#ffffff";
-    g.fillRect(0, 0, size.w, size.h);
-    if (picture.current) g.drawImage(picture.current, 0, 0, size.w, size.h);
-    for (const s of strokes) paintStroke(g, s);
-    if (live) paintStroke(g, live);
-  }, [size, strokes, live]);
+    g.fillRect(0, 0, p.w, p.h);
+    if (picture.current && p.bg) g.drawImage(picture.current, p.bg.x, p.bg.y, p.bg.w, p.bg.h);
+    p.strokes.forEach((s, i) => { if (skip !== i) paintStroke(g, s); });
+  };
+  // the committed page: redrawn only when it changes; the stroke or pin being moved goes on the layer above
+  useLayoutEffect(() => {
+    const g = base.current?.getContext("2d");
+    if (g && pg) paintPage(g, pg, editing?.index ?? moving);
+  }, [pg, editing?.index, moving]);
+  const frame = useRef(0);
+  const drawLive = () => {
+    frame.current = 0;
+    const g = top.current?.getContext("2d");
+    if (!g || !pg) return;
+    g.clearRect(0, 0, pg.w, pg.h);
+    if (live.current) paintStroke(g, live.current);
+  };
+  const schedule = () => { if (!frame.current) frame.current = requestAnimationFrame(drawLive); };
+  useEffect(() => () => cancelAnimationFrame(frame.current), []);
 
-  // closing with lines on the page takes a second press
-  const close = () => { if (strokes.length && !asked) { setAsked(true); return false; } onClose(); return true; };
+  const dirty = past.length > 0;
+  // closing with changes on the page takes a second press
+  const close = () => { if (busy) return false; if (editing) { setEditing(null); return false; } if (dirty && !asked) { setAsked(true); return false; } onClose(); return true; };
   const closeRef = useRef(close);
   closeRef.current = close;
   useBackCloses(android, close);
-  const sent = useRef(false);
-  const undo = () => { setAsked(false); setStrokes((s) => s.slice(0, -1)); };
+  /** One step of history: `from` is the page before it. */
+  const step = (from: Page, next: Page) => { setAsked(false); setPast((p) => [...p, from]); setFuture([]); setPg(next); };
+  const commit = (strokesNext: Stroke[]) => { if (pg) step(pg, { ...pg, strokes: strokesNext }); };
+  const undo = () => { if (!past.length || !pg) return; setAsked(false); setEditing(null); setFuture((f) => [...f, pg]); setPg(past[past.length - 1]!); setPast(past.slice(0, -1)); };
+  const redo = () => { if (!future.length || !pg) return; setEditing(null); setPast((p) => [...p, pg]); setPg(future[future.length - 1]!); setFuture(future.slice(0, -1)); };
+  const clear = () => { if (strokes.length) { setEditing(null); commit([]); } };
+  const undoRef = useRef({ undo, redo });
+  undoRef.current = { undo, redo };
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") { e.preventDefault(); undo(); }
-      // Escape is the sheet's: nothing behind it closes
-      else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeRef.current(); }
+      // a text field keeps its own undo
+      const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
+      if ((e.ctrlKey || e.metaKey) && !typing && e.key.toLowerCase() === "z") { e.preventDefault(); if (e.shiftKey) undoRef.current.redo(); else undoRef.current.undo(); }
+      else if ((e.ctrlKey || e.metaKey) && !typing && e.key.toLowerCase() === "y") { e.preventDefault(); undoRef.current.redo(); }
+      // Escape is the sheet's: nothing behind it closes (in a note field it ends the edit, below)
+      else if (e.key === "Escape" && !typing) { e.preventDefault(); e.stopPropagation(); closeRef.current(); }
     };
     window.addEventListener("keydown", key, true);
     return () => window.removeEventListener("keydown", key, true);
   }, []);
 
-  const at = (e: ReactPointerEvent): Pt => {
-    const c = canvas.current!, r = c.getBoundingClientRect();
-    return { x: (e.clientX - r.left) * c.width / r.width, y: (e.clientY - r.top) * c.height / r.height };
+  // ---- typing a pin's note or a text in place; deleting a pin
+  const width = () => Math.max(1, thick * Math.max(pg!.w, pg!.h) / 500);
+  const finishEdit = (ed: Editing | null, keep: boolean) => {
+    setEditing(null);
+    if (!ed || !keep || !pg) return;
+    const text = ed.value.trim().slice(0, LABEL_MAX);
+    if (ed.index !== null) {
+      const old = strokes[ed.index]!;
+      if ((old.text ?? "") === text || (old.tool === "text" && !text)) return;
+      const next: Stroke = { ...old, ...(text ? { text } : {}) };
+      if (!text) delete next.text;
+      if (next.tool === "pin") mine.current.add(next);
+      commit(strokes.map((s, i) => (i === ed.index ? next : s)));
+      return;
+    }
+    if (ed.tool === "text" && !text) return;
+    // a pin's disc keeps the medium size; its colour is the chosen one (user 14:30Z)
+    const s: Stroke = { tool: ed.tool, color, width: ed.tool === "pin" ? Math.max(1, WIDTHS[1]![0] * Math.max(pg.w, pg.h) / 500) : width(), pts: [ed.at] };
+    if (text) s.text = text;
+    if (ed.tool === "pin") { s.n = nextPin(strokes); mine.current.add(s); }
+    commit([...strokes, s]);
   };
-  const put = (s: Stroke | null) => { liveRef.current = s; setLive(s); };
+  /** Deletes the pin at `index`; the pins after it move down a number (user 14:30Z). */
+  const deletePin = (index: number) => {
+    setEditing(null);
+    const gone = strokes[index]!;
+    commit(strokes.filter((_, i) => i !== index).map((s) => {
+      if (s.tool !== "pin" || !s.n || !gone.n || s.n < gone.n) return s;
+      const next = { ...s, n: s.n - 1 };
+      if (mine.current.has(s)) mine.current.add(next);
+      return next;
+    }));
+  };
+
+  const at = (e: { clientX: number; clientY: number }): Pt => {
+    const c = top.current!, r = c.getBoundingClientRect();
+    return { x: Math.round((e.clientX - r.left) * c.width / r.width * 10) / 10, y: Math.round((e.clientY - r.top) * c.height / r.height * 10) / 10 };
+  };
   const down = (e: ReactPointerEvent) => {
     // one finger at a time: a second one does not start a line
-    if (pointer.current !== null || e.button !== 0 || !size) return;
+    if (pointer.current !== null || e.button !== 0 || !pg || busy) return;
+    setPick(null);
+    if (editing) { finishEdit(editing, true); return; }
+    const p = at(e);
     e.preventDefault();
-    pointer.current = e.pointerId;
-    e.currentTarget.setPointerCapture(e.pointerId);
-    setAsked(false);
-    const s: Stroke = { tool, color, width: Math.max(1, thick * Math.max(size.w, size.h) / 500), pts: [at(e)] };
-    if (tool === "text" && !label.trim()) { setErr("Type the text first."); pointer.current = null; return; }
     setErr(null);
-    // a text or a pin lands where it is pressed; the box above stays for the next one
-    if (tool === "text") s.text = label.trim();
-    if (tool === "pin") { s.text = label.trim(); s.n = strokes.filter((x) => x.tool === "pin").length + 1; }
-    put(s);
+    const capture = () => { pointer.current = e.pointerId; e.currentTarget.setPointerCapture(e.pointerId); };
+    if (tool === "crop") { capture(); gesture.current = { kind: "pan", from: p, origin: pg }; return; }
+    // a placed pin: pressed and dragged it moves with its note, tapped it edits; a placed text: tapped it edits
+    const g = base.current?.getContext("2d") ?? null;
+    for (let i = strokes.length - 1; i >= 0; i--) {
+      const s = strokes[i]!;
+      if ((s.tool === "pin" || s.tool === "text") && labelHit(g, s, p)) {
+        if (s.tool === "pin") { capture(); gesture.current = { kind: "pin", index: i, from: p, moved: false, origin: pg }; return; }
+        setEditing({ index: i, tool: "text", at: s.pts[0]!, value: s.text ?? "" });
+        return;
+      }
+    }
+    // a new pin or text: placed, then typed in place
+    if (tool === "pin" || tool === "text") { setEditing({ index: null, tool, at: p, value: "" }); return; }
+    capture();
+    gesture.current = { kind: "draw" };
+    live.current = { tool, color, width: width(), pts: [p] };
+    schedule();
   };
   const move = (e: ReactPointerEvent) => {
-    if (e.pointerId === pointer.current && liveRef.current) put(extend(liveRef.current, at(e)));
+    if (e.pointerId !== pointer.current) return;
+    const gs = gesture.current, p = at(e);
+    if (gs?.kind === "draw") { if (live.current && extendInPlace(live.current, p)) schedule(); return; }
+    if (gs?.kind === "pan") { setPg(panned(gs.origin, p.x - gs.from.x, p.y - gs.from.y)); return; }
+    if (gs?.kind === "pin") {
+      const dx = p.x - gs.from.x, dy = p.y - gs.from.y;
+      if (!gs.moved && Math.hypot(dx, dy) < Math.max(4, gs.origin.w / 200)) return;
+      gs.moved = true;
+      const old = gs.origin.strokes[gs.index]!;
+      setMoving(gs.index);
+      live.current = { ...old, pts: [{ x: old.pts[0]!.x + dx, y: old.pts[0]!.y + dy }] };
+      schedule();
+    }
   };
   const up = (e: ReactPointerEvent) => {
     if (e.pointerId !== pointer.current) return;
     pointer.current = null;
-    const s = liveRef.current;
-    put(null);
-    if (s) setStrokes((all) => [...all, s]);
+    const gs = gesture.current;
+    gesture.current = null;
+    const s = live.current;
+    live.current = null;
+    schedule();
+    if (gs?.kind === "draw" && s) commit([...strokes, s]);
+    else if (gs?.kind === "pan") { if (pg && pg !== gs.origin) step(gs.origin, pg); }
+    else if (gs?.kind === "pin") {
+      setMoving(null);
+      const old = gs.origin.strokes[gs.index]!;
+      // a moved pin keeps whether its note goes into the message
+      if (gs.moved && s) { if (mine.current.has(old)) mine.current.add(s); step(gs.origin, { ...gs.origin, strokes: gs.origin.strokes.map((x, i) => (i === gs.index ? s : x)) }); }
+      else setEditing({ index: gs.index, tool: "pin", at: old.pts[0]!, value: old.text ?? "" });
+    }
+  };
+  // the crop handles: dragged, they grow or shrink the page (a left/top edge keeps the content where it is)
+  const handleDown = (h: Handle) => (e: ReactPointerEvent) => {
+    if (pointer.current !== null || !pg) return;
+    e.preventDefault(); e.stopPropagation();
+    pointer.current = e.pointerId;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    gesture.current = { kind: "crop", handle: h, from: at(e), origin: pg };
+  };
+  const handleMove = (e: ReactPointerEvent) => {
+    const gs = gesture.current;
+    if (e.pointerId !== pointer.current || gs?.kind !== "crop") return;
+    const p = at(e);
+    setPg(cropped(gs.origin, gs.handle, p.x - gs.from.x, p.y - gs.from.y));
+  };
+  const handleUp = (e: ReactPointerEvent) => {
+    const gs = gesture.current;
+    if (e.pointerId !== pointer.current || gs?.kind !== "crop") return;
+    pointer.current = null; gesture.current = null;
+    if (pg && pg !== gs.origin) step(gs.origin, pg);
   };
 
-  const done = () => {
-    const name = sketchName(over?.name ?? null, new Date());
-    // one press, one drawing
-    if (sent.current) return;
-    sent.current = true;
-    canvas.current!.toBlob(async (blob) => {
-      if (!blob) { sent.current = false; setErr("Couldn't make the picture"); return; }
-      try {
-        // the shapes go inside the png: an agent reads exact positions, and Hubchat can open the sketch again
-        const doc: SketchDoc = { v: 1, w: size!.w, h: size!.h, over: !!over, strokes };
-        const png = addTextChunk(new Uint8Array(await blob.arrayBuffer()), SKETCH_KEY, ascii(JSON.stringify(doc)));
-        onDone(new File([png as BlobPart], name, { type: "image/png" }), pinNotes(strokes));
-      } catch (e) { sent.current = false; setErr("Couldn't make the picture: " + errText(e)); }
-    }, "image/png");
+  const make = async (): Promise<{ png: File; scaled: boolean; doc: SketchDoc }> => {
+    const over = req.mode === "over" ? req.name : req.mode === "edit" ? req.picture?.name ?? null : null;
+    const name = sketchName(over, new Date());
+    const p = pg!;
+    for (let k = 1; ; k *= 0.75) {
+      const w = Math.max(1, Math.round(p.w * k)), h = Math.max(1, Math.round(p.h * k));
+      const c = document.createElement("canvas");
+      c.width = w; c.height = h;
+      const g = c.getContext("2d")!;
+      g.scale(k, k);
+      paintPage(g, p, null);
+      const blob = await new Promise<Blob | null>((r) => c.toBlob(r, "image/png"));
+      if (!blob) throw new Error("couldn't make the picture");
+      const scale = (q: Pt) => ({ x: Math.round(q.x * k * 10) / 10, y: Math.round(q.y * k * 10) / 10 });
+      // the shapes go inside the png: an agent reads exact positions, and Hubchat can open the sketch again
+      const doc: SketchDoc = { v: 1, w, h, over: !!picture.current, strokes: p.strokes.map((s) => ({ ...s, width: s.width * k, pts: s.pts.map(scale) })) };
+      const png = addTextChunk(new Uint8Array(await blob.arrayBuffer()), SKETCH_KEY, ascii(JSON.stringify(doc)));
+      if (png.length <= SEND_MAX || Math.max(w, h) < 600) {
+        if (png.length > SEND_MAX) throw new Error("the sketch is too large to send");
+        return { png: new File([png as BlobPart], name, { type: "image/png" }), scaled: k < 1, doc: { v: 1, w: p.w, h: p.h, over: !!picture.current, strokes: p.strokes } };
+      }
+    }
   };
+  const attach = async () => {
+    if (busy || !pg) return;
+    if (editing) finishEdit(editing, true);
+    const take = sketchTaker(req.peer);
+    if (!take) { setErr("That chat's message box is closed: the sketch has nowhere to go."); return; }
+    setBusy(true); setErr(null);
+    try {
+      const { png, scaled, doc } = await make();
+      if (scaled) setNote("Made smaller to send.");
+      const over = req.mode === "over" ? req.name : req.mode === "edit" ? req.picture?.name : undefined;
+      const attached = req.mode === "blank" ? undefined : req.attached;
+      const made = { doc, ...(pictureBlob.current && over && pg.bg ? { picture: { blob: pictureBlob.current, name: over, bg: pg.bg } } : {}), ...(attached ? { replaces: attached } : {}) };
+      await take(png, pinNotes(pg.strokes.filter((s) => mine.current.has(s))), req.mode === "blank" ? null : req.reply, made);
+      onClose();
+    } catch (e) { setErr("Couldn't attach the sketch: " + errText(e)); setBusy(false); }
+  };
+  const canAttach = !!pg && !busy && (req.mode === "blank" || dirty || editing !== null);
 
-  return (
-    <Modal onClose={close} className="sketch">
-      <ModalHead title={over ? "Draw on the picture" : "Drawing"} onClose={close} />
-      <div className="sk-tools">
-        <span className="sk-group" role="group" aria-label="Tool">
-          {TOOLS.map(([t, label]) => <button key={t} className="sk-btn" aria-pressed={tool === t} onClick={() => setTool(t)}>{label}</button>)}
-        </span>
-        <span className="sk-group" role="group" aria-label="Colour">
-          {COLORS.map(([c, label]) => <button key={c} className="sk-color" style={{ background: c }} title={label} aria-label={label} aria-pressed={color === c} onClick={() => setColor(c)} />)}
-        </span>
-        <span className="sk-group" role="group" aria-label="Thickness">
-          {WIDTHS.map(([w, label]) => <button key={w} className="sk-btn" aria-pressed={thick === w} onClick={() => setThick(w)}>{label}</button>)}
-        </span>
-        <button className="sk-btn" disabled={!strokes.length} onClick={undo}>Undo</button>
+  // the page keeps its shape inside whatever room the sheet leaves it
+  const pageRef = useRef<HTMLDivElement>(null);
+  const [room, setRoom] = useState<{ w: number; h: number } | null>(null);
+  useLayoutEffect(() => {
+    const el = pageRef.current;
+    if (!el) return;
+    const measure = () => {
+      const cs = getComputedStyle(el);
+      setRoom({ w: el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight), h: el.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom) });
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [!!pg]);
+  // while cropping the scale holds still, so a handle stays under the finger
+  const kRef = useRef(1);
+  if (pg && room && gesture.current?.kind !== "crop") kRef.current = Math.max(0, Math.min(room.w / pg.w, room.h / pg.h));
+  const fit = pg && room ? { w: Math.floor(pg.w * kRef.current), h: Math.floor(pg.h * kRef.current) } : null;
+
+  // the field typed in place: at the pin's note (right of its disc) or where the text goes, in page pixels
+  const field = editing && pg && fit ? (() => {
+    const k = fit.w / pg.w, s = editing.index !== null ? strokes[editing.index] : null;
+    const sw = s?.width ?? width();
+    const x = editing.tool === "pin" ? editing.at.x + sw * 7 : editing.at.x;
+    const n = editing.tool === "pin" ? (s?.n ?? nextPin(strokes)) : null;
+    const del = editing.tool === "pin" && editing.index !== null;
+    // the field stays on the page: near the right edge it moves left, over the shapes
+    const fw = Math.min(230, fit.w - 8), left = Math.max(4, Math.min(x * k, fit.w - fw - 4));
+    return (
+      <div className="sk-inline" style={{ left, top: editing.at.y * k, width: fw }}>
+        {n !== null && editing.at.x * k - left < -6 ? <span className="sk-inline-n" style={{ left: editing.at.x * k - left }} aria-hidden="true">{n}</span> : null}
+        <input autoFocus className="sk-inline-in" value={editing.value} maxLength={LABEL_MAX} dir="auto"
+          aria-label={editing.tool === "pin" ? "Note for pin " + n : "Text"} placeholder={editing.tool === "pin" ? "Note (added to your message)" : "Text"}
+          onChange={(e) => setEditing({ ...editing, value: e.target.value })}
+          onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); finishEdit(editing, true); } else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); finishEdit(editing, editing.index === null && editing.tool === "pin"); } }}
+          onBlur={() => finishEdit(editing, true)} />
+        {del ? <button type="button" className="icon-btn sk-inline-del" title={"Delete pin " + n} aria-label={"Delete pin " + n}
+          onMouseDown={(e) => e.preventDefault()} onClick={() => deletePin(editing.index!)}><Icon name="close" /></button> : null}
       </div>
-      {tool === "text" || tool === "pin" ? (
-        <div className="sk-tools">
-          <input className="sk-label" value={label} onChange={(e) => setLabel(e.target.value)} maxLength={120} dir="auto" aria-label={tool === "pin" ? "Note for the next pin" : "Text to place"}
-            placeholder={tool === "pin" ? "Note for the next pin (it goes in your message), then tap the spot" : "Text to place, then tap the page"} />
+    );
+  })() : null;
+  const HANDLES: Handle[] = ["nw", "n", "ne", "e", "se", "s", "sw", "w"];
+  const page = (
+    <div className="sk-page" ref={pageRef}>
+      {pg ? (
+        <div className={"sk-sheet" + (tool === "crop" ? " cropping" : "")} style={fit ? { width: fit.w, height: fit.h } : { visibility: "hidden" }}>
+          <canvas ref={base} width={pg.w} height={pg.h} aria-hidden="true" />
+          <canvas ref={top} width={pg.w} height={pg.h} aria-label="Sketch page" className={"sk-top" + (tool === "crop" ? " pan" : "")}
+            onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onLostPointerCapture={up} />
+          {tool === "crop" ? HANDLES.map((h) => <span key={h} className={"sk-handle h-" + h} role="slider" aria-label={"Crop edge " + h}
+            onPointerDown={handleDown(h)} onPointerMove={handleMove} onPointerUp={handleUp} onPointerCancel={handleUp} onLostPointerCapture={handleUp} />) : null}
+          {field}
         </div>
-      ) : null}
-      <div className="sk-page">
-        {size ? <canvas ref={canvas} width={size.w} height={size.h} aria-label="Drawing page"
-          onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} /> : <span className="spin" />}
+      ) : err ? null : <span className="spin" />}
+    </div>
+  );
+
+  const toolBtn = ([t, l, ic]: [SheetTool, string, IconName]) =>
+    <button key={t} type="button" className="icon-btn sk-tool" role={android ? "option" : undefined} aria-pressed={android ? undefined : tool === t} aria-selected={android ? tool === t : undefined}
+      title={l} aria-label={l} onClick={() => { if (editing) finishEdit(editing, true); setTool(t); setPick(null); }}><Icon name={ic} />{android ? <span>{l}</span> : null}</button>;
+  const colorBtn = ([c, l]: readonly [string, string]) =>
+    <button key={c} type="button" className="sk-color" style={{ background: c }} title={l} aria-label={l} role={android ? "option" : undefined}
+      aria-pressed={android ? undefined : color === c} aria-selected={android ? color === c : undefined} onClick={() => { setColor(c); setPick(null); }} />;
+  const widthBtn = ([w, l]: [number, string]) =>
+    <button key={w} type="button" className="icon-btn sk-width" title={l} aria-label={l} role={android ? "option" : undefined}
+      aria-pressed={android ? undefined : thick === w} aria-selected={android ? thick === w : undefined} onClick={() => { setThick(w); setPick(null); }}><span style={{ height: Math.max(2, w * 2.2) }} /></button>;
+  const history = (
+    <span className="sk-history" role="group" aria-label="Undo and redo">
+      <button type="button" className="icon-btn" disabled={!past.length} onClick={undo} title="Undo (Ctrl+Z)" aria-label="Undo"><Icon name="undo" /></button>
+      <button type="button" className="icon-btn" disabled={!future.length} onClick={redo} title="Redo (Ctrl+Shift+Z)" aria-label="Redo"><Icon name="redo" /></button>
+    </span>
+  );
+  const clearBtn = <button type="button" className="icon-btn sk-clear" disabled={!strokes.length} onClick={clear} title="Clear" aria-label="Clear"><Icon name="delete" /></button>;
+  const status = err ? <div className="sk-err" role="alert">{err}</div> : note ? <div className="sk-note" role="status">{note}</div> : null;
+  const foot = (
+    <div className="modal-f sk-foot">
+      {status}
+      <button type="button" className="btn ghost" onClick={() => close()}>{asked ? "Discard sketch?" : "Cancel"}</button>
+      <button type="button" className="btn primary" disabled={!canAttach} onClick={() => void attach()}>{busy ? "Attaching…" : "Attach"}</button>
+    </div>
+  );
+
+  if (android) {
+    const ti = TOOL_INFO.find(([t]) => t === tool)!;
+    return (
+      <div className="sketch-scr" role="dialog" aria-modal="true" aria-label={TITLE[req.mode]}>
+        <div className="appbar flat">
+          <button type="button" className="icon-btn" onClick={() => close()} aria-label={asked ? "Discard sketch" : "Back"}><Icon name="back" /></button>
+          <div className="title">{asked ? "Discard?" : TITLE[req.mode]}</div>
+          {history}
+        </div>
+        <div className="sk-pickers" role="toolbar" aria-label="Sketch tools">
+          <Picker label="Tool" open={pick === "tool"} setOpen={(o) => setPick(o ? "tool" : null)} current={<><Icon name={ti[2]} /><span>{ti[1]}</span></>}>{TOOL_INFO.map(toolBtn)}</Picker>
+          {HAS_COLOR(tool) ? <Picker label="Colour" open={pick === "color"} setOpen={(o) => setPick(o ? "color" : null)} current={<span className="sk-color sk-color-cur" style={{ background: color }} />}>{COLORS.map(colorBtn)}</Picker> : null}
+          {HAS_WIDTH(tool) ? <Picker label="Thickness" open={pick === "width"} setOpen={(o) => setPick(o ? "width" : null)} current={<span className="sk-width-cur"><span style={{ height: Math.max(2, thick * 2.2) }} /></span>}>{WIDTHS.map(widthBtn)}</Picker> : null}
+          {clearBtn}
+        </div>
+        {page}
+        {foot}
       </div>
-      {err ? <div className="sk-err" role="alert">{err}</div> : null}
-      <div className="sk-foot">
-        <button className="sk-btn" onClick={close}>{asked ? "Discard drawing?" : "Cancel"}</button>
-        <button className="sk-btn primary" disabled={busy || !size || (!!over && !strokes.length)} onClick={done}>Attach to message</button>
+    );
+  }
+  return (
+    <Modal onClose={() => close()} className="sketch">
+      <ModalHead title={TITLE[req.mode]} onClose={() => close()}>{history}</ModalHead>
+      <div className="sk-body">
+        <div className="sk-col sk-left" role="toolbar" aria-orientation="vertical" aria-label="Tool">{TOOL_INFO.map(toolBtn)}</div>
+        {page}
+        <div className="sk-col sk-right" role="toolbar" aria-orientation="vertical" aria-label="Tool options">
+          {HAS_COLOR(tool) ? <>{COLORS.map(colorBtn)}<span className="sk-sep" /></> : null}
+          {HAS_WIDTH(tool) ? <>{WIDTHS.map(widthBtn)}<span className="sk-sep" /></> : null}
+          {clearBtn}
+        </div>
       </div>
+      {foot}
     </Modal>
   );
 }

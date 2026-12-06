@@ -6,6 +6,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { api, type Attachment, type Message } from "../api";
 import { errText } from "./native";
 import { toast } from "./toast";
+import { scanSketch } from "./sketch";
 
 /** Larger images keep the file card. In step with src-tauri/src/media.rs. */
 export const PREVIEW_MAX = 20 * 1024 * 1024;
@@ -16,26 +17,35 @@ export const isImage = (name: string) => name.includes(".") && ext(name) in MIME
 /** Shown as a picture in the bubble. */
 export const previewable = (a: Attachment) => isImage(a.name) && a.bytes <= PREVIEW_MAX && a.state !== "expired";
 
-const urls = new Map<string, Promise<string>>();
+// each preview keeps its Blob beside its URL: "Sketch on it" draws on the same bytes, with no second fetch
+const urls = new Map<string, Promise<{ url: string; blob: Blob }>>();
 const KEEP = 80;
 
 /** The picture type a file name says it is. */
 export const imageType = (name: string): string | undefined => MIME[ext(name)];
 
-function previewUrl(m: Message, a: Attachment): Promise<string> {
+function preview(m: Message, a: Attachment): Promise<{ url: string; blob: Blob }> {
   const k = m.id + "/" + a.local_id;
   let p = urls.get(k);
   if (p) { urls.delete(k); urls.set(k, p); return p; } // most recently used last
-  p = api.attachmentPreview(m.id, a.local_id).then((buf) => URL.createObjectURL(new Blob([buf], { type: MIME[ext(a.name)] })));
+  p = api.attachmentPreview(m.id, a.local_id).then((buf) => {
+    // a sketch made in Hubchat carries its shapes: noted here, from the bytes already in hand (lib/sketch.ts)
+    scanSketch(k, a.name, new Uint8Array(buf));
+    const blob = new Blob([buf], { type: MIME[ext(a.name)] });
+    return { url: URL.createObjectURL(blob), blob };
+  });
   p.catch(() => { if (urls.get(k) === p) urls.delete(k); }); // tried again next time
   urls.set(k, p);
   for (const [old, q] of urls) {
     if (urls.size <= KEEP) break;
     urls.delete(old);
-    q.then(URL.revokeObjectURL, () => {});
+    q.then((x) => URL.revokeObjectURL(x.url), () => {});
   }
   return p;
 }
+const previewUrl = (m: Message, a: Attachment): Promise<string> => preview(m, a).then((x) => x.url);
+/** The preview's bytes as a Blob, from the same cache as its URL. */
+export const previewBlob = (m: Message, a: Attachment): Promise<Blob> => preview(m, a).then((x) => x.blob);
 
 /** The preview's URL once loaded; `failed` when there is none (the caller
  *  shows the file card). Tried again when the attachment changes (a

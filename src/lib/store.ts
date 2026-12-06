@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { typingTracker } from "./typing";
 export { TYPING_WINDOW_MS } from "./typing";
 import { forgetDraftAnswers } from "./answers";
+import { forgetSketches } from "./sketch";
 import { api, type ChatSummary, type Contact, type HcEvent, type Message, type NewOutgoing, type OlderPage, type SendRoute, type State, type Thread, type TransferView } from "../api";
 import { errText } from "./native";
 import { shownThread, threadOf } from "./chatkey";
@@ -487,6 +488,7 @@ export async function reloadAfterSwitch(): Promise<void> {
   preparations.clear(); preparationChanged();
   outgoing.clear(); restores.clear(); restoreSubs.forEach((f) => f());
   forgetDraftAnswers();
+  forgetSketches();
   transfers.clear(); tsubs.forEach((f) => f());
   active.clear(); activeChanged();
   typing.clear();

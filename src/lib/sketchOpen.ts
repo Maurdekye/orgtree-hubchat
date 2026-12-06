@@ -1,0 +1,53 @@
+// Opening the sketch sheet from a picture: "Sketch on it" or "Edit sketch" (never both, user 2026-12-06
+// m1911c31de362), from the viewer's caption and from the attachment menu (bubble right-click / Android long-press,
+// the zoomed viewer, Contact info). Both read the preview's own bytes (lib/images.ts): no second fetch. docs/sketches.md
+import { type Attachment, type Message } from "../api";
+import { previewBlob } from "./images";
+import { readTextChunk } from "./pngmeta";
+import { hasBox, parseDoc, requestSketch, scanSketch, SCAN_MAX, sketchOf, SKETCH_KEY, type SketchDoc } from "./sketch";
+import { toast } from "./toast";
+import { errText } from "./native";
+
+const key = (m: Message, a: Attachment) => m.id + "/" + a.local_id;
+
+/** What a picture offers: "edit" when it carries a sketch Hubchat can open again, else "on"; null when its chat's
+ *  message box is not there to take the result. Decided from the scan of the loaded preview. */
+export function sketchAction(m: Message, a: Attachment): "edit" | "on" | null {
+  if (!hasBox(m.peer)) return null;
+  return sketchOf(key(m, a)) ? "edit" : "on";
+}
+
+async function docOf(m: Message, a: Attachment): Promise<SketchDoc | null> {
+  const known = sketchOf(key(m, a));
+  if (known !== undefined) return known;
+  if (!/\.png$/i.test(a.name) || a.bytes > SCAN_MAX) return null;
+  const bytes = new Uint8Array(await (await previewBlob(m, a)).arrayBuffer());
+  scanSketch(key(m, a), a.name, bytes);
+  const d = parseDoc(readTextChunk(bytes, SKETCH_KEY));
+  return d && !d.over ? d : null;
+}
+
+let opening = false;
+/** Opens the sheet on what the picture offers: its sketch to edit, or the picture to sketch on. `leave` closes what it
+ *  was opened from first (the viewer: on Android its history entry comes off before the sheet pushes its own). */
+export async function openSketch(m: Message, a: Attachment, leave?: { close: () => void; android: boolean }): Promise<void> {
+  // one press, one sheet (a double tap on Android would otherwise go back twice)
+  if (opening || !hasBox(m.peer)) return;
+  opening = true;
+  try {
+    const doc = await docOf(m, a);
+    let open: () => void;
+    if (doc) open = () => requestSketch({ peer: m.peer, mode: "edit", doc, reply: m.id });
+    else {
+      const url = URL.createObjectURL(await previewBlob(m, a));
+      open = () => requestSketch({ peer: m.peer, mode: "over", url, name: a.name, reply: m.id });
+    }
+    if (leave?.android) window.addEventListener("popstate", () => setTimeout(open, 0), { once: true });
+    leave?.close();
+    if (!leave?.android) open();
+  } catch (e) {
+    toast("Can't open the picture: " + errText(e));
+  } finally {
+    opening = false;
+  }
+}

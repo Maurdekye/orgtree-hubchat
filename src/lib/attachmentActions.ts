@@ -1,7 +1,8 @@
 // Shared by chat attachments and Contact info's file list.
 import { api, isWeb, type Attachment, type Message } from "../api";
 import type { MenuEntry } from "./ctxmenu";
-import { copyImage, openImage, previewable } from "./images";
+import { closeImage, copyImage, openImage, previewable } from "./images";
+import { openSketch, sketchAction } from "./sketchOpen";
 import { errText, openAttachment } from "./native";
 import { attView } from "./peers";
 import { toast } from "./toast";
@@ -18,6 +19,14 @@ export function attachmentMenu(m: Message, a: Attachment, platform: "desktop" | 
   if (previewable(a) && v.st !== "expired") {
     if (!viewing) out.push({ label: "View", icon: "image", run: () => openImage(m, a) });
     out.push({ label: "Copy image", icon: "copy", run: () => void copyImage(m, a) });
+    // sketches (docs/sketches.md): only while the chat's message box can take one; a picture carrying a sketch offers
+    // Edit sketch, any other Sketch on it, never both (user 2026-12-06 m1911c31de362)
+    const act = sketchAction(m, a);
+    if (act) {
+      // from the zoomed viewer, the viewer closes first (on Android its history entry comes off before the sheet's)
+      const leave = viewing ? { close: () => { if (platform === "android") history.back(); else closeImage(); }, android: platform === "android" } : undefined;
+      out.push({ label: act === "edit" ? "Edit sketch" : "Sketch on it", icon: "edit", run: () => void openSketch(m, a, leave) });
+    }
   }
   if (v.download) out.push({ label: "Download", icon: "download", run: () => run(api.download(m.id, a.local_id)) });
   if (v.retry === "download") out.push({ label: "Retry download", icon: "refresh", run: () => run(api.download(m.id, a.local_id)) });

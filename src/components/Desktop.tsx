@@ -34,6 +34,7 @@ import { MessageView } from "./MessageView";
 import { NewChatInput, NewChatResults, useResolve } from "./NewChat";
 import { SettingsModal, type SetTab } from "./Settings";
 import { ImageViewer } from "./AttImage";
+import { SketchHost } from "./Sketch";
 import { Addr, Modal, ModalHead, Toasts } from "./ui";
 import { StatusButton } from "./StatusPicker";
 
@@ -322,6 +323,7 @@ export function Desktop() {
       {ov?.k === "settings" ? <SettingsModal tab={ov.tab} setTab={(t) => setOv({ k: "settings", tab: t })} onClose={() => setOv(null)} onOpenChat={open} /> : null}
       {join ? <JoinFlow key={join.n} req={join} /> : null}
       <ImageViewer />
+      <SketchHost />
       <Toasts />
     </div>
   );

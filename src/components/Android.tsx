@@ -41,6 +41,7 @@ import { toast } from "../lib/toast";
 import { closeMenu as closeContextMenu } from "../lib/ctxmenu";
 import { SettingsList, SettingsSection, TABS, type SetTab } from "./Settings";
 import { ImageViewer } from "./AttImage";
+import { SketchHost } from "./Sketch";
 import { AppVersion, Toasts } from "./ui";
 import { StatusButton } from "./StatusPicker";
 
@@ -496,6 +497,7 @@ function Shell({ dir, k, children }: { dir: string; k: string; children: React.R
     <div className="screen">
       <div className="viewport"><div key={k} className={"scr-anim " + dir} style={{ position: "absolute", inset: 0 }}>{children}</div></div>
       <ImageViewer />
+      <SketchHost />
       <Toasts />
     </div>
   );
