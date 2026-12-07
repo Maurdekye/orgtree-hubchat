@@ -48,6 +48,24 @@ export function openMenu(x: number, y: number, items: MenuEntry[], reactions?: M
 /** A menu is open (the image viewer: the click that dismisses it doesn't close the viewer too). */
 export const menuIsOpen = () => open !== null;
 
+const consumedKeys = new WeakSet<Event>();
+/** Mark a keyboard event as already consumed by an open context menu so later
+ *  bubble/window listeners (such as conversation-level Ctrl+Z unsend) ignore it. */
+export function markMenuConsumedKey(e: Event): void {
+  consumedKeys.add(e);
+}
+export function wasMenuConsumedKey(e: Event): boolean {
+  return consumedKeys.has(e);
+}
+
+/** True while a context menu, dialog, sheet or fullscreen overlay owns keyboard input
+ *  (or while `e` was just consumed by closing one on this keypress). */
+export function isOverlayOrMenuOpen(e?: Event): boolean {
+  if (menuIsOpen()) return true;
+  if (e && wasMenuConsumedKey(e)) return true;
+  return !!document.querySelector('[aria-modal="true"], [role="dialog"], [role="menu"], .modal, .dialog, .scrim, .sheet, .imgview, .sketch-scr');
+}
+
 export function closeMenu(): boolean {
   if (open) { open = null; emit(); return true; }
   return false;

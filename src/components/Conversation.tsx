@@ -9,7 +9,7 @@ import { Icon } from "../lib/icons";
 import { useFileDrop } from "../lib/drop";
 import { bytes, dayLabel, dayStart, MAX_FILES } from "../lib/format";
 import { copyText, errText } from "../lib/native";
-import { menuIsOpen, openMenu } from "../lib/ctxmenu";
+import { isOverlayOrMenuOpen, openMenu } from "../lib/ctxmenu";
 import { mentionWireToken } from "../lib/mentions";
 import { displayName, hubByUrl, hubName, hubStatusText, kindInfo, kindOf, limitFor, msgTime, notOnYourHubs, offlineNote, peerHubs, dmPresence, preview, threadLastSeen, viaHub } from "../lib/peers";
 import { scanSetup } from "../lib/setup";
@@ -412,7 +412,7 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onLeaveClosed, 
         || target.isContentEditable || !!target.closest?.("[contenteditable='true']"))) {
         return;
       }
-      if (menuIsOpen() || document.querySelector('[aria-modal="true"], .modal, .dialog, .scrim, .sheet, .imgview, .sketch-scr')) {
+      if (isOverlayOrMenuOpen(e)) {
         return;
       }
       if (!comp.current?.canUndoLast()) return;

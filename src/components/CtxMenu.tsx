@@ -6,7 +6,7 @@
 // scroll the app makes itself (older history loading, a new message) doesn't.
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { closeMenu, useOpenMenu, type MenuItem } from "../lib/ctxmenu";
+import { closeMenu, markMenuConsumedKey, useOpenMenu, type MenuItem } from "../lib/ctxmenu";
 import { Icon } from "../lib/icons";
 import { usePlatform } from "./ui";
 
@@ -36,9 +36,15 @@ export function CtxMenu() {
     const down = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) closeMenu(); };
     const key = (e: KeyboardEvent) => {
       const at = enabled.indexOf(activeRef.current);
-      // stopImmediatePropagation: another window listener (the image viewer's) must not take the same Escape
-      if (e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); closeMenu(); }
-      else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      const isUndo = (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "z";
+      // stopImmediatePropagation: another window listener (the image viewer's, or Ctrl+Z unsend)
+      // must not act on the same Escape or Ctrl/Cmd+Z keypress that closes this menu.
+      if (e.key === "Escape" || isUndo) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        markMenuConsumedKey(e);
+        closeMenu();
+      } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault(); e.stopPropagation();
         if (!enabled.length) return;
         const n = at < 0 ? (e.key === "ArrowDown" ? 0 : enabled.length - 1) : (at + (e.key === "ArrowDown" ? 1 : enabled.length - 1)) % enabled.length;
@@ -49,7 +55,10 @@ export function CtxMenu() {
       } else if (e.key === "Enter" || e.key === " ") {
         const it = m.items[activeRef.current];
         if (it && it !== "sep" && !it.disabled) { e.preventDefault(); e.stopPropagation(); run(it); }
-      } else if (e.key !== "Shift" && e.key !== "Control" && e.key !== "Alt") closeMenu();
+      } else if (e.key !== "Shift" && e.key !== "Control" && e.key !== "Alt" && e.key !== "Meta") {
+        markMenuConsumedKey(e);
+        closeMenu();
+      }
     };
     const away = () => closeMenu();
     window.addEventListener("mousedown", down, true);

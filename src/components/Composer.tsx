@@ -7,7 +7,7 @@ import { api, isWeb, newId, type Contact, type HubStatus, type Message, type New
 import { Icon } from "../lib/icons";
 import { bytes, fileTitle, isLong, MAX_FILES, num, utf8Len } from "../lib/format";
 import { imageType, isImage, isPastedImage, MAX_PASTED_BYTES, needsNativePaste, pastedFiles, pastedName, thumbable, useFilePreview } from "../lib/images";
-import { openMenu, pasteInto } from "../lib/ctxmenu";
+import { isOverlayOrMenuOpen, openMenu, pasteInto } from "../lib/ctxmenu";
 import { errText, pickFiles, takePhoto } from "../lib/native";
 import {
   canTakePhoto,
@@ -797,7 +797,8 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
             // most recent message in this chat or thread, or shows the same refusal notice as the
             // menu (never silent); with text it keeps normal undo, and ArrowUp is untouched.
             const undoMod = os === "macos" ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
-            if (undoMod && !e.shiftKey && !e.altKey && !e.repeat && !e.nativeEvent.isComposing && !mentionOpen && !sending
+            if (!e.defaultPrevented && undoMod && !e.shiftKey && !e.altKey && !e.repeat && !e.nativeEvent.isComposing && !mentionOpen && !sending
+              && !isOverlayOrMenuOpen(e.nativeEvent)
               && e.key.toLowerCase() === "z" && text === "" && atts.length === 0 && onUnsendLast && msgs?.length) {
               for (let i = msgs.length - 1; i >= 0; i--) {
                 if (msgs[i].outgoing) {

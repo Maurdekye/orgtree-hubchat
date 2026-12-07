@@ -651,6 +651,69 @@ await group('C8f-outside-focus', async () => {
     untouchedFromOtherInput && untouchedWithDraft && unsentFromBody);
 });
 
+await group('C8g-open-menu-and-dialog', async () => {
+  // Bounce 2 ruling (mc010b539f064): while a menu or dialog is open, Ctrl+Z belongs to it
+  // (may close the menu, never unsends on that same keypress) across both window and composer routes.
+  chatMsgs[MAYA] = [
+    mkMsg('m-open-menu', MAYA, 'keep while menu open', {outgoing: true, state: 'sent', sec: 1}),
+  ];
+  await act(async () => { await store.refreshAll(); emit({type: 'chat_filled', peer: MAYA}); });
+  await mountConv(MAYA);
+
+  // 1) Bubble context menu open with Unsend visible; Ctrl+Z dispatched from the menu must close
+  //    the menu and NEVER unsend on that same keypress.
+  const bubble = document.getElementById('m-m-open-menu')?.querySelector('.bubble');
+  await rightClick(bubble);
+  const menu1 = document.querySelector('[role="menu"]');
+  const hadUnsend1 = !!pick('Unsend');
+  await act(async () => {
+    (menu1 || document.body).dispatchEvent(new window.KeyboardEvent('keydown', {key: 'z', ctrlKey: true, bubbles: true, cancelable: true}));
+  });
+  await wait(80);
+  const menuClosedNoUnsend = hadUnsend1
+    && !document.querySelector('[role="menu"]')
+    && cancelCalls.length === 0
+    && !!document.getElementById('m-m-open-menu')
+    && composerTa()?.value === '';
+  check('C8g-menu Ctrl+Z with context menu open closes menu without unsending', menuClosedNoUnsend);
+
+  // 2) Composer-owned route: empty textarea keeps focus while CtxMenu is open; Ctrl+Z on textarea
+  //    must close the menu and NEVER unsend on that same keypress.
+  composerTa().focus();
+  await rightClick(bubble);
+  const hadUnsend2 = !!pick('Unsend');
+  await keyInBox('z', {ctrlKey: true});
+  await wait(80);
+  const compMenuNoUnsend = hadUnsend2
+    && !document.querySelector('[role="menu"]')
+    && cancelCalls.length === 0
+    && !!document.getElementById('m-m-open-menu')
+    && composerTa()?.value === '';
+  check('C8g-composer-menu Ctrl+Z in composer with context menu open does not unsend', compMenuNoUnsend);
+
+  // 3) Composer-owned route with a dialog open: Ctrl+Z on textarea must NEVER unsend.
+  const dlg = document.createElement('div');
+  dlg.className = 'modal';
+  dlg.setAttribute('role', 'dialog');
+  dlg.setAttribute('aria-modal', 'true');
+  document.body.appendChild(dlg);
+  composerTa().focus();
+  await keyInBox('z', {ctrlKey: true});
+  await wait(80);
+  const compDialogNoUnsend = cancelCalls.length === 0
+    && !!document.getElementById('m-m-open-menu')
+    && composerTa()?.value === '';
+  dlg.remove();
+  check('C8g-composer-dialog Ctrl+Z in composer with dialog open does not unsend', compDialogNoUnsend);
+
+  // 4) Positive control: once menu and dialog are gone, Ctrl+Z unsends m-open-menu normally.
+  const beforeReady = cancelCalls.length === 0 && !!document.getElementById('m-m-open-menu') && composerTa()?.value === '';
+  await keyInBox('z', {ctrlKey: true});
+  await wait(120);
+  check('C8g-control Ctrl+Z unsends normally once menu and dialog are closed',
+    beforeReady && cancelCalls.length === 1 && cancelCalls[0] === 'm-open-menu' && !document.getElementById('m-m-open-menu') && composerTa()?.value === 'keep while menu open');
+});
+
 const out = process.env.HUBCHAT_RENDERER_OUT;
 const passed = checks.every(c => c.ok);
 const phase = process.env.HUBCHAT_PROOF_PHASE || 'green';
