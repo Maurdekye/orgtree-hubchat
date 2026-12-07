@@ -1019,7 +1019,15 @@ export const mockApi: Api = {
     if (i < 0) throw new Error("Message not found");
     const m = msgs[i];
     if (!m.outgoing) throw new Error("Only your own messages can be unsent");
-    if (m.state === "read" || m.read_at) throw new Error("Already read, so it can't be unsent");
+    if (m.state === "read" || m.read_at) {
+      return {
+        refused: true,
+        reason: "already_read",
+        detail: "Already read, so it can't be unsent",
+        read_at: m.read_at,
+        now: Date.now(),
+      };
+    }
     if (m.state === "failed") throw new Error("Message was not sent");
     const p = m.peer;
     msgs.splice(i, 1);

@@ -8,7 +8,7 @@ import path from 'node:path';
 import {boot} from './symmetry-s4-harness.mjs';
 
 const {mod, h, act, checks, settle, render, document, window} = await boot('cancel-send-entry.tsx');
-const {api, store, answers, Conversation, ChatRows, CtxMenu, closeMenu, OsCtx, PlatformCtx, WebCtx, ToastProbe} = mod;
+const {api, store, answers, cancelsend, Conversation, ChatRows, CtxMenu, closeMenu, OsCtx, PlatformCtx, WebCtx, ToastProbe, toastHistory, clearToastLog} = mod;
 for (const k of ['getComputedStyle', 'MutationObserver']) Object.defineProperty(globalThis, k, {value: k === 'getComputedStyle' ? window[k].bind(window) : window[k], configurable: true});
 Object.defineProperty(globalThis, 'requestAnimationFrame', {value: f => setTimeout(f, 0), configurable: true, writable: true});
 Object.defineProperty(globalThis, 'cancelAnimationFrame', {value: clearTimeout, configurable: true, writable: true});
@@ -51,7 +51,7 @@ const mkMsg = (id, peer, body, opts = {}) => ({
   seen: opts.seen ?? true,
   fetched_at: opts.state === 'fetched' ? '2026-12-06T12:00:11Z' : null,
   delivered_at: opts.state === 'delivered' || opts.state === 'read' ? '2026-12-06T12:00:12Z' : null,
-  read_at: opts.state === 'read' ? '2026-12-06T12:00:15Z' : null,
+  read_at: opts.read_at !== undefined ? opts.read_at : (opts.state === 'read' ? '2026-12-06T12:00:15Z' : null),
 });
 
 const photoAtt = (local_id, name = 'pic.png') => ({
@@ -182,6 +182,8 @@ Object.assign(api, {
   },
   cancelMessage: async (id) => {
     cancelCalls.push(id);
+    if (typeof cancelFail === 'function') return await cancelFail(id);
+    if (cancelFail && typeof cancelFail === 'object') return cancelFail;
     if (cancelFail) throw new Error(cancelFail);
     for (const [peer, list] of Object.entries(chatMsgs)) {
       const idx = list.findIndex(m => m.id === id);
@@ -581,17 +583,181 @@ await group('C8-mac-web', async () => {
 });
 
 await group('C8d-read-refusal', async () => {
-  // Ctrl+Z when latest outgoing is already read MUST show the same refusal notice as the menu (never silent)
+  // Ctrl+Z when latest outgoing was read 10 s ago MUST show the refusal notice
+  const tenSecAgo = new Date(Date.now() - 10_000).toISOString();
   chatMsgs[MAYA] = [
-    mkMsg('m-read-only', MAYA, 'already read', {outgoing: true, state: 'read', sec: 1}),
+    mkMsg('m-read-only', MAYA, 'already read', {outgoing: true, state: 'read', read_at: tenSecAgo, sec: 1}),
   ];
   await act(async () => { await store.refreshAll(); emit({type: 'chat_filled', peer: MAYA}); });
   await mountConv(MAYA);
   await wait(40);
   await keyInBox('z', {ctrlKey: true});
   await wait(80);
-  check('C8d Ctrl+Z when latest outgoing is read shows refusal toast (never silent)',
+  check('C8d Ctrl+Z when latest outgoing was read 10s ago shows refusal toast',
     !!document.getElementById('m-m-read-only') && composerTa()?.value === '' && toasts().includes("Already read, so it can't be unsent"));
+});
+
+await group('C9-silent-old-read', async () => {
+  // Docket unsend-no-refusal-notification-when-the-message-w (USER 2026-12-07 19:27:57Z m422e7808991a):
+  // Already-read refusal is silent when read >60s ago; notice still shows when <=60s or read_at unknown,
+  // and non-already_read refusals keep their notice.
+
+  // C9a: Desktop Ctrl+Z (composer + body) on message read 90s ago -> NO toast, message stays
+  const ninetySecAgo = new Date(Date.now() - 90_000).toISOString();
+  chatMsgs[MAYA] = [
+    mkMsg('m-read-90s', MAYA, 'read 90s ago', {outgoing: true, state: 'read', read_at: ninetySecAgo, sec: 1}),
+  ];
+  await act(async () => { await store.refreshAll(); emit({type: 'chat_filled', peer: MAYA}); });
+  await mountConv(MAYA);
+  clearToastLog();
+  await keyInBox('z', {ctrlKey: true});
+  await wait(80);
+  const compSilent = !!document.getElementById('m-m-read-90s') && composerTa()?.value === '' && toastHistory().length === 0;
+  composerTa().blur();
+  await act(async () => {
+    document.body.dispatchEvent(new window.KeyboardEvent('keydown', {key: 'z', ctrlKey: true, bubbles: true, cancelable: true}));
+  });
+  await wait(80);
+  const bodySilent = !!document.getElementById('m-m-read-90s') && toastHistory().length === 0;
+  check('C9a desktop Ctrl+Z on message read 90s ago is silent and keeps message', compSilent && bodySilent);
+
+  // C9b: Desktop Ctrl+Z on message read with UNKNOWN read_at (null) -> shows refusal toast
+  chatMsgs[MAYA] = [
+    mkMsg('m-read-unknown', MAYA, 'read time unknown', {outgoing: true, state: 'read', read_at: null, sec: 2}),
+  ];
+  await act(async () => { await store.refreshAll(); emit({type: 'chat_filled', peer: MAYA}); });
+  await wait(40);
+  clearToastLog();
+  await keyInBox('z', {ctrlKey: true});
+  await wait(80);
+  check('C9b desktop Ctrl+Z on read message with unknown read_at shows refusal toast',
+    !!document.getElementById('m-m-read-unknown') && toastHistory().includes("Already read, so it can't be unsent"));
+
+  // C9c: Desktop menu Unsend racing hub 409 already_read (90s -> silent; 10s -> notice; unknown -> notice)
+  chatMsgs[MAYA] = [
+    mkMsg('m-race-90', MAYA, 'menu race 90s', {outgoing: true, state: 'delivered', read_at: null, sec: 3}),
+    mkMsg('m-race-10', MAYA, 'menu race 10s', {outgoing: true, state: 'delivered', read_at: null, sec: 4}),
+    mkMsg('m-race-unk', MAYA, 'menu race unknown', {outgoing: true, state: 'delivered', read_at: null, sec: 5}),
+    mkMsg('m-race-deliv', MAYA, 'menu race already_delivered', {outgoing: true, state: 'delivered', read_at: null, sec: 6}),
+  ];
+  const hubNow = Date.now();
+  cancelFail = (id) => {
+    if (id === 'm-race-90') {
+      return {refused: true, reason: 'already_read', detail: "Already read, so it can't be unsent", read_at: new Date(hubNow - 90_000).toISOString(), now: hubNow, silent: true};
+    }
+    if (id === 'm-race-10') {
+      return {refused: true, reason: 'already_read', detail: "Already read, so it can't be unsent", read_at: new Date(hubNow - 10_000).toISOString(), now: hubNow, silent: false};
+    }
+    if (id === 'm-race-unk') {
+      return {refused: true, reason: 'already_read', detail: "Already read, so it can't be unsent", read_at: null, now: hubNow, silent: false};
+    }
+    throw new Error("Already delivered, so it can't be unsent");
+  };
+  await act(async () => { await store.refreshAll(); emit({type: 'chat_filled', peer: MAYA}); });
+  await wait(40);
+
+  clearToastLog();
+  await rightClick(document.getElementById('m-m-race-90')?.querySelector('.bubble'));
+  await clickEl(pick('Unsend'));
+  await wait(80);
+  const menu90Silent = cancelCalls.includes('m-race-90') && !!document.getElementById('m-m-race-90') && toastHistory().length === 0;
+
+  clearToastLog();
+  await rightClick(document.getElementById('m-m-race-10')?.querySelector('.bubble'));
+  await clickEl(pick('Unsend'));
+  await wait(80);
+  const menu10Notice = cancelCalls.includes('m-race-10') && !!document.getElementById('m-m-race-10') && toastHistory().includes("Already read, so it can't be unsent");
+
+  clearToastLog();
+  await rightClick(document.getElementById('m-m-race-unk')?.querySelector('.bubble'));
+  await clickEl(pick('Unsend'));
+  await wait(80);
+  const menuUnkNotice = cancelCalls.includes('m-race-unk') && !!document.getElementById('m-m-race-unk') && toastHistory().includes("Already read, so it can't be unsent");
+
+  clearToastLog();
+  await rightClick(document.getElementById('m-m-race-deliv')?.querySelector('.bubble'));
+  await clickEl(pick('Unsend'));
+  await wait(80);
+  const menuDelivNotice = cancelCalls.includes('m-race-deliv') && !!document.getElementById('m-m-race-deliv') && toastHistory().includes("Already delivered, so it can't be unsent");
+
+  check('C9c desktop menu hub 409 already_read: 90s silent, 10s notice, unknown notice, already_delivered stays noisy',
+    menu90Silent && menu10Notice && menuUnkNotice && menuDelivNotice);
+});
+
+await group('C9-android-and-web', async () => {
+  const hubNow = Date.now();
+  // Android selection bar Unsend: 90s -> silent; 10s -> notice
+  platform = 'android';
+  chatMsgs[MAYA] = [
+    mkMsg('m-and-90', MAYA, 'android 90s', {outgoing: true, state: 'delivered', read_at: null, sec: 1}),
+    mkMsg('m-and-10', MAYA, 'android 10s', {outgoing: true, state: 'delivered', read_at: null, sec: 2}),
+  ];
+  cancelFail = (id) => id === 'm-and-90'
+    ? {refused: true, reason: 'already_read', detail: "Already read, so it can't be unsent", read_at: new Date(hubNow - 90_000).toISOString(), now: hubNow, silent: true}
+    : {refused: true, reason: 'already_read', detail: "Already read, so it can't be unsent", read_at: new Date(hubNow - 10_000).toISOString(), now: hubNow, silent: false};
+  await act(async () => { await store.refreshAll(); emit({type: 'chat_filled', peer: MAYA}); });
+  await mountConv(MAYA);
+
+  // Long-press m-and-90 and tap selection bar Unsend
+  clearToastLog();
+  const b90 = document.getElementById('m-m-and-90')?.querySelector('.bubble');
+  await act(async () => { b90.dispatchEvent(new window.MouseEvent('pointerdown', {bubbles: true, cancelable: true, clientX: 20, clientY: 20})); });
+  await wait(520);
+  await act(async () => { b90.dispatchEvent(new window.MouseEvent('pointerup', {bubbles: true, cancelable: true, clientX: 20, clientY: 20})); });
+  const btn90 = document.querySelector('.appbar.select button[aria-label="Unsend"]');
+  if (btn90) await clickEl(btn90);
+  await wait(80);
+  const and90Silent = !!btn90 && cancelCalls.includes('m-and-90') && !!document.getElementById('m-m-and-90') && toastHistory().length === 0;
+
+  // Exit selection, long-press m-and-10 and tap selection bar Unsend
+  const backBtn = document.querySelector('.appbar.select button[aria-label="Clear selection"], .appbar.select button.icon-btn');
+  if (backBtn) await clickEl(backBtn);
+  await wait(40);
+  clearToastLog();
+  const b10 = document.getElementById('m-m-and-10')?.querySelector('.bubble');
+  await act(async () => { b10.dispatchEvent(new window.MouseEvent('pointerdown', {bubbles: true, cancelable: true, clientX: 20, clientY: 20})); });
+  await wait(520);
+  await act(async () => { b10.dispatchEvent(new window.MouseEvent('pointerup', {bubbles: true, cancelable: true, clientX: 20, clientY: 20})); });
+  const btn10 = document.querySelector('.appbar.select button[aria-label="Unsend"]');
+  if (btn10) await clickEl(btn10);
+  await wait(80);
+  const and10Notice = !!btn10 && cancelCalls.includes('m-and-10') && !!document.getElementById('m-m-and-10') && toastHistory().includes("Already read, so it can't be unsent");
+  check('C9d android selection bar hub 409 already_read: 90s silent, 10s notice', and90Silent && and10Notice);
+
+  // Web Cmd+Z on macOS: read 90s ago -> silent
+  platform = 'desktop';
+  os = 'macos';
+  isWebMode = true;
+  cancelFail = null;
+  chatMsgs[MAYA] = [
+    mkMsg('m-web-90', MAYA, 'web 90s', {outgoing: true, state: 'read', read_at: new Date(Date.now() - 90_000).toISOString(), sec: 3}),
+  ];
+  await act(async () => { await store.refreshAll(); emit({type: 'chat_filled', peer: MAYA}); });
+  await mountConv(MAYA);
+  clearToastLog();
+  await keyInBox('z', {metaKey: true});
+  await wait(80);
+  check('C9e Web Cmd+Z on message read 90s ago is silent and keeps message',
+    !!document.getElementById('m-m-web-90') && composerTa()?.value === '' && toastHistory().length === 0);
+
+  // C9f: Threshold & clock-skew helper checks (hub now exact >60s; client clock adds 5s tolerance; unknown never silent)
+  const baseMs = Date.parse('2026-12-07T19:28:00.000Z');
+  const iso = (deltaMs) => new Date(baseMs + deltaMs).toISOString();
+  const helperOk =
+    cancelsend.isAlreadyReadSilent(iso(-90_000), baseMs, baseMs) === true &&
+    cancelsend.isAlreadyReadSilent(iso(-61_000), baseMs, baseMs) === true &&
+    cancelsend.isAlreadyReadSilent(iso(-60_000), baseMs, baseMs) === false &&
+    cancelsend.isAlreadyReadSilent(iso(-10_000), baseMs, baseMs) === false &&
+    cancelsend.isAlreadyReadSilent(iso(5_000), baseMs, baseMs) === false &&
+    cancelsend.isAlreadyReadSilent(null, baseMs, baseMs) === false &&
+    cancelsend.isAlreadyReadSilent('', baseMs, baseMs) === false &&
+    cancelsend.isAlreadyReadSilent(iso(-90_000), undefined, baseMs) === true &&
+    cancelsend.isAlreadyReadSilent(iso(-66_000), undefined, baseMs) === true &&
+    cancelsend.isAlreadyReadSilent(iso(-62_000), undefined, baseMs) === false &&
+    cancelsend.isAlreadyReadSilent(iso(-60_000), undefined, baseMs) === false &&
+    cancelsend.isAlreadyReadSilent(iso(-10_000), undefined, baseMs) === false &&
+    cancelsend.isAlreadyReadSilent(iso(5_000), undefined, baseMs) === false;
+  check('C9f isAlreadyReadSilent enforces >60s with hub now, +5s client skew tolerance, and unknown->notice', helperOk);
 });
 
 await group('C8d-409-refusal', async () => {

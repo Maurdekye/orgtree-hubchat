@@ -458,6 +458,19 @@ export interface UnsentDraft {
   missing_attachments?: string[];
 }
 
+/** Structured already-read refusal returned by `hc_cancel_message` so every client
+ *  (desktop, Android, Web) can suppress the refusal notice when read > 60 s ago. */
+export interface CancelAlreadyReadRefusal {
+  refused: true;
+  reason: "already_read";
+  detail: string;
+  read_at?: string | null;
+  now?: number | string | null;
+  silent?: boolean;
+}
+
+export type CancelMessageResult = UnsentDraft | CancelAlreadyReadRefusal;
+
 /** A question card's preset options: pick one, or (multiple) one or more. */
 export interface QuestionMeta {
   options: string[];
@@ -732,7 +745,7 @@ export const makeApi = ({ invoke, listen, mediaUrl }: Transport) => ({
   /** Pin a chat to a hub; null = Automatic. */
   setSendHub: (peer: string, hub: string | null) => invoke<void>("hc_set_send_hub", { peer, hub }),
   deleteMessage: (id: string) => invoke<void>("hc_delete_message", { id }),
-  cancelMessage: (id: string) => invoke<UnsentDraft>("hc_cancel_message", { id }),
+  cancelMessage: (id: string) => invoke<CancelMessageResult>("hc_cancel_message", { id }),
   deleteChat: (peer: string) => invoke<void>("hc_delete_chat", { peer }),
   react: (id: string, emoji: string, op: "add" | "remove") => invoke<void>("hc_react", { id, emoji, op }),
   draft: (peer: string) => invoke<string | null>("hc_draft", { peer }),

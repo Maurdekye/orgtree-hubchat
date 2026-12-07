@@ -3,7 +3,7 @@
 // Acts immediately (no confirmation modal) so the sender wins races against
 // read/delivery, and restores the unsent message back into the composer
 // (overwriting any existing draft, per user rulings mc0c5277eda32 & m3bfa9e7ca7ad).
-import { api, type HubStatus, type Message, type NewOutgoing, type UnsentDraft } from "../api";
+import { api, type CancelAlreadyReadRefusal, type CancelMessageResult, type HubStatus, type Message, type NewOutgoing, type UnsentDraft } from "../api";
 import { draftAnswersFromMessage, replaceDraftAnswers } from "./answers";
 import { errText } from "./native";
 import { cancelLocalOutgoing, dropMessageLocal, isLocalId, refreshChats, restoreUnsent } from "./store";
@@ -11,6 +11,51 @@ import { toast } from "./toast";
 
 export const UNSEND_LABEL = "Unsend";
 export const CANCEL_SEND_LABEL = UNSEND_LABEL;
+export const ALREADY_READ_REFUSAL = "Already read, so it can't be unsent";
+/** USER 2026-12-07 19:27:57Z m422e7808991a: suppress refusal notice when already read > 60 s ago. */
+export const SILENT_ALREADY_READ_MS = 60_000;
+/** Small skew tolerance applied only when comparing a receipt/hub read_at against the local client clock. */
+export const CLOCK_SKEW_TOLERANCE_MS = 5_000;
+
+export function parseTimestampMs(value?: string | number | null): number | null {
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const ms = Date.parse(trimmed);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/** Whether an already-read refusal should stay silent (no toast or notice).
+ *  Uses hub `now` when provided; otherwise compares against `clientNowMs` with
+ *  a small skew tolerance. Unknown/unparseable `readAt` always shows the notice. */
+export function isAlreadyReadSilent(
+  readAt?: string | number | null,
+  serverNow?: string | number | null,
+  clientNowMs: number = Date.now(),
+): boolean {
+  const readMs = parseTimestampMs(readAt);
+  if (readMs === null) return false;
+  const serverMs = parseTimestampMs(serverNow);
+  if (serverMs !== null) {
+    return serverMs - readMs > SILENT_ALREADY_READ_MS;
+  }
+  return clientNowMs - readMs > SILENT_ALREADY_READ_MS + CLOCK_SKEW_TOLERANCE_MS;
+}
+
+export function isCancelAlreadyReadRefusal(res: CancelMessageResult | unknown): res is CancelAlreadyReadRefusal {
+  return !!res && typeof res === "object" && (res as { refused?: unknown }).refused === true;
+}
+
+function isSilentAlreadyReadError(err: unknown, fallbackReadAt?: string | null, clientNowMs?: number): boolean {
+  if (!err || typeof err !== "object") return false;
+  const rec = err as { reason?: unknown; read_at?: unknown; now?: unknown; silent?: unknown };
+  if (rec.reason !== "already_read") return false;
+  if (rec.silent === true) return true;
+  const readAt = typeof rec.read_at === "string" || typeof rec.read_at === "number" ? rec.read_at : fallbackReadAt;
+  const serverNow = typeof rec.now === "string" || typeof rec.now === "number" ? rec.now : undefined;
+  return isAlreadyReadSilent(readAt, serverNow, clientNowMs);
+}
 
 /** Whether "Unsend" should appear for message `m`:
  *  - Only the sender's own outgoing messages.
@@ -34,6 +79,8 @@ export interface UnsendOptions {
   of?: string;
   /** Invoked right after removal, before restoring composer/question picks. */
   onRemoved?: (id: string) => void;
+  /** Optional clock override (ms) for deterministic unit tests. */
+  nowMs?: number;
 }
 
 function applyRestored(
@@ -71,7 +118,9 @@ function draftToOutgoing(id: string, d: UnsentDraft, of?: string): NewOutgoing {
  *  Returns true when unsent, false when refused/skipped. */
 export async function cancelSend(m: Message, opts: UnsendOptions = {}): Promise<boolean> {
   if (m.state === "read" || m.read_at) {
-    if (!opts.silentRefusal) toast("Already read, so it can't be unsent");
+    if (!opts.silentRefusal && !isAlreadyReadSilent(m.read_at, undefined, opts.nowMs)) {
+      toast(ALREADY_READ_REFUSAL);
+    }
     return false;
   }
   if (m.state === "failed") {
@@ -88,12 +137,22 @@ export async function cancelSend(m: Message, opts: UnsendOptions = {}): Promise<
         return true;
       }
     }
-    const draft = await api.cancelMessage(m.id);
+    const res = await api.cancelMessage(m.id);
+    if (isCancelAlreadyReadRefusal(res)) {
+      const readAt = res.read_at ?? m.read_at;
+      const silent = res.silent === true || isAlreadyReadSilent(readAt, res.now, opts.nowMs);
+      if (!opts.silentRefusal && !silent) {
+        toast(res.detail || ALREADY_READ_REFUSAL);
+      }
+      return false;
+    }
     if (isLocalId(m.id)) await cancelLocalOutgoing(m.id, true);
-    applyRestored(m.id, draftToOutgoing(m.id, draft, opts.of), draft.missing_attachments, opts.onRemoved);
+    applyRestored(m.id, draftToOutgoing(m.id, res, opts.of), res.missing_attachments, opts.onRemoved);
     return true;
   } catch (er) {
-    if (!opts.silentRefusal) toast(errText(er));
+    if (!opts.silentRefusal && !isSilentAlreadyReadError(er, m.read_at, opts.nowMs)) {
+      toast(errText(er));
+    }
     return false;
   } finally {
     inFlight.delete(m.id);
