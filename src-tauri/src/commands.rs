@@ -1053,11 +1053,13 @@ pub async fn hc_take_photo() -> R<Option<String>> {
     }
 }
 
-/// Sync camera capture URIs still referenced by unsent composer drafts so neither
-/// post-staging release nor stale sweep deletes an active draft's capture.
+/// Sync camera capture URIs referenced by unsent drafts and in-flight sends so neither
+/// post-staging release nor stale sweep deletes an active draft or preparing send's capture.
 #[tauri::command]
-pub fn hc_set_draft_captures(sources: Vec<String>) -> R<()> {
-    core::get()?.platform().set_draft_captures(&sources);
+pub fn hc_set_draft_captures(sources: Vec<String>, sending: Option<Vec<String>>) -> R<()> {
+    core::get()?
+        .platform()
+        .set_draft_captures(&sources, sending.as_deref().unwrap_or(&[]));
     Ok(())
 }
 

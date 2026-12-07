@@ -291,10 +291,10 @@ class ConnectionService : Service() {
     @JvmStatic
     fun takePhoto(requestId: String): String = PhotoCapture.start(requestId)
 
-    /** Sync camera capture URIs currently referenced by unsent composer drafts. */
+    /** Sync camera capture URIs currently referenced by unsent drafts and in-flight sends. */
     @JvmStatic
-    fun setDraftCameraCaptures(uris: String) {
-      appContext?.let { PhotoCapture.setDraftCaptures(it, uris) }
+    fun setDraftCameraCaptures(uris: String, sendingUris: String) {
+      appContext?.let { PhotoCapture.setDraftCaptures(it, uris, sendingUris) }
     }
 
     /** Release a camera cache capture once send staging owns its immutable copy. */

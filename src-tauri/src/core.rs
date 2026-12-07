@@ -43,8 +43,8 @@ pub trait Platform: Send + Sync + 'static {
     /// Best-effort cleanup of a private temporary attachment source (Android
     /// camera capture) once send staging owns its copy.
     fn release_staged_source(&self, _source: &str) {}
-    /// Keep Android informed of camera captures currently referenced by unsent drafts.
-    fn set_draft_captures(&self, _sources: &[String]) {}
+    /// Keep Android informed of camera captures referenced by unsent drafts and in-flight sends.
+    fn set_draft_captures(&self, _sources: &[String], _sending: &[String]) {}
     /// The file name to show for a picked source (Android: the provider's
     /// display name; elsewhere the last path component).
     fn source_name(&self, source: &str) -> Option<String> {

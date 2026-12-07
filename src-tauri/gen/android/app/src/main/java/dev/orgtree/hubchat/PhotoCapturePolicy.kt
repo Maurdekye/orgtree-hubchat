@@ -120,4 +120,98 @@ object PhotoCapturePolicy {
       }
     }
   }
+
+  /**
+   * Pure ownership tracker for camera cache directories across unsent drafts,
+   * in-flight sends (from send start until `Engine::admit_for` commits staging),
+   * and an active camera launch. Kept free of Android framework types so JVM
+   * unit tests run the exact protection, sweep, and post-commit release state machine.
+   */
+  class CaptureTracker {
+    private val draftDirs = LinkedHashSet<String>()
+    private val sendingCounts = LinkedHashMap<String, Int>()
+    private val deferredReleaseDirs = LinkedHashSet<String>()
+    private var pendingDir: String? = null
+
+    fun setPending(dirName: String?) {
+      pendingDir = if (dirName != null && SAFE_DIR.matches(dirName)) dirName else null
+    }
+
+    fun addDraft(dirName: String) {
+      if (SAFE_DIR.matches(dirName)) {
+        draftDirs.add(dirName)
+        deferredReleaseDirs.remove(dirName)
+      }
+    }
+
+    /** Replace unsent-draft and in-flight-send sets atomically. Returns dirs ready for deferred release. */
+    fun sync(drafts: Iterable<String>, sending: Iterable<String>): List<String> {
+      draftDirs.clear()
+      for (d in drafts) {
+        if (SAFE_DIR.matches(d)) {
+          draftDirs.add(d)
+          deferredReleaseDirs.remove(d)
+        }
+      }
+      sendingCounts.clear()
+      for (d in sending) {
+        if (SAFE_DIR.matches(d)) {
+          sendingCounts[d] = (sendingCounts[d] ?: 0) + 1
+        }
+      }
+      val toRelease = ArrayList<String>()
+      val it = deferredReleaseDirs.iterator()
+      while (it.hasNext()) {
+        val d = it.next()
+        if (d !in draftDirs && d !in sendingCounts && d != pendingDir) {
+          toRelease.add(d)
+          it.remove()
+        }
+      }
+      return toRelease
+    }
+
+    /** All directories currently protected from stale-cache sweep (drafts + in-flight sends + active capture). */
+    fun protectedDirs(): Set<String> {
+      val out = HashSet<String>(draftDirs.size + sendingCounts.size + 1)
+      out.addAll(draftDirs)
+      out.addAll(sendingCounts.keys)
+      pendingDir?.let { out.add(it) }
+      return out
+    }
+
+    /**
+     * Consume one in-flight send ownership when `Engine::admit_for` has committed staging,
+     * and return the remaining protected directories to pass to `releaseCaptureDir`.
+     */
+    fun onStagedRelease(dirName: String): Set<String> {
+      val count = sendingCounts[dirName] ?: 0
+      if (count <= 1) sendingCounts.remove(dirName) else sendingCounts[dirName] = count - 1
+      if (dirName !in draftDirs && dirName in sendingCounts) {
+        deferredReleaseDirs.add(dirName)
+      } else if (dirName !in draftDirs && dirName != pendingDir) {
+        deferredReleaseDirs.remove(dirName)
+      }
+      return protectedDirs()
+    }
+
+    fun snapshotDraftDirs(): ArrayList<String> = ArrayList(draftDirs)
+
+    fun snapshotSendingDirs(): ArrayList<String> {
+      val out = ArrayList<String>()
+      for ((dir, count) in sendingCounts) {
+        repeat(count) { out.add(dir) }
+      }
+      return out
+    }
+
+    fun restore(savedDrafts: Collection<String>?, savedSending: Collection<String>?) {
+      if (!savedDrafts.isNullOrEmpty()) {
+        for (d in savedDrafts) if (SAFE_DIR.matches(d)) draftDirs.add(d)
+      }
+      if (!savedSending.isNullOrEmpty()) {
+        for (d in savedSending) if (SAFE_DIR.matches(d)) sendingCounts[d] = (sendingCounts[d] ?: 0) + 1
+      }
+    }
+  }
 }

@@ -28,6 +28,7 @@ object PhotoCapture {
   private const val STATE_FILE = "hc_photo_file"
   private const val STATE_URI = "hc_photo_uri"
   private const val STATE_DRAFT_DIRS = "hc_photo_draft_dirs"
+  private const val STATE_SENDING_DIRS = "hc_photo_sending_dirs"
 
   private data class Pending(
     val requestId: String,
@@ -37,14 +38,7 @@ object PhotoCapture {
 
   private val lock = Any()
   private var pending: Pending? = null
-  private val draftDirs = LinkedHashSet<String>()
-
-  private fun protectedDirsLocked(): Set<String> {
-    val out = HashSet<String>(draftDirs.size + 1)
-    out.addAll(draftDirs)
-    pending?.file?.parentFile?.name?.let { out.add(it) }
-    return out
-  }
+  private val tracker = PhotoCapturePolicy.CaptureTracker()
 
   /** Called from Rust (JNI background thread): dispatch camera flow on MainActivity's UI thread. */
   fun start(requestId: String): String {
@@ -56,30 +50,41 @@ object PhotoCapture {
     return ""
   }
 
-  /** Update the set of camera captures currently referenced by any unsent composer draft. */
-  fun setDraftCaptures(context: Context, urisJoined: String) {
+  /** Update camera captures referenced by unsent drafts and in-flight sends atomically. */
+  fun setDraftCaptures(context: Context, urisJoined: String, sendingJoined: String = "") {
     val pkg = context.packageName
-    val next = LinkedHashSet<String>()
+    val nextDrafts = LinkedHashSet<String>()
     if (urisJoined.isNotEmpty()) {
       for (line in urisJoined.split('\n')) {
         val dir = PhotoCapturePolicy.parseCameraCaptureDirName(line.trim(), pkg)
-        if (dir != null) next.add(dir)
+        if (dir != null) nextDrafts.add(dir)
       }
     }
-    synchronized(lock) {
-      draftDirs.clear()
-      draftDirs.addAll(next)
+    val nextSending = ArrayList<String>()
+    if (sendingJoined.isNotEmpty()) {
+      for (line in sendingJoined.split('\n')) {
+        val dir = PhotoCapturePolicy.parseCameraCaptureDirName(line.trim(), pkg)
+        if (dir != null) nextSending.add(dir)
+      }
+    }
+    val deferredToRelease = synchronized(lock) { tracker.sync(nextDrafts, nextSending) }
+    if (deferredToRelease.isNotEmpty()) {
+      val root = File(context.applicationContext.cacheDir, PhotoCapturePolicy.CAMERA_DIR_NAME)
+      for (dirName in deferredToRelease) {
+        val protectedDirs = synchronized(lock) { tracker.protectedDirs() }
+        PhotoCapturePolicy.releaseCaptureDir(root, dirName, protectedDirs)
+      }
     }
   }
 
   /**
    * Called from Rust immediately after `Engine::admit_for` commits its own staged copy.
-   * Deletes `cacheDir/camera/<uuid>` right away unless an unsent draft or active capture
-   * still references it.
+   * Consumes one in-flight send ownership and deletes `cacheDir/camera/<uuid>` right away
+   * unless an unsent draft, another in-flight send, or an active capture still references it.
    */
   fun releaseCapture(context: Context, uri: String) {
     val dirName = PhotoCapturePolicy.parseCameraCaptureDirName(uri, context.packageName) ?: return
-    val protectedDirs = synchronized(lock) { protectedDirsLocked() }
+    val protectedDirs = synchronized(lock) { tracker.onStagedRelease(dirName) }
     PhotoCapturePolicy.releaseCaptureDir(
       File(context.applicationContext.cacheDir, PhotoCapturePolicy.CAMERA_DIR_NAME),
       dirName,
@@ -97,7 +102,8 @@ object PhotoCapture {
     synchronized(lock) {
       superseded = pending
       pending = Pending(requestId)
-      protectedDirs = protectedDirsLocked()
+      tracker.setPending(null)
+      protectedDirs = tracker.protectedDirs()
     }
     if (superseded != null) {
       deleteCaptureDir(activity.applicationContext, superseded.file)
@@ -154,6 +160,7 @@ object PhotoCapture {
         return
       }
       pending = Pending(requestId, file, uri.toString())
+      tracker.setPending(dir.name)
     }
     try {
       activity.launchTakePhotoIntent(captureIntent(uri))
@@ -171,11 +178,12 @@ object PhotoCapture {
     val cancelled: Pair<String, File?>? = synchronized(lock) {
       val current = pending ?: return
       pending = null
+      tracker.setPending(null)
       val file = current.file
       val uri = current.uri
       if (resultCode == Activity.RESULT_OK && file != null && file.isFile && file.length() > 0L && !uri.isNullOrEmpty()) {
         // Protect immediately until the composer confirms attachment or clears it.
-        file.parentFile?.name?.let { draftDirs.add(it) }
+        file.parentFile?.name?.let { tracker.addDraft(it) }
         okPayload = current.requestId to uri
         null
       } else {
@@ -199,8 +207,13 @@ object PhotoCapture {
         current.file?.let { outState.putString(STATE_FILE, it.absolutePath) }
         current.uri?.let { outState.putString(STATE_URI, it) }
       }
-      if (draftDirs.isNotEmpty()) {
-        outState.putStringArrayList(STATE_DRAFT_DIRS, ArrayList(draftDirs))
+      val drafts = tracker.snapshotDraftDirs()
+      if (drafts.isNotEmpty()) {
+        outState.putStringArrayList(STATE_DRAFT_DIRS, drafts)
+      }
+      val sending = tracker.snapshotSendingDirs()
+      if (sending.isNotEmpty()) {
+        outState.putStringArrayList(STATE_SENDING_DIRS, sending)
       }
     }
   }
@@ -211,13 +224,14 @@ object PhotoCapture {
     val filePath = savedInstanceState.getString(STATE_FILE)
     val uri = savedInstanceState.getString(STATE_URI)
     val savedDrafts = savedInstanceState.getStringArrayList(STATE_DRAFT_DIRS)
+    val savedSending = savedInstanceState.getStringArrayList(STATE_SENDING_DIRS)
     synchronized(lock) {
       if (req != null && pending == null) {
-        pending = Pending(req, filePath?.let(::File), uri)
+        val restoredFile = filePath?.let(::File)
+        pending = Pending(req, restoredFile, uri)
+        tracker.setPending(restoredFile?.parentFile?.name)
       }
-      if (!savedDrafts.isNullOrEmpty()) {
-        draftDirs.addAll(savedDrafts)
-      }
+      tracker.restore(savedDrafts, savedSending)
     }
   }
 
@@ -225,6 +239,7 @@ object PhotoCapture {
     val current = synchronized(lock) {
       val p = pending
       pending = null
+      tracker.setPending(null)
       p
     } ?: return
     deleteCaptureDir(context.applicationContext, current.file)
@@ -233,7 +248,7 @@ object PhotoCapture {
 
   fun sweepOnStartup(context: Context) {
     val appCtx = context.applicationContext
-    val protectedDirs = synchronized(lock) { protectedDirsLocked() }
+    val protectedDirs = synchronized(lock) { tracker.protectedDirs() }
     Thread({
       try {
         PhotoCapturePolicy.sweepStale(
@@ -258,6 +273,7 @@ object PhotoCapture {
       if (pending?.requestId != requestId) return
       file = pending?.file
       pending = null
+      tracker.setPending(null)
     }
     deleteCaptureDir(context, file)
     ConnectionService.photoCaptureResult(requestId, "error", message)

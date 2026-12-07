@@ -245,10 +245,11 @@ impl crate::core::Platform for AndroidPlatform {
             call(&j.service, "releaseCameraCapture", &[source], false);
         }
     }
-    fn set_draft_captures(&self, sources: &[String]) {
+    fn set_draft_captures(&self, sources: &[String], sending: &[String]) {
         if let Some(j) = JNI.get() {
-            let joined = sources.join("\n");
-            call(&j.service, "setDraftCameraCaptures", &[&joined], false);
+            let drafts = sources.join("\n");
+            let in_flight = sending.join("\n");
+            call(&j.service, "setDraftCameraCaptures", &[&drafts, &in_flight], false);
         }
     }
     fn source_name(&self, source: &str) -> Option<String> {
