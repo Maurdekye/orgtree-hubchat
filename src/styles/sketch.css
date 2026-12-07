@@ -21,10 +21,16 @@
 .sk-top { touch-action: none; cursor: crosshair; }
 /* a pin's note or a text, typed where it goes */
 .sk-inline { position: absolute; transform: translateY(-50%); display: flex; align-items: center; z-index: 2; }
-.sk-inline-n { position: absolute; transform: translateX(-50%); width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center;
-  background: var(--accent); color: var(--accent-ink); font: 700 13px var(--font); box-shadow: 0 0 0 2px #fff; }
-.sk-inline-in { width: 100%; height: 32px; padding: 0 10px; border-radius: var(--r-sm); border: 1px solid var(--accent); background: var(--panel); color: var(--ink-strong);
-  box-shadow: 0 0 0 3px var(--accent-soft), var(--shadow); font: inherit; outline: none; }
+/* WYSIWYG (user 2026-12-07): the page draws the words being typed; this field lies exactly over them in the
+   labels' font (sketch.ts labelGeom; size, width and caret colour inline), with no background, border or
+   padding, its own text transparent. A faint outline, outside the box, shows where typing goes (two classes: it
+   beats base.css input:focus-visible). */
+.sk-inline > .sk-inline-in { box-sizing: border-box; margin: 0; padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none;
+  color: transparent; font-family: sans-serif; font-weight: 600; font-style: normal; line-height: normal; letter-spacing: normal;
+  word-spacing: normal; text-indent: 0; text-transform: none; font-kerning: auto; -webkit-appearance: none; appearance: none;
+  outline: 1px dashed color-mix(in srgb, var(--sk-ink, #888) 55%, transparent); outline-offset: 3px; }
+.sk-inline-in::placeholder { color: var(--sk-ink, #888); opacity: .45; }
+.sk-inline-in::selection { color: transparent; background: color-mix(in srgb, var(--accent) 35%, transparent); }
 .sk-foot { align-items: center; }
 .sk-err, .sk-note { margin-right: auto; font-size: 13px; }
 .sk-err { color: var(--bad); }
@@ -52,7 +58,6 @@ html[data-keyboard] .sketch-scr { top: var(--visible-top, 0); bottom: auto; heig
 .sk-picklist .sk-color { width: 36px; height: 36px; margin: 4px; }
 .sk-picklist .sk-width { width: 56px; height: 44px; }
 .sk-picklist .sk-width > span { width: 32px; }
-[data-platform=android] .sk-inline-in { font-size: 16px; height: 40px; } /* iOS zooms the page into a smaller field */
 [data-platform=android] .sk-page { padding: 0 6px 6px; }
 .attthumb .icon-btn.att-edit { right: auto; left: 3px; } /* an attached sketch opens again (Composer) */
 /* Pan/Crop (user 14:31Z): drag inside moves the content, the handles grow or shrink the page */
@@ -66,7 +71,7 @@ html[data-keyboard] .sketch-scr { top: var(--visible-top, 0); bottom: auto; heig
 /* a placed pin's note field carries its delete */
 .sk-inline-del { flex: none; margin-left: 4px; width: 28px; height: 28px; border-radius: 14px; background: var(--panel); border: 1px solid var(--line); box-shadow: var(--shadow); }
 .sk-inline-del .ic { width: 16px; height: 16px; }
-.sk-inline-in { flex: 1; min-width: 0; }
+.sk-inline-in { flex: none; }
 /* phones: Cancel and Attach at the bottom, as on desktop (user 14:29Z) */
 .sketch-scr .sk-foot { padding: 8px 12px 12px; }
 .sketch-scr .sk-foot { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }

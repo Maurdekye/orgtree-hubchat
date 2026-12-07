@@ -15,8 +15,14 @@ hubchat-take-in-itamar-s-sketch-sketch-on-it-fea; approved "keep Attach").
   keeps it), or Edit sketch for a sketch made there (saving swaps its pin lines in the text; typed words stay).
 - Tools: pen, line, arrow, box, text, numbered pin, Pan/Crop. Six colours, three widths, Undo, Redo, Clear. Options
   show only where they apply: colour and width for pen/line/arrow/box, colour for text and pins, none for Pan/Crop.
-- Pin notes and text are typed in place. A placed pin drags with its note (Undo covers it), a tap edits its note,
-  its × deletes it and the later pins renumber. Each pin's note becomes a line of the message: `1: make this bigger`.
+- Pin notes and text are typed in place, WYSIWYG (user 2026-12-07): the page itself draws the words as they will be
+  committed (Sketch.tsx `editStroke`), and the field lies exactly over them in the same font and size at the current
+  zoom (`labelGeom` in lib/sketch.ts, the one rule for the painter, the hit test and the field), with no background,
+  border or padding and its own text transparent: only its caret, selection and a faint dashed outline show. Enter
+  moves nothing. Under 16 px the field types at 16 px scaled down (phone browsers zoom into smaller fields). Trailing
+  spaces are dropped on commit, leading ones kept (dropping them would move the words). Proof:
+  tools/proof-sketch-wysiwyg.mjs (typing vs committed pixels, 1x and 2x, desktop and phone).
+- A placed pin drags with its note (Undo covers it), a tap edits its note (or a text), its × deletes it and the later pins renumber. Each pin's note becomes a line of the message: `1: make this bigger`.
 - Pan/Crop: the handles grow or shrink the page (100..2000 px a side); dragging inside moves all content, the
   picture included.
 - **Attach** puts the PNG in the message box (with the pins' lines and, for a picture from a message, a reply to it);
