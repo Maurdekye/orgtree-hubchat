@@ -239,6 +239,11 @@ pub trait Host: Send + Sync + 'static {
     fn staging_dir(&self) -> PathBuf {
         self.download_dir().join(".hubchat-outbox")
     }
+    /// Best-effort cleanup of a private temporary attachment source (such as an
+    /// Android camera capture) once `Engine::admit_for` has committed its own
+    /// staged copy. Never removes user files or captures still referenced by an
+    /// unsent draft.
+    fn release_staged_source(&self, _source: &str) {}
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -2358,6 +2363,9 @@ impl Engine {
             return Err(Error::Invalid(crate::chat::THREAD_CHANGED.into()));
         }
         let msg = prepared.commit();
+        for a in &msg.attachments {
+            self.host.release_staged_source(&a.source);
+        }
         if !msg.attachments.is_empty() || msg.body.len() as u64 > BODY_INLINE_MAX {
             self.host.file_work_changed();
         }

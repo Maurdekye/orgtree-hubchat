@@ -291,6 +291,18 @@ class ConnectionService : Service() {
     @JvmStatic
     fun takePhoto(requestId: String): String = PhotoCapture.start(requestId)
 
+    /** Sync camera capture URIs currently referenced by unsent composer drafts. */
+    @JvmStatic
+    fun setDraftCameraCaptures(uris: String) {
+      appContext?.let { PhotoCapture.setDraftCaptures(it, uris) }
+    }
+
+    /** Release a camera cache capture once send staging owns its immutable copy. */
+    @JvmStatic
+    fun releaseCameraCapture(uri: String) {
+      appContext?.let { PhotoCapture.releaseCapture(it, uri) }
+    }
+
     /**
      * Called from Rust after a download: copy the file into the shared
      * Downloads collection (Android 10+) so other apps and the Files app see

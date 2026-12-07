@@ -237,6 +237,20 @@ impl crate::core::Platform for AndroidPlatform {
             std::fs::File::from_raw_fd(fd)
         })
     }
+    fn release_staged_source(&self, source: &str) {
+        if !source.starts_with("content://") || !source.contains(".camera/camera/") {
+            return;
+        }
+        if let Some(j) = JNI.get() {
+            call(&j.service, "releaseCameraCapture", &[source], false);
+        }
+    }
+    fn set_draft_captures(&self, sources: &[String]) {
+        if let Some(j) = JNI.get() {
+            let joined = sources.join("\n");
+            call(&j.service, "setDraftCameraCaptures", &[&joined], false);
+        }
+    }
     fn source_name(&self, source: &str) -> Option<String> {
         if !source.starts_with("content://") {
             return std::path::Path::new(source)

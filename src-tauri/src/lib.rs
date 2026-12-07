@@ -542,6 +542,7 @@ pub fn run() {
             commands::hc_set_draft,
             commands::hc_file_info,
             commands::hc_take_photo,
+            commands::hc_set_draft_captures,
             commands::hc_take_pending_chat,
             commands::hc_open_attachment,
             commands::hc_open_url,

@@ -105,9 +105,14 @@ pub async fn hc_attachment_preview(message_id: String, local_id: String) -> R<ta
     if let Ok(b) = std::fs::read(&copy) {
         return Ok(tauri::ipc::Response::new(b));
     }
-    // sent from this device: the original, while it's still there
+    // sent from this device: the staged copy or original, while still there
     if m.outgoing {
-        if let Some(b) = a.source.as_ref().and_then(|src| read_source(c, src).ok()) {
+        let bytes = a
+            .staged_path
+            .as_ref()
+            .and_then(|p| read_source(c, p).ok())
+            .or_else(|| a.source.as_ref().and_then(|src| read_source(c, src).ok()));
+        if let Some(b) = bytes {
             // kept, so the preview outlives the original (moved, deleted, or
             // an Android picker's permission that ends with the app)
             if let Some(dir) = copy.parent() {

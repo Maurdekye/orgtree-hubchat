@@ -40,6 +40,11 @@ pub trait Platform: Send + Sync + 'static {
     /// Update the ongoing "connected" line (Android) / tray tooltip (desktop).
     fn status(&self, text: &str);
     fn open_source(&self, source: &str) -> std::io::Result<std::fs::File>;
+    /// Best-effort cleanup of a private temporary attachment source (Android
+    /// camera capture) once send staging owns its copy.
+    fn release_staged_source(&self, _source: &str) {}
+    /// Keep Android informed of camera captures currently referenced by unsent drafts.
+    fn set_draft_captures(&self, _sources: &[String]) {}
     /// The file name to show for a picked source (Android: the provider's
     /// display name; elsewhere the last path component).
     fn source_name(&self, source: &str) -> Option<String> {
@@ -498,6 +503,9 @@ impl Host for ShellHost {
         self.platform.transfer_abandoned(key,source)
     }
     fn staging_dir(&self) -> PathBuf { self.staging.clone() }
+    fn release_staged_source(&self, source: &str) {
+        self.platform.release_staged_source(source);
+    }
 }
 
 static CORE: OnceLock<Core> = OnceLock::new();

@@ -1053,6 +1053,14 @@ pub async fn hc_take_photo() -> R<Option<String>> {
     }
 }
 
+/// Sync camera capture URIs still referenced by unsent composer drafts so neither
+/// post-staging release nor stale sweep deletes an active draft's capture.
+#[tauri::command]
+pub fn hc_set_draft_captures(sources: Vec<String>) -> R<()> {
+    core::get()?.platform().set_draft_captures(&sources);
+    Ok(())
+}
+
 /// Open a downloaded attachment with the system's default app (or, with
 /// `reveal`, show it in its folder on desktop).
 #[tauri::command]

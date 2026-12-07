@@ -18,13 +18,16 @@ import java.util.UUID
 
 /**
  * Launches Android's system camera (rear camera by default) via MediaStore.ACTION_IMAGE_CAPTURE,
- * writing only into Hubchat's private cache (shared to the camera app via FileProvider, never
- * saved to the user's gallery) and returning the FileProvider content:// URI to Rust.
+ * writing only into Hubchat's private cache (shared to the camera app via the dedicated
+ * ${applicationId}.camera FileProvider, never saved to the user's gallery) and returning the
+ * content:// URI to Rust. Cleans up immediately once send staging owns its copy, while preserving
+ * any capture still referenced by an unsent draft.
  */
 object PhotoCapture {
   private const val STATE_REQ = "hc_photo_req"
   private const val STATE_FILE = "hc_photo_file"
   private const val STATE_URI = "hc_photo_uri"
+  private const val STATE_DRAFT_DIRS = "hc_photo_draft_dirs"
 
   private data class Pending(
     val requestId: String,
@@ -34,6 +37,14 @@ object PhotoCapture {
 
   private val lock = Any()
   private var pending: Pending? = null
+  private val draftDirs = LinkedHashSet<String>()
+
+  private fun protectedDirsLocked(): Set<String> {
+    val out = HashSet<String>(draftDirs.size + 1)
+    out.addAll(draftDirs)
+    pending?.file?.parentFile?.name?.let { out.add(it) }
+    return out
+  }
 
   /** Called from Rust (JNI background thread): dispatch camera flow on MainActivity's UI thread. */
   fun start(requestId: String): String {
@@ -45,22 +56,59 @@ object PhotoCapture {
     return ""
   }
 
+  /** Update the set of camera captures currently referenced by any unsent composer draft. */
+  fun setDraftCaptures(context: Context, urisJoined: String) {
+    val pkg = context.packageName
+    val next = LinkedHashSet<String>()
+    if (urisJoined.isNotEmpty()) {
+      for (line in urisJoined.split('\n')) {
+        val dir = PhotoCapturePolicy.parseCameraCaptureDirName(line.trim(), pkg)
+        if (dir != null) next.add(dir)
+      }
+    }
+    synchronized(lock) {
+      draftDirs.clear()
+      draftDirs.addAll(next)
+    }
+  }
+
+  /**
+   * Called from Rust immediately after `Engine::admit_for` commits its own staged copy.
+   * Deletes `cacheDir/camera/<uuid>` right away unless an unsent draft or active capture
+   * still references it.
+   */
+  fun releaseCapture(context: Context, uri: String) {
+    val dirName = PhotoCapturePolicy.parseCameraCaptureDirName(uri, context.packageName) ?: return
+    val protectedDirs = synchronized(lock) { protectedDirsLocked() }
+    PhotoCapturePolicy.releaseCaptureDir(
+      File(context.applicationContext.cacheDir, PhotoCapturePolicy.CAMERA_DIR_NAME),
+      dirName,
+      protectedDirs,
+    )
+  }
+
   private fun beginOnMain(activity: MainActivity, requestId: String) {
     if (activity.isFinishing || activity.isDestroyed) {
       ConnectionService.photoCaptureResult(requestId, "error", PhotoCapturePolicy.NOT_READY_ERROR)
       return
     }
     val superseded: Pending?
+    val protectedDirs: Set<String>
     synchronized(lock) {
       superseded = pending
       pending = Pending(requestId)
+      protectedDirs = protectedDirsLocked()
     }
     if (superseded != null) {
       deleteCaptureDir(activity.applicationContext, superseded.file)
       ConnectionService.photoCaptureResult(superseded.requestId, "cancel", "")
     }
 
-    PhotoCapturePolicy.sweepStale(File(activity.cacheDir, "camera"), System.currentTimeMillis())
+    PhotoCapturePolicy.sweepStale(
+      File(activity.cacheDir, PhotoCapturePolicy.CAMERA_DIR_NAME),
+      System.currentTimeMillis(),
+      protectedDirs,
+    )
 
     val declares = declaresCameraPermission(activity)
     val granted = ContextCompat.checkSelfPermission(activity, Manifest.permission.CAMERA) ==
@@ -86,7 +134,7 @@ object PhotoCapture {
   }
 
   private fun launchCameraOnMain(activity: MainActivity, requestId: String) {
-    val cameraRoot = File(activity.cacheDir, "camera")
+    val cameraRoot = File(activity.cacheDir, PhotoCapturePolicy.CAMERA_DIR_NAME)
     val dir = File(cameraRoot, UUID.randomUUID().toString().replace("-", ""))
     if (!dir.mkdirs() && !dir.isDirectory) {
       failPending(activity.applicationContext, requestId, PhotoCapturePolicy.FAILED_ERROR)
@@ -94,7 +142,7 @@ object PhotoCapture {
     }
     val file = File(dir, PhotoCapturePolicy.photoFileName())
     val uri: Uri = try {
-      FileProvider.getUriForFile(activity, activity.packageName + ".fileprovider", file)
+      FileProvider.getUriForFile(activity, PhotoCapturePolicy.cameraAuthority(activity.packageName), file)
     } catch (_: Exception) {
       deleteCaptureDir(activity.applicationContext, file)
       failPending(activity.applicationContext, requestId, PhotoCapturePolicy.FAILED_ERROR)
@@ -119,35 +167,56 @@ object PhotoCapture {
   }
 
   fun onCameraResult(context: Context, resultCode: Int) {
-    val current = synchronized(lock) {
-      val p = pending
+    var okPayload: Pair<String, String>? = null
+    val cancelled: Pair<String, File?>? = synchronized(lock) {
+      val current = pending ?: return
       pending = null
-      p
-    } ?: return
-    val file = current.file
-    val uri = current.uri
-    if (resultCode == Activity.RESULT_OK && file != null && file.isFile && file.length() > 0L && !uri.isNullOrEmpty()) {
-      ConnectionService.photoCaptureResult(current.requestId, "ok", uri)
-    } else {
+      val file = current.file
+      val uri = current.uri
+      if (resultCode == Activity.RESULT_OK && file != null && file.isFile && file.length() > 0L && !uri.isNullOrEmpty()) {
+        // Protect immediately until the composer confirms attachment or clears it.
+        file.parentFile?.name?.let { draftDirs.add(it) }
+        okPayload = current.requestId to uri
+        null
+      } else {
+        current.requestId to file
+      }
+    }
+    okPayload?.let { (reqId, uri) ->
+      ConnectionService.photoCaptureResult(reqId, "ok", uri)
+      return
+    }
+    cancelled?.let { (reqId, file) ->
       deleteCaptureDir(context.applicationContext, file)
-      ConnectionService.photoCaptureResult(current.requestId, "cancel", "")
+      ConnectionService.photoCaptureResult(reqId, "cancel", "")
     }
   }
 
   fun saveState(outState: Bundle) {
-    val current = synchronized(lock) { pending } ?: return
-    outState.putString(STATE_REQ, current.requestId)
-    current.file?.let { outState.putString(STATE_FILE, it.absolutePath) }
-    current.uri?.let { outState.putString(STATE_URI, it) }
+    synchronized(lock) {
+      pending?.let { current ->
+        outState.putString(STATE_REQ, current.requestId)
+        current.file?.let { outState.putString(STATE_FILE, it.absolutePath) }
+        current.uri?.let { outState.putString(STATE_URI, it) }
+      }
+      if (draftDirs.isNotEmpty()) {
+        outState.putStringArrayList(STATE_DRAFT_DIRS, ArrayList(draftDirs))
+      }
+    }
   }
 
   fun restoreState(savedInstanceState: Bundle?) {
-    val req = savedInstanceState?.getString(STATE_REQ) ?: return
+    if (savedInstanceState == null) return
+    val req = savedInstanceState.getString(STATE_REQ)
     val filePath = savedInstanceState.getString(STATE_FILE)
     val uri = savedInstanceState.getString(STATE_URI)
+    val savedDrafts = savedInstanceState.getStringArrayList(STATE_DRAFT_DIRS)
     synchronized(lock) {
-      if (pending == null) {
+      if (req != null && pending == null) {
         pending = Pending(req, filePath?.let(::File), uri)
+      }
+      if (!savedDrafts.isNullOrEmpty()) {
+        draftDirs.addAll(savedDrafts)
       }
     }
   }
@@ -164,10 +233,14 @@ object PhotoCapture {
 
   fun sweepOnStartup(context: Context) {
     val appCtx = context.applicationContext
-    val activeDir = synchronized(lock) { pending?.file?.parentFile?.name }
+    val protectedDirs = synchronized(lock) { protectedDirsLocked() }
     Thread({
       try {
-        PhotoCapturePolicy.sweepStale(File(appCtx.cacheDir, "camera"), System.currentTimeMillis(), activeDir)
+        PhotoCapturePolicy.sweepStale(
+          File(appCtx.cacheDir, PhotoCapturePolicy.CAMERA_DIR_NAME),
+          System.currentTimeMillis(),
+          protectedDirs,
+        )
       } catch (_: Exception) {
       }
     }, "hubchat-photo-sweep").apply { isDaemon = true }.start()
@@ -193,7 +266,7 @@ object PhotoCapture {
   private fun deleteCaptureDir(context: Context, file: File?) {
     if (file == null) return
     try {
-      val root = File(context.cacheDir, "camera").canonicalFile
+      val root = File(context.cacheDir, PhotoCapturePolicy.CAMERA_DIR_NAME).canonicalFile
       val parent = file.parentFile?.canonicalFile
       if (parent != null && parent.parentFile == root) {
         parent.deleteRecursively()
