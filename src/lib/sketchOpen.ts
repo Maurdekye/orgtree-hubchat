@@ -4,7 +4,7 @@
 import { type Attachment, type Message } from "../api";
 import { previewBlob } from "./images";
 import { readTextChunk } from "./pngmeta";
-import { carriedPicture, hasBox, parseDoc, reopenable, requestSketch, scanSketch, SCAN_MAX, sketchOf, SKETCH_KEY, type SketchDoc } from "./sketch";
+import { carriedPicture, hasBox, parseDoc, reopenable, requestSketch, scanSketch, SCAN_MAX, sketchOf, SKETCH_KEY, usablePicture, type SketchDoc } from "./sketch";
 import { toast } from "./toast";
 import { errText } from "./native";
 
@@ -25,7 +25,10 @@ async function docOf(m: Message, a: Attachment): Promise<{ doc: SketchDoc; pictu
   scanSketch(key(m, a), a.name, bytes);
   const d = parseDoc(readTextChunk(bytes, SKETCH_KEY));
   if (!reopenable(d, bytes)) return null;
-  return { doc: d, picture: carriedPicture(d, bytes)?.slice() ?? null };
+  const picture = carriedPicture(d, bytes)?.slice() ?? null;
+  // a carried picture that doesn't decode (or is too large) opens flat: Sketch on it over the png itself (B1)
+  if (picture && !(await usablePicture(picture, async (b) => { const i = await createImageBitmap(b); const s = { width: i.width, height: i.height }; i.close(); return s; }))) return null;
+  return { doc: d, picture };
 }
 
 let opening = false;

@@ -80,8 +80,9 @@ export function addChunk(png: Uint8Array, type: string, data: Uint8Array): Uint8
   return out;
 }
 
-/** The data of the first valid chunk `type` before the image data, at most `max` bytes, or null (same walk and bounds
- *  as readTextChunk; the CRC must match). A view into `png`, not a copy. */
+/** The data of the first chunk `type` before the image data, or null: that chunk alone decides (a second one is never
+ *  read), and it must hold 1 to `max` bytes with a matching CRC (same walk and bounds as readTextChunk). A view into
+ *  `png`, not a copy. */
 export function readChunk(png: Uint8Array, type: string, max: number): Uint8Array | null {
   if (!isPng(png) || type.length !== 4) return null;
   let at = 8;
@@ -89,7 +90,7 @@ export function readChunk(png: Uint8Array, type: string, max: number): Uint8Arra
     const len = u32(png, at), t = type4(png, at + 4);
     if (len > png.length - at - 12) return null;
     if (t === "IDAT" || t === "IEND") return null;
-    if (t === type && len <= max && crc32(png.subarray(at + 4, at + 8 + len)) === u32(png, at + 8 + len)) return png.subarray(at + 8, at + 8 + len);
+    if (t === type) return len > 0 && len <= max && crc32(png.subarray(at + 4, at + 8 + len)) === u32(png, at + 8 + len) ? png.subarray(at + 8, at + 8 + len) : null;
     at += 12 + len;
   }
   return null;

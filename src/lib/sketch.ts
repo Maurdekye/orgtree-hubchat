@@ -76,16 +76,32 @@ export function parseDoc(text: string | null): SketchDoc | null {
   if (o.bg !== undefined) {
     // where the picture sits: on the page or around it (Pan/Crop), never absurdly far or large
     const b = o.bg as Record<string, unknown> | null;
+    // (its size is at most a sketch's side, as the sheet draws it: B2, a 1 KB png can't ask for a 64 MP canvas)
     if (!o.over || !b || typeof b !== "object" || !num(b.x, -4 * MAX_SIDE, 4 * MAX_SIDE) || !num(b.y, -4 * MAX_SIDE, 4 * MAX_SIDE)
-      || !num(b.w, 1, 8 * MAX_SIDE) || !num(b.h, 1, 8 * MAX_SIDE)) return null;
+      || !num(b.w, 1, MAX_SIDE) || !num(b.h, 1, MAX_SIDE)) return null;
     doc.bg = { x: b.x, y: b.y, w: b.w, h: b.h };
   }
   return doc;
 }
 
-/** The picture a sketch over a picture carries, when it can open again (its doc has `bg` and the png the picture). */
+/** Bytes that start as a picture the sheet can draw: a PNG or a JPEG (what exportSketch puts in the chunk). */
+const isPicture = (b: Uint8Array) => (b.length > 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47)
+  || (b.length > 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff);
+/** The picture a sketch over a picture carries, when it can open again (its doc has `bg` and the png a picture in its
+ *  first picture chunk; anything else opens flat, B1). */
 export function carriedPicture(doc: SketchDoc, png: Uint8Array): Uint8Array | null {
-  return doc.over && doc.bg ? readChunk(png, PICTURE_CHUNK, PICTURE_MAX) : null;
+  const pic = doc.over && doc.bg ? readChunk(png, PICTURE_CHUNK, PICTURE_MAX) : null;
+  return pic && isPicture(pic) ? pic : null;
+}
+/** The most pixels a picture the sheet draws may have (a decoded picture past it is not sketched on). */
+export const PICTURE_PIXELS_MAX = 40_000_000;
+/** Whether a carried picture decodes, with 1 to PICTURE_PIXELS_MAX pixels: else the sketch opens flat (B1). `decode`
+ *  gives its size (createImageBitmap in the app). */
+export async function usablePicture(pic: Uint8Array, decode: (b: Blob) => Promise<{ width: number; height: number }>): Promise<boolean> {
+  try {
+    const { width, height } = await decode(new Blob([pic as BlobPart]));
+    return width > 0 && height > 0 && width * height <= PICTURE_PIXELS_MAX;
+  } catch { return false; }
 }
 /** A sketch png Hubchat can open again: drawn on a blank page, or over a picture it carries. */
 export const reopenable = (doc: SketchDoc | null, png: Uint8Array): doc is SketchDoc => !!doc && (!doc.over || !!carriedPicture(doc, png));
@@ -110,7 +126,7 @@ export async function exportSketch(p: { w: number; h: number; bg: Bg | null; str
   let base: Uint8Array | null = null, bg: Bg | undefined;
   if (picture && p.bg) {
     const pc = document.createElement("canvas");
-    pc.width = Math.max(1, Math.min(4 * MAX_SIDE, Math.round(p.bg.w * k))); pc.height = Math.max(1, Math.min(4 * MAX_SIDE, Math.round(p.bg.h * k)));
+    pc.width = Math.max(1, Math.min(MAX_SIDE, Math.round(p.bg.w * k))); pc.height = Math.max(1, Math.min(MAX_SIDE, Math.round(p.bg.h * k)));
     const pg2 = pc.getContext("2d")!;
     pg2.fillStyle = "#ffffff"; pg2.fillRect(0, 0, pc.width, pc.height);
     pg2.drawImage(picture, 0, 0, pc.width, pc.height);
