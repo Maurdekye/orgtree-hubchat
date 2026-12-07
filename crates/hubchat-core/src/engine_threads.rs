@@ -408,6 +408,9 @@ impl Engine {
                 .collect()
         };
         for (client, id) in clients {
+            if self.store.send_hub(contact)?.as_deref().is_some_and(|p| p != client.address().as_str()) {
+                continue;
+            }
             if let Ok(answer) = client.thread_picture(&self.me, contact, thread, Some(&id)).await {
                 let _ = self.admit_thread_picture(&client, &answer);
                 if let Some(cached) = self.store.thread_picture(&owner, contact, thread)? {
