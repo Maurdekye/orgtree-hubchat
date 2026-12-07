@@ -8,7 +8,14 @@ export { TYPING_WINDOW_MS } from "./typing";
 import { forgetDraftAnswers } from "./answers";
 import { forgetSketches } from "./sketch";
 import { api, type ChatSummary, type Contact, type HcEvent, type Message, type NewOutgoing, type OlderPage, type SendRoute, type State, type Thread, type TransferView } from "../api";
-import { clearFailedDraftCaptures, flushDraftCaptureSync, retainFailedDraftCaptures } from "./photo";
+import {
+  beginSendDraftCaptures,
+  clearAllOutgoingDraftCaptures,
+  clearFailedDraftCaptures,
+  completeSendDraftCaptures,
+  failSendDraftCaptures,
+  flushDraftCaptureSync,
+} from "./photo";
 import { errText } from "./native";
 import { shownThread, threadOf } from "./chatkey";
 import { toast } from "./toast";
@@ -78,7 +85,10 @@ function releaseGone(): Promise<string[]> {
       }
       return false;
     },
-  );
+  ).then((went) => {
+    for (const id of went) void clearFailedDraftCaptures(id, syncDraftCaptures);
+    return went;
+  });
 }
 export async function refreshDirectory(): Promise<void> {
   if (!snap.state?.me) return;
@@ -454,21 +464,29 @@ export async function prepareSend(message: NewOutgoing, retainedDraft?: Preparat
 
 // ------------------------------------------------------- just-sent bubbles
 // Enter shows the bubble at once from a local row (lib/outgoing.ts); the core calls run after it, and the stored row replaces it.
-const syncDraftCaptures = (sources: string[]) => api.setDraftCaptures(sources);
+const syncDraftCaptures = (sources: string[], sending: string[]) => api.setDraftCaptures(sources, sending);
 async function sendMessage(m: NewOutgoing): Promise<void> {
-  void clearFailedDraftCaptures(m.id, syncDraftCaptures);
+  const sources = (m.attachments ?? []).map((a) => a.source);
+  void beginSendDraftCaptures(m.id, sources, syncDraftCaptures);
   await flushDraftCaptureSync();
   try {
     await api.send(m);
   } catch (e) {
-    const sources = (m.attachments ?? []).map((a) => a.source);
-    void retainFailedDraftCaptures(m.id, sources, syncDraftCaptures);
+    void failSendDraftCaptures(m.id, sources, syncDraftCaptures);
     throw e;
   }
+  void completeSendDraftCaptures(m.id, syncDraftCaptures);
 }
 const localSubs = new Set<() => void>();
 const outgoing = new Outgoing({
-  saveDraft: (m) => api.setDraft(m.peer, m.body, m.of),
+  saveDraft: async (m) => {
+    try {
+      await api.setDraft(m.peer, m.body, m.of);
+    } catch (e) {
+      void failSendDraftCaptures(m.id, (m.attachments ?? []).map((a) => a.source), syncDraftCaptures);
+      throw e;
+    }
+  },
   send: (m) => sendMessage(m),
   sentOk: async (m) => { noteDraft(m.peer, ""); await api.setDraft(m.peer, "", m.of).catch(() => {}); void refreshChats(); },
   now: () => new Date().toISOString(),
@@ -483,6 +501,7 @@ export async function cancelLocalOutgoing(
   forceDrop = false,
 ): Promise<{ outcome: "none" | "discarded" | "handed_to_core"; msg: NewOutgoing | null }> {
   const res = await outgoing.cancelLocal(id, forceDrop);
+  if (forceDrop) void clearFailedDraftCaptures(id, syncDraftCaptures);
   if (res.outcome === "discarded" && res.msg) {
     noteDraft(res.msg.peer, "");
     await api.setDraft(res.msg.peer, "", res.msg.of).catch(() => {});
@@ -539,6 +558,7 @@ export async function reloadAfterSwitch(): Promise<void> {
   generation += 1;
   preparations.clear(); preparationChanged();
   outgoing.clear(); restores.clear(); restoreSubs.forEach((f) => f());
+  void clearAllOutgoingDraftCaptures(syncDraftCaptures);
   forgetDraftAnswers();
   forgetSketches();
   transfers.clear(); tsubs.forEach((f) => f());

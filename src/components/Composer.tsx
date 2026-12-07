@@ -9,7 +9,15 @@ import { bytes, fileTitle, isLong, MAX_FILES, num, utf8Len } from "../lib/format
 import { imageType, isImage, isPastedImage, MAX_PASTED_BYTES, needsNativePaste, pastedFiles, pastedName, thumbable, useFilePreview } from "../lib/images";
 import { openMenu, pasteInto } from "../lib/ctxmenu";
 import { errText, pickFiles, takePhoto } from "../lib/native";
-import { canTakePhoto, clearFailedDraftCaptures, composerAttachEntries, forceSyncDraftCaptures, setComposerDraftCaptures } from "../lib/photo";
+import {
+  canTakePhoto,
+  clearFailedDraftCaptures,
+  composerAttachEntries,
+  forceSyncDraftCaptures,
+  handoffDraftCapturesToSend,
+  restoreDraftCapturesToComposer,
+  setComposerDraftCaptures,
+} from "../lib/photo";
 import { displayName, kindOf, limitFor, msgTime, preview } from "../lib/peers";
 // `peer` is the chat's key (docs/threads.md): drafts, sends and typing go by it; who the chat is with is its contact
 import { contactOf, threadOf } from "../lib/chatkey";
@@ -510,7 +518,7 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
   useEffect(() => (off ? undefined : registerBox(peer, (png, reply, m) => takeRef.current(png, reply, m))), [peer, off]);
   // the paperclip folds out: attach files, take a photo (Android / installed phone Web), or new sketch
   const [draftKey] = useState(() => "composer:" + newId());
-  const syncDrafts = (sources: string[]) => api.setDraftCaptures(sources);
+  const syncDrafts = (sources: string[], sending: string[]) => api.setDraftCaptures(sources, sending);
   useEffect(() => { void setComposerDraftCaptures(draftKey, atts.map((a) => a.source), syncDrafts); }, [atts, draftKey]);
   useEffect(() => () => { void setComposerDraftCaptures(draftKey, [], syncDrafts); }, [draftKey]);
   const peerRef = useRef(peer);
@@ -564,7 +572,7 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
     // The bubble shows and the box empties at once; the draft save, the send and the draft clear run after, unwaited.
     setText(""); setCaret(0); setSelection({ key: null, index: -1, pick: null }); setShownState({ key: null, count: MENU_STEP }); setDismissedAt(null);
     setAtts([]); setErr(null);
-    void setComposerDraftCaptures(draftKey, [], syncDrafts);
+    void handoffDraftCapturesToSend(draftKey, message.id, (message.attachments ?? []).map((a) => a.source), syncDrafts);
     noteDraft(peer, "");
     submitOutgoing(message);
     onSent(message);
@@ -589,8 +597,7 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
     setShownState({ key: null, count: MENU_STEP });
     setDismissedAt(null);
     setAtts(m.attachments ?? []);
-    void setComposerDraftCaptures(draftKey, (m.attachments ?? []).map((a) => a.source), syncDrafts);
-    void clearFailedDraftCaptures(m.id, syncDrafts);
+    void restoreDraftCapturesToComposer(draftKey, m.id, (m.attachments ?? []).map((a) => a.source), syncDrafts);
     setErr(null);
     noteDraft(peer, m.body);
     if (restore.overwrite) {

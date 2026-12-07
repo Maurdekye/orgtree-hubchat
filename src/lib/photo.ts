@@ -190,16 +190,20 @@ export function composerAttachEntries(opts: {
 }
 
 // ------------------------------------------------ Android draft capture tracking
-// Tracks Android dedicated-camera-provider URIs currently referenced by any unsent
-// composer draft (or retained failed send) so neither post-staging cleanup nor
-// stale-cache sweep deletes an active draft's capture.
+// Tracks Android dedicated-camera-provider URIs referenced by unsent composer
+// drafts, retained failed sends, and in-flight sends (from send start until
+// Engine::admit_for commits staging) so neither stale-cache sweep nor premature
+// release deletes an active capture.
 const CAMERA_CAPTURE_RE = /^content:\/\/[^/]+\.camera\/camera\/[A-Za-z0-9_-]+\/[^/]+$/;
 
 export function isCameraCaptureUri(source: string): boolean {
   return CAMERA_CAPTURE_RE.test(source);
 }
 
+export type DraftCaptureSync = (drafts: string[], sending: string[]) => Promise<void>;
+
 const draftRefs = new Map<string, Set<string>>();
+const sendingRefs = new Map<string, string[]>();
 let lastSyncedKey = "";
 let pendingSync: Promise<void> = Promise.resolve();
 
@@ -211,20 +215,35 @@ export function activeDraftCaptures(): string[] {
   return [...all].sort();
 }
 
-function enqueueSync(sync: ((uris: string[]) => Promise<void>) | undefined, force = false): Promise<void> {
-  const uris = activeDraftCaptures();
-  const key = uris.join("\n");
+export function activeSendingCaptures(): string[] {
+  const all: string[] = [];
+  for (const list of sendingRefs.values()) {
+    for (const uri of list) all.push(uri);
+  }
+  return all.sort();
+}
+
+export function activeProtectedCaptures(): string[] {
+  const all = new Set<string>(activeDraftCaptures());
+  for (const uri of activeSendingCaptures()) all.add(uri);
+  return [...all].sort();
+}
+
+function enqueueSync(sync: DraftCaptureSync | undefined, force = false): Promise<void> {
+  const drafts = activeDraftCaptures();
+  const sending = activeSendingCaptures();
+  const key = drafts.join("\n") + "\0" + sending.join("\n");
   if (!force && key === lastSyncedKey) return pendingSync;
   lastSyncedKey = key;
   if (!sync) return pendingSync;
-  pendingSync = pendingSync.then(() => sync(uris)).catch(() => {});
+  pendingSync = pendingSync.then(() => sync(drafts, sending)).catch(() => {});
   return pendingSync;
 }
 
 export function setComposerDraftCaptures(
   key: string,
   sources: readonly string[],
-  sync?: (uris: string[]) => Promise<void>,
+  sync?: DraftCaptureSync,
 ): Promise<void> {
   const filtered = sources.filter(isCameraCaptureUri);
   if (filtered.length) draftRefs.set(key, new Set(filtered));
@@ -232,22 +251,104 @@ export function setComposerDraftCaptures(
   return enqueueSync(sync, false);
 }
 
+/**
+ * Atomically transfer a composer draft's camera captures to in-flight send ownership
+ * when the user clicks Send, keeping them protected from stale sweeps with zero gap
+ * while clearing the composer's own draft entry so post-commit release can delete them.
+ */
+export function handoffDraftCapturesToSend(
+  composerKey: string,
+  messageId: string,
+  sources: readonly string[],
+  sync?: DraftCaptureSync,
+): Promise<void> {
+  const filtered = sources.filter(isCameraCaptureUri);
+  if (filtered.length) sendingRefs.set(messageId, filtered);
+  else sendingRefs.delete(messageId);
+  draftRefs.delete(composerKey);
+  return enqueueSync(sync, false);
+}
+
+/**
+ * Mark `messageId`'s camera captures as in-flight before calling `api.send`,
+ * atomically releasing any retained failed-draft entry on retry with zero gap.
+ */
+export function beginSendDraftCaptures(
+  messageId: string,
+  sources: readonly string[],
+  sync?: DraftCaptureSync,
+): Promise<void> {
+  const filtered = sources.filter(isCameraCaptureUri);
+  if (filtered.length) sendingRefs.set(messageId, filtered);
+  else sendingRefs.delete(messageId);
+  draftRefs.delete("failed:" + messageId);
+  return enqueueSync(sync, false);
+}
+
+/** Relinquish JS-side in-flight send tracking after `api.send` (and `admit_for`) completes. */
+export function completeSendDraftCaptures(
+  messageId: string,
+  sync?: DraftCaptureSync,
+): Promise<void> {
+  sendingRefs.delete(messageId);
+  draftRefs.delete("failed:" + messageId);
+  return enqueueSync(sync, false);
+}
+
+/** Atomically move an in-flight send's camera captures to failed-draft protection with zero gap. */
+export function failSendDraftCaptures(
+  messageId: string,
+  sources: readonly string[],
+  sync?: DraftCaptureSync,
+): Promise<void> {
+  const filtered = sources.filter(isCameraCaptureUri);
+  if (filtered.length) draftRefs.set("failed:" + messageId, new Set(filtered));
+  else draftRefs.delete("failed:" + messageId);
+  sendingRefs.delete(messageId);
+  return enqueueSync(sync, false);
+}
+
+/** Atomically restore a failed or locally cancelled message's captures back into a composer draft. */
+export function restoreDraftCapturesToComposer(
+  composerKey: string,
+  messageId: string,
+  sources: readonly string[],
+  sync?: DraftCaptureSync,
+): Promise<void> {
+  const filtered = sources.filter(isCameraCaptureUri);
+  if (filtered.length) draftRefs.set(composerKey, new Set(filtered));
+  else draftRefs.delete(composerKey);
+  draftRefs.delete("failed:" + messageId);
+  sendingRefs.delete(messageId);
+  return enqueueSync(sync, false);
+}
+
 export function retainFailedDraftCaptures(
   messageId: string,
   sources: readonly string[],
-  sync?: (uris: string[]) => Promise<void>,
+  sync?: DraftCaptureSync,
 ): Promise<void> {
-  return setComposerDraftCaptures("failed:" + messageId, sources, sync);
+  return failSendDraftCaptures(messageId, sources, sync);
 }
 
 export function clearFailedDraftCaptures(
   messageId: string,
-  sync?: (uris: string[]) => Promise<void>,
+  sync?: DraftCaptureSync,
 ): Promise<void> {
-  return setComposerDraftCaptures("failed:" + messageId, [], sync);
+  draftRefs.delete("failed:" + messageId);
+  sendingRefs.delete(messageId);
+  return enqueueSync(sync, false);
 }
 
-export function forceSyncDraftCaptures(sync?: (uris: string[]) => Promise<void>): Promise<void> {
+export function clearAllOutgoingDraftCaptures(sync?: DraftCaptureSync): Promise<void> {
+  for (const key of [...draftRefs.keys()]) {
+    if (key.startsWith("failed:")) draftRefs.delete(key);
+  }
+  sendingRefs.clear();
+  return enqueueSync(sync, false);
+}
+
+export function forceSyncDraftCaptures(sync?: DraftCaptureSync): Promise<void> {
   return enqueueSync(sync, true);
 }
 
@@ -257,6 +358,7 @@ export function flushDraftCaptureSync(): Promise<void> {
 
 export function resetDraftCaptures(): void {
   draftRefs.clear();
+  sendingRefs.clear();
   lastSyncedKey = "";
   pendingSync = Promise.resolve();
 }
