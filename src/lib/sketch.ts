@@ -70,8 +70,8 @@ export function parseDoc(text: string | null): SketchDoc | null {
   return { v: 1, w, h, over: o.over, strokes };
 }
 
-/** The pins' notes as lines for the message: `1: make this bigger`. Only `strokes` the user placed in this sheet are
- *  passed (Edit sketch never copies the pins it opened with into the message). */
+/** A sketch's pin notes as lines ("1: make this bigger"), in pin order: what Orgtree tells an agent about a sketch it
+ *  receives (runtime/envelope). Nothing writes them into a message (user 2026-12-07 ma72307ab8a62). */
 export const pinNotes = (strokes: Stroke[]): string[] => strokes.filter((s) => s.tool === "pin" && s.text?.trim()).map((s) => s.n + ": " + s.text!.trim());
 /** The next pin's number: one more than the highest so far. */
 export const nextPin = (strokes: Stroke[]): number => strokes.reduce((n, s) => (s.tool === "pin" && s.n ? Math.max(n, s.n) : n), 0) + 1;
@@ -163,12 +163,12 @@ export type SketchRequest =
   | { peer: string; mode: "edit"; doc: SketchDoc; reply: string | null; picture?: { url: string; name: string; bg: Bg }; attached?: Attached };
 /** Where the picture under a sketch sits on its page (Pan/Crop moves the page around it), in page units. */
 export type Bg = { x: number; y: number; w: number; h: number };
-/** A sketch attached in the message box and not sent yet (user 2026-12-06 14:20Z): reopening it replaces that file,
- *  and its pin lines in the text are swapped for the new ones (the words around them stay). */
-export type Attached = { source: string; notes: string[] };
-/** The message box of a chat takes the result: it attaches the png (rejecting with a reason it can show), adds the
- *  reply and the new pins' notes. The sheet stays open until this resolves. */
-export type SketchTaker = (png: File, notes: string[], reply: string | null, made: Made) => Promise<void>;
+/** A sketch attached in the message box and not sent yet (user 2026-12-06 14:20Z): reopening it replaces that file. */
+export type Attached = { source: string };
+/** The message box of a chat takes the result: it attaches the png (rejecting with a reason it can show) and adds the
+ *  reply. Pin notes never go into the text (user 2026-12-07 ma72307ab8a62): they travel in the png's shapes chunk,
+ *  where Orgtree reads them for an agent. The sheet stays open until this resolves. */
+export type SketchTaker = (png: File, reply: string | null, made: Made) => Promise<void>;
 /** What a taken sketch was made from, so the message box can open it again before it is sent. */
 export type Made = { doc: SketchDoc; picture?: { blob: Blob; name: string; bg: Bg }; replaces?: Attached };
 

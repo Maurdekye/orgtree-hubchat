@@ -11,7 +11,7 @@ import { errText } from "../lib/native";
 import { Icon, type IconName } from "../lib/icons";
 import { addTextChunk, ascii } from "../lib/pngmeta";
 import {
-  COLORS, extendInPlace, LABEL_FAMILY, LABEL_MAX, LABEL_WEIGHT, labelGeom, MAX_SIDE, nextPin, paintStroke, pinNotes, requestSketch, sheetSize, sketchName, sketchTaker, SKETCH_KEY, WIDTHS,
+  COLORS, extendInPlace, LABEL_FAMILY, LABEL_MAX, LABEL_WEIGHT, labelGeom, MAX_SIDE, nextPin, paintStroke, requestSketch, sheetSize, sketchName, sketchTaker, SKETCH_KEY, WIDTHS,
   useSketchRequest, type Bg, type Pt, type SketchDoc, type SketchRequest, type Stroke, type Tool,
 } from "../lib/sketch";
 import { useBackCloses } from "./HubHelp";
@@ -86,6 +86,11 @@ function labelHit(g: CanvasRenderingContext2D | null, s: Stroke, p: Pt): boolean
   return false;
 }
 
+/** The pages a sketch opened again went through: blank, then each shape added in drawing order (its Undo history). */
+function drawnSteps(page: Page): Page[] {
+  return page.strokes.map((_, i) => ({ ...page, strokes: page.strokes.slice(0, i) }));
+}
+
 /** A phone picker: shows only the current choice until tapped, then its options in a list below it. */
 function Picker({ label, current, open, setOpen, children }: { label: string; current: ReactNode; open: boolean; setOpen: (o: boolean) => void; children: ReactNode }) {
   return (
@@ -103,16 +108,22 @@ export function Sketch({ req, onClose }: { req: SketchRequest; onClose: () => vo
   const base = useRef<HTMLCanvasElement>(null), top = useRef<HTMLCanvasElement>(null);
   const edit = req.mode === "edit" ? req.doc : null;
   const pictureUrl = req.mode === "over" ? req.url : req.mode === "edit" ? req.picture?.url : undefined;
-  const [pg, setPg] = useState<Page | null>(() =>
-    pictureUrl ? null : edit ? { w: edit.w, h: edit.h, bg: null, strokes: edit.strokes }
-      : window.innerHeight > window.innerWidth ? { w: 1200, h: 1600, bg: null, strokes: [] } : { w: 1600, h: 1200, bg: null, strokes: [] });
+  // A sketch opened again (Edit sketch) comes back as the steps that drew it (user 2026-12-07 mc8d6a4c101d3): every
+  // shape, text and pin is one step of Undo, newest first, and Redo puts them back. `opened` is the page as it opened,
+  // so closing or attaching an unchanged sketch is not a change.
+  const opened = useRef<Page | null>(null);
+  const [first] = useState(() => {
+    if (pictureUrl) return { page: null, past: [] as Page[] };
+    if (!edit) return { page: window.innerHeight > window.innerWidth ? { w: 1200, h: 1600, bg: null, strokes: [] } : { w: 1600, h: 1200, bg: null, strokes: [] }, past: [] as Page[] };
+    const page: Page = { w: edit.w, h: edit.h, bg: null, strokes: edit.strokes };
+    opened.current = page;
+    return { page, past: drawnSteps(page) };
+  });
+  const [pg, setPg] = useState<Page | null>(first.page);
   const picture = useRef<HTMLImageElement | null>(null);
   const pictureBlob = useRef<Blob | null>(null);
-  const [past, setPast] = useState<Page[]>([]);
+  const [past, setPast] = useState<Page[]>(first.past);
   const [future, setFuture] = useState<Page[]>([]);
-  // pins placed, moved or edited here: their notes go into the message (Edit sketch never copies the notes it opened
-  // with, review S3); a reopened attached sketch's own pins are the user's
-  const mine = useRef(new WeakSet<Stroke>(req.mode === "edit" && req.attached ? (edit?.strokes ?? []).filter((s) => s.tool === "pin") : []));
   const live = useRef<Stroke | null>(null);
   const gesture = useRef<Gesture | null>(null);
   const pointer = useRef<number | null>(null);
@@ -140,7 +151,9 @@ export function Sketch({ req, onClose }: { req: SketchRequest; onClose: () => vo
       picture.current = img;
       const s = sheetSize(img.naturalWidth, img.naturalHeight);
       const bg = req.mode === "edit" && req.picture ? req.picture.bg : { x: 0, y: 0, w: s.w, h: s.h };
-      setPg(edit ? { w: edit.w, h: edit.h, bg, strokes: edit.strokes } : { w: s.w, h: s.h, bg, strokes: [] });
+      const page: Page = edit ? { w: edit.w, h: edit.h, bg, strokes: edit.strokes } : { w: s.w, h: s.h, bg, strokes: [] };
+      if (edit) { opened.current = page; setPast(drawnSteps(page)); }
+      setPg(page);
     }, (e) => { if (alive) setErr("Can't open the picture: " + errText(e)); });
     return () => { alive = false; };
   }, [req]);
@@ -170,7 +183,7 @@ export function Sketch({ req, onClose }: { req: SketchRequest; onClose: () => vo
   const schedule = () => { if (!frame.current) frame.current = requestAnimationFrame(drawLive); };
   useEffect(() => () => cancelAnimationFrame(frame.current), []);
 
-  const dirty = past.length > 0;
+  const dirty = opened.current ? pg !== opened.current : past.length > 0;
   // closing with changes on the page takes a second press
   const close = () => { if (busy) return false; if (editing) { setEditing(null); return false; } if (dirty && !asked) { setAsked(true); return false; } onClose(); return true; };
   const closeRef = useRef(close);
@@ -224,12 +237,10 @@ export function Sketch({ req, onClose }: { req: SketchRequest; onClose: () => vo
     if (ed.index !== null) {
       const old = strokes[ed.index]!;
       if ((old.text ?? "") === (s.text ?? "") || (old.tool === "text" && !s.text)) return;
-      if (s.tool === "pin") mine.current.add(s);
       commit(strokes.map((x, i) => (i === ed.index ? s : x)));
       return;
     }
     if (ed.tool === "text" && !s.text) return;
-    if (ed.tool === "pin") mine.current.add(s);
     commit([...strokes, s]);
   };
   /** Deletes the pin at `index`; the pins after it move down a number (user 14:30Z). */
@@ -238,9 +249,7 @@ export function Sketch({ req, onClose }: { req: SketchRequest; onClose: () => vo
     const gone = strokes[index]!;
     commit(strokes.filter((_, i) => i !== index).map((s) => {
       if (s.tool !== "pin" || !s.n || !gone.n || s.n < gone.n) return s;
-      const next = { ...s, n: s.n - 1 };
-      if (mine.current.has(s)) mine.current.add(next);
-      return next;
+      return { ...s, n: s.n - 1 };
     }));
   };
 
@@ -303,8 +312,7 @@ export function Sketch({ req, onClose }: { req: SketchRequest; onClose: () => vo
     else if (gs?.kind === "pin") {
       setMoving(null);
       const old = gs.origin.strokes[gs.index]!;
-      // a moved pin keeps whether its note goes into the message
-      if (gs.moved && s) { if (mine.current.has(old)) mine.current.add(s); step(gs.origin, { ...gs.origin, strokes: gs.origin.strokes.map((x, i) => (i === gs.index ? s : x)) }); }
+      if (gs.moved && s) step(gs.origin, { ...gs.origin, strokes: gs.origin.strokes.map((x, i) => (i === gs.index ? s : x)) });
       else setEditing({ index: gs.index, tool: "pin", at: old.pts[0]!, value: old.text ?? "" });
     }
   };
@@ -364,7 +372,7 @@ export function Sketch({ req, onClose }: { req: SketchRequest; onClose: () => vo
       const over = req.mode === "over" ? req.name : req.mode === "edit" ? req.picture?.name : undefined;
       const attached = req.mode === "blank" ? undefined : req.attached;
       const made = { doc, ...(pictureBlob.current && over && pg.bg ? { picture: { blob: pictureBlob.current, name: over, bg: pg.bg } } : {}), ...(attached ? { replaces: attached } : {}) };
-      await take(png, pinNotes(pg.strokes.filter((s) => mine.current.has(s))), req.mode === "blank" ? null : req.reply, made);
+      await take(png, req.mode === "blank" ? null : req.reply, made);
       onClose();
     } catch (e) { setErr("Couldn't attach the sketch: " + errText(e)); setBusy(false); }
   };

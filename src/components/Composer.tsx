@@ -473,8 +473,8 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
   };
   // sketches (docs/sketches.md): the sheet at the layout root hands its png here, and stays open until it is taken
   // sketches attached here and not sent yet, by file: what they were made from, so a tap reopens them (user 14:20Z)
-  const made = useRef(new Map<string, Made & { notes: string[]; reply: string | null }>());
-  const takeSketch = async (png: File, notes: string[], reply: string | null, m: Made) => {
+  const made = useRef(new Map<string, Made & { reply: string | null }>());
+  const takeSketch = async (png: File, reply: string | null, m: Made) => {
     if (sending) throw new Error("the message is being sent");
     const replaced = m.replaces && attsRef.current.some((a) => a.source === m.replaces!.source) ? m.replaces : null;
     if (!replaced && attsRef.current.length >= MAX_FILES) throw new Error("up to " + MAX_FILES + " files per message: remove one first");
@@ -483,14 +483,10 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
     const att = { name: info.name, bytes: info.bytes, source: path };
     setAtts(replaced ? attsRef.current.map((a) => (a.source === replaced.source ? att : a)) : [...attsRef.current, att]);
     if (replaced) made.current.delete(replaced.source);
-    made.current.set(path, { ...m, notes, reply });
+    made.current.set(path, { ...m, reply });
     // a sketch on a picture answers the message the picture came in
     if (reply) addReplies(peer, [reply]);
-    // its pins' notes join what is being written; reopened, its old lines give way to the new ones, words stay
-    let text = textRef.current;
-    if (replaced) text = replaced.notes.reduce((t, line) => t.replace(new RegExp("(^|\\n)" + line.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(?=\\n|$)"), ""), text).replace(/^\n+/, "");
-    if (notes.length) text = (text.trim() ? text.trimEnd() + "\n" : "") + notes.join("\n");
-    if (text !== textRef.current) change(text);
+    // what is being written stays as it is: pin notes travel in the png (user 2026-12-07 ma72307ab8a62)
     ta.current?.focus();
   };
   // every picture attached and not sent yet takes the pencil (user 2026-12-06 14:33Z): a sketch made here opens again
@@ -498,18 +494,18 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
   const reopen = (a: NewAttachment) => {
     const m = made.current.get(a.source);
     if (m) {
-      requestSketch({ peer, mode: "edit", doc: m.doc, reply: m.reply, attached: { source: a.source, notes: m.notes },
+      requestSketch({ peer, mode: "edit", doc: m.doc, reply: m.reply, attached: { source: a.source },
         ...(m.picture ? { picture: { url: URL.createObjectURL(m.picture.blob), name: m.picture.name, bg: m.picture.bg } } : {}) });
       return;
     }
     void api.filePreview(a.source, a.name).then((buf) => {
       const url = URL.createObjectURL(new Blob([buf], { type: imageType(a.name) }));
-      requestSketch({ peer, mode: "over", url, name: a.name, reply: null, attached: { source: a.source, notes: [] } });
+      requestSketch({ peer, mode: "over", url, name: a.name, reply: null, attached: { source: a.source } });
     }, (e) => setErr("Can't open " + a.name + ": " + errText(e)));
   };
   const takeRef = useRef(takeSketch);
   takeRef.current = takeSketch;
-  useEffect(() => (off ? undefined : registerBox(peer, (png, notes, reply, m) => takeRef.current(png, notes, reply, m))), [peer, off]);
+  useEffect(() => (off ? undefined : registerBox(peer, (png, reply, m) => takeRef.current(png, reply, m))), [peer, off]);
   // the paperclip folds out: attach files, or sketch (user 2026-12-06 m346a6419701e)
   const clip = (e: ReactMouseEvent<HTMLButtonElement>) => {
     const r = e.currentTarget.getBoundingClientRect();
