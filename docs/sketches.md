@@ -16,8 +16,14 @@ hubchat-take-in-itamar-s-sketch-sketch-on-it-fea; approved "keep Attach").
   received photo sketched on and sent, and the recipient's copy of each).
 - Every picture attached in the message box and not sent yet has a pencil: Sketch on it (saving replaces it, Cancel
   keeps it), or Edit sketch for a sketch made there (saving replaces it).
-- Tools: pen, line, arrow, box, text, numbered pin, Pan/Crop. Six colours, three widths, Undo, Redo, Clear. Options
-  show only where they apply: colour and width for pen/line/arrow/box, colour for text and pins, none for Pan/Crop.
+- Tools: pen, line, arrow, box, text, numbered pin, Pan/Crop. Six colours, three widths, four text sizes, Undo, Redo,
+  Clear. Options show only where they apply: colour and width for pen/line/arrow/box, colour and Text size for text,
+  colour for pins, none for Pan/Crop.
+- Text size (user 2026-12-07 m8a299d2ba642): Small, Medium, Large, Extra large (`TEXT_SIZES`, in the widths' unit;
+  Medium is the size every text had before). New text takes the chosen size. With a text being typed or edited (tap
+  it), Text size resizes that text in place; the field keeps focus, and Enter commits it as one step of Undo. The
+  size is the text's stroke width, so the png's `hubchat-sketch` chunk carries it and older Hubchats draw it right.
+  Pins keep one size.
 - Pin notes and text are typed in place, WYSIWYG (user 2026-12-07): the page itself draws the words as they will be
   committed (Sketch.tsx `editStroke`), and the field lies exactly over them in the same font and size at the current
   zoom (`labelGeom` in lib/sketch.ts, the one rule for the painter, the hit test and the field), with no background,
@@ -64,6 +70,7 @@ hubchat-take-in-itamar-s-sketch-sketch-on-it-fea; approved "keep Attach").
 ## Tests
 
 - `node --test tools/sketch.test.ts`: the rules, crafted PNGs included (CI: build-linux).
+- `node tools/proof-sketch-textsize.mjs [repo]`: Text size in the mounted sheet (Session 0 Electron, desktop and phone).
 - `node tools/proof-sketch.mjs [repo]`: the mounted sheet in Session 0 Electron (desktop and phone widths, dark and
   light), including a crafted PNG that must open nothing and crash nothing.
 - Rust: `media::tests::pasted_bytes_come_raw_or_as_a_json_array` (the base64 body).

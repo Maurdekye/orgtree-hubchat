@@ -2,15 +2,16 @@
 // text and numbered pins, and Pan/Crop, on a white page, over a picture ("Sketch on it"), or a sketch opened again
 // ("Edit sketch"). Mounted ONCE at the layout root (SketchHost, beside ImageViewer). User rulings 2026-12-06 (docket
 // hubchat-take-in-itamar-s-sketch-sketch-on-it-fea): desktop is a centred modal with tool icons down the left and
-// the tool's own options (colour; width for pen, line, arrow, box) and Clear down the right, Undo/Redo in the header;
-// phones show tool, colour and width as compact pickers and Cancel/Attach at the bottom. Pin notes and text are typed
+// the tool's own options (colour; width for pen, line, arrow, box; text size for text) and Clear down the right,
+// Undo/Redo in the header; phones show tool, colour and width or size as compact pickers and Cancel/Attach at the bottom. Pin notes and text are typed
 // in place; a pin drags with its note, a tap edits it, its × deletes it and the others renumber. The result goes to
 // the chat's message box (lib/sketch.ts registerBox); the sheet closes only once the box took it.
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type PointerEvent as ReactPointerEvent } from "react";
 import { errText } from "../lib/native";
 import { Icon, type IconName } from "../lib/icons";
 import {
-  COLORS, exportSketch, extendInPlace, LABEL_FAMILY, LABEL_MAX, LABEL_WEIGHT, labelGeom, MAX_SIDE, nextPin, paintStroke, PICTURE_PIXELS_MAX, requestSketch, sheetSize, sketchName, sketchTaker, WIDTHS,
+  COLORS, exportSketch, extendInPlace, LABEL_FAMILY, LABEL_MAX, LABEL_WEIGHT, labelGeom, MAX_SIDE, nextPin, paintStroke, PICTURE_PIXELS_MAX, requestSketch, sheetSize, sketchName, sketchTaker, strokeWidth,
+  TEXT_SIZE_DEFAULT, TEXT_SIZES, textSizeOf, WIDTHS,
   useSketchRequest, type Bg, type Pt, type SketchDoc, type SketchRequest, type Stroke, type Tool,
 } from "../lib/sketch";
 import { useBackCloses } from "./HubHelp";
@@ -35,8 +36,9 @@ export function SketchHost() {
 const TITLE = { blank: "Sketch", over: "Sketch on it", edit: "Edit sketch" } as const;
 /** The page: its size, where the picture under it sits, and the shapes. Undo steps through whole pages. */
 type Page = { w: number; h: number; bg: Bg | null; strokes: Stroke[] };
-/** A label being typed in place: a new pin or text at `at`, or the placed one at `index`. */
-type Editing = { index: number | null; tool: "pin" | "text"; at: Pt; value: string };
+/** A label being typed in place: a new pin or text at `at`, or the placed one at `index`. A text's `width` is its size
+ *  (a stroke width, labelGeom): the chosen text size for a new one, its own for a placed one, changed by Text size. */
+type Editing = { index: number | null; tool: "pin" | "text"; at: Pt; value: string; width?: number };
 /** A line's width in CSS px in the labels' font (labelGeom) at `size`, measured as the page draws it. */
 let measurer: CanvasRenderingContext2D | null = null;
 function textWidth(text: string, size: number): number {
@@ -91,10 +93,11 @@ function drawnSteps(page: Page): Page[] {
 }
 
 /** A phone picker: shows only the current choice until tapped, then its options in a list below it. */
-function Picker({ label, current, open, setOpen, children }: { label: string; current: ReactNode; open: boolean; setOpen: (o: boolean) => void; children: ReactNode }) {
+function Picker({ label, current, open, setOpen, children, keepFocus }: { label: string; current: ReactNode; open: boolean; setOpen: (o: boolean) => void; children: ReactNode; keepFocus?: boolean }) {
   return (
     <div className="sk-pick">
-      <button type="button" className="btn sk-pickbtn" aria-haspopup="listbox" aria-expanded={open} aria-label={label} onClick={() => setOpen(!open)}>
+      <button type="button" className="btn sk-pickbtn" aria-haspopup="listbox" aria-expanded={open} aria-label={label} onClick={() => setOpen(!open)}
+        onMouseDown={keepFocus ? (e) => e.preventDefault() : undefined}>
         {current}<Icon name={open ? "expand_less" : "expand_more"} />
       </button>
       {open ? <div className="sk-picklist" role="listbox" aria-label={label}>{children}</div> : null}
@@ -129,9 +132,10 @@ export function Sketch({ req, onClose }: { req: SketchRequest; onClose: () => vo
   const [tool, setTool] = useState<SheetTool>(edit ? "pin" : "pen");
   const [color, setColor] = useState<string>(COLORS[0][0]);
   const [thick, setThick] = useState(WIDTHS[1]![0]);
+  const [textSize, setTextSize] = useState(TEXT_SIZE_DEFAULT);
   const [editing, setEditing] = useState<Editing | null>(null);
   const [moving, setMoving] = useState<number | null>(null);
-  const [pick, setPick] = useState<"tool" | "color" | "width" | null>(null);
+  const [pick, setPick] = useState<"tool" | "color" | "width" | "size" | null>(null);
   const [asked, setAsked] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -170,7 +174,7 @@ export function Sketch({ req, onClose }: { req: SketchRequest; onClose: () => vo
     if (!g || !pg) return;
     paintPage(g, pg, editing?.index ?? moving);
     if (editing) paintStroke(g, editStroke(editing, pg));
-  }, [pg, editing, moving, color, thick]);
+  }, [pg, editing, moving, color, thick, textSize]);
   const frame = useRef(0);
   const drawLive = () => {
     frame.current = 0;
@@ -210,7 +214,7 @@ export function Sketch({ req, onClose }: { req: SketchRequest; onClose: () => vo
   }, []);
 
   // ---- typing a pin's note or a text in place; deleting a pin
-  const width = () => Math.max(1, thick * Math.max(pg!.w, pg!.h) / 500);
+  const width = () => strokeWidth(thick, pg!.w, pg!.h);
   // What is typed is committed as typed, less trailing spaces: leading spaces stay, so nothing moves on
   // Enter (user 2026-12-07: the typed text sits exactly where it is drawn).
   const typed = (ed: Editing) => ed.value.trimEnd().slice(0, LABEL_MAX);
@@ -221,10 +225,11 @@ export function Sketch({ req, onClose }: { req: SketchRequest; onClose: () => vo
     if (ed.index !== null) {
       const next: Stroke = { ...p.strokes[ed.index]! };
       if (text.trim()) next.text = text; else delete next.text;
+      if (ed.width !== undefined) next.width = ed.width;
       return next;
     }
-    // a pin's disc keeps the medium size; its colour is the chosen one (user 14:30Z)
-    const s: Stroke = { tool: ed.tool, color, width: ed.tool === "pin" ? Math.max(1, WIDTHS[1]![0] * Math.max(p.w, p.h) / 500) : width(), pts: [ed.at] };
+    // a pin's disc keeps the medium size; its colour is the chosen one (user 14:30Z); a text has the chosen text size
+    const s: Stroke = { tool: ed.tool, color, width: ed.tool === "pin" ? strokeWidth(WIDTHS[1]![0], p.w, p.h) : ed.width ?? strokeWidth(textSize, p.w, p.h), pts: [ed.at] };
     if (text.trim()) s.text = text;
     if (ed.tool === "pin") s.n = nextPin(p.strokes);
     return s;
@@ -235,7 +240,7 @@ export function Sketch({ req, onClose }: { req: SketchRequest; onClose: () => vo
     const s = editStroke(ed, pg);
     if (ed.index !== null) {
       const old = strokes[ed.index]!;
-      if ((old.text ?? "") === (s.text ?? "") || (old.tool === "text" && !s.text)) return;
+      if (((old.text ?? "") === (s.text ?? "") && old.width === s.width) || (old.tool === "text" && !s.text)) return;
       commit(strokes.map((x, i) => (i === ed.index ? s : x)));
       return;
     }
@@ -272,12 +277,13 @@ export function Sketch({ req, onClose }: { req: SketchRequest; onClose: () => vo
       const s = strokes[i]!;
       if ((s.tool === "pin" || s.tool === "text") && labelHit(g, s, p)) {
         if (s.tool === "pin") { capture(); gesture.current = { kind: "pin", index: i, from: p, moved: false, origin: pg }; return; }
-        setEditing({ index: i, tool: "text", at: s.pts[0]!, value: s.text ?? "" });
+        setEditing({ index: i, tool: "text", at: s.pts[0]!, value: s.text ?? "", width: s.width });
         return;
       }
     }
     // a new pin or text: placed, then typed in place
-    if (tool === "pin" || tool === "text") { setEditing({ index: null, tool, at: p, value: "" }); return; }
+    if (tool === "pin") { setEditing({ index: null, tool, at: p, value: "" }); return; }
+    if (tool === "text") { setEditing({ index: null, tool, at: p, value: "", width: strokeWidth(textSize, pg.w, pg.h) }); return; }
     capture();
     gesture.current = { kind: "draw" };
     live.current = { tool, color, width: width(), pts: [p] };
@@ -436,6 +442,19 @@ export function Sketch({ req, onClose }: { req: SketchRequest; onClose: () => vo
   const colorBtn = ([c, l]: readonly [string, string]) =>
     <button key={c} type="button" className="sk-color" style={{ background: c }} title={l} aria-label={l} role={android ? "option" : undefined}
       aria-pressed={android ? undefined : color === c} aria-selected={android ? color === c : undefined} onClick={() => { setColor(c); setPick(null); }} />;
+  // Text size: for a text, or the text being edited (it resizes in place: the field keeps focus, so a press here
+  // doesn't end the edit; Enter commits it as one step of Undo). The chosen size also stays for the next new text.
+  const sizing = tool === "text" || editing?.tool === "text";
+  const sizeNow = editing?.tool === "text" && editing.width !== undefined && pg ? textSizeOf(editing.width, pg.w, pg.h) : textSize;
+  const keepField = (e: { preventDefault: () => void }) => { if (editing) e.preventDefault(); };
+  const chooseSize = (u: number) => {
+    setTextSize(u); setPick(null);
+    if (editing?.tool === "text" && pg) setEditing({ ...editing, width: strokeWidth(u, pg.w, pg.h) });
+  };
+  const sizeBtn = ([u, l]: [number, string]) =>
+    <button key={u} type="button" className="icon-btn sk-size" title={l} aria-label={l} role={android ? "option" : undefined}
+      aria-pressed={android ? undefined : sizeNow === u} aria-selected={android ? sizeNow === u : undefined}
+      onMouseDown={keepField} onClick={() => chooseSize(u)}><span style={{ fontSize: Math.round(7 + u * 3.6) }}>A</span></button>;
   const widthBtn = ([w, l]: [number, string]) =>
     <button key={w} type="button" className="icon-btn sk-width" title={l} aria-label={l} role={android ? "option" : undefined}
       aria-pressed={android ? undefined : thick === w} aria-selected={android ? thick === w : undefined} onClick={() => { setThick(w); setPick(null); }}><span style={{ height: Math.max(2, w * 2.2) }} /></button>;
@@ -467,7 +486,8 @@ export function Sketch({ req, onClose }: { req: SketchRequest; onClose: () => vo
         <div className="sk-pickers" role="toolbar" aria-label="Sketch tools">
           <Picker label="Tool" open={pick === "tool"} setOpen={(o) => setPick(o ? "tool" : null)} current={<><Icon name={ti[2]} /><span>{ti[1]}</span></>}>{TOOL_INFO.map(toolBtn)}</Picker>
           {HAS_COLOR(tool) ? <Picker label="Colour" open={pick === "color"} setOpen={(o) => setPick(o ? "color" : null)} current={<span className="sk-color sk-color-cur" style={{ background: color }} />}>{COLORS.map(colorBtn)}</Picker> : null}
-          {HAS_WIDTH(tool) ? <Picker label="Thickness" open={pick === "width"} setOpen={(o) => setPick(o ? "width" : null)} current={<span className="sk-width-cur"><span style={{ height: Math.max(2, thick * 2.2) }} /></span>}>{WIDTHS.map(widthBtn)}</Picker> : null}
+          {sizing ? <Picker label="Text size" keepFocus={!!editing} open={pick === "size"} setOpen={(o) => setPick(o ? "size" : null)} current={<span className="sk-size-cur">{TEXT_SIZES.find(([u]) => u === sizeNow)?.[1] ?? "Size"}</span>}>{TEXT_SIZES.map(sizeBtn)}</Picker> : null}
+          {HAS_WIDTH(tool) && !sizing ? <Picker label="Thickness" open={pick === "width"} setOpen={(o) => setPick(o ? "width" : null)} current={<span className="sk-width-cur"><span style={{ height: Math.max(2, thick * 2.2) }} /></span>}>{WIDTHS.map(widthBtn)}</Picker> : null}
           {clearBtn}
         </div>
         {page}
@@ -483,7 +503,8 @@ export function Sketch({ req, onClose }: { req: SketchRequest; onClose: () => vo
         {page}
         <div className="sk-col sk-right" role="toolbar" aria-orientation="vertical" aria-label="Tool options">
           {HAS_COLOR(tool) ? <>{COLORS.map(colorBtn)}<span className="sk-sep" /></> : null}
-          {HAS_WIDTH(tool) ? <>{WIDTHS.map(widthBtn)}<span className="sk-sep" /></> : null}
+          {sizing ? <><span className="sk-sizes" role="group" aria-label="Text size">{TEXT_SIZES.map(sizeBtn)}</span><span className="sk-sep" /></> : null}
+          {HAS_WIDTH(tool) && !sizing ? <>{WIDTHS.map(widthBtn)}<span className="sk-sep" /></> : null}
           {clearBtn}
         </div>
       </div>
