@@ -172,11 +172,49 @@ test("a sketch over a picture opens again only with its picture and its place (b
   for (const bg of [{ x: 0, y: 0, w: 0, h: 10 }, { x: 1e9, y: 0, w: 10, h: 10 }, { x: 0, y: 0, w: "9", h: 10 }, null])
     assert.equal(model.parseDoc(JSON.stringify({ ...over, bg })), null, JSON.stringify(bg));
   assert.equal(model.parseDoc(JSON.stringify({ ...DOC, bg: over.bg })), null, "bg on a blank page");
-  const plain = tinyPng(), withPic = meta.addChunk(tinyPng(), model.PICTURE_CHUNK, new Uint8Array([9, 9]));
+  const plain = tinyPng(), withPic = meta.addChunk(tinyPng(), model.PICTURE_CHUNK, tinyPng()); // a real picture (B1: the bytes must be one)
   const d = model.parseDoc(JSON.stringify(over))!, old = model.parseDoc(JSON.stringify({ ...DOC, over: true }))!;
   assert.equal(model.reopenable(d, withPic), true);
   assert.equal(model.reopenable(d, plain), false, "no picture in the png");
   assert.equal(model.reopenable(old, withPic), false, "an older sketch over a picture: no bg");
   assert.equal(model.reopenable(model.parseDoc(JSON.stringify(DOC)), plain), true, "a blank page needs no picture");
   assert.equal(model.reopenable(null, withPic), false);
+});
+
+// ---- bounce B1-B3 (@hubchat-detect-neon, 2026-12-07, integration-report.json): a sketch's picture chunk is untrusted
+test("B1 a picture chunk that is empty, not a picture, or a second one opens flat: never Edit sketch over it", () => {
+  const over = model.parseDoc(JSON.stringify({ ...DOC, over: true, bg: { x: 0, y: 0, w: 120, h: 80 } }))!;
+  const pic = tinyPng(); // a real picture: PNG signature
+  const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 16, 74, 70, 73, 70, 0]);
+  assert.equal(model.reopenable(over, meta.addChunk(tinyPng(), model.PICTURE_CHUNK, pic)), true, "a png picture");
+  assert.equal(model.reopenable(over, meta.addChunk(tinyPng(), model.PICTURE_CHUNK, jpeg)), true, "a jpeg picture");
+  assert.equal(meta.readChunk(meta.addChunk(tinyPng(), "skPc", new Uint8Array(0)), "skPc", 100), null, "an empty chunk is none");
+  assert.equal(model.reopenable(over, meta.addChunk(tinyPng(), model.PICTURE_CHUNK, new Uint8Array(0))), false, "empty");
+  assert.equal(model.reopenable(over, meta.addChunk(tinyPng(), model.PICTURE_CHUNK, new TextEncoder().encode("not a picture at all, just words in a chunk with a good CRC"))), false, "not a picture");
+  // two picture chunks: the first decides (here too long), the second is never read
+  const two = meta.addChunk(meta.addChunk(tinyPng(), "skPc", pic), "skPc", new Uint8Array(200));
+  assert.equal(meta.readChunk(two, "skPc", 100), null, "the first chunk of the type decides");
+  assert.equal(model.carriedPicture(over, meta.addChunk(meta.addChunk(tinyPng(), model.PICTURE_CHUNK, pic), model.PICTURE_CHUNK, new Uint8Array(0))), null);
+});
+
+test("B1 a carried picture that doesn't decode, or decodes past 40 MP, opens flat (Sketch on it over the png)", async () => {
+  const pic = tinyPng();
+  assert.equal(await model.usablePicture(pic, async () => ({ width: 10, height: 10 })), true);
+  assert.equal(await model.usablePicture(pic, async () => { throw new Error("broken"); }), false, "does not decode");
+  assert.equal(await model.usablePicture(pic, async () => ({ width: 8000, height: 6000 })), false, "48 MP");
+  assert.equal(await model.usablePicture(pic, async () => ({ width: 0, height: 0 })), false, "no pixels");
+  assert.equal(model.PICTURE_PIXELS_MAX, 40_000_000);
+});
+
+test("B2 the picture's place is at most a sketch's side: a bg past MAX_SIDE is refused", () => {
+  const over = { ...DOC, over: true };
+  assert.ok(model.parseDoc(JSON.stringify({ ...over, bg: { x: 0, y: 0, w: model.MAX_SIDE, h: model.MAX_SIDE } })), "MAX_SIDE");
+  for (const bg of [{ x: 0, y: 0, w: model.MAX_SIDE + 1, h: 10 }, { x: 0, y: 0, w: 10, h: 16000 }, { x: 0, y: 0, w: 16000, h: 16000 }])
+    assert.equal(model.parseDoc(JSON.stringify({ ...over, bg })), null, JSON.stringify(bg));
+});
+
+test("B3 a pin's field says Note: its words no longer go into the message (user 2026-12-07 ma72307ab8a62)", () => {
+  const src = readFileSync(new URL("../src/components/Sketch.tsx", import.meta.url), "utf8");
+  assert.ok(!/added to your message/.test(src), "no stale placeholder");
+  assert.match(src, /editing\.tool === "pin" \? "Note" : "Text"/);
 });
