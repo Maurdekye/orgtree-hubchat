@@ -2199,6 +2199,10 @@ mod send_scale_tests;
 mod reactions_tests;
 
 #[cfg(test)]
+#[path = "store_thread_pin_tests.rs"]
+mod thread_pin_tests;
+
+#[cfg(test)]
 fn legacy_schema_fixture(path: &Path, version: usize) -> Connection {
     let c = Connection::open(path).unwrap();
     c.execute_batch(SCHEMA).unwrap();

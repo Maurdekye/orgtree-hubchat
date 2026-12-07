@@ -3630,3 +3630,7 @@ mod cancel_send_tests;
 #[cfg(test)]
 #[path = "engine_reactions_tests.rs"]
 mod reactions_tests;
+
+#[cfg(test)]
+#[path = "engine_thread_pin_tests.rs"]
+mod thread_pin_tests;
