@@ -976,3 +976,143 @@ async fn queued_and_retried_outbound_paths_recheck_current_pin_at_drain() {
     e.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn thread_picture_get_retry_rechecks_current_pin_mid_flight() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let dir = std::env::temp_dir().join(format!("hc-pin-tpic-get-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // Bind two listeners and sort by URL so store.thread_hubs (ORDER BY hub) deterministically tries `first` before `second`.
+    let l1 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let l2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let u1 = format!("http://{}", l1.local_addr().unwrap());
+    let u2 = format!("http://{}", l2.local_addr().unwrap());
+    let ((first_listener, first_url), (second_listener, second_url)) =
+        if u1 < u2 { ((l1, u1), (l2, u2)) } else { ((l2, u2), (l1, u1)) };
+
+    let first_seen = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+    let second_seen = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+    let first_entered = Arc::new(tokio::sync::Notify::new());
+    let first_release = Arc::new(tokio::sync::Notify::new());
+
+    let t1 = {
+        let seen = first_seen.clone();
+        let entered = first_entered.clone();
+        let release = first_release.clone();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = first_listener.accept().await {
+                let seen = seen.clone();
+                let entered = entered.clone();
+                let release = release.clone();
+                tokio::spawn(async move {
+                    let (mut buf, mut chunk) = (Vec::new(), [0u8; 4096]);
+                    let head = loop {
+                        let n = stream.read(&mut chunk).await.unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                        if let Some(at) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break String::from_utf8_lossy(&buf[..at]).to_string();
+                        }
+                    };
+                    let method = head.split(' ').next().unwrap_or("").to_string();
+                    let path = head.split(' ').nth(1).unwrap_or("").split('?').next().unwrap_or("").to_string();
+                    seen.lock().unwrap().push((method.clone(), path.clone()));
+                    if method == "GET" && path == "/api/threads/picture" {
+                        entered.notify_one();
+                        release.notified().await;
+                    }
+                    let _ = stream
+                        .write_all(b"HTTP/1.1 500 Internal Server Error\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+                        .await;
+                });
+            }
+        })
+    };
+
+    let valid_pic = crate::pictures::from_png(crate::pictures::next_revision(None).unwrap(), tiny_png(), 1).unwrap();
+    let second_body = serde_json::json!({
+        "id": "td-2",
+        "with": PAT,
+        "peer_owner": PEER_OWNER,
+        "thread": "design",
+        "picture": valid_pic
+    })
+    .to_string();
+    let t2 = {
+        let seen = second_seen.clone();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = second_listener.accept().await {
+                let seen = seen.clone();
+                let body = second_body.clone();
+                tokio::spawn(async move {
+                    let (mut buf, mut chunk) = (Vec::new(), [0u8; 4096]);
+                    let head = loop {
+                        let n = stream.read(&mut chunk).await.unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                        if let Some(at) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break String::from_utf8_lossy(&buf[..at]).to_string();
+                        }
+                    };
+                    let method = head.split(' ').next().unwrap_or("").to_string();
+                    let path = head.split(' ').nth(1).unwrap_or("").split('?').next().unwrap_or("").to_string();
+                    seen.lock().unwrap().push((method, path));
+                    let answer = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(answer.as_bytes()).await;
+                });
+            }
+        })
+    };
+
+    let (e, _) = new_engine(dir.clone());
+    attach_hub(&e, &first_url, "Office", HubState::Connected, all_features());
+    attach_hub(&e, &second_url, "Home", HubState::Connected, all_features());
+    e.store.set_roster(&first_url, &[roster_pat(true)]).unwrap();
+    e.store.set_roster(&second_url, &[roster_pat(true)]).unwrap();
+    e.store.put_thread(&first_url, &hub_thread(PAT, "design", "td-1")).unwrap();
+    e.store.put_thread(&second_url, &hub_thread(PAT, "design", "td-2")).unwrap();
+    assert!(e.store.send_hub(PAT).unwrap().is_none(), "must start unpinned");
+
+    // Start thread_picture while uncached and unpinned; pin to `first` while `first`'s GET is in flight.
+    let e_bg = Arc::clone(&e);
+    let fetch = tokio::spawn(async move { e_bg.thread_picture(PAT, "design").await });
+    tokio::time::timeout(Duration::from_secs(5), first_entered.notified())
+        .await
+        .expect("first hub must receive the initial unpinned GET");
+    e.set_send_hub(PAT, Some(&first_url)).unwrap();
+    first_release.notify_one();
+
+    let res = fetch.await.unwrap().unwrap();
+    assert_eq!(
+        *first_seen.lock().unwrap(),
+        vec![("GET".to_string(), "/api/threads/picture".to_string())],
+        "first hub should have received the initial GET"
+    );
+    assert!(
+        second_seen.lock().unwrap().is_empty(),
+        "thread_picture GET retry must re-check current pin and never contact off-pin hub: {:?}",
+        second_seen.lock().unwrap()
+    );
+    assert!(res.is_none(), "off-pin fallback must not populate cached picture");
+
+    // Positive control: pinning to `second` lets `thread_picture` fetch from `second` without touching `first`.
+    e.set_send_hub(PAT, Some(&second_url)).unwrap();
+    let got = e.thread_picture(PAT, "design").await.unwrap();
+    assert!(got.is_some(), "pinned hub holding thread picture must succeed");
+    assert_eq!(second_seen.lock().unwrap().len(), 1);
+    assert_eq!(first_seen.lock().unwrap().len(), 1, "off-pin first hub must receive no further GET");
+
+    t1.abort();
+    t2.abort();
+    e.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
