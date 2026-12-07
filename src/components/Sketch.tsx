@@ -9,9 +9,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type PointerEvent as ReactPointerEvent } from "react";
 import { errText } from "../lib/native";
 import { Icon, type IconName } from "../lib/icons";
-import { addTextChunk, ascii } from "../lib/pngmeta";
 import {
-  COLORS, extendInPlace, LABEL_FAMILY, LABEL_MAX, LABEL_WEIGHT, labelGeom, MAX_SIDE, nextPin, paintStroke, requestSketch, sheetSize, sketchName, sketchTaker, SKETCH_KEY, WIDTHS,
+  COLORS, exportSketch, extendInPlace, LABEL_FAMILY, LABEL_MAX, LABEL_WEIGHT, labelGeom, MAX_SIDE, nextPin, paintStroke, requestSketch, sheetSize, sketchName, sketchTaker, WIDTHS,
   useSketchRequest, type Bg, type Pt, type SketchDoc, type SketchRequest, type Stroke, type Tool,
 } from "../lib/sketch";
 import { useBackCloses } from "./HubHelp";
@@ -342,18 +341,7 @@ export function Sketch({ req, onClose }: { req: SketchRequest; onClose: () => vo
     const name = sketchName(over, new Date());
     const p = pg!;
     for (let k = 1; ; k *= 0.75) {
-      const w = Math.max(1, Math.round(p.w * k)), h = Math.max(1, Math.round(p.h * k));
-      const c = document.createElement("canvas");
-      c.width = w; c.height = h;
-      const g = c.getContext("2d")!;
-      g.scale(k, k);
-      paintPage(g, p, null);
-      const blob = await new Promise<Blob | null>((r) => c.toBlob(r, "image/png"));
-      if (!blob) throw new Error("couldn't make the picture");
-      const scale = (q: Pt) => ({ x: Math.round(q.x * k * 10) / 10, y: Math.round(q.y * k * 10) / 10 });
-      // the shapes go inside the png: an agent reads exact positions, and Hubchat can open the sketch again
-      const doc: SketchDoc = { v: 1, w, h, over: !!picture.current, strokes: p.strokes.map((s) => ({ ...s, width: s.width * k, pts: s.pts.map(scale) })) };
-      const png = addTextChunk(new Uint8Array(await blob.arrayBuffer()), SKETCH_KEY, ascii(JSON.stringify(doc)));
+      const { png, w, h } = await exportSketch(p, picture.current, pictureBlob.current?.type, k);
       if (png.length <= SEND_MAX || Math.max(w, h) < 600) {
         if (png.length > SEND_MAX) throw new Error("the sketch is too large to send");
         return { png: new File([png as BlobPart], name, { type: "image/png" }), scaled: k < 1, doc: { v: 1, w: p.w, h: p.h, over: !!picture.current, strokes: p.strokes } };

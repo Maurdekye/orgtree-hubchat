@@ -4,7 +4,7 @@
 import { type Attachment, type Message } from "../api";
 import { previewBlob } from "./images";
 import { readTextChunk } from "./pngmeta";
-import { hasBox, parseDoc, requestSketch, scanSketch, SCAN_MAX, sketchOf, SKETCH_KEY, type SketchDoc } from "./sketch";
+import { carriedPicture, hasBox, parseDoc, reopenable, requestSketch, scanSketch, SCAN_MAX, sketchOf, SKETCH_KEY, type SketchDoc } from "./sketch";
 import { toast } from "./toast";
 import { errText } from "./native";
 
@@ -17,14 +17,15 @@ export function sketchAction(m: Message, a: Attachment): "edit" | "on" | null {
   return sketchOf(key(m, a)) ? "edit" : "on";
 }
 
-async function docOf(m: Message, a: Attachment): Promise<SketchDoc | null> {
-  const known = sketchOf(key(m, a));
-  if (known !== undefined) return known;
-  if (!/\.png$/i.test(a.name) || a.bytes > SCAN_MAX) return null;
+/** The sketch a picture carries, ready to open again: its shapes and, for one drawn over a picture, that picture (from
+ *  its own chunk, user 2026-12-07 m36513e69b6cd); or null (the picture opens as Sketch on it). */
+async function docOf(m: Message, a: Attachment): Promise<{ doc: SketchDoc; picture: Uint8Array | null } | null> {
+  if (sketchOf(key(m, a)) === null || !/\.png$/i.test(a.name) || a.bytes > SCAN_MAX) return null;
   const bytes = new Uint8Array(await (await previewBlob(m, a)).arrayBuffer());
   scanSketch(key(m, a), a.name, bytes);
   const d = parseDoc(readTextChunk(bytes, SKETCH_KEY));
-  return d && !d.over ? d : null;
+  if (!reopenable(d, bytes)) return null;
+  return { doc: d, picture: carriedPicture(d, bytes)?.slice() ?? null };
 }
 
 let opening = false;
@@ -35,9 +36,14 @@ export async function openSketch(m: Message, a: Attachment, leave?: { close: () 
   if (opening || !hasBox(m.peer)) return;
   opening = true;
   try {
-    const doc = await docOf(m, a);
+    const got = await docOf(m, a);
     let open: () => void;
-    if (doc) open = () => requestSketch({ peer: m.peer, mode: "edit", doc, reply: m.id });
+    if (got?.picture && got.doc.bg) {
+      // over a picture: the picture it carries goes back under the page, where it was
+      const url = URL.createObjectURL(new Blob([got.picture as BlobPart], { type: got.picture[0] === 0xff && got.picture[1] === 0xd8 ? "image/jpeg" : "image/png" }));
+      const bg = got.doc.bg;
+      open = () => requestSketch({ peer: m.peer, mode: "edit", doc: got.doc, reply: m.id, picture: { url, name: a.name, bg } });
+    } else if (got) open = () => requestSketch({ peer: m.peer, mode: "edit", doc: got.doc, reply: m.id });
     else {
       const url = URL.createObjectURL(await previewBlob(m, a));
       open = () => requestSketch({ peer: m.peer, mode: "over", url, name: a.name, reply: m.id });
