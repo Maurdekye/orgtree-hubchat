@@ -20,6 +20,7 @@
     <queries>
         <package android:name="com.tailscale.ipn" />
         <intent><action android:name="org.unifiedpush.android.distributor.REGISTER" /></intent>
+        <intent><action android:name="android.media.action.IMAGE_CAPTURE" /></intent>
     </queries>
 
     <!-- AndroidTV support -->

@@ -18,6 +18,32 @@ struct Jni {
 }
 
 static JNI: OnceLock<Jni> = OnceLock::new();
+static PHOTO: crate::photo_capture::PhotoBroker = crate::photo_capture::PhotoBroker::new();
+
+/// Launch Android's system camera (rear camera by default) and await the
+/// staged FileProvider content:// URI, None on cancel, or a short error string.
+pub async fn take_photo() -> Result<Option<String>, String> {
+    let j = JNI.get().ok_or("Android is still starting. Try again.")?;
+    let (id, guard, rx) = PHOTO.begin();
+    let id_str = id.to_string();
+    match call(&j.service, "takePhoto", &[&id_str], true) {
+        Some(error) if error.is_empty() => {}
+        Some(error) => {
+            drop(guard);
+            return Err(error);
+        }
+        None => {
+            drop(guard);
+            return Err("Could not open the camera. Try again.".into());
+        }
+    }
+    let result = match rx.await {
+        Ok(outcome) => outcome,
+        Err(_) => Ok(None),
+    };
+    drop(guard);
+    result
+}
 
 pub(crate) fn update_shortcuts(owner: &str, json: &str) -> Result<(), String> {
     let j = JNI.get().ok_or("Android is starting")?;
@@ -566,3 +592,21 @@ pub extern "system" fn Java_dev_orgtree_hubchat_ConnectionService_fileServiceCha
 pub extern "system" fn Java_dev_orgtree_hubchat_ConnectionService_00024Companion_fileServiceChanged(_env:JNIEnv,_this:JObject) {
     if let Ok(c)=crate::core::get(){c.file_service_changed();}
 }
+
+fn photo_capture_result(mut env: JNIEnv, request_id: JString, status: JString, payload: JString) {
+    let Ok(id_str) = env.get_string(&request_id).map(String::from) else { return };
+    let Ok(id) = id_str.parse::<u64>() else { return };
+    let status = env.get_string(&status).map(String::from).unwrap_or_default();
+    let payload = env.get_string(&payload).map(String::from).unwrap_or_default();
+    PHOTO.finish(id, &status, payload);
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_orgtree_hubchat_ConnectionService_photoCaptureResult(
+    env: JNIEnv, _class: JClass, request_id: JString, status: JString, payload: JString,
+) { photo_capture_result(env, request_id, status, payload); }
+
+#[no_mangle]
+pub extern "system" fn Java_dev_orgtree_hubchat_ConnectionService_00024Companion_photoCaptureResult(
+    env: JNIEnv, _this: JObject, request_id: JString, status: JString, payload: JString,
+) { photo_capture_result(env, request_id, status, payload); }

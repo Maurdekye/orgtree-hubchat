@@ -2,6 +2,8 @@
 mod android;
 #[cfg(any(target_os = "android", test))]
 mod android_shortcuts;
+#[cfg(any(target_os = "android", test))]
+mod photo_capture;
 mod appupdate;
 #[cfg(windows)]
 mod autostart;
@@ -539,6 +541,7 @@ pub fn run() {
             commands::hc_draft,
             commands::hc_set_draft,
             commands::hc_file_info,
+            commands::hc_take_photo,
             commands::hc_take_pending_chat,
             commands::hc_open_attachment,
             commands::hc_open_url,

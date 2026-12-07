@@ -88,6 +88,7 @@ class ConnectionService : Service() {
     @JvmStatic fun fileBackgroundHint(): String = TransferService.backgroundHint()
     @JvmStatic external fun pushModeChanged()
     @JvmStatic external fun pushForeground(on: String)
+    @JvmStatic external fun photoCaptureResult(requestId: String, status: String, payload: String)
 
     @JvmStatic fun isPushActive(): String =
       if (appContext?.let { PushController.cachedActive(it) } == true) "1" else "0"
@@ -285,6 +286,10 @@ class ConnectionService : Service() {
       val ctx = appContext ?: return "Android is still starting. Try again."
       return DownloadOpener.open(ctx, source, name)
     }
+
+    /** Composer "Take a photo": dispatch to MainActivity; result returns via photoCaptureResult. */
+    @JvmStatic
+    fun takePhoto(requestId: String): String = PhotoCapture.start(requestId)
 
     /**
      * Called from Rust after a download: copy the file into the shared

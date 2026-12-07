@@ -8,16 +8,39 @@ import android.os.Bundle
 import android.view.View
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import java.lang.ref.WeakReference
 
 class MainActivity : TauriActivity() {
   companion object {
     /** Is Hubchat's window in front? Android lets an app open a window only then. */
     @Volatile var inFront = false
+    @Volatile private var activeRef: WeakReference<MainActivity>? = null
+
+    fun currentActivity(): MainActivity? = activeRef?.get()
+  }
+
+  private val cameraPermissionLauncher =
+    registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+      PhotoCapture.onPermissionResult(this, granted)
+    }
+
+  private val takePhotoLauncher =
+    registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+      PhotoCapture.onCameraResult(applicationContext, result.resultCode)
+    }
+
+  internal fun requestCameraPermission() {
+    cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+  }
+
+  internal fun launchTakePhotoIntent(intent: Intent) {
+    takePhotoLauncher.launch(intent)
   }
 
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -26,6 +49,9 @@ class MainActivity : TauriActivity() {
     // when built in the release configuration. The user's real app cannot.
     if (packageName.endsWith(".test")) android.webkit.WebView.setWebContentsDebuggingEnabled(true)
     super.onCreate(savedInstanceState)
+    activeRef = WeakReference(this)
+    PhotoCapture.restoreState(savedInstanceState)
+    PhotoCapture.sweepOnStartup(applicationContext)
     followKeyboard()
     if (Build.VERSION.SDK_INT >= 33 &&
       ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -61,6 +87,7 @@ class MainActivity : TauriActivity() {
 
   override fun onResume() {
     super.onResume()
+    activeRef = WeakReference(this)
     inFront = true
     TransferService.foreground(this)
     ConnectionService.pushForeground("1")
@@ -76,6 +103,17 @@ class MainActivity : TauriActivity() {
     inFront = false
     ConnectionService.pushForeground("0")
     super.onPause()
+  }
+
+  override fun onSaveInstanceState(outState: Bundle) {
+    super.onSaveInstanceState(outState)
+    PhotoCapture.saveState(outState)
+  }
+
+  override fun onDestroy() {
+    if (activeRef?.get() === this) activeRef = null
+    if (isFinishing) PhotoCapture.onActivityFinishing(applicationContext)
+    super.onDestroy()
   }
 
   // Ask the page first: its secondary screen has an explicit parent even if

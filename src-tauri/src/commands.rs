@@ -1038,6 +1038,21 @@ pub fn hc_file_info(source: String) -> R<FileInfo> {
     Ok(FileInfo { name, bytes })
 }
 
+/// Take a photo with the system camera on Android and return its staged
+/// FileProvider content:// URI (None on cancel). Desktop builds do not expose
+/// the entry and refuse the command.
+#[tauri::command]
+pub async fn hc_take_photo() -> R<Option<String>> {
+    #[cfg(target_os = "android")]
+    {
+        crate::android::take_photo().await
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        Err("Taking a photo is only available on Android.".into())
+    }
+}
+
 /// Open a downloaded attachment with the system's default app (or, with
 /// `reveal`, show it in its folder on desktop).
 #[tauri::command]
