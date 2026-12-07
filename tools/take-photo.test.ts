@@ -236,7 +236,7 @@ test("Android and Tauri native wiring uses ACTION_IMAGE_CAPTURE, FileProvider ca
     "MediaStore.ACTION_IMAGE_CAPTURE",
     "MediaStore.EXTRA_OUTPUT",
     "FileProvider.getUriForFile",
-    "packageName + \".fileprovider\"",
+    "PhotoCapturePolicy.cameraAuthority(activity.packageName)",
     "FLAG_GRANT_WRITE_URI_PERMISSION",
     "FLAG_GRANT_READ_URI_PERMISSION",
     "Manifest.permission.CAMERA",
@@ -244,23 +244,167 @@ test("Android and Tauri native wiring uses ACTION_IMAGE_CAPTURE, FileProvider ca
   ]) {
     assert.ok(captureKt.includes(token), "PhotoCapture.kt must include: " + token);
   }
+  assert.ok(!captureKt.includes("\".fileprovider\""), "PhotoCapture.kt must not use the legacy broad .fileprovider authority");
   assert.ok(!captureKt.includes("MediaStore.Images"), "must never write to the user's gallery MediaStore");
   assert.ok(!captureKt.includes("USE_FRONT_CAMERA") && !captureKt.includes("LENS_FACING_FRONT"), "must default to rear camera");
+
+  assert.ok(existsSync(repoFile(ktDir + "CameraFileProvider.kt")), "dedicated CameraFileProvider.kt must exist");
+  const cameraProviderKt = readRepo(ktDir + "CameraFileProvider.kt");
+  assert.match(cameraProviderKt, /class\s+CameraFileProvider\s*:\s*FileProvider\(\)/);
 
   const policyKt = readRepo(ktDir + "PhotoCapturePolicy.kt");
   assert.ok(policyKt.includes("Camera access is off. Allow it in Android settings to take photos."));
   assert.ok(policyKt.includes("photo-%04d%02d%02d-%02d%02d%02d.jpg"));
+  assert.ok(policyKt.includes("\".camera\""));
 
   const mainActivity = readRepo(ktDir + "MainActivity.kt");
   assert.ok(mainActivity.includes("ActivityResultContracts.RequestPermission"));
   assert.ok(mainActivity.includes("ActivityResultContracts.StartActivityForResult"));
   assert.ok(mainActivity.includes("PhotoCapture."));
 
+  const cameraPathsRel = "src-tauri/gen/android/app/src/main/res/xml/camera_paths.xml";
+  assert.ok(existsSync(repoFile(cameraPathsRel)), "dedicated camera_paths.xml must exist");
+  const cameraPaths = readRepo(cameraPathsRel);
+  assert.match(cameraPaths, /<cache-path[^>]*name="camera"[^>]*path="camera\/"/);
+  assert.ok(!cameraPaths.includes("files-path") && !cameraPaths.includes("external-path") && !cameraPaths.includes('path="."'),
+    "camera_paths.xml must expose only cache-path camera/");
+
   const filePaths = readRepo("src-tauri/gen/android/app/src/main/res/xml/file_paths.xml");
-  assert.match(filePaths, /<cache-path[^>]*name="camera"[^>]*path="camera\/"/);
+  assert.ok(!filePaths.includes('path="camera/"'), "legacy file_paths.xml must remain untouched without camera/");
 
   const manifest = readRepo("src-tauri/gen/android/app/src/main/AndroidManifest.xml");
   assert.match(manifest, /android\.media\.action\.IMAGE_CAPTURE/);
   assert.match(manifest, /android:authorities="\$\{applicationId\}\.fileprovider"/);
+  assert.match(manifest, /android:name="\.CameraFileProvider"[\s\S]*?android:authorities="\$\{applicationId\}\.camera"[\s\S]*?@xml\/camera_paths/);
   assert.match(readRepo("src-tauri/gen/android/app/build.gradle.kts"), /applicationIdSuffix = "\.test"/);
+});
+
+test("Android camera cleanup releases staged captures after commit while protecting unsent drafts", async () => {
+  const engineRs = readRepo("crates/hubchat-core/src/engine.rs");
+  assert.match(engineRs, /fn release_staged_source\(&self,\s*_source:\s*&str\)/);
+  assert.match(engineRs, /prepared\.commit\(\);[\s\S]*?self\.host\.release_staged_source\(&a\.source\)/);
+
+  const coreRs = readRepo("src-tauri/src/core.rs");
+  assert.match(coreRs, /fn release_staged_source\(&self,\s*_source:\s*&str\)/);
+  assert.match(coreRs, /fn set_draft_captures\(&self,\s*_sources:\s*&\[String\]\)/);
+
+  const androidRs = readRepo("src-tauri/src/android.rs");
+  assert.match(androidRs, /fn release_staged_source\(&self,\s*source:\s*&str\)[\s\S]*"releaseCameraCapture"/);
+  assert.match(androidRs, /fn set_draft_captures\(&self,\s*sources:\s*&\[String\]\)[\s\S]*"setDraftCameraCaptures"/);
+
+  const commandsRs = readRepo("src-tauri/src/commands.rs");
+  assert.match(commandsRs, /pub fn hc_set_draft_captures\(sources:\s*Vec<String>\)/);
+  assert.match(readRepo("src-tauri/src/lib.rs"), /commands::hc_set_draft_captures/);
+
+  const mediaRs = readRepo("src-tauri/src/media.rs");
+  assert.match(mediaRs, /a\s*\.\s*staged_path\s*\.\s*as_ref\(\)/, "outgoing preview must still read staged_path after camera cache cleanup");
+
+  const connKt = readRepo("src-tauri/gen/android/app/src/main/java/dev/orgtree/hubchat/ConnectionService.kt");
+  assert.match(connKt, /fun releaseCameraCapture\(uri:\s*String\)/);
+  assert.match(connKt, /fun setDraftCameraCaptures\(uris:\s*String\)/);
+
+  const photo = await loadPhotoModule();
+  assert.equal(typeof photo.isCameraCaptureUri, "function");
+  assert.equal(typeof photo.setComposerDraftCaptures, "function");
+  assert.equal(typeof photo.retainFailedDraftCaptures, "function");
+  assert.equal(typeof photo.clearFailedDraftCaptures, "function");
+  assert.equal(typeof photo.activeDraftCaptures, "function");
+  assert.equal(typeof photo.flushDraftCaptureSync, "function");
+  assert.equal(typeof photo.resetDraftCaptures, "function");
+
+  const cap1 = "content://dev.orgtree.hubchat.test.camera/camera/abc123/photo-20261207-143025.jpg";
+  const cap2 = "content://dev.orgtree.hubchat.camera/camera/def456/photo-20261207-143026.jpg";
+  const picked = "content://dev.orgtree.hubchat.test.fileprovider/downloads/doc.pdf";
+
+  assert.equal(photo.isCameraCaptureUri(cap1), true);
+  assert.equal(photo.isCameraCaptureUri(cap2), true);
+  assert.equal(photo.isCameraCaptureUri(picked), false);
+  assert.equal(photo.isCameraCaptureUri("C:\\existing.txt"), false);
+
+  photo.resetDraftCaptures();
+  const synced: string[][] = [];
+  const sync = async (uris: string[]) => { synced.push([...uris]); };
+
+  // Unsent draft in composer A protects cap1 (non-camera paths are ignored)
+  await photo.setComposerDraftCaptures("c1", [cap1, picked], sync);
+  assert.deepEqual(photo.activeDraftCaptures(), [cap1]);
+  assert.deepEqual(synced.at(-1), [cap1]);
+
+  // If composer B also references cap1, clearing composer A for send keeps cap1 protected
+  await photo.setComposerDraftCaptures("c2", [cap1], sync);
+  await photo.setComposerDraftCaptures("c1", [], sync);
+  assert.deepEqual(photo.activeDraftCaptures(), [cap1]);
+
+  // Once composer B also clears cap1 (ready for send staging cleanup), protection drops
+  await photo.setComposerDraftCaptures("c2", [], sync);
+  await photo.flushDraftCaptureSync();
+  assert.deepEqual(photo.activeDraftCaptures(), []);
+  assert.deepEqual(synced.at(-1), []);
+
+  // Failed send re-protects cap1 until retried/cleared
+  await photo.retainFailedDraftCaptures("msg-fail-1", [cap1, picked], sync);
+  assert.deepEqual(photo.activeDraftCaptures(), [cap1]);
+  await photo.clearFailedDraftCaptures("msg-fail-1", sync);
+  assert.deepEqual(photo.activeDraftCaptures(), []);
+  photo.resetDraftCaptures();
+});
+
+test("Web photo staging sniffs format from bytes without transcoding and matches filename extension", async () => {
+  const photo = await loadPhotoModule();
+  assert.equal(typeof photo.sniffImageExtension, "function", "src/lib/photo.ts must export sniffImageExtension");
+
+  const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
+  const jpgBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe1, 0x00, 0x10]);
+  const webpBytes = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x20]);
+  const heicBytes = new Uint8Array([
+    0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x68, 0x65, 0x69, 0x63,
+    0x00, 0x00, 0x00, 0x00, 0x6d, 0x69, 0x66, 0x31, 0x68, 0x65, 0x69, 0x63,
+  ]);
+  const avifBytes = new Uint8Array([
+    0x00, 0x00, 0x00, 0x1c, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x69, 0x66, 0x31,
+    0x00, 0x00, 0x00, 0x00, 0x6d, 0x69, 0x66, 0x31, 0x61, 0x76, 0x69, 0x66,
+  ]);
+  const gifBytes = new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00]);
+
+  assert.equal(photo.sniffImageExtension(jpgBytes, "image/jpeg"), "jpg");
+  assert.equal(photo.sniffImageExtension(pngBytes, "image/png"), "png");
+  assert.equal(photo.sniffImageExtension(pngBytes, "image/jpeg", "IMG_001.jpg"), "png", "sniffed PNG bytes win over wrong MIME/name");
+  assert.equal(photo.sniffImageExtension(webpBytes, ""), "webp");
+  assert.equal(photo.sniffImageExtension(heicBytes, ""), "heic");
+  assert.equal(photo.sniffImageExtension(avifBytes, ""), "avif");
+  assert.equal(photo.sniffImageExtension(gifBytes, ""), "gif");
+  assert.equal(photo.sniffImageExtension(new Uint8Array([1, 2, 3, 4]), "image/heic"), "heic");
+  assert.equal(photo.sniffImageExtension(new Uint8Array([1, 2, 3, 4]), "", "capture.webp"), "webp");
+
+  const d = new Date(2026, 11, 7, 14, 30, 25);
+  assert.equal(photo.photoName(d, "png"), "photo-20261207-143025.png");
+  assert.equal(photo.photoName(d, "heic"), "photo-20261207-143025.heic");
+  assert.equal(photo.photoName(d, ".webp"), "photo-20261207-143025.webp");
+
+  const filesMod = await import(repoFile("src/web/files.ts").href);
+  assert.equal(typeof filesMod.stageWebPhoto, "function", "src/web/files.ts must export stageWebPhoto");
+
+  const staged: Array<{ blob: Blob; name: string; bytes: Uint8Array }> = [];
+  const keepFile = async (blob: Blob, name: string) => {
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    staged.push({ blob, name, bytes });
+    return "/picked/test/" + name;
+  };
+
+  // Non-JPEG PNG fixture (even when browser reports wrong image/jpeg type): bytes untouched, extension .png
+  const pngFile = new File([pngBytes], "IMG_9999.jpg", { type: "image/jpeg" });
+  const pngPath = await filesMod.stageWebPhoto(pngFile, keepFile, d);
+  assert.equal(pngPath, "/picked/test/photo-20261207-143025.png");
+  assert.equal(staged[0].blob, pngFile, "original File passed without transcoding");
+  assert.deepEqual(staged[0].bytes, pngBytes, "PNG bytes preserved verbatim");
+
+  // Non-JPEG HEIC fixture: bytes untouched, extension .heic
+  const heicFile = new File([heicBytes], "capture.heic", { type: "" });
+  const heicPath = await filesMod.stageWebPhoto(heicFile, keepFile, d);
+  assert.equal(heicPath, "/picked/test/photo-20261207-143025.heic");
+  assert.equal(staged[1].blob, heicFile, "original HEIC File passed without transcoding");
+  assert.deepEqual(staged[1].bytes, heicBytes, "HEIC bytes preserved verbatim");
+
+  const webApiSrc = readRepo("src/web/webApi.ts");
+  assert.match(webApiSrc, /stageWebPhoto\(file,\s*keepFile\)/, "webApi.ts must route takePhoto through stageWebPhoto");
 });

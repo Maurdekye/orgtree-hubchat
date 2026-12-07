@@ -1104,3 +1104,121 @@ async fn file_lifetime_signals_follow_file_admission_and_controls_not_plain_mail
     assert_eq!(changes.load(Ordering::SeqCst),4);
     assert!(!store.pending_file_work().unwrap());
 }
+
+#[tokio::test]
+async fn admit_for_releases_staged_source_after_commit_and_preserves_referenced_or_failed_captures() {
+    use std::collections::{HashMap, HashSet};
+    struct CameraStageHost {
+        dir: PathBuf,
+        store: Arc<Store>,
+        uri_to_file: Mutex<HashMap<String, PathBuf>>,
+        draft_protected: Mutex<HashSet<String>>,
+        released: Mutex<Vec<String>>,
+    }
+    impl Host for CameraStageHost {
+        fn event(&self, _: Event) {}
+        fn open_source(&self, source: &str) -> std::io::Result<std::fs::File> {
+            if let Some(p) = self.uri_to_file.lock().unwrap().get(source).cloned() {
+                return std::fs::File::open(p);
+            }
+            std::fs::File::open(source)
+        }
+        fn download_dir(&self) -> PathBuf { self.dir.join("downloads") }
+        fn staging_dir(&self) -> PathBuf { self.dir.join("outbox") }
+        fn release_staged_source(&self, source: &str) {
+            self.released.lock().unwrap().push(source.to_owned());
+            // Verify SQLite already owns the committed staged snapshot before any cleanup runs.
+            let committed = self.store.message("cam-sent").ok().flatten()
+                .or_else(|| self.store.message("cam-draft").ok().flatten());
+            assert!(committed.is_some(), "release_staged_source called before admission commit");
+            if self.draft_protected.lock().unwrap().contains(source) {
+                return;
+            }
+            if let Some(p) = self.uri_to_file.lock().unwrap().get(source).cloned() {
+                if let Some(parent) = p.parent() {
+                    let _ = std::fs::remove_dir_all(parent);
+                }
+            }
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(&dir.path().join("cam.db")).unwrap());
+    let cam_sent_dir = dir.path().join("cache/camera/u1");
+    let cam_sent_file = cam_sent_dir.join("photo-20261207-143025.jpg");
+    let cam_draft_dir = dir.path().join("cache/camera/u2");
+    let cam_draft_file = cam_draft_dir.join("photo-20261207-143026.jpg");
+    let cam_fail_dir = dir.path().join("cache/camera/u3");
+    let cam_fail_file = cam_fail_dir.join("photo-20261207-143027.jpg");
+    std::fs::create_dir_all(&cam_sent_dir).unwrap();
+    std::fs::create_dir_all(&cam_draft_dir).unwrap();
+    std::fs::create_dir_all(&cam_fail_dir).unwrap();
+    let bytes_sent = b"\xff\xd8\xff\xe0camera-bytes-sent";
+    let bytes_draft = b"\xff\xd8\xff\xe0camera-bytes-draft";
+    let bytes_fail = b"\xff\xd8\xff\xe0camera-bytes-fail";
+    std::fs::write(&cam_sent_file, bytes_sent).unwrap();
+    std::fs::write(&cam_draft_file, bytes_draft).unwrap();
+    std::fs::write(&cam_fail_file, bytes_fail).unwrap();
+
+    let uri_sent = "content://dev.orgtree.hubchat.test.camera/camera/u1/photo-20261207-143025.jpg";
+    let uri_draft = "content://dev.orgtree.hubchat.test.camera/camera/u2/photo-20261207-143026.jpg";
+    let uri_fail = "content://dev.orgtree.hubchat.test.camera/camera/u3/photo-20261207-143027.jpg";
+
+    let host = Arc::new(CameraStageHost {
+        dir: dir.path().into(),
+        store: store.clone(),
+        uri_to_file: Mutex::new(HashMap::from([
+            (uri_sent.to_owned(), cam_sent_file.clone()),
+            (uri_draft.to_owned(), cam_draft_file.clone()),
+            (uri_fail.to_owned(), cam_fail_file.clone()),
+        ])),
+        draft_protected: Mutex::new(HashSet::from([uri_draft.to_owned()])),
+        released: Mutex::new(Vec::new()),
+    });
+    let engine = Engine::new(
+        store.clone(),
+        Identity::generate("cam-stage-test").unwrap(),
+        Profile { kind: "person".into(), org_name: String::new(), username: "test".into(), blurb: String::new() },
+        host.clone(),
+    );
+
+    // 1. Unreferenced capture: send staging commits its copy and immediately deletes cache/camera/u1.
+    engine.send(NewOutgoing {
+        id: "cam-sent".into(),
+        peer: "peer.abcdef".into(),
+        body: "photo".into(),
+        kind: None,
+        reply_to: None,
+        attachments: vec![NewAttachment { name: "photo-20261207-143025.jpg".into(), bytes: bytes_sent.len() as u64, source: uri_sent.into() }],
+    }).await.unwrap();
+    let staged_copy = store.message("cam-sent").unwrap().unwrap().attachments[0].staged_path.clone().unwrap();
+    assert_eq!(std::fs::read(&staged_copy).unwrap(), bytes_sent);
+    assert!(!cam_sent_dir.exists(), "camera cache dir must be deleted immediately once staging owns its copy");
+
+    // 2. Capture still referenced by another unsent draft: staging owns its copy AND original stays intact.
+    engine.send(NewOutgoing {
+        id: "cam-draft".into(),
+        peer: "peer.abcdef".into(),
+        body: "photo2".into(),
+        kind: None,
+        reply_to: None,
+        attachments: vec![NewAttachment { name: "photo-20261207-143026.jpg".into(), bytes: bytes_draft.len() as u64, source: uri_draft.into() }],
+    }).await.unwrap();
+    assert!(cam_draft_file.exists(), "capture still referenced by an unsent draft must not be deleted");
+
+    // 3. Failed prepare/admission (second file missing): never releases or deletes the capture.
+    let err = engine.send(NewOutgoing {
+        id: "cam-fail".into(),
+        peer: "peer.abcdef".into(),
+        body: "fail".into(),
+        kind: None,
+        reply_to: None,
+        attachments: vec![
+            NewAttachment { name: "photo-20261207-143027.jpg".into(), bytes: bytes_fail.len() as u64, source: uri_fail.into() },
+            NewAttachment { name: "missing.bin".into(), bytes: 5, source: dir.path().join("nope.bin").to_string_lossy().into_owned() },
+        ],
+    }).await;
+    assert!(err.is_err());
+    assert!(cam_fail_file.exists(), "failed admission must not delete original camera capture");
+    assert!(!host.released.lock().unwrap().iter().any(|s| s == uri_fail));
+}

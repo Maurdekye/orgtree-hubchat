@@ -133,7 +133,7 @@ function setBrowserEnv({ standalone = false, fullscreen = false, coarse = false,
   Object.defineProperty(dom.window.navigator, 'standalone', { value: iosStandalone, configurable: true });
 }
 
-async function mountComposer(tag, { platform, web, isWebGlobal = false, env = {}, takePhotoImpl, fileInfos = {}, previewBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]) }) {
+async function mountComposer(tag, { platform, web, isWebGlobal = false, env = {}, takePhotoImpl, sendImpl, fileInfos = {}, previewBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]) }) {
   if (isWebGlobal) globalThis.window.__HUBCHAT_WEB__ = true;
   else delete globalThis.window.__HUBCHAT_WEB__;
   setBrowserEnv(env);
@@ -142,6 +142,7 @@ async function mountComposer(tag, { platform, web, isWebGlobal = false, env = {}
     'C:\\existing.txt': { name: 'existing.txt', bytes: 120 },
     ...fileInfos,
   };
+  const draftCaptureLog = [];
   Object.assign(m.api, {
     state: async () => ({
       me: { id: 'alex', address: 'alex.111111', name: 'Alex', about: '' },
@@ -170,7 +171,10 @@ async function mountComposer(tag, { platform, web, isWebGlobal = false, env = {}
     draft: async () => null,
     setDraft: async () => {},
     composing: async () => {},
+    send: sendImpl ?? (async () => {}),
+    setDraftCaptures: async (sources) => { draftCaptureLog.push([...sources]); },
     fileInfo: async (src) => {
+      if (fileInfos[src]) return fileInfos[src];
       if (files[src]) return files[src];
       throw new Error('unexpected fileInfo: ' + src);
     },
@@ -236,7 +240,7 @@ async function mountComposer(tag, { platform, web, isWebGlobal = false, env = {}
     await m.act(async () => { m.closeMenu(); root.unmount(); });
     host.remove();
   };
-  return { m, host, composerRef, openClip, cleanup };
+  return { m, host, composerRef, draftCaptureLog, openClip, cleanup };
 }
 
 // 1. Visibility across Android app, Desktop app, and Hubchat Web (desktop / plain phone tab / installed phone)
@@ -285,18 +289,25 @@ async function mountComposer(tag, { platform, web, isWebGlobal = false, env = {}
   await webPhoneFullscreen.cleanup();
 }
 
-// 2. Result handling: success (preserves text, reply, other attachments; thumbnail + Sketch pencil + remove + size limit), cancel, denied
+// 2. Result handling: success (dedicated .camera URI, draft protection + post-send release, preserves text/reply/other attachments; thumbnail + Sketch pencil + remove + size limit), cancel, denied
 {
-  const PHOTO_URI = 'content://dev.orgtree.hubchat.test.fileprovider/camera/abc123/photo-20261207-143025.jpg';
-  const HUGE_URI = 'content://dev.orgtree.hubchat.test.fileprovider/camera/def456/photo-20261207-143026.jpg';
+  const PHOTO_URI = 'content://dev.orgtree.hubchat.test.camera/camera/abc123/photo-20261207-143025.jpg';
+  const HUGE_URI = 'content://dev.orgtree.hubchat.test.camera/camera/def456/photo-20261207-143026.jpg';
   let mode = 'success';
   let androidCalls = 0;
-  const h = await mountComposer('results-android', {
+  let sendFails = false;
+  let draftAtSend = null;
+  let h;
+  h = await mountComposer('results-android', {
     platform: 'android',
     web: false,
     fileInfos: {
       [PHOTO_URI]: { name: 'photo-20261207-143025.jpg', bytes: 42000 },
       [HUGE_URI]: { name: 'photo-20261207-143026.jpg', bytes: 6 * 1024 * 1024 },
+    },
+    sendImpl: async () => {
+      draftAtSend = h.draftCaptureLog.at(-1) ?? null;
+      if (sendFails) throw new Error('staging failed');
     },
     takePhotoImpl: async () => {
       androidCalls += 1;
@@ -336,13 +347,48 @@ async function mountComposer(tag, { platform, web, isWebGlobal = false, env = {}
   check('Success: keeps existing text, reply target, and other attachments, with no error',
     ta.value === 'Draft note kept' && !!replyBar && existingChip?.textContent.includes('existing.txt') && !h.host.querySelector('.comp-err'),
     { text: ta.value, hasReply: !!replyBar, existing: existingChip?.textContent, err: h.host.querySelector('.comp-err')?.textContent ?? null });
+  check('Unsent draft protects Android camera capture via setDraftCaptures',
+    JSON.stringify(h.draftCaptureLog.at(-1)) === JSON.stringify([PHOTO_URI]),
+    h.draftCaptureLog);
 
-  // Remove the photo and verify existing state stays
+  // Remove the photo and verify existing state stays and draft protection clears
   if (thumbRemove) {
     await h.m.act(async () => { thumbRemove.click(); await sleep(20); });
   }
   check('Remove: drops photo while keeping existing attachment and draft text',
     !!thumbRemove && !h.host.querySelector('.attthumb') && !!h.host.querySelector('.attchip') && ta.value === 'Draft note kept');
+
+  // 2a-send. Sending drops draft protection BEFORE api.send so admit_for can clean up immediately; failed send re-protects
+  const itemsSend = await h.openClip();
+  const takeBtnSend = itemsSend.find((b) => b.textContent.trim() === 'Take a photo');
+  if (takeBtnSend) await h.m.act(async () => { takeBtnSend.click(); await sleep(40); });
+  sendFails = false;
+  draftAtSend = null;
+  const sendBtnOk = h.host.querySelector('.sendbtn');
+  await h.m.act(async () => { sendBtnOk.click(); await sleep(40); });
+  check('Send flushes draft capture release before api.send so post-staging cleanup can delete cache dir',
+    Array.isArray(draftAtSend) && draftAtSend.length === 0,
+    { draftAtSend, log: h.draftCaptureLog });
+
+  // Failed send re-protects capture until resolved
+  const itemsFail = await h.openClip();
+  const takeBtnFail = itemsFail.find((b) => b.textContent.trim() === 'Take a photo');
+  if (takeBtnFail) await h.m.act(async () => { takeBtnFail.click(); await sleep(40); });
+  sendFails = true;
+  draftAtSend = null;
+  await h.m.act(async () => { h.host.querySelector('.sendbtn').click(); await sleep(40); });
+  check('Failed send re-protects camera capture in draft capture set',
+    Array.isArray(draftAtSend) && draftAtSend.length === 0 && JSON.stringify(h.draftCaptureLog.at(-1)) === JSON.stringify([PHOTO_URI]),
+    { draftAtSend, log: h.draftCaptureLog });
+  sendFails = false;
+
+  // Restore text + existing attachment for remaining checks
+  await h.m.act(async () => {
+    setVal.call(ta, 'Draft note kept');
+    ta.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    await h.composerRef.current.addFiles(['C:\\existing.txt']);
+    await sleep(20);
+  });
 
   // 2a-bis. Hub size limit enforced on taken photo
   mode = 'oversize';
@@ -395,24 +441,39 @@ async function mountComposer(tag, { platform, web, isWebGlobal = false, env = {}
   await h.cleanup();
 }
 
-// 3. Installed phone Hubchat Web success + cancel keeps composer state
+// 3. Installed phone Hubchat Web non-JPEG PNG success (real stageWebPhoto, no transcoding) + cancel keeps composer state
 {
-  const WEB_PHOTO = '/picked/abc/photo-20261207-143025.jpg';
+  const PNG_BYTES = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
+  const CAPTURED_AT = new Date(2026, 11, 7, 14, 30, 25);
+  const stagedFiles = {};
+  const stagedMeta = [];
   let webMode = 'success';
   let webCalls = 0;
+  let webMod = null;
   const h = await mountComposer('results-web', {
     platform: 'android',
     web: true,
     isWebGlobal: true,
     env: { standalone: true, coarse: true, ua: 'Mozilla/5.0 (Linux; Android 15; Pixel 8) Mobile Safari/537.36', uaMobile: true },
-    fileInfos: {
-      [WEB_PHOTO]: { name: 'photo-20261207-143025.jpg', bytes: 64000 },
-    },
+    previewBytes: PNG_BYTES,
+    fileInfos: stagedFiles,
     takePhotoImpl: async () => {
       webCalls += 1;
-      return webMode === 'success' ? WEB_PHOTO : null;
+      if (webMode !== 'success') return null;
+      if (typeof webMod?.webFiles?.stageWebPhoto !== 'function') {
+        throw new Error('stageWebPhoto missing');
+      }
+      const pngFile = new File([PNG_BYTES], 'IMG_0001.jpg', { type: 'image/jpeg' });
+      return await webMod.webFiles.stageWebPhoto(pngFile, async (blob, name) => {
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        const path = '/picked/abc/' + name;
+        stagedFiles[path] = { name, bytes: bytes.length };
+        stagedMeta.push({ name, bytes, sameBlob: blob === pngFile });
+        return path;
+      }, CAPTURED_AT);
     },
   });
+  webMod = h.m;
   const ta = h.host.querySelector('.comp-box textarea');
   const setVal = Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, 'value').set;
   await h.m.act(async () => {
@@ -424,12 +485,15 @@ async function mountComposer(tag, { platform, web, isWebGlobal = false, env = {}
 
   const btn1 = (await h.openClip()).find((b) => b.textContent.trim() === 'Take a photo');
   if (btn1) await h.m.act(async () => { btn1.click(); await sleep(40); });
-  check('Installed phone Web success: attaches photo thumbnail and keeps composer state',
-    !!btn1 && webCalls === 1
-      && h.host.querySelector('.attthumb img')?.getAttribute('alt') === 'photo-20261207-143025.jpg'
+  const stagedOne = stagedMeta[0] ?? null;
+  const bytesExact = !!stagedOne && stagedOne.sameBlob && stagedOne.bytes.length === PNG_BYTES.length && stagedOne.bytes.every((b, i) => b === PNG_BYTES[i]);
+  check('Installed phone Web non-JPEG PNG success: stages verbatim bytes with .png extension and attaches thumbnail',
+    !!btn1 && webCalls === 1 && bytesExact && stagedOne?.name === 'photo-20261207-143025.png'
+      && h.host.querySelector('.attthumb img')?.getAttribute('alt') === 'photo-20261207-143025.png'
       && !!h.host.querySelector('.attchip')
       && !!h.host.querySelector('.replybar')
-      && ta.value === 'Web draft kept');
+      && ta.value === 'Web draft kept',
+    { staged: stagedOne?.name ?? null, bytesExact, alt: h.host.querySelector('.attthumb img')?.getAttribute('alt') ?? null, err: h.host.querySelector('.comp-err')?.textContent ?? null });
 
   webMode = 'cancel';
   const btn2 = (await h.openClip()).find((b) => b.textContent.trim() === 'Take a photo');
