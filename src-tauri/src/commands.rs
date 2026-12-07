@@ -948,14 +948,17 @@ pub async fn hc_delete_message(id: String) -> R<()> {
 }
 
 /// "Unsend": atomically retract an unread outgoing message from both sides and
-/// return its composer state (`UnsentDraft`) so the message box is restored.
+/// return its composer state (`UnsentDraft`) so the message box is restored,
+/// or a structured `already_read` refusal carrying `read_at`/`now`/`silent`.
 #[tauri::command]
-pub async fn hc_cancel_message(id: String) -> R<hubchat_core::engine::UnsentDraft> {
+pub async fn hc_cancel_message(id: String) -> R<hubchat_core::engine::CancelMessageResult> {
     let e = engine()?;
     let mid = id.clone();
-    let draft = on_core(async move { e.cancel_message(&mid).await.map_err(s) }).await?;
-    crate::media::forget(&[id]);
-    Ok(draft)
+    let res = on_core(async move { e.cancel_message_rpc(&mid).await.map_err(s) }).await?;
+    if matches!(res, hubchat_core::engine::CancelMessageResult::Unsent(_)) {
+        crate::media::forget(&[id]);
+    }
+    Ok(res)
 }
 
 #[tauri::command]

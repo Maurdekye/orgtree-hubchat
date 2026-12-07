@@ -670,11 +670,32 @@ impl HubClient {
             .await
         }).await
     }
+}
 
-    /// Cancel sending an unread message on this hub (Mail hub 2.9.0, feature
-    /// `cancel_send`): removes the message on both sides if still unread.
-    /// 409 maps to `Error::Refused(detail)` with the hub's exact reason.
-    pub async fn cancel_message(&self, me: &Identity, id: &str) -> Result<()> {
+/// Structured 409 refusal from `POST /api/messages/{id}/cancel`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CancelRefusal {
+    pub detail: String,
+    pub reason: Option<String>,
+    pub read_at: Option<String>,
+    /// Hub clock in Unix milliseconds when the hub refused (`now`), if returned.
+    pub hub_now_ms: Option<i64>,
+}
+
+/// Outcome of `HubClient::cancel_message`: either cancelled on the hub, or
+/// permanently refused with HTTP 409 and structured refusal metadata.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HubCancelOutcome {
+    Cancelled,
+    Refused(CancelRefusal),
+}
+
+/// Cancel sending an unread message on this hub (Mail hub 2.9.0, feature
+/// `cancel_send`): removes the message on both sides if still unread.
+/// 409 returns `Ok(HubCancelOutcome::Refused(_))` preserving `reason`,
+/// `read_at`, and hub `now` so callers can suppress stale already-read notices.
+impl HubClient {
+    pub async fn cancel_message(&self, me: &Identity, id: &str) -> Result<HubCancelOutcome> {
         self.session_work(async {
             let path = format!("/api/messages/{}/cancel", urlencode(id));
             let wire = crate::diag::Wire::start(self.address().as_str(), "POST", &path);
@@ -694,22 +715,64 @@ impl HubClient {
                 }
             };
             let status = resp.status().as_u16();
-            let answer: Result<()> = match check(resp).await {
-                Ok(_) => Ok(()),
-                Err(Error::Hub { status: 409, detail }) => Err(Error::Refused(detail)),
-                Err(Error::Hub { status: 404, .. }) => {
-                    Err(Error::Refused("This message is no longer on the hub".into()))
+            let answer: Result<HubCancelOutcome> = if resp.status().is_success() {
+                Ok(HubCancelOutcome::Cancelled)
+            } else if status == 409 {
+                let text = resp.text().await.unwrap_or_default();
+                let parsed = serde_json::from_str::<serde_json::Value>(&text).ok();
+                let detail = parsed
+                    .as_ref()
+                    .and_then(|v| v.get("detail"))
+                    .and_then(|d| d.as_str().map(str::to_owned).or_else(|| Some(d.to_string())))
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| {
+                        let t = text.trim();
+                        if t.is_empty() { None } else { Some(t.to_owned()) }
+                    })
+                    .unwrap_or_else(|| "Message can't be unsent".into());
+                let reason = parsed
+                    .as_ref()
+                    .and_then(|v| v.get("reason"))
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                let read_at = parsed
+                    .as_ref()
+                    .and_then(|v| v.get("read_at"))
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                let hub_now_ms = parsed.as_ref().and_then(|v| v.get("now")).and_then(|n| {
+                    n.as_i64()
+                        .or_else(|| n.as_u64().and_then(|u| i64::try_from(u).ok()))
+                        .or_else(|| n.as_str().and_then(crate::engine::parse_rfc3339_ms))
+                });
+                Ok(HubCancelOutcome::Refused(CancelRefusal {
+                    detail,
+                    reason,
+                    read_at,
+                    hub_now_ms,
+                }))
+            } else {
+                match check(resp).await {
+                    Ok(_) => Ok(HubCancelOutcome::Cancelled),
+                    Err(Error::Hub { status: 404, .. }) => {
+                        Err(Error::Refused("This message is no longer on the hub".into()))
+                    }
+                    Err(Error::Hub { status: 405, .. }) => Err(Error::Refused(
+                        "This hub doesn't support unsending messages yet".into(),
+                    )),
+                    Err(e) => Err(e),
                 }
-                Err(Error::Hub { status: 405, .. }) => {
-                    Err(Error::Refused("This hub doesn't support unsending messages yet".into()))
-                }
-                Err(e) => Err(e),
             };
             wire.answered(status, &answer);
             answer
         })
         .await
     }
+}
+
+impl HubClient {
 
     /// Delete our copy of a whole conversation.
     pub async fn delete_conversation(&self, me: &Identity, with: &str) -> Result<u64> {

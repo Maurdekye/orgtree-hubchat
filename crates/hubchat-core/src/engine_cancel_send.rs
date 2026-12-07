@@ -19,13 +19,94 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
 use super::{Engine, Event, HubState};
+use crate::hub_v2::HubCancelOutcome;
 use crate::store::{Message, NewAttachment};
 use crate::{Error, Result};
+
+/// Already-read unsend refusals older than 60 seconds are silent (USER 2026-12-07
+/// 19:27:57Z `m422e7808991a`; docket `unsend-no-refusal-notification-when-the-message-w`).
+pub const SILENT_ALREADY_READ_MS: i64 = 60_000;
+/// Small tolerance added only when comparing a remote/receipt `read_at` against
+/// the local client clock (when the hub did not return its own `now`).
+pub const CLOCK_SKEW_TOLERANCE_MS: i64 = 5_000;
+
+/// Parse an RFC 3339 timestamp (`Z` or `±HH:MM`) to Unix milliseconds.
+pub fn parse_rfc3339_ms(s: &str) -> Option<i64> {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let bytes = trimmed.as_bytes();
+    if bytes.len() >= 25 {
+        let sign_idx = bytes.len() - 6;
+        if matches!(bytes[sign_idx], b'+' | b'-') && bytes[sign_idx + 3] == b':' {
+            let sign: i64 = if bytes[sign_idx] == b'+' { 1 } else { -1 };
+            let hh: i64 = trimmed[sign_idx + 1..sign_idx + 3].parse().ok()?;
+            let mm: i64 = trimmed[sign_idx + 4..].parse().ok()?;
+            if !(0..=23).contains(&hh) || !(0..=59).contains(&mm) {
+                return None;
+            }
+            let utc_like = format!("{}Z", &trimmed[..sign_idx]);
+            let st = humantime::parse_rfc3339_weak(&utc_like).ok()?;
+            let base_ms = i64::try_from(st.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_millis()).ok()?;
+            let offset_ms = sign * (hh * 3600 + mm * 60) * 1000;
+            return base_ms.checked_sub(offset_ms);
+        }
+    }
+    let st = humantime::parse_rfc3339_weak(trimmed).ok()?;
+    let dur = st.duration_since(SystemTime::UNIX_EPOCH).ok()?;
+    i64::try_from(dur.as_millis()).ok()
+}
+
+fn system_now_ms() -> i64 {
+    crate::rt::system_now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_millis()).ok())
+        .unwrap_or(0)
+}
+
+/// Whether an `already_read` unsend refusal should be silent (no toast/notice):
+/// - Unknown/unparseable `read_at` -> `false` (show notice).
+/// - With hub `now` -> `hub_now_ms - read_at_ms > 60_000`.
+/// - Without hub `now` (local client clock) -> `client_now_ms - read_at_ms > 60_000 + 5_000`.
+pub fn already_read_refusal_is_silent(
+    read_at: Option<&str>,
+    hub_now_ms: Option<i64>,
+    client_now_ms: i64,
+) -> bool {
+    let Some(read_ms) = read_at.and_then(parse_rfc3339_ms) else {
+        return false;
+    };
+    if let Some(server_now) = hub_now_ms {
+        return server_now.saturating_sub(read_ms) > SILENT_ALREADY_READ_MS;
+    }
+    client_now_ms.saturating_sub(read_ms) > SILENT_ALREADY_READ_MS + CLOCK_SKEW_TOLERANCE_MS
+}
+
+/// Wire result of `hc_cancel_message` shared by Tauri (desktop/Android) and Hubchat Web.
+/// On success, serializes identically to `UnsentDraft`. On an `already_read` refusal,
+/// carries structured refusal metadata across the string-only IPC error boundary.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(untagged)]
+pub enum CancelMessageResult {
+    Unsent(UnsentDraft),
+    AlreadyRead {
+        refused: bool,
+        reason: String,
+        detail: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        read_at: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        now: Option<i64>,
+        silent: bool,
+    },
+}
 
 /// What `Engine::cancel_message` hands back to the UI so the composer is
 /// restored to the exact state the message was sent from.
@@ -177,7 +258,14 @@ impl Engine {
                     return Err(Error::Refused("Only your own messages can be unsent".into()));
                 }
                 if m.state == "read" || m.read_at.is_some() {
-                    return Err(Error::Refused("Already read, so it can't be unsent".into()));
+                    let read_at = m.read_at.clone().filter(|s| !s.is_empty());
+                    let silent = already_read_refusal_is_silent(read_at.as_deref(), None, system_now_ms());
+                    return Err(Error::CancelAlreadyRead {
+                        detail: "Already read, so it can't be unsent".into(),
+                        read_at,
+                        hub_now_ms: None,
+                        silent,
+                    });
                 }
                 if m.state == "failed" {
                     return Err(Error::Refused("Message was not sent".into()));
@@ -268,10 +356,36 @@ impl Engine {
 
         for (_url, label, client) in targets {
             match client.cancel_message(&self.me, id).await {
-                Ok(()) => {}
-                Err(Error::Refused(why)) => {
+                Ok(HubCancelOutcome::Cancelled) => {}
+                Ok(HubCancelOutcome::Refused(refusal)) => {
                     // The hub closed the unsend window permanently (e.g. already read or
                     // delivered to a no-read-receipts client / org poll); release any staged copy.
+                    let _ = self.store.queue_staging_gc_for_message(id);
+                    self.clean_staging().await;
+                    let is_already_read = refusal.reason.as_deref() == Some("already_read")
+                        || (refusal.reason.is_none()
+                            && refusal.detail.to_ascii_lowercase().starts_with("already read"));
+                    if is_already_read {
+                        let read_at = refusal
+                            .read_at
+                            .or_else(|| self.store.message(id).ok().flatten().and_then(|cur| cur.read_at))
+                            .or_else(|| m.read_at.clone())
+                            .filter(|s| !s.is_empty());
+                        let silent = already_read_refusal_is_silent(
+                            read_at.as_deref(),
+                            refusal.hub_now_ms,
+                            system_now_ms(),
+                        );
+                        return Err(Error::CancelAlreadyRead {
+                            detail: refusal.detail,
+                            read_at,
+                            hub_now_ms: refusal.hub_now_ms,
+                            silent,
+                        });
+                    }
+                    return Err(Error::Refused(refusal.detail));
+                }
+                Err(Error::Refused(why)) => {
                     let _ = self.store.queue_staging_gc_for_message(id);
                     self.clean_staging().await;
                     return Err(Error::Refused(why));
@@ -293,5 +407,25 @@ impl Engine {
         self.host.event(Event::ChatFilled { peer: m.peer.clone() });
         self.host.event(Event::Chat { peer: m.peer });
         Ok(draft)
+    }
+
+    /// IPC wrapper for Tauri and Hubchat Web (`hc_cancel_message`): returns
+    /// `CancelMessageResult::AlreadyRead` as a structured `Ok` payload so the
+    /// UI receives `read_at`, `now`, and `silent` cleanly without smuggled error strings.
+    pub async fn cancel_message_rpc(&self, id: &str) -> Result<CancelMessageResult> {
+        match self.cancel_message(id).await {
+            Ok(draft) => Ok(CancelMessageResult::Unsent(draft)),
+            Err(Error::CancelAlreadyRead { detail, read_at, hub_now_ms, silent }) => {
+                Ok(CancelMessageResult::AlreadyRead {
+                    refused: true,
+                    reason: "already_read".into(),
+                    detail,
+                    read_at,
+                    now: hub_now_ms,
+                    silent,
+                })
+            }
+            Err(e) => Err(e),
+        }
     }
 }

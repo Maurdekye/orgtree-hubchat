@@ -13,6 +13,16 @@ pub enum Error {
     /// A clean user-facing refusal (e.g. cancelling an already-read or already-delivered message).
     #[error("{0}")]
     Refused(String),
+    /// Unsend refused because the message was already read; carries the read
+    /// timestamp and optional hub clock so callers suppress the notice when
+    /// read more than 60 s ago (docket unsend-no-refusal-notification-when-the-message-w).
+    #[error("{detail}")]
+    CancelAlreadyRead {
+        detail: String,
+        read_at: Option<String>,
+        hub_now_ms: Option<i64>,
+        silent: bool,
+    },
     /// Something answered, but it does not speak the mail hub protocol.
     #[error("not a mail hub: {0}")]
     NotAHub(String),

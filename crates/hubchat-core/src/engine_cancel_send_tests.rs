@@ -750,3 +750,176 @@ async fn unsend_names_missing_attachments_and_409_releases_staged_copy() {
     assert!(!std::path::Path::new(&staged).exists(), "409 refusal must release staged copy");
     assert!(store.message("m-norr-att").unwrap().unwrap().attachments[0].staged_path.is_none());
 }
+
+#[test]
+fn already_read_silence_threshold_and_clock_skew_boundaries() {
+    use crate::engine::{already_read_refusal_is_silent, parse_rfc3339_ms};
+
+    let now_ms = parse_rfc3339_ms("2026-12-07T19:28:00.000Z").unwrap();
+    let iso = |delta_ms: i64| {
+        let t = std::time::UNIX_EPOCH + std::time::Duration::from_millis((now_ms + delta_ms) as u64);
+        humantime::format_rfc3339_millis(t).to_string()
+    };
+
+    // Unknown or unparseable read_at -> always show notice (not silent)
+    assert!(!already_read_refusal_is_silent(None, Some(now_ms), now_ms));
+    assert!(!already_read_refusal_is_silent(Some(""), Some(now_ms), now_ms));
+    assert!(!already_read_refusal_is_silent(Some("not-a-date"), Some(now_ms), now_ms));
+
+    // With hub `now`: strictly > 60_000 ms is silent; <= 60_000 ms shows notice
+    assert!(already_read_refusal_is_silent(Some(&iso(-90_000)), Some(now_ms), now_ms));
+    assert!(already_read_refusal_is_silent(Some(&iso(-61_000)), Some(now_ms), now_ms));
+    assert!(!already_read_refusal_is_silent(Some(&iso(-60_000)), Some(now_ms), now_ms));
+    assert!(!already_read_refusal_is_silent(Some(&iso(-10_000)), Some(now_ms), now_ms));
+    assert!(!already_read_refusal_is_silent(Some(&iso(5_000)), Some(now_ms), now_ms));
+
+    // RFC 3339 timezone offset (+02:00) parses identically to UTC Z
+    assert!(already_read_refusal_is_silent(Some("2026-12-07T21:26:30.000+02:00"), Some(now_ms), now_ms));
+    assert!(!already_read_refusal_is_silent(Some("2026-12-07T21:27:50.000+02:00"), Some(now_ms), now_ms));
+
+    // Without hub `now` (client clock): adds 5 s clock-skew tolerance (> 65_000 ms silent)
+    assert!(already_read_refusal_is_silent(Some(&iso(-90_000)), None, now_ms));
+    assert!(already_read_refusal_is_silent(Some(&iso(-66_000)), None, now_ms));
+    assert!(!already_read_refusal_is_silent(Some(&iso(-62_000)), None, now_ms));
+    assert!(!already_read_refusal_is_silent(Some(&iso(-60_000)), None, now_ms));
+    assert!(!already_read_refusal_is_silent(Some(&iso(-10_000)), None, now_ms));
+    assert!(!already_read_refusal_is_silent(Some(&iso(5_000)), None, now_ms));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancel_already_read_uses_hub_read_at_and_now_and_falls_back_to_local_receipt() {
+    let hub = FakeHub::start().await;
+    let hub_now_ms: i64 = 1_796_671_680_000; // 2026-12-07T19:28:00.000Z
+    let iso_from_hub = |ago_s: u64| {
+        let t = std::time::UNIX_EPOCH + std::time::Duration::from_millis((hub_now_ms as u64) - ago_s * 1000);
+        humantime::format_rfc3339_millis(t).to_string()
+    };
+    let iso_from_real = |ago_s: u64| {
+        humantime::format_rfc3339_millis(crate::rt::system_now() - Duration::from_secs(ago_s)).to_string()
+    };
+
+    hub.cancel_status.lock().unwrap().insert(
+        "m-hub-90s".into(),
+        (
+            409,
+            serde_json::json!({
+                "detail": "Already read, so it can't be unsent",
+                "reason": "already_read",
+                "read_at": iso_from_hub(90),
+                "now": hub_now_ms,
+            })
+            .to_string(),
+        ),
+    );
+    hub.cancel_status.lock().unwrap().insert(
+        "m-hub-10s".into(),
+        (
+            409,
+            serde_json::json!({
+                "detail": "Already read, so it can't be unsent",
+                "reason": "already_read",
+                "read_at": iso_from_hub(10),
+                "now": hub_now_ms,
+            })
+            .to_string(),
+        ),
+    );
+    hub.cancel_status.lock().unwrap().insert(
+        "m-hub-unknown".into(),
+        (
+            409,
+            r#"{"detail":"Already read, so it can't be unsent","reason":"already_read"}"#.into(),
+        ),
+    );
+    hub.cancel_status.lock().unwrap().insert(
+        "m-hub-deliv".into(),
+        (
+            409,
+            r#"{"detail":"Already delivered, so it can't be unsent","reason":"already_delivered"}"#.into(),
+        ),
+    );
+
+    let (e, _, s) = make_engine(&hub.url);
+    attach_hub(&e, &hub.url, "office", HubState::Connected, &["sync", CANCEL_SEND]);
+    seed_outgoing(&s, "m-hub-90s", Some(&hub.url), "delivered");
+    seed_outgoing(&s, "m-hub-10s", Some(&hub.url), "delivered");
+    seed_outgoing(&s, "m-hub-unknown", Some(&hub.url), "delivered");
+    seed_outgoing(&s, "m-hub-deliv", Some(&hub.url), "delivered");
+
+    // 1. Hub 409 read 90 s before hub `now` -> silent = true, message stays
+    match e.cancel_message_rpc("m-hub-90s").await.unwrap() {
+        crate::engine::CancelMessageResult::AlreadyRead { refused, reason, silent, read_at, now, .. } => {
+            assert!(refused);
+            assert_eq!(reason, "already_read");
+            assert!(silent, "read 90s ago must be silent");
+            assert_eq!(read_at.as_deref(), Some(iso_from_hub(90).as_str()));
+            assert_eq!(now, Some(hub_now_ms));
+        }
+        other => panic!("expected AlreadyRead refusal, got {other:?}"),
+    }
+    assert!(s.message("m-hub-90s").unwrap().is_some());
+
+    // 2. Hub 409 read 10 s before hub `now` -> silent = false
+    match e.cancel_message_rpc("m-hub-10s").await.unwrap() {
+        crate::engine::CancelMessageResult::AlreadyRead { silent, .. } => {
+            assert!(!silent, "read 10s ago must show notice");
+        }
+        other => panic!("expected AlreadyRead refusal, got {other:?}"),
+    }
+
+    // 3. Hub 409 without `read_at` and no local `read_at` -> silent = false (unknown read time)
+    match e.cancel_message_rpc("m-hub-unknown").await.unwrap() {
+        crate::engine::CancelMessageResult::AlreadyRead { silent, read_at, .. } => {
+            assert!(!silent, "unknown read_at must show notice");
+            assert!(read_at.is_none());
+        }
+        other => panic!("expected AlreadyRead refusal, got {other:?}"),
+    }
+
+    // 4. Local already-read fallback: 90 s ago -> silent, 10 s ago -> notice, unknown -> notice
+    seed_outgoing(&s, "m-loc-90s", Some(&hub.url), "delivered");
+    s.apply_receipt(&crate::hub::Receipt {
+        id: "m-loc-90s".into(),
+        state: "read".into(),
+        fetched_at: None,
+        delivered_at: None,
+        read_at: Some(iso_from_real(90)),
+    })
+    .unwrap();
+    match e.cancel_message_rpc("m-loc-90s").await.unwrap() {
+        crate::engine::CancelMessageResult::AlreadyRead { silent, read_at, .. } => {
+            assert!(silent, "local read 90s ago must be silent");
+            assert!(read_at.is_some());
+        }
+        other => panic!("expected AlreadyRead refusal, got {other:?}"),
+    }
+
+    seed_outgoing(&s, "m-loc-10s", Some(&hub.url), "delivered");
+    s.apply_receipt(&crate::hub::Receipt {
+        id: "m-loc-10s".into(),
+        state: "read".into(),
+        fetched_at: None,
+        delivered_at: None,
+        read_at: Some(iso_from_real(10)),
+    })
+    .unwrap();
+    match e.cancel_message_rpc("m-loc-10s").await.unwrap() {
+        crate::engine::CancelMessageResult::AlreadyRead { silent, .. } => {
+            assert!(!silent, "local read 10s ago must show notice");
+        }
+        other => panic!("expected AlreadyRead refusal, got {other:?}"),
+    }
+
+    seed_outgoing(&s, "m-loc-unk", Some(&hub.url), "read");
+    match e.cancel_message_rpc("m-loc-unk").await.unwrap() {
+        crate::engine::CancelMessageResult::AlreadyRead { silent, read_at, .. } => {
+            assert!(!silent, "local read with unknown read_at must show notice");
+            assert!(read_at.is_none());
+        }
+        other => panic!("expected AlreadyRead refusal, got {other:?}"),
+    }
+
+    // 5. Hub 409 already_delivered is NOT already_read -> returns Err(Refused), never silent
+    let err = e.cancel_message_rpc("m-hub-deliv").await.unwrap_err();
+    assert_eq!(err.to_string(), "Already delivered, so it can't be unsent");
+}
