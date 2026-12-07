@@ -126,18 +126,41 @@ impl Engine {
         }
         let connected = self.connected_hubs();
         let route = self.route(contact, &connected)?;
-        // the hub its messages take now first, then our other hubs that list it
-        let mut order: Vec<(String, HubClient)> = route.next.iter().map(|(u, c, _)| (u.clone(), c.clone())).collect();
-        for (u, c, _) in &connected {
-            if route.reaching.iter().any(|(r, _)| r == u) && !order.iter().any(|(o, _)| o == u) {
-                order.push((u.clone(), c.clone()));
+        let (url, client) = if let Some(pin) = route.pinned.as_deref() {
+            // A pinned contact's threads route strictly through the pinned hub: never silently fall back.
+            let Some((u, c, _)) = connected.iter().find(|(u, _, _)| u == pin).cloned() else {
+                let disabled = !self.store.hub_enabled(pin).unwrap_or(true);
+                return Err(Error::Invalid(
+                    if disabled {
+                        "This contact's pinned hub is disabled on this device."
+                    } else {
+                        "This contact's pinned hub isn't connected right now."
+                    }
+                    .into(),
+                ));
+            };
+            if !route.reaching.iter().any(|(r, _)| r == pin) {
+                return Err(Error::Invalid("This contact's pinned hub doesn't list this contact.".into()));
             }
-        }
-        if order.is_empty() {
-            return Err(Error::Invalid("None of your hubs that list this contact is connected.".into()));
-        }
-        let Some((url, client)) = order.into_iter().find(|(u, _)| self.has_threads(u)) else {
-            return Err(Error::Invalid("This contact's hub has no threads yet (it needs Mail hub 2.7.0 or later).".into()));
+            if !self.has_threads(&u) {
+                return Err(Error::Invalid("This contact's pinned hub has no threads yet (it needs Mail hub 2.7.0 or later).".into()));
+            }
+            (u, c)
+        } else {
+            // the hub its messages take now first, then our other hubs that list it
+            let mut order: Vec<(String, HubClient)> = route.next.iter().map(|(u, c, _)| (u.clone(), c.clone())).collect();
+            for (u, c, _) in &connected {
+                if route.reaching.iter().any(|(r, _)| r == u) && !order.iter().any(|(o, _)| o == u) {
+                    order.push((u.clone(), c.clone()));
+                }
+            }
+            if order.is_empty() {
+                return Err(Error::Invalid("None of your hubs that list this contact is connected.".into()));
+            }
+            let Some(chosen) = order.into_iter().find(|(u, _)| self.has_threads(u)) else {
+                return Err(Error::Invalid("This contact's hub has no threads yet (it needs Mail hub 2.7.0 or later).".into()));
+            };
+            chosen
         };
         let op = uuid::Uuid::new_v4().simple().to_string();
         let (made, existed) = match client.create_thread(&self.me, contact, name, &op).await {
@@ -393,9 +416,16 @@ impl Engine {
             self.host.event(Event::Threads);
             return Err(Error::Invalid(crate::chat::THREAD_REPLACED.into()));
         }
-        let rows = self.store.thread_hubs(contact, thread)?;
+        let mut rows = self.store.thread_hubs(contact, thread)?;
         if rows.is_empty() {
             return Err(Error::Invalid("None of your hubs has this thread any more.".into()));
+        }
+        let pinned = self.store.send_hub(contact)?;
+        if let Some(pin) = pinned.as_deref() {
+            rows.retain(|r| r.hub == pin);
+            if rows.is_empty() {
+                return Err(Error::Invalid("This contact's pinned hub doesn't hold this thread.".into()));
+            }
         }
         let mut any_connected = false;
         let targets: Vec<(HubClient, String)> = {
@@ -418,7 +448,13 @@ impl Engine {
         if targets.is_empty() {
             return Err(Error::Invalid(
                 if any_connected {
-                    "This thread's hub doesn't support thread pictures yet (needs Mail hub 2.9.0 or later)."
+                    if pinned.is_some() {
+                        "This contact's pinned hub doesn't support thread pictures yet (needs Mail hub 2.9.0 or later)."
+                    } else {
+                        "This thread's hub doesn't support thread pictures yet (needs Mail hub 2.9.0 or later)."
+                    }
+                } else if pinned.is_some() {
+                    "This contact's pinned hub isn't connected right now."
                 } else {
                     "None of your hubs that hold this thread is connected."
                 }

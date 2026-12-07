@@ -153,7 +153,7 @@ export function useSendRoute(peer: string): SendRoute | null {
     let live = true;
     api.sendRoute(peer).then((route) => { if (live) setR({ peer, route }); }, (e) => console.warn("hc_send_route", e));
     return () => { live = false; };
-  }, [peer, tick, snap.state, snap.directory]);
+  }, [peer, tick, snap.state, snap.directory, snap.threads]);
   return r?.peer === peer ? r.route : null;
 }
 

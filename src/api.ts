@@ -382,15 +382,17 @@ export interface Contact {
 
 /** Where a chat's messages go (the hub picker, hc_send_route). */
 export interface SendRoute {
-  /** The hub this chat is pinned to; null = Automatic. */
+  /** The hub this contact (its main chat and all its threads) is pinned to; null = Automatic. */
   pinned: string | null;
   /** The hub Automatic would use now (null: none can, it waits). */
   automatic: string | null;
   /** The hub the next message goes through (null: it waits). */
   next: string | null;
-  /** My hubs whose directory lists the peer, by address; `busy`: online there, but busy (Mail hub 2.3.0); `dnd`: on
+  /** My hubs that can carry this chat's messages, by address; `busy`: online there, but busy (Mail hub 2.3.0); `dnd`: on
    *  Do not disturb there (busy too). */
   hubs: { url: string; online: boolean; busy?: boolean; dnd?: boolean }[];
+  /** For a thread, all of my hubs whose directory lists the contact (empty/absent for main chats). */
+  contact_hubs?: { url: string; online: boolean; busy?: boolean; dnd?: boolean }[];
 }
 
 export type Probe =
@@ -584,8 +586,8 @@ export interface LinkLookup {
 
 /** The real commands. Names and argument shapes match commands.rs. A `peer` argument of a command about one
  *  conversation (chat, markRead, draft, send, composing, sendRoute, deleteChat, loadOlder, refetchChat, forward...)
- *  is a chat key: a contact's address, or `<address>/<thread>` for one of its threads (lib/chatkey.ts). closeDm and
- *  openDm act on the key's contact, with its threads. */
+ *  is a chat key: a contact's address, or `<address>/<thread>` for one of its threads (lib/chatkey.ts). closeDm,
+ *  openDm and setSendHub act on the key's contact, covering the main chat and all its threads. */
 /** A checked hubchat://setup link (crates/hubchat-core/src/setup.rs). */
 export interface SetupLink {
   hub: string;

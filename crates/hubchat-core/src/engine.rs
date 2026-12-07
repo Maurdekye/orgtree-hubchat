@@ -506,11 +506,12 @@ impl Engine {
                     (None, _) => true,
                 };
                 if same_conv {
+                    let pinned = self.store.send_hub(w).ok().flatten();
                     self.store
                         .thread_hubs(w, t)
                         .unwrap_or_default()
                         .into_iter()
-                        .filter(|on_hub| !on_hub.id.is_empty())
+                        .filter(|on_hub| !on_hub.id.is_empty() && pinned.as_deref().is_none_or(|p| p == on_hub.hub))
                         .map(|on_hub| (on_hub.hub, on_hub.id))
                         .collect()
                 } else {
@@ -2367,30 +2368,53 @@ impl Engine {
         Ok(())
     }
 
-    /// Where a chat's messages go (the hub picker): the pinned hub if any,
-    /// the Automatic choice, and the hubs that list the peer.
+    /// Where a chat's messages go (the hub picker): the contact's pinned hub if any,
+    /// the Automatic choice, the hubs that can carry this chat, and (for threads) all
+    /// of our hubs whose directory lists the contact.
     pub fn send_route(&self, peer: &str) -> Result<SendRoute> {
         let r = self.route(peer, &self.connected_hubs())?;
-        let busy = self.store.busy_hubs(crate::chat::contact(peer))?;
-        let dnd = self.store.dnd_hubs(crate::chat::contact(peer))?;
-        let mut hubs: Vec<RouteHub> = r
-            .reaching
-            .into_iter()
-            .map(|(url, online)| RouteHub { busy: online && busy.contains(&url), dnd: online && dnd.contains(&url), url, online })
-            .collect();
-        hubs.sort_by(|a, b| a.url.cmp(&b.url));
+        let contact = crate::chat::contact(peer);
+        let busy = self.store.busy_hubs(contact)?;
+        let dnd = self.store.dnd_hubs(contact)?;
+        let to_route_hubs = |rows: Vec<(String, bool)>| {
+            let mut list: Vec<RouteHub> = rows
+                .into_iter()
+                .map(|(url, online)| RouteHub { busy: online && busy.contains(&url), dnd: online && dnd.contains(&url), url, online })
+                .collect();
+            list.sort_by(|a, b| a.url.cmp(&b.url));
+            list
+        };
+        let hubs = to_route_hubs(r.reaching);
+        let contact_hubs = if crate::chat::thread(peer).is_some() {
+            to_route_hubs(self.store.hubs_reaching(contact)?)
+        } else {
+            Vec::new()
+        };
         Ok(SendRoute {
             pinned: r.pinned,
             automatic: r.automatic.map(|(u, _, _)| u),
             next: r.next.map(|(u, _, _)| u),
             hubs,
+            contact_hubs,
         })
     }
 
-    /// Pin a chat to one of our hubs, or back to Automatic with None.
+    /// Pin a contact (its main chat and all its threads) to one of our hubs,
+    /// or back to Automatic with None.
     pub fn set_send_hub(&self, peer: &str, hub: Option<&str>) -> Result<()> {
-        self.store.set_send_hub(peer, hub)?;
-        self.host.event(Event::Chat { peer: peer.into() });
+        let contact = crate::chat::contact(peer);
+        self.store.set_send_hub(contact, hub)?;
+        let mut notify = std::collections::BTreeSet::new();
+        notify.insert(contact.to_owned());
+        notify.insert(peer.to_owned());
+        for t in self.store.threads()? {
+            if t.contact == contact {
+                notify.insert(t.key);
+            }
+        }
+        for key in notify {
+            self.host.event(Event::Chat { peer: key });
+        }
         self.queue_changed.notify_one();
         Ok(())
     }
@@ -3178,10 +3202,21 @@ impl Engine {
             .iter()
             .map(|(u, h)| (u.clone(), h.client.clone()))
             .collect();
+        let pinned = self.store.send_hub(peer)?;
         let mut by_hub: HashMap<String, Vec<(String, &str, String)>> = HashMap::new();
         for (id, hub) in ids {
-            if let Some(state) = hub.as_deref().and_then(|h| self.read_state_for(h)) {
-                by_hub.entry(hub.unwrap()).or_default().push((id, state, t.clone()));
+            let target = match pinned.as_deref() {
+                Some(pin) => {
+                    let on_pin = hub.as_deref() == Some(pin)
+                        || self.store.message_hubs(&id)?.iter().any(|u| u == pin);
+                    on_pin.then(|| pin.to_owned())
+                }
+                None => hub,
+            };
+            if let Some(h) = target {
+                if let Some(state) = self.read_state_for(&h) {
+                    by_hub.entry(h).or_default().push((id, state, t.clone()));
+                }
             }
         }
         for (hub, items) in by_hub {
@@ -3189,6 +3224,10 @@ impl Engine {
                 let _ = c.receipts(&self.me, &items).await;
             }
         }
+        let unloaded: Vec<_> = match pinned.as_deref() {
+            Some(pin) => unloaded.into_iter().filter(|u| u.hub == pin).collect(),
+            None => unloaded,
+        };
         self.read_unloaded(peer, &unloaded, &clients).await;
         Ok(())
     }
@@ -3295,14 +3334,17 @@ fn drain_outcome(e: &Error) -> Drain {
 /// A chat's route as the hub picker shows it.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct SendRoute {
-    /// The hub the user pinned this chat to; None = Automatic.
+    /// The hub the user pinned this contact (main chat and all threads) to; None = Automatic.
     pub pinned: Option<String>,
     /// The hub Automatic would use now (None: none can, it waits).
     pub automatic: Option<String>,
     /// The hub the next message goes through (None: it waits).
     pub next: Option<String>,
-    /// Our hubs whose directory lists the peer, by address.
+    /// Our hubs that can carry this chat's messages, by address.
     pub hubs: Vec<RouteHub>,
+    /// For a thread, all of our hubs whose directory lists the thread's contact (empty for main chats).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub contact_hubs: Vec<RouteHub>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]

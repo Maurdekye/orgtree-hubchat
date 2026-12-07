@@ -149,8 +149,8 @@ export function ConvMenu({ peer, onContact, onClose, onCloseDm }: { peer: string
   const route = useSendRoute(peer);
   const unread = snap.chats.find((x) => x.peer === peer)?.unread ?? 0;
   const [hubSheet, setHubSheet] = useState(false);
-  // `peer` is the chat's key (docs/threads.md): Mark read, Re-fetch and the hub picker act on that chat; the mention,
-  // "New thread…" and Block are its CONTACT's; a thread adds its own Close or Reopen
+  // `peer` is the chat's key (docs/threads.md): Mark read and Re-fetch act on that chat; the hub pin, mention,
+  // "New thread…" and Block are its CONTACT's (covering the main chat and all threads); a thread adds Close or Reopen
   const contact = contactOf(peer);
   const thread = findThread(snap.threads, peer);
   const fresh = newThreadEntry(contact, snap.byAddr.get(contact), snap.state?.hubs || []);

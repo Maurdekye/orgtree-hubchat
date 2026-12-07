@@ -12,7 +12,8 @@ main conversation, exactly as before threads, and `<address>/<thread>` for a thr
 `contactOf`, `threadOf`, `validThread`, `slugify`). An address never holds a `/`, so a key splits one way.
 
 - Whatever is per conversation goes by the **key**: messages, drafts, unread counts, typing, the send queue, the
-  `peer` of a command or an event, what `api.uiState` reports as on screen, Mark read, Re-fetch, the hub picker.
+  `peer` of a command or an event, what `api.uiState` reports as on screen, Mark read, Re-fetch.
+- **Hub pinning is per contact** (user 2026-12-07): pinning or unpinning a hub in the main chat or inside any thread sets the contact's one pin (`chat_hub` keyed by contact address; store migration 31 drops legacy per-thread pins, promoting the most recent when the main chat had none). All thread traffic (creates, sends, attachments, typing, read receipts, reactions, unsend, active-thread reporting, thread pictures) routes over the pinned hub with no silent fallback. Inside a thread, `HubPicker` shows the inherited pin labelled `"Following main chat's pin"` and explains that it applies to the main chat and all threads.
 - Whatever is about the **contact** goes by `contactOf(key)`: name, picture, kind, presence, blocks, lockdown, the
   mention token, Contact info, Block, Close DM.
 
@@ -114,7 +115,7 @@ conversation says that nothing can be sent from here. A message in a thread is s
 ### Inside a thread
 
 The header shows the contact, then the thread's name with the thread mark, and the thread's status. Sending, replying,
-Mark read, Re-fetch and the hub picker act on the thread. The thread row's menu has Open, Mark read (when unread),
+Mark read and Re-fetch act on the thread; the hub picker changes the contact's one pin (covering the main chat and all its threads). The thread row's menu has Open, Mark read (when unread),
 Copy link, Re-fetch older messages and Close thread or Reopen thread.
 
 Contact info is the contact's, from any of its chats. Its Files list holds the files of the main conversation and of

@@ -597,12 +597,16 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onLeaveClosed, 
   }
   const waiting = msgs.some((m) => m.outgoing && (m.state === "queued" || m.state === "sending"));
   if (waiting && route?.pinned && !route.next) {
-    // a pinned hub that can't reach them: say why, never switch on our own
+    // a pinned hub that can't reach them (or doesn't hold this thread): say why, never switch on our own
     const pin = hubName(hubs, route.pinned);
+    const onPin = !threadName || route.hubs.some((h) => h.url === route.pinned);
+    const contactOnPin = (route.contact_hubs?.length ? route.contact_hubs : route.hubs).some((h) => h.url === route.pinned);
     const why = hubByUrl(hubs, route.pinned)?.state === "disabled"
       ? <>Messages to {name} wait until you enable hub {pin} on this device.</>
       : hubByUrl(hubs, route.pinned)?.state !== "connected"
       ? <>Messages to {name} wait until hub {pin} is back.</>
+      : threadName && !onPin && contactOnPin
+      ? <>Messages in this thread wait: hub {pin} doesn't hold this thread.</>
       : <>Messages to {name} wait: hub {pin} doesn't list them.</>;
     rows.push(<div className="sysnote" key="pinwait"><Icon name="schedule" />{why} <button className="link" onClick={() => api.setSendHub(peer, null).catch((e) => toast(errText(e)))}>Use Automatic</button></div>);
   } else if (waiting && !viaHub(c, hubs)) {

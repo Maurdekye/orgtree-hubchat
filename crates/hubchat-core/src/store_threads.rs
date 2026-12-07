@@ -216,7 +216,7 @@ fn dissolve(tx: &rusqlite::Transaction<'_>, contact: &str, thread: &str) -> rusq
     retime_attention(tx, contact)?;
     tx.execute("DELETE FROM history_marks WHERE peer=?", [key.as_str()])?;
     tx.execute("DELETE FROM pending_chat_deletes WHERE peer=?", [key.as_str()])?;
-    tx.execute("DELETE FROM chat_hub WHERE peer=?", [key.as_str()])?;
+    // Hub pins belong to the contact (never a thread), so dissolving a thread keeps the contact's pin.
     tx.execute("DELETE FROM meta WHERE key IN (?1, ?2)", [format!("history.floor.{key}"), format!("history.whole.{key}")])?;
     Ok(())
 }

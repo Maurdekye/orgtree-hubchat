@@ -420,6 +420,21 @@ END;
          PRIMARY KEY (hub, message_id, emoji)
        );
        CREATE INDEX pending_reactions_due ON pending_reactions(hub, next_at);"#,
+    // 31: contact-wide hub pinning (docket hub-pinning-covers-threads-a-contact-s-pinned-hu,
+    // user 2026-12-07: "when i pin a particular hub, all thread communications should route
+    // over that hub as well"): a hub pin belongs to the contact (main chat + every thread).
+    // Drop any legacy per-thread chat_hub rows in favour of the contact's pin, and when the
+    // main chat had none, promote the most recent thread pin to the contact.
+    r#"INSERT OR IGNORE INTO chat_hub(peer, hub)
+       SELECT substr(t.peer, 1, instr(t.peer, '/') - 1), t.hub
+       FROM chat_hub t
+       WHERE instr(t.peer, '/') > 1
+         AND t.rowid = (
+           SELECT MAX(t2.rowid) FROM chat_hub t2
+           WHERE instr(t2.peer, '/') > 1
+             AND substr(t2.peer, 1, instr(t2.peer, '/') - 1) = substr(t.peer, 1, instr(t.peer, '/') - 1)
+         );
+       DELETE FROM chat_hub WHERE instr(peer, '/') > 0;"#,
 ];
 
 pub struct Store {
@@ -1020,24 +1035,26 @@ impl Store {
         })
     }
 
-    /// The hub this chat is pinned to (None: Automatic).
+    /// The hub this contact (its main chat and every thread) is pinned to (None: Automatic).
     pub fn send_hub(&self, peer: &str) -> Result<Option<String>> {
+        let contact = crate::chat::contact(peer);
         self.with(|c| {
-            c.query_row("SELECT hub FROM chat_hub WHERE peer=?", [peer], |r| r.get(0))
+            c.query_row("SELECT hub FROM chat_hub WHERE peer=?", [contact], |r| r.get(0))
                 .optional()
         })
     }
 
-    /// Pin a chat to a hub, or back to Automatic with None. Removing the hub
-    /// drops the pin (the chat goes back to Automatic).
+    /// Pin a contact (its main chat and all its threads) to a hub, or back to
+    /// Automatic with None. Removing the hub drops the pin (back to Automatic).
     pub fn set_send_hub(&self, peer: &str, hub: Option<&str>) -> Result<()> {
+        let contact = crate::chat::contact(peer);
         self.with(|c| {
             match hub {
                 Some(h) => c.execute(
                     "INSERT INTO chat_hub(peer, hub) VALUES(?,?) ON CONFLICT(peer) DO UPDATE SET hub=excluded.hub",
-                    [peer, h],
+                    [contact, h],
                 ),
-                None => c.execute("DELETE FROM chat_hub WHERE peer=?", [peer]),
+                None => c.execute("DELETE FROM chat_hub WHERE peer=?", [contact]),
             }
             .map(|_| ())
         })

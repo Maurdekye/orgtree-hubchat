@@ -31,6 +31,7 @@
 // "wrong". Hubs on 127.0.0.1 / localhost can't be reached from the "phone".
 import type { Api, LogInfo, SetupLink, SetupState, Attachment, ChatSummary, DraftAnswers, SendRoute, Contact, HcEvent, HubRow, HubStatus, LinkEvent, LinkLookup, LinkRole, Message, NewOutgoing, OlderPage, Refetched, ParsedLink, Probe, PushState, Resolved, State, Thread } from "../api";
 import { toast } from "./toast";
+import { contactOf as chatContact, threadOf } from "./chatkey";
 import { cardStates } from "./questions";
 import { replyIds } from "./replies";
 
@@ -526,8 +527,14 @@ const pins: Record<string, string> = {};
 // messages that found no hub and wait for one (a pin change sends them)
 const parked = new Set<string>();
 function route(peer: string): SendRoute {
-  const c = contactOf(peer);
-  const listed = (c?.hubs || []).filter((u) => st.hubs.some((h) => h.url === u)).sort();
+  const contact = chatContact(peer);
+  const isThread = threadOf(peer) !== null;
+  const c = contactOf(contact);
+  const contactListed = (c?.hubs || []).filter((u) => st.hubs.some((h) => h.url === u)).sort();
+  const threadRow = isThread ? mockThreads.find((t) => t.key === peer) : undefined;
+  const listed = isThread
+    ? contactListed.filter((u) => threadRow?.hubs.includes(u))
+    : contactListed;
   const up = (u: string) => st.hubs.some((h) => h.url === u && h.state === "connected");
   const usable = listed.filter(up);
   const last = [...msgs].reverse().find((m) => m.peer === peer && m.outgoing && m.hub)?.hub;
@@ -536,9 +543,15 @@ function route(peer: string): SendRoute {
   const automatic = !listed.length
     ? st.hubs.map((h) => h.url).filter(up).sort()[0] ?? null
     : (last && usable.includes(last) ? last : usable[0]) ?? null;
-  const pinned = pins[peer] && st.hubs.some((h) => h.url === pins[peer]) ? pins[peer] : null;
+  const pinned = pins[contact] && st.hubs.some((h) => h.url === pins[contact]) ? pins[contact] : null;
   const next = pinned ? (usable.includes(pinned) ? pinned : null) : automatic;
-  return { pinned, automatic, next, hubs: listed.map((url) => ({ url, online: !!c?.online })) };
+  return {
+    pinned,
+    automatic,
+    next,
+    hubs: listed.map((url) => ({ url, online: !!c?.online })),
+    ...(isThread ? { contact_hubs: contactListed.map((url) => ({ url, online: !!c?.online })) } : {}),
+  };
 }
 
 async function upload(m: Message): Promise<boolean> {
@@ -983,11 +996,14 @@ export const mockApi: Api = {
   },
   sendRoute: async (peer) => route(peer),
   setSendHub: async (peer, hub) => {
-    if (hub) pins[peer] = hub; else delete pins[peer];
-    chatEv(peer);
+    const contact = chatContact(peer);
+    if (hub) pins[contact] = hub; else delete pins[contact];
+    const notify = new Set<string>([contact, peer]);
+    for (const t of mockThreads) if (t.contact === contact) notify.add(t.key);
+    for (const key of notify) chatEv(key);
     // what waited for a hub goes now, if it can (the core's sender wakes);
     // a message still on its way is not sent twice
-    for (const m of msgs) if (m.peer === peer && parked.delete(m.id) && m.state === "queued") void pipeline(m);
+    for (const m of msgs) if (chatContact(m.peer) === contact && parked.delete(m.id) && m.state === "queued") void pipeline(m);
   },
   markRead: async (peer) => {
     let n = 0;

@@ -38,14 +38,28 @@ impl Engine {
     }
 
     /// Add or remove a reaction on `message_id`. Routes ONLY to the hub(s)
-    /// holding `message_id` that support `"reactions"`, updates local SQLite
-    /// optimistically, emits `Event::ChatFilled`, and wakes parked sync loops.
+    /// holding `message_id` that support `"reactions"` (and when the contact
+    /// is pinned to a hub, ONLY to that pinned hub — never silently falling
+    /// back to another hub), updates local SQLite optimistically, emits
+    /// `Event::ChatFilled`, and wakes parked sync loops.
     pub fn react(&self, message_id: &str, emoji: &str, op: &str) -> Result<()> {
-        let hubs_holding = self.store.message_hubs(message_id)?;
+        let mut hubs_holding = self.store.message_hubs(message_id)?;
         if hubs_holding.is_empty() {
             return Err(Error::Invalid(
                 "This message hasn't been sent to a hub yet.".into(),
             ));
+        }
+        let pinned = match self.store.message(message_id)? {
+            Some(m) => self.store.send_hub(&m.peer)?,
+            None => None,
+        };
+        if let Some(pin) = pinned.as_deref() {
+            hubs_holding.retain(|u| u == pin);
+            if hubs_holding.is_empty() {
+                return Err(Error::Invalid(
+                    "This message isn't on this contact's pinned hub.".into(),
+                ));
+            }
         }
         let eligible: Vec<String> = hubs_holding
             .into_iter()
