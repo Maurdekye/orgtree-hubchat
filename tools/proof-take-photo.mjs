@@ -172,7 +172,13 @@ async function mountComposer(tag, { platform, web, isWebGlobal = false, env = {}
     setDraft: async () => {},
     composing: async () => {},
     send: sendImpl ?? (async () => {}),
-    setDraftCaptures: async (sources) => { draftCaptureLog.push([...sources]); },
+    setDraftCaptures: async (sources, sending = []) => {
+      draftCaptureLog.push({
+        drafts: [...sources],
+        sending: [...sending],
+        protected: [...new Set([...sources, ...sending])].sort(),
+      });
+    },
     fileInfo: async (src) => {
       if (fileInfos[src]) return fileInfos[src];
       if (files[src]) return files[src];
@@ -292,26 +298,33 @@ async function mountComposer(tag, { platform, web, isWebGlobal = false, env = {}
 // 2. Result handling: success (dedicated .camera URI, draft protection + post-send release, preserves text/reply/other attachments; thumbnail + Sketch pencil + remove + size limit), cancel, denied
 {
   const PHOTO_URI = 'content://dev.orgtree.hubchat.test.camera/camera/abc123/photo-20261207-143025.jpg';
+  const SECOND_URI = 'content://dev.orgtree.hubchat.test.camera/camera/ghi789/photo-20261207-143028.jpg';
   const HUGE_URI = 'content://dev.orgtree.hubchat.test.camera/camera/def456/photo-20261207-143026.jpg';
   let mode = 'success';
   let androidCalls = 0;
   let sendFails = false;
-  let draftAtSend = null;
+  let sendBarrier = null;
+  let snapAtSend = null;
+  let snapAtTakePhoto = null;
   let h;
   h = await mountComposer('results-android', {
     platform: 'android',
     web: false,
     fileInfos: {
       [PHOTO_URI]: { name: 'photo-20261207-143025.jpg', bytes: 42000 },
+      [SECOND_URI]: { name: 'photo-20261207-143028.jpg', bytes: 38000 },
       [HUGE_URI]: { name: 'photo-20261207-143026.jpg', bytes: 6 * 1024 * 1024 },
     },
     sendImpl: async () => {
-      draftAtSend = h.draftCaptureLog.at(-1) ?? null;
+      snapAtSend = h.draftCaptureLog.at(-1) ?? null;
+      if (sendBarrier) await sendBarrier;
       if (sendFails) throw new Error('staging failed');
     },
     takePhotoImpl: async () => {
       androidCalls += 1;
+      snapAtTakePhoto = h.draftCaptureLog.at(-1) ?? null;
       if (mode === 'success') return PHOTO_URI;
+      if (mode === 'second') return SECOND_URI;
       if (mode === 'oversize') return HUGE_URI;
       if (mode === 'cancel') return null;
       throw 'Camera access is off. Allow it in Android settings to take photos.';
@@ -348,7 +361,8 @@ async function mountComposer(tag, { platform, web, isWebGlobal = false, env = {}
     ta.value === 'Draft note kept' && !!replyBar && existingChip?.textContent.includes('existing.txt') && !h.host.querySelector('.comp-err'),
     { text: ta.value, hasReply: !!replyBar, existing: existingChip?.textContent, err: h.host.querySelector('.comp-err')?.textContent ?? null });
   check('Unsent draft protects Android camera capture via setDraftCaptures',
-    JSON.stringify(h.draftCaptureLog.at(-1)) === JSON.stringify([PHOTO_URI]),
+    JSON.stringify(h.draftCaptureLog.at(-1)?.drafts) === JSON.stringify([PHOTO_URI])
+      && JSON.stringify(h.draftCaptureLog.at(-1)?.protected) === JSON.stringify([PHOTO_URI]),
     h.draftCaptureLog);
 
   // Remove the photo and verify existing state stays and draft protection clears
@@ -358,28 +372,58 @@ async function mountComposer(tag, { platform, web, isWebGlobal = false, env = {}
   check('Remove: drops photo while keeping existing attachment and draft text',
     !!thumbRemove && !h.host.querySelector('.attthumb') && !!h.host.querySelector('.attchip') && ta.value === 'Draft note kept');
 
-  // 2a-send. Sending drops draft protection BEFORE api.send so admit_for can clean up immediately; failed send re-protects
+  // 2a-send. Interleaving: send #1 preparing while a 2nd Take a photo runs its sweep on an aged capture.
+  // PHOTO_URI must stay protected (in sending, never dropped to []) until staging commits, while drafts drops it so release_staged_source deletes it on commit.
   const itemsSend = await h.openClip();
   const takeBtnSend = itemsSend.find((b) => b.textContent.trim() === 'Take a photo');
   if (takeBtnSend) await h.m.act(async () => { takeBtnSend.click(); await sleep(40); });
   sendFails = false;
-  draftAtSend = null;
+  snapAtSend = null;
+  snapAtTakePhoto = null;
+  let releaseSend;
+  sendBarrier = new Promise((r) => { releaseSend = r; });
+  const logBeforeSend = h.draftCaptureLog.length;
   const sendBtnOk = h.host.querySelector('.sendbtn');
-  await h.m.act(async () => { sendBtnOk.click(); await sleep(40); });
-  check('Send flushes draft capture release before api.send so post-staging cleanup can delete cache dir',
-    Array.isArray(draftAtSend) && draftAtSend.length === 0,
-    { draftAtSend, log: h.draftCaptureLog });
+  await h.m.act(async () => { sendBtnOk.click(); await sleep(30); });
+  // While send #1 is still preparing in api.send (before admit_for commits), launch a 2nd Take a photo:
+  mode = 'second';
+  const itemsSecond = await h.openClip();
+  const takeBtnSecond = itemsSecond.find((b) => b.textContent.trim() === 'Take a photo');
+  if (takeBtnSecond) await h.m.act(async () => { takeBtnSecond.click(); await sleep(30); });
+  const logDuringPrepare = h.draftCaptureLog.slice(logBeforeSend);
+  const droppedDuringPrepare = logDuringPrepare.some((s) => !s.protected.includes(PHOTO_URI));
+  check('Interleaving: first capture stays protected during send preparation when a second Take a photo runs its sweep',
+    !droppedDuringPrepare
+      && JSON.stringify(snapAtSend?.drafts) === JSON.stringify([])
+      && JSON.stringify(snapAtSend?.sending) === JSON.stringify([PHOTO_URI])
+      && JSON.stringify(snapAtTakePhoto?.protected) === JSON.stringify([PHOTO_URI]),
+    { droppedDuringPrepare, snapAtSend, snapAtTakePhoto, logDuringPrepare });
+  // Now let send #1 commit staging and verify its sending ownership clears while the 2nd photo draft stays protected
+  await h.m.act(async () => { releaseSend(); sendBarrier = null; await sleep(40); });
+  check('Post-commit: sending ownership clears after api.send while second draft capture stays protected',
+    JSON.stringify(h.draftCaptureLog.at(-1)?.sending) === JSON.stringify([])
+      && JSON.stringify(h.draftCaptureLog.at(-1)?.drafts) === JSON.stringify([SECOND_URI]),
+    h.draftCaptureLog.at(-1));
+  const secondRemove = h.host.querySelector('button[aria-label="Remove photo-20261207-143028.jpg"]');
+  if (secondRemove) await h.m.act(async () => { secondRemove.click(); await sleep(20); });
+  mode = 'success';
 
-  // Failed send re-protects capture until resolved
+  // Failed send keeps capture continuously protected (never drops to [] before failure)
   const itemsFail = await h.openClip();
   const takeBtnFail = itemsFail.find((b) => b.textContent.trim() === 'Take a photo');
   if (takeBtnFail) await h.m.act(async () => { takeBtnFail.click(); await sleep(40); });
   sendFails = true;
-  draftAtSend = null;
+  snapAtSend = null;
+  const logBeforeFail = h.draftCaptureLog.length;
   await h.m.act(async () => { h.host.querySelector('.sendbtn').click(); await sleep(40); });
-  check('Failed send re-protects camera capture in draft capture set',
-    Array.isArray(draftAtSend) && draftAtSend.length === 0 && JSON.stringify(h.draftCaptureLog.at(-1)) === JSON.stringify([PHOTO_URI]),
-    { draftAtSend, log: h.draftCaptureLog });
+  const logDuringFail = h.draftCaptureLog.slice(logBeforeFail);
+  const droppedDuringFail = logDuringFail.some((s) => !s.protected.includes(PHOTO_URI));
+  check('Failed send leaves camera capture continuously protected (in sending during attempt, then drafts on failure)',
+    !droppedDuringFail
+      && JSON.stringify(snapAtSend?.sending) === JSON.stringify([PHOTO_URI])
+      && JSON.stringify(h.draftCaptureLog.at(-1)?.drafts) === JSON.stringify([PHOTO_URI])
+      && JSON.stringify(h.draftCaptureLog.at(-1)?.sending) === JSON.stringify([]),
+    { droppedDuringFail, snapAtSend, last: h.draftCaptureLog.at(-1), logDuringFail });
   sendFails = false;
 
   // Restore text + existing attachment for remaining checks

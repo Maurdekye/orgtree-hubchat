@@ -137,4 +137,76 @@ class PhotoCapturePolicyTest {
       root.deleteRecursively()
     }
   }
+
+  @Test fun agedCaptureSurvivesSecondCameraSweepWhileSendIsPreparingAndDeletesOnStagingCommit() {
+    val root = Files.createTempDirectory("hubchat-photo-handoff-").toFile()
+    try {
+      val now = 1_800_000_000_000L
+      val agedMs = now - PhotoCapturePolicy.STALE_MAX_AGE_MS - 3_600_000L // 25 hours old
+
+      fun makeAged(name: String, content: ByteArray): File {
+        val dir = File(root, name).apply { mkdirs() }
+        return File(dir, "photo-20261206-120000.jpg").apply {
+          writeBytes(content)
+          setLastModified(agedMs)
+        }
+      }
+
+      val sendingFile = makeAged("sending1", byteArrayOf(1, 2, 3, 4))
+      val sharedFile = makeAged("shared2", byteArrayOf(5, 6, 7, 8))
+      val failedFile = makeAged("failed3", byteArrayOf(9, 10, 11, 12))
+      val dualFile = makeAged("dual4", byteArrayOf(13, 14, 15, 16))
+      val abandonedFile = makeAged("abandoned5", byteArrayOf(17, 18, 19, 20))
+
+      val tracker = PhotoCapturePolicy.CaptureTracker()
+
+      // 1. Aged capture transitions from composer draft into in-flight sending (send preparing).
+      //    A second Take a photo triggers sweepStale before Engine::admit_for commits staging.
+      tracker.sync(drafts = listOf("shared2"), sending = listOf("sending1", "shared2", "failed3", "dual4", "dual4"))
+      PhotoCapturePolicy.sweepStale(root, now, tracker.protectedDirs())
+
+      assertTrue("aged capture preparing for send survives 2nd camera sweep", sendingFile.exists())
+      assertTrue("aged shared capture preparing for send survives 2nd camera sweep", sharedFile.exists())
+      assertTrue("aged capture in failed send path survives sweep while preparing", failedFile.exists())
+      assertTrue("aged dual-send capture survives sweep while preparing", dualFile.exists())
+      assertFalse("unreferenced 25h abandoned capture is still swept", abandonedFile.exists())
+
+      // 2. Engine::admit_for commits staging for sending1 -> released immediately (no other draft holds it).
+      val afterSending1 = tracker.onStagedRelease("sending1")
+      assertTrue(PhotoCapturePolicy.releaseCaptureDir(root, "sending1", afterSending1))
+      assertFalse("sending1 cache dir deleted immediately after staging commit", sendingFile.parentFile.exists())
+
+      // 3. Engine::admit_for commits staging for shared2 -> preserved because another unsent draft still holds it.
+      val afterShared2 = tracker.onStagedRelease("shared2")
+      assertFalse(PhotoCapturePolicy.releaseCaptureDir(root, "shared2", afterShared2))
+      assertTrue("shared2 survives post-commit release while another draft references it", sharedFile.exists())
+
+      // 4. Failed send for failed3 transitions atomically back to drafts (no onStagedRelease called).
+      tracker.sync(drafts = listOf("shared2", "failed3"), sending = listOf("dual4", "dual4"))
+      PhotoCapturePolicy.sweepStale(root, now, tracker.protectedDirs())
+      assertTrue("failed send capture stays protected against subsequent sweeps", failedFile.exists())
+
+      // 5. Two concurrent sends of dual4: first commit keeps dual4 alive for second send;
+      //    even if an unrelated sync replays the stale sending list before JS completes, deferred release cleans up once both end.
+      val afterDualFirst = tracker.onStagedRelease("dual4")
+      assertFalse(PhotoCapturePolicy.releaseCaptureDir(root, "dual4", afterDualFirst))
+      assertTrue("dual4 survives first commit while second send is still preparing", dualFile.exists())
+      val deferredEarly = tracker.sync(drafts = listOf("shared2", "failed3"), sending = listOf("dual4", "dual4"))
+      assertTrue("no deferred deletion while sends remain active", deferredEarly.isEmpty())
+      val afterDualSecond = tracker.onStagedRelease("dual4")
+      assertFalse("deferred path waits for active sending set to clear if count was replayed", PhotoCapturePolicy.releaseCaptureDir(root, "dual4", afterDualSecond))
+      val deferredDone = tracker.sync(drafts = listOf("shared2", "failed3"), sending = emptyList())
+      assertEquals(listOf("dual4"), deferredDone)
+      assertTrue(PhotoCapturePolicy.releaseCaptureDir(root, "dual4", tracker.protectedDirs()))
+      assertFalse("dual4 deleted once both sends finish", dualFile.parentFile.exists())
+
+      // 6. Relinquishing failed3 (send attempt gives it up) ends protection so stale sweep removes it.
+      tracker.sync(drafts = listOf("shared2"), sending = emptyList())
+      PhotoCapturePolicy.sweepStale(root, now, tracker.protectedDirs())
+      assertFalse("relinquished aged failed capture is no longer protected from sweep", failedFile.exists())
+      assertTrue("shared2 still protected by remaining draft", sharedFile.exists())
+    } finally {
+      root.deleteRecursively()
+    }
+  }
 }

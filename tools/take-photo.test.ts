@@ -286,14 +286,14 @@ test("Android camera cleanup releases staged captures after commit while protect
 
   const coreRs = readRepo("src-tauri/src/core.rs");
   assert.match(coreRs, /fn release_staged_source\(&self,\s*_source:\s*&str\)/);
-  assert.match(coreRs, /fn set_draft_captures\(&self,\s*_sources:\s*&\[String\]\)/);
+  assert.match(coreRs, /fn set_draft_captures\(&self,\s*_sources:\s*&\[String\],\s*_sending:\s*&\[String\]\)/);
 
   const androidRs = readRepo("src-tauri/src/android.rs");
   assert.match(androidRs, /fn release_staged_source\(&self,\s*source:\s*&str\)[\s\S]*"releaseCameraCapture"/);
-  assert.match(androidRs, /fn set_draft_captures\(&self,\s*sources:\s*&\[String\]\)[\s\S]*"setDraftCameraCaptures"/);
+  assert.match(androidRs, /fn set_draft_captures\(&self,\s*sources:\s*&\[String\],\s*sending:\s*&\[String\]\)[\s\S]*"setDraftCameraCaptures"/);
 
   const commandsRs = readRepo("src-tauri/src/commands.rs");
-  assert.match(commandsRs, /pub fn hc_set_draft_captures\(sources:\s*Vec<String>\)/);
+  assert.match(commandsRs, /pub fn hc_set_draft_captures\(sources:\s*Vec<String>,\s*sending:\s*Option<Vec<String>>\)/);
   assert.match(readRepo("src-tauri/src/lib.rs"), /commands::hc_set_draft_captures/);
 
   const mediaRs = readRepo("src-tauri/src/media.rs");
@@ -301,14 +301,21 @@ test("Android camera cleanup releases staged captures after commit while protect
 
   const connKt = readRepo("src-tauri/gen/android/app/src/main/java/dev/orgtree/hubchat/ConnectionService.kt");
   assert.match(connKt, /fun releaseCameraCapture\(uri:\s*String\)/);
-  assert.match(connKt, /fun setDraftCameraCaptures\(uris:\s*String\)/);
+  assert.match(connKt, /fun setDraftCameraCaptures\(uris:\s*String,\s*sendingUris:\s*String\)/);
 
   const photo = await loadPhotoModule();
   assert.equal(typeof photo.isCameraCaptureUri, "function");
   assert.equal(typeof photo.setComposerDraftCaptures, "function");
+  assert.equal(typeof photo.handoffDraftCapturesToSend, "function");
+  assert.equal(typeof photo.beginSendDraftCaptures, "function");
+  assert.equal(typeof photo.completeSendDraftCaptures, "function");
+  assert.equal(typeof photo.failSendDraftCaptures, "function");
+  assert.equal(typeof photo.restoreDraftCapturesToComposer, "function");
   assert.equal(typeof photo.retainFailedDraftCaptures, "function");
   assert.equal(typeof photo.clearFailedDraftCaptures, "function");
   assert.equal(typeof photo.activeDraftCaptures, "function");
+  assert.equal(typeof photo.activeSendingCaptures, "function");
+  assert.equal(typeof photo.activeProtectedCaptures, "function");
   assert.equal(typeof photo.flushDraftCaptureSync, "function");
   assert.equal(typeof photo.resetDraftCaptures, "function");
 
@@ -322,30 +329,73 @@ test("Android camera cleanup releases staged captures after commit while protect
   assert.equal(photo.isCameraCaptureUri("C:\\existing.txt"), false);
 
   photo.resetDraftCaptures();
-  const synced: string[][] = [];
-  const sync = async (uris: string[]) => { synced.push([...uris]); };
+  const synced: Array<{ drafts: string[]; sending: string[]; protected: string[] }> = [];
+  const sync = async (drafts: string[], sending: string[] = []) => {
+    synced.push({
+      drafts: [...drafts],
+      sending: [...sending],
+      protected: [...new Set([...drafts, ...sending])].sort(),
+    });
+  };
 
   // Unsent draft in composer A protects cap1 (non-camera paths are ignored)
   await photo.setComposerDraftCaptures("c1", [cap1, picked], sync);
   assert.deepEqual(photo.activeDraftCaptures(), [cap1]);
-  assert.deepEqual(synced.at(-1), [cap1]);
+  assert.deepEqual(photo.activeSendingCaptures(), []);
+  assert.deepEqual(photo.activeProtectedCaptures(), [cap1]);
+  assert.deepEqual(synced.at(-1), { drafts: [cap1], sending: [], protected: [cap1] });
 
-  // If composer B also references cap1, clearing composer A for send keeps cap1 protected
-  await photo.setComposerDraftCaptures("c2", [cap1], sync);
+  // Send handoff from composer A keeps cap1 continuously protected while preparing (never drops to [])
+  synced.length = 0;
+  await photo.handoffDraftCapturesToSend("c1", "msg-1", [cap1, picked], sync);
   await photo.setComposerDraftCaptures("c1", [], sync);
-  assert.deepEqual(photo.activeDraftCaptures(), [cap1]);
-
-  // Once composer B also clears cap1 (ready for send staging cleanup), protection drops
-  await photo.setComposerDraftCaptures("c2", [], sync);
+  await photo.beginSendDraftCaptures("msg-1", [cap1, picked], sync);
   await photo.flushDraftCaptureSync();
-  assert.deepEqual(photo.activeDraftCaptures(), []);
-  assert.deepEqual(synced.at(-1), []);
+  assert.ok(synced.length >= 1, "handoff must sync updated ownership");
+  for (const snap of synced) {
+    assert.ok(snap.protected.includes(cap1), "cap1 must never become unprotected before staging commits: " + JSON.stringify(snap));
+  }
+  assert.deepEqual(photo.activeDraftCaptures(), [], "composer A draft cleared so post-commit release can delete cap1");
+  assert.deepEqual(photo.activeSendingCaptures(), [cap1], "in-flight send holds cap1 against stale sweep");
+  assert.deepEqual(photo.activeProtectedCaptures(), [cap1]);
 
-  // Failed send re-protects cap1 until retried/cleared
-  await photo.retainFailedDraftCaptures("msg-fail-1", [cap1, picked], sync);
+  // Staging commit completes -> JS relinquishes sending ref
+  await photo.completeSendDraftCaptures("msg-1", sync);
+  assert.deepEqual(photo.activeProtectedCaptures(), []);
+
+  // Failed send keeps cap1 continuously protected across handoff -> fail -> retry -> restore (zero gap)
+  await photo.setComposerDraftCaptures("c1", [cap1], sync);
+  synced.length = 0;
+  await photo.handoffDraftCapturesToSend("c1", "msg-fail-1", [cap1], sync);
+  await photo.failSendDraftCaptures("msg-fail-1", [cap1], sync);
   assert.deepEqual(photo.activeDraftCaptures(), [cap1]);
-  await photo.clearFailedDraftCaptures("msg-fail-1", sync);
+  assert.deepEqual(photo.activeSendingCaptures(), []);
+  await photo.beginSendDraftCaptures("msg-fail-1", [cap1], sync);
   assert.deepEqual(photo.activeDraftCaptures(), []);
+  assert.deepEqual(photo.activeSendingCaptures(), [cap1]);
+  await photo.failSendDraftCaptures("msg-fail-1", [cap1], sync);
+  await photo.restoreDraftCapturesToComposer("c1", "msg-fail-1", [cap1], sync);
+  for (const snap of synced) {
+    assert.ok(snap.protected.includes(cap1), "cap1 must stay continuously protected across fail/retry/restore: " + JSON.stringify(snap));
+  }
+  assert.deepEqual(photo.activeDraftCaptures(), [cap1]);
+  assert.deepEqual(photo.activeSendingCaptures(), []);
+
+  // If composer B also references cap1 while composer A sends it, drafts still holds cap1 so post-commit release preserves it
+  await photo.setComposerDraftCaptures("c2", [cap1], sync);
+  await photo.handoffDraftCapturesToSend("c1", "msg-shared", [cap1], sync);
+  assert.deepEqual(photo.activeDraftCaptures(), [cap1], "composer B keeps cap1 in drafts");
+  assert.deepEqual(photo.activeSendingCaptures(), [cap1], "msg-shared holds cap1 in sending");
+  await photo.completeSendDraftCaptures("msg-shared", sync);
+  assert.deepEqual(photo.activeDraftCaptures(), [cap1], "composer B still protects cap1 after msg-shared completes");
+  await photo.setComposerDraftCaptures("c2", [], sync);
+  assert.deepEqual(photo.activeProtectedCaptures(), []);
+
+  // Discarding/giving up a failed send clears protection
+  await photo.retainFailedDraftCaptures("msg-giveup", [cap1, picked], sync);
+  assert.deepEqual(photo.activeProtectedCaptures(), [cap1]);
+  await photo.clearFailedDraftCaptures("msg-giveup", sync);
+  assert.deepEqual(photo.activeProtectedCaptures(), []);
   photo.resetDraftCaptures();
 });
 
