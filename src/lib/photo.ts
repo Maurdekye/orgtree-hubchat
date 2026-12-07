@@ -59,10 +59,110 @@ export function canTakePhoto(platform: "desktop" | "android", web: boolean, env?
   return isInstalledWebApp(env) && isPhoneBrowser(env);
 }
 
+function ascii4(b: Uint8Array, offset: number): string {
+  if (offset < 0 || offset + 4 > b.length) return "";
+  return String.fromCharCode(b[offset], b[offset + 1], b[offset + 2], b[offset + 3]);
+}
+
+const MIME_TO_EXT: Record<string, string> = {
+  "image/jpeg": "jpg",
+  "image/jpg": "jpg",
+  "image/png": "png",
+  "image/webp": "webp",
+  "image/gif": "gif",
+  "image/heic": "heic",
+  "image/heic-sequence": "heic",
+  "image/heif": "heif",
+  "image/heif-sequence": "heif",
+  "image/avif": "avif",
+  "image/avif-sequence": "avif",
+  "image/bmp": "bmp",
+  "image/tiff": "tif",
+};
+
+const NAME_TO_EXT: Record<string, string> = {
+  jpg: "jpg",
+  jpeg: "jpg",
+  png: "png",
+  webp: "webp",
+  gif: "gif",
+  heic: "heic",
+  heif: "heif",
+  avif: "avif",
+  bmp: "bmp",
+  tif: "tif",
+  tiff: "tif",
+};
+
+const AVIF_BRANDS = new Set(["avif", "avis"]);
+const HEIC_BRANDS = new Set(["heic", "heix", "hevc", "hevx"]);
+const HEIF_BRANDS = new Set(["mif1", "msf1", "heif"]);
+
+/**
+ * Sniff an image file extension from its leading magic bytes without transcoding.
+ * Falls back to `mimeType` and then `fileName` only when magic bytes are unrecognized.
+ */
+export function sniffImageExtension(bytes: Uint8Array, mimeType?: string, fileName?: string): string {
+  // JPEG: FF D8 FF
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "jpg";
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    bytes.length >= 8 &&
+    bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 &&
+    bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a
+  ) return "png";
+  // WebP: RIFF....WEBP
+  if (bytes.length >= 12 && ascii4(bytes, 0) === "RIFF" && ascii4(bytes, 8) === "WEBP") return "webp";
+  // GIF: GIF87a / GIF89a
+  if (
+    bytes.length >= 6 &&
+    ascii4(bytes, 0) === "GIF8" &&
+    (bytes[4] === 0x37 || bytes[4] === 0x39) &&
+    bytes[5] === 0x61
+  ) return "gif";
+  // ISO-BMFF (HEIC / HEIF / AVIF): ....ftyp<major><minor><compat...>
+  if (bytes.length >= 12 && ascii4(bytes, 4) === "ftyp") {
+    const major = ascii4(bytes, 8).toLowerCase();
+    if (AVIF_BRANDS.has(major)) return "avif";
+    if (HEIC_BRANDS.has(major)) return "heic";
+    const boxSize = ((bytes[0] << 24) | (bytes[1] << 16) | (bytes[2] << 8) | bytes[3]) >>> 0;
+    const end = boxSize >= 16 ? Math.min(bytes.length, boxSize) : bytes.length;
+    let foundHeic = false;
+    let foundHeif = HEIF_BRANDS.has(major);
+    for (let i = 16; i + 4 <= end; i += 4) {
+      const brand = ascii4(bytes, i).toLowerCase();
+      if (AVIF_BRANDS.has(brand)) return "avif";
+      if (HEIC_BRANDS.has(brand)) foundHeic = true;
+      else if (HEIF_BRANDS.has(brand)) foundHeif = true;
+    }
+    if (foundHeic) return "heic";
+    if (foundHeif) return "heif";
+  }
+  // BMP: BM
+  if (bytes.length >= 2 && bytes[0] === 0x42 && bytes[1] === 0x4d) return "bmp";
+  // TIFF: II*\0 or MM\0*
+  if (
+    bytes.length >= 4 &&
+    ((bytes[0] === 0x49 && bytes[1] === 0x49 && bytes[2] === 0x2a && bytes[3] === 0x00) ||
+      (bytes[0] === 0x4d && bytes[1] === 0x4d && bytes[2] === 0x00 && bytes[3] === 0x2a))
+  ) return "tif";
+
+  const mime = (mimeType ?? "").split(";")[0].trim().toLowerCase();
+  if (mime && mime in MIME_TO_EXT) return MIME_TO_EXT[mime];
+
+  const dot = (fileName ?? "").lastIndexOf(".");
+  if (dot >= 0) {
+    const rawExt = (fileName ?? "").slice(dot + 1).trim().toLowerCase();
+    if (rawExt in NAME_TO_EXT) return NAME_TO_EXT[rawExt];
+  }
+  return "jpg";
+}
+
 const two = (n: number) => String(n).padStart(2, "0");
 
-/** photo-YYYYMMDD-HHMMSS.jpg in local time. */
-export function photoName(when: Date = new Date()): string {
+/** photo-YYYYMMDD-HHMMSS.<ext> in local time (defaulting to .jpg). */
+export function photoName(when: Date = new Date(), ext = "jpg"): string {
+  const cleanExt = ext.replace(/^\.+/, "").toLowerCase().replace(/[^a-z0-9]/g, "") || "jpg";
   const d =
     when.getFullYear() +
     two(when.getMonth() + 1) +
@@ -71,7 +171,7 @@ export function photoName(when: Date = new Date()): string {
     two(when.getHours()) +
     two(when.getMinutes()) +
     two(when.getSeconds());
-  return "photo-" + d + ".jpg";
+  return "photo-" + d + "." + cleanExt;
 }
 
 /** Menu items for the composer's paperclip button. */
@@ -87,4 +187,76 @@ export function composerAttachEntries(opts: {
   }
   items.push({ label: "New Sketch", icon: "edit", run: opts.onSketch });
   return items;
+}
+
+// ------------------------------------------------ Android draft capture tracking
+// Tracks Android dedicated-camera-provider URIs currently referenced by any unsent
+// composer draft (or retained failed send) so neither post-staging cleanup nor
+// stale-cache sweep deletes an active draft's capture.
+const CAMERA_CAPTURE_RE = /^content:\/\/[^/]+\.camera\/camera\/[A-Za-z0-9_-]+\/[^/]+$/;
+
+export function isCameraCaptureUri(source: string): boolean {
+  return CAMERA_CAPTURE_RE.test(source);
+}
+
+const draftRefs = new Map<string, Set<string>>();
+let lastSyncedKey = "";
+let pendingSync: Promise<void> = Promise.resolve();
+
+export function activeDraftCaptures(): string[] {
+  const all = new Set<string>();
+  for (const set of draftRefs.values()) {
+    for (const uri of set) all.add(uri);
+  }
+  return [...all].sort();
+}
+
+function enqueueSync(sync: ((uris: string[]) => Promise<void>) | undefined, force = false): Promise<void> {
+  const uris = activeDraftCaptures();
+  const key = uris.join("\n");
+  if (!force && key === lastSyncedKey) return pendingSync;
+  lastSyncedKey = key;
+  if (!sync) return pendingSync;
+  pendingSync = pendingSync.then(() => sync(uris)).catch(() => {});
+  return pendingSync;
+}
+
+export function setComposerDraftCaptures(
+  key: string,
+  sources: readonly string[],
+  sync?: (uris: string[]) => Promise<void>,
+): Promise<void> {
+  const filtered = sources.filter(isCameraCaptureUri);
+  if (filtered.length) draftRefs.set(key, new Set(filtered));
+  else draftRefs.delete(key);
+  return enqueueSync(sync, false);
+}
+
+export function retainFailedDraftCaptures(
+  messageId: string,
+  sources: readonly string[],
+  sync?: (uris: string[]) => Promise<void>,
+): Promise<void> {
+  return setComposerDraftCaptures("failed:" + messageId, sources, sync);
+}
+
+export function clearFailedDraftCaptures(
+  messageId: string,
+  sync?: (uris: string[]) => Promise<void>,
+): Promise<void> {
+  return setComposerDraftCaptures("failed:" + messageId, [], sync);
+}
+
+export function forceSyncDraftCaptures(sync?: (uris: string[]) => Promise<void>): Promise<void> {
+  return enqueueSync(sync, true);
+}
+
+export function flushDraftCaptureSync(): Promise<void> {
+  return pendingSync;
+}
+
+export function resetDraftCaptures(): void {
+  draftRefs.clear();
+  lastSyncedKey = "";
+  pendingSync = Promise.resolve();
 }

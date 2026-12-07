@@ -8,6 +8,7 @@ export { TYPING_WINDOW_MS } from "./typing";
 import { forgetDraftAnswers } from "./answers";
 import { forgetSketches } from "./sketch";
 import { api, type ChatSummary, type Contact, type HcEvent, type Message, type NewOutgoing, type OlderPage, type SendRoute, type State, type Thread, type TransferView } from "../api";
+import { clearFailedDraftCaptures, flushDraftCaptureSync, retainFailedDraftCaptures } from "./photo";
 import { errText } from "./native";
 import { shownThread, threadOf } from "./chatkey";
 import { toast } from "./toast";
@@ -435,7 +436,7 @@ export async function prepareSend(message: NewOutgoing, retainedDraft?: Preparat
     // (every draft save and clear of a send says which thread the send was written in: `message.of`)
     await api.setDraft(message.peer, retainedDraft?.body ?? message.body, message.of);
     if (!mine()) return;
-    await api.send(message);
+    await sendMessage(message);
     if (!mine()) return;
     if (!retainedDraft) {
       noteDraft(message.peer, "");
@@ -453,10 +454,22 @@ export async function prepareSend(message: NewOutgoing, retainedDraft?: Preparat
 
 // ------------------------------------------------------- just-sent bubbles
 // Enter shows the bubble at once from a local row (lib/outgoing.ts); the core calls run after it, and the stored row replaces it.
+const syncDraftCaptures = (sources: string[]) => api.setDraftCaptures(sources);
+async function sendMessage(m: NewOutgoing): Promise<void> {
+  void clearFailedDraftCaptures(m.id, syncDraftCaptures);
+  await flushDraftCaptureSync();
+  try {
+    await api.send(m);
+  } catch (e) {
+    const sources = (m.attachments ?? []).map((a) => a.source);
+    void retainFailedDraftCaptures(m.id, sources, syncDraftCaptures);
+    throw e;
+  }
+}
 const localSubs = new Set<() => void>();
 const outgoing = new Outgoing({
   saveDraft: (m) => api.setDraft(m.peer, m.body, m.of),
-  send: (m) => api.send(m),
+  send: (m) => sendMessage(m),
   sentOk: async (m) => { noteDraft(m.peer, ""); await api.setDraft(m.peer, "", m.of).catch(() => {}); void refreshChats(); },
   now: () => new Date().toISOString(),
   changed: () => localSubs.forEach((f) => f()),
@@ -498,7 +511,7 @@ export function discardLocal(id: string) {
   // 2026-12-04, HC-22: it stayed for good).
   const held = outgoing.find(id);
   if (held?.of && threadOf(held.peer) && getSnap().threads.find((t) => t.key === held.peer)?.of !== held.of) {
-    if (warnedDiscards.has(id)) { warnedDiscards.delete(id); outgoing.discard(id); return; }
+    if (warnedDiscards.has(id)) { warnedDiscards.delete(id); outgoing.discard(id); void clearFailedDraftCaptures(id, syncDraftCaptures); return; }
     warnedDiscards.add(id); toast(DISCARD_OTHER_THREAD); return;
   }
   const m = outgoing.discard(id);

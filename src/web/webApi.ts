@@ -10,8 +10,7 @@ import type { InvokeArgs, InvokeOptions } from "@tauri-apps/api/core";
 import { makeApi, type Api, type Probe } from "../api";
 import { installWebNative } from "../lib/native";
 import { deviceName, layout } from "./device";
-import { pickFile, pickFilesToSend, pickedText, takePhotoFile } from "./files";
-import { photoName } from "../lib/photo";
+import { pickFile, pickFilesToSend, pickedText, stageWebPhoto, takePhotoFile } from "./files";
 import { saveFile, saveText } from "./save";
 import { scanQr } from "./scan";
 import { serverName, suggestedHubs } from "./suggest";
@@ -215,6 +214,7 @@ export async function openCore(takeOver = false): Promise<Core | null> {
   /** One command of src/api.ts: the core's, but for what only the page can do. */
   const invoke = <T>(cmd: string, args?: InvokeArgs, options?: InvokeOptions): Promise<T> => {
     if (cmd === "hc_save_recovery") return saveRecovery() as Promise<T>;
+    if (cmd === "hc_set_draft_captures") return Promise.resolve(undefined as T);
     if (cmd === "hc_take_pending_chat") return Promise.resolve(takePendingChat()) as Promise<T>;
     if (cmd === "hc_set_notifications") return setNotifications((args ?? {}) as { enabled: boolean; preview: boolean; sound: boolean; reactions?: boolean }) as Promise<T>;
     if (cmd === "hc_start_over" || cmd === "hc_sign_out") {
@@ -268,7 +268,7 @@ export async function openCore(takeOver = false): Promise<Core | null> {
     takePhoto: async () => {
       const file = await takePhotoFile();
       if (!file) return null;
-      return await keepFile(file, photoName(new Date()));
+      return await stageWebPhoto(file, keepFile);
     },
     saveKeyFileTo: () => Promise.resolve(KEY_FILE_DEST),
     suggestedHubs: tellSuggested,

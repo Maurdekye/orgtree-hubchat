@@ -2,6 +2,7 @@
 // path; a page has the file itself, so it stands in the commands' arguments
 // as a token ("web-file:3:hubchat-key.hubchat-key") that webApi.ts swaps for
 // what the core needs.
+import { photoName, sniffImageExtension } from "../lib/photo.ts";
 
 const PREFIX = "web-file:";
 const picked = new Map<string, File>();
@@ -80,6 +81,20 @@ export function takePhotoFile(doc: Document = document): Promise<File | null> {
     doc.body.appendChild(input);
     input.click();
   });
+}
+
+/**
+ * Stage a Web camera photo without transcoding: preserve the original bytes verbatim
+ * and pick the filename extension from the sniffed magic bytes (falling back to MIME/name).
+ */
+export async function stageWebPhoto(
+  file: File,
+  keepFile: (blob: Blob, name: string) => Promise<string>,
+  when: Date = new Date(),
+): Promise<string> {
+  const head = new Uint8Array(await file.slice(0, 32).arrayBuffer());
+  const ext = sniffImageExtension(head, file.type, file.name);
+  return await keepFile(file, photoName(when, ext));
 }
 
 /** The text of a file picked with `pickFile`, at most `limit` bytes of it. Rejects with a sentence. */

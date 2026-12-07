@@ -1083,6 +1083,7 @@ export const mockApi: Api = {
     const bytes = new Uint8Array(await picture(name, true));
     return await mockApi.savePasted(name, bytes);
   },
+  setDraftCaptures: async () => {},
   attachmentPreview: async (messageId, localId) => {
     const m = find(messageId); const a = m?.attachments.find((x) => x.local_id === localId);
     if (!m || !a) throw "no such attachment";

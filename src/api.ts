@@ -741,6 +741,8 @@ export const makeApi = ({ invoke, listen, mediaUrl }: Transport) => ({
   fileInfo: (source: string) => invoke<{ name: string; bytes: number }>("hc_file_info", { source }),
   /** Android: open the system camera and return its staged FileProvider content:// URI, or null on cancel. */
   takePhoto: () => invoke<string | null>("hc_take_photo"),
+  /** Android: keep the camera cache aware of captures still referenced by unsent drafts. */
+  setDraftCaptures: (sources: string[]) => invoke<void>("hc_set_draft_captures", { sources }),
   /** An image attachment's bytes for its preview (fetched from the hub once
    *  if this device hasn't got it; never into Downloads). */
   attachmentPreview: (messageId: string, localId: string) => invoke<ArrayBuffer>("hc_attachment_preview", { messageId, localId }),

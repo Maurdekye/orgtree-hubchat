@@ -9,7 +9,7 @@ import { bytes, fileTitle, isLong, MAX_FILES, num, utf8Len } from "../lib/format
 import { imageType, isImage, isPastedImage, MAX_PASTED_BYTES, needsNativePaste, pastedFiles, pastedName, thumbable, useFilePreview } from "../lib/images";
 import { openMenu, pasteInto } from "../lib/ctxmenu";
 import { errText, pickFiles, takePhoto } from "../lib/native";
-import { canTakePhoto, composerAttachEntries } from "../lib/photo";
+import { canTakePhoto, clearFailedDraftCaptures, composerAttachEntries, forceSyncDraftCaptures, setComposerDraftCaptures } from "../lib/photo";
 import { displayName, kindOf, limitFor, msgTime, preview } from "../lib/peers";
 // `peer` is the chat's key (docs/threads.md): drafts, sends and typing go by it; who the chat is with is its contact
 import { contactOf, threadOf } from "../lib/chatkey";
@@ -443,7 +443,7 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
   const attsRef = useRef(atts);
   attsRef.current = atts;
   const addFiles = async (sources: string[]) => {
-    if (getPreparation(peer)?.phase === "preparing") return;
+    if (getPreparation(peer)?.phase === "preparing") return null;
     clearPreparation(peer);
     setErr(null);
     const next = [...attsRef.current];
@@ -454,6 +454,7 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
       catch (e) { setErr("Can't attach " + ((!source.startsWith("content://") && source.split(/[\\/]/).pop()) || "that file") + ": " + errText(e)); }
     }
     setAtts(next);
+    return next;
   };
   useImperativeHandle(ref, () => ({ addFiles: (sources) => { if (!document.querySelector(".modal.sketch, .sketch-scr")) void addFiles(sources); }, focus: () => ta.current?.focus(), busy: () => sending }));
   // a file pasted into the box joins the attachments, an image since user 23:40Z and any file now (symmetry audit
@@ -508,6 +509,10 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
   takeRef.current = takeSketch;
   useEffect(() => (off ? undefined : registerBox(peer, (png, reply, m) => takeRef.current(png, reply, m))), [peer, off]);
   // the paperclip folds out: attach files, take a photo (Android / installed phone Web), or new sketch
+  const [draftKey] = useState(() => "composer:" + newId());
+  const syncDrafts = (sources: string[]) => api.setDraftCaptures(sources);
+  useEffect(() => { void setComposerDraftCaptures(draftKey, atts.map((a) => a.source), syncDrafts); }, [atts, draftKey]);
+  useEffect(() => () => { void setComposerDraftCaptures(draftKey, [], syncDrafts); }, [draftKey]);
   const peerRef = useRef(peer);
   peerRef.current = peer;
   useEffect(() => { peerRef.current = peer; return () => { peerRef.current = ""; }; }, [peer]);
@@ -535,8 +540,10 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
       if (peerRef.current === targetPeer) setErr(errText(e));
       return;
     }
-    if (!source || peerRef.current !== targetPeer) return;
-    await addFiles([source]);
+    if (!source) return;
+    if (peerRef.current !== targetPeer) { void forceSyncDraftCaptures(syncDrafts); return; }
+    const added = await addFiles([source]);
+    if (!added?.some((a) => a.source === source)) { void forceSyncDraftCaptures(syncDrafts); }
   };
 
   const send = async () => {
@@ -557,6 +564,7 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
     // The bubble shows and the box empties at once; the draft save, the send and the draft clear run after, unwaited.
     setText(""); setCaret(0); setSelection({ key: null, index: -1, pick: null }); setShownState({ key: null, count: MENU_STEP }); setDismissedAt(null);
     setAtts([]); setErr(null);
+    void setComposerDraftCaptures(draftKey, [], syncDrafts);
     noteDraft(peer, "");
     submitOutgoing(message);
     onSent(message);
@@ -570,8 +578,8 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
     if (!restore) return;
     takeRestore(peer);
     // (never one written in another thread of this name: `discardLocal` keeps those where they are)
-    if (restore.msg.of && restore.msg.of !== ofs.current.get(peer)) return;
-    if (!restore.overwrite && (textRef.current.trim() !== "" || attsRef.current.length > 0)) return;
+    if (restore.msg.of && restore.msg.of !== ofs.current.get(peer)) { void clearFailedDraftCaptures(restore.msg.id, syncDrafts); return; }
+    if (!restore.overwrite && (textRef.current.trim() !== "" || attsRef.current.length > 0)) { void clearFailedDraftCaptures(restore.msg.id, syncDrafts); return; }
     if (saveT.current) { clearTimeout(saveT.current); saveT.current = null; }
     clearPreparation(peer);
     const m = restore.msg;
@@ -581,6 +589,8 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
     setShownState({ key: null, count: MENU_STEP });
     setDismissedAt(null);
     setAtts(m.attachments ?? []);
+    void setComposerDraftCaptures(draftKey, (m.attachments ?? []).map((a) => a.source), syncDrafts);
+    void clearFailedDraftCaptures(m.id, syncDrafts);
     setErr(null);
     noteDraft(peer, m.body);
     if (restore.overwrite) {
