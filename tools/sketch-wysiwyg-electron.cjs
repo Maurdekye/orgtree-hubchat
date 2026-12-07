@@ -22,7 +22,8 @@ const CASES = {
   'pin-edit': { scene: 'reedit', words: 'use the brand red' },
   'text-edit': { scene: 'reedit', words: 'Login card v2' },
 };
-const HIDE = '.sk-inline>.sk-inline-in,.sk-inline-in{caret-color:transparent!important;outline:none!important}';
+// the pin's × (delete) is editing chrome beside the words, not the words: hidden with the caret and outline
+const HIDE = '.sk-inline>.sk-inline-in,.sk-inline-in{caret-color:transparent!important;outline:none!important}.sk-inline-del{visibility:hidden!important}';
 
 app.whenReady().then(async () => {
   const s = session.defaultSession;
@@ -33,7 +34,7 @@ app.whenReady().then(async () => {
     const checks = [];
     const check = (n, ok, detail) => checks.push({ name: n, ok: !!ok, ...(detail === undefined ? {} : { detail }) });
     const W = platform === 'desktop' ? 1000 : 390, H = 720;
-    const win = new BrowserWindow({ show: true, width: W, height: H, useContentSize: true, frame: false, enableLargerThanScreen: true, webPreferences: { backgroundThrottling: false, offscreen: true } });
+    const win = new BrowserWindow({ show: true, width: W, height: H, useContentSize: true, frame: false, enableLargerThanScreen: true, webPreferences: { backgroundThrottling: false, offscreen: { deviceScaleFactor: scale } } });
     win.setContentSize(W, H);
     win.webContents.setAudioMuted(true);
     const js = code => win.webContents.executeJavaScript(code);
@@ -105,7 +106,7 @@ app.whenReady().then(async () => {
       const d = diff(typing, committed), ti = diff(before, typing), ci = diff(before, committed);
       const tol = Math.ceil(scale); // 1 CSS px in device px
       const near = !!ti.box && !!ci.box && ti.box.every((v, i) => Math.abs(v - ci.box[i]) <= tol);
-      check('typing and committed pages are the same picture (no pixel differs; caret and outline hidden)', d.n === 0, d);
+      check('typing and committed pages are the same picture (no pixel differs; caret, outline and × hidden)', d.n === 0, d);
       check('the ink the edit adds sits in the same box while typing and once committed, within 1 CSS px', near, { typing: ti.box, committed: ci.box, tol });
       check('the edit drew something', ci.n > 0, ci);
       check('the captures are the sheet at this scale', committed.size.width === Math.floor(page.w) * scale, { size: committed.size, w: page.w });
@@ -113,7 +114,7 @@ app.whenReady().then(async () => {
       fs.writeFileSync(path.join(out, `${name}-${platform}-committed.png`), committed.img.toPNG());
       // side by side for people: typing (caret, outline) | committed
       const pw = Math.ceil((shown.size.width * 2 + 12 * scale) / scale), ph = Math.ceil(shown.size.height / scale);
-      const pair = new BrowserWindow({ show: true, width: pw, height: ph, useContentSize: true, frame: false, enableLargerThanScreen: true, webPreferences: { offscreen: true } });
+      const pair = new BrowserWindow({ show: true, width: pw, height: ph, useContentSize: true, frame: false, enableLargerThanScreen: true, webPreferences: { offscreen: { deviceScaleFactor: scale } } });
       pair.setContentSize(pw, ph);
       const img = (x) => `<img style="width:${x.size.width / scale}px;height:${x.size.height / scale}px;display:block" src="${x.img.toDataURL()}">`;
       await pair.loadURL('data:text/html,' + encodeURIComponent(`<body style="margin:0;background:#888;display:flex;gap:12px">${img(shown)}${img(committed)}</body>`));
