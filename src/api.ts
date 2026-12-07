@@ -224,6 +224,13 @@ export interface Reaction {
   at: string;
 }
 
+/** One locally queued reaction waiting to send on a message (e.g. while pinned hub is away or lacks the message). */
+export interface PendingReaction {
+  emoji: string;
+  op: "add" | "remove";
+  not_on_pinned_hub?: boolean;
+}
+
 export interface Message {
   id: string;
   /** The key of the chat it is in: the contact's address, or `<address>/<thread>` for a message in a thread. */
@@ -257,6 +264,8 @@ export interface Message {
   forward?: ForwardMark | null;
   /** Active emoji reactions on this message (Mail hub 2.9.0, feature `reactions`). */
   reactions?: Reaction[];
+  /** Locally queued reactions waiting to send on this message. */
+  pending_reactions?: PendingReaction[];
 }
 
 /** What a forward says about its original, as its sender states it (the hub does not check it). */

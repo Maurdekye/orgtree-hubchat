@@ -148,18 +148,24 @@ interface Props extends MsgHandlers {
   reactCtx?: { hubs: readonly HubStatus[]; blocked: boolean; lockedClosed: boolean; leftover: boolean; threadGone: boolean; me: string | null };
 }
 
-/** Pill bar rendered beneath `.row` only when a message has >= 1 reaction.
+/** Pill bar rendered beneath `.row` only when a message has >= 1 active or queued reaction.
  *  Reads `useSnap()` only when mounted so messages without reactions keep zero store subscriptions. */
 function ReactionBar({ m, gate, onReact }: { m: Message; gate: ReactGateResult; onReact?: (m: Message, emoji: string) => void }) {
   const snap = useSnap();
   const platform = usePlatform();
   const me = snap.state?.me?.address;
   const pills = useMemo(() => aggregateReactions(m.reactions, me), [m.reactions, me]);
+  const pending = m.pending_reactions ?? [];
+  const pendingByEmoji = useMemo(() => new Map(pending.map((r) => [r.emoji, r])), [pending]);
+  const extraPending = useMemo(
+    () => pending.filter((r) => !pills.some((p) => p.emoji === r.emoji)),
+    [pending, pills],
+  );
   const [sheetOpen, setSheetOpen] = useState(false);
   const lpTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lpFired = useRef(false);
 
-  if (!pills.length) return null;
+  if (!pills.length && !extraPending.length) return null;
   const interactive = !!onReact && gate.ok;
 
   const clearLp = () => {
@@ -183,17 +189,24 @@ function ReactionBar({ m, gate, onReact }: { m: Message; gate: ReactGateResult; 
     <>
       <div className="reacts" role="group" aria-label="Reactions">
         {pills.map((p) => {
-          const tip = gate.needsHubUpdate
+          const pend = pendingByEmoji.get(p.emoji);
+          const baseTip = gate.needsHubUpdate
             ? reactionTooltip(p, snap.byAddr, me, false) + " · " + gate.reason
             : reactionTooltip(p, snap.byAddr, me, interactive);
+          const waitTip = pend
+            ? pend.not_on_pinned_hub
+              ? " · Waiting: this message isn't on the pinned hub"
+              : " · Waiting to send"
+            : "";
           return (
             <button
               key={p.emoji}
               type="button"
-              className={"react-badge" + (p.mine ? " mine" : "")}
+              className={"react-badge" + (p.mine ? " mine" : "") + (pend ? " pending" + (pend.op === "remove" ? " removing" : "") : "")}
+              data-pending={pend?.op}
               aria-pressed={p.mine}
-              aria-label={p.emoji + (p.count >= 2 ? " " + p.count : "") + (p.mine ? ", you reacted" : "")}
-              title={tip}
+              aria-label={p.emoji + (p.count >= 2 ? " " + p.count : "") + (p.mine ? ", you reacted" : "") + (pend ? ", waiting to send" : "")}
+              title={baseTip + waitTip}
               disabled={!interactive}
               onPointerDown={onPillDown}
               onPointerUp={clearLp}
@@ -207,6 +220,34 @@ function ReactionBar({ m, gate, onReact }: { m: Message; gate: ReactGateResult; 
             >
               <span className="react-em">{p.emoji}</span>
               {p.count >= 2 ? <span className="react-n">{p.count}</span> : null}
+              {pend ? <span className="react-pend" aria-hidden="true"><Icon name="schedule" /></span> : null}
+            </button>
+          );
+        })}
+        {extraPending.map((pend) => {
+          const waitTip = pend.not_on_pinned_hub
+            ? "Waiting: this message isn't on the pinned hub"
+            : "Waiting to send";
+          const label = pend.op === "remove"
+            ? "Removing your reaction · " + waitTip
+            : "Your reaction · " + waitTip;
+          return (
+            <button
+              key={"pend-" + pend.emoji}
+              type="button"
+              className={"react-badge mine pending" + (pend.op === "remove" ? " removing" : "")}
+              data-pending={pend.op}
+              aria-pressed={pend.op === "add"}
+              aria-label={pend.emoji + ", " + label}
+              title={label}
+              disabled={!interactive}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (interactive) onReact!(m, pend.emoji);
+              }}
+            >
+              <span className="react-em">{pend.emoji}</span>
+              <span className="react-pend" aria-hidden="true"><Icon name="schedule" /></span>
             </button>
           );
         })}
@@ -549,7 +590,7 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
           </div>
         ) : null}
       </div>
-      {m.reactions?.length ? <ReactionBar m={m} gate={reactGate} onReact={onReact} /> : null}
+      {(m.reactions?.length || m.pending_reactions?.length) ? <ReactionBar m={m} gate={reactGate} onReact={onReact} /> : null}
       {pickerAnchor && onReact && reactGate.ok ? (
         <ReactionPicker anchor={pickerAnchor} mine={mineSet} onPick={(emoji) => onReact(m, emoji)} onClose={closePicker} />
       ) : null}

@@ -319,6 +319,10 @@ input:focus-visible, textarea:focus-visible { outline: none; }
 .react-badge:disabled { cursor: default; opacity: .78; }
 .react-badge .react-em { font-size: 14px; line-height: 1; }
 .react-badge .react-n { font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.react-badge.pending { border-style: dashed; opacity: .88; }
+.react-badge.pending.removing { text-decoration: line-through; opacity: .72; }
+.react-badge .react-pend { display: inline-flex; align-items: center; color: var(--muted); }
+.react-badge .react-pend .ic { width: 12px; height: 12px; }
 
 .pop.react-picker { position: fixed; display: flex; align-items: center; gap: 2px; padding: 4px; border-radius: 12px; background: var(--panel); border: 1px solid var(--line); box-shadow: var(--shadow-lg); min-width: 0; z-index: 95; }
 .react-pick, .ctx-react { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border: 0; border-radius: 8px; background: transparent; font-size: 18px; line-height: 1; cursor: pointer; }

@@ -82,7 +82,11 @@ impl Engine {
                                 let _permit = permit;
                                 match e.send_one_on(&id, route).await {
                                     Ok(false) => {
-                                        let _ = e.store.defer_send(&id, &hub, unix_ms());
+                                        if e.store.send_hub(&m_peer(&e, &id)).ok().flatten().as_deref().is_some_and(|p| p != hub) {
+                                            e.queue_changed.notify_one();
+                                        } else {
+                                            let _ = e.store.defer_send(&id, &hub, unix_ms());
+                                        }
                                     }
                                     Err(Error::FilePaused) => {},
                                     Err(ref err) if transient(err) => {

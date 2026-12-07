@@ -2404,6 +2404,7 @@ impl Engine {
     pub fn set_send_hub(&self, peer: &str, hub: Option<&str>) -> Result<()> {
         let contact = crate::chat::contact(peer);
         self.store.set_send_hub(contact, hub)?;
+        self.store.wake_contact_send_retries(contact)?;
         let mut notify = std::collections::BTreeSet::new();
         notify.insert(contact.to_owned());
         notify.insert(peer.to_owned());
@@ -2413,9 +2414,11 @@ impl Engine {
             }
         }
         for key in notify {
-            self.host.event(Event::Chat { peer: key });
+            self.host.event(Event::Chat { peer: key.clone() });
+            self.host.event(Event::ChatFilled { peer: key });
         }
         self.queue_changed.notify_one();
+        self.status_wake.notify_waiters();
         Ok(())
     }
 
@@ -2528,6 +2531,11 @@ impl Engine {
     pub(super) fn route_of(&self, m: &Message, connected: &[(String, HubClient, u64)]) -> Result<Option<(String, HubClient, u64)>> {
         let only = m.attachments.iter().find(|a| a.state == "uploaded" && a.staged_path.is_none() && a.source.is_none()).and_then(|a| a.hub.as_deref());
         if let Some(hub) = only {
+            // Re-check the contact's current pin at drain time: never bypass the pin
+            // to send a hub-only forward through another hub.
+            if self.store.send_hub(&m.peer)?.as_deref().is_some_and(|p| p != hub) {
+                return Ok(None);
+            }
             // a hub that was removed since: the usual route, which says the file is missing
             if self.hubs.lock().unwrap().contains_key(hub) {
                 return Ok(connected.iter().find(|(u, _, _)| u == hub).cloned());
@@ -2566,6 +2574,10 @@ impl Engine {
             if writers.contains(id) || self.is_cancelling(id) {return Ok(true);}
             let Some(m)=self.store.message(id)? else{return Ok(false)};
             if !m.outgoing || !matches!(m.state.as_str(),"queued"|"sending") {return Ok(false)}
+            // Re-check current contact pin at drain time before starting any upload or send.
+            if self.store.send_hub(&m.peer)?.as_deref().is_some_and(|p| p != url) {
+                return Ok(false);
+            }
             self.store.set_state(id,"sending",None)?;
             writers.insert(id.to_owned());
             (m,SendWriter{writers:&self.send_writers,done:&self.send_done,id:id.to_owned()})
@@ -2600,6 +2612,10 @@ impl Engine {
         }
         let mut hub_ids = Vec::new();
         for a in &m.attachments {
+            if self.store.send_hub(&m.peer)?.as_deref().is_some_and(|p| p != url) {
+                self.store.requeue_send(id)?;
+                return Ok(false);
+            }
             // ids are per hub: after a route change the file goes up again
             if a.state == "uploaded" && a.hub.as_deref() == Some(url.as_str()) {
                 if let Some(h) = &a.hub_id {
@@ -2751,6 +2767,10 @@ impl Engine {
             .get(&url)
             .is_some_and(|h| h.status.features.iter().any(|f| f == "long_messages"));
         if long_ok && body.len() as u64 > BODY_INLINE_MAX {
+            if self.store.send_hub(&m.peer)?.as_deref().is_some_and(|p| p != url) {
+                self.store.requeue_send(id)?;
+                return Ok(false);
+            }
             match self.file_request(client.upload_body(&self.me, std::mem::take(&mut body))).await {
                 Err(Error::FilePaused) => {
                     self.store.requeue_send(id)?;
@@ -2821,6 +2841,10 @@ impl Engine {
         if self.is_cancelling(id) {
             let _ = self.store.requeue_send(id);
             return Ok(true);
+        }
+        if self.store.send_hub(&m.peer)?.as_deref().is_some_and(|p| p != url) {
+            self.store.requeue_send(id)?;
+            return Ok(false);
         }
         let sent = match thread {
             Some(_) => client.send_in_thread(&self.me, &out).await,
@@ -3220,6 +3244,9 @@ impl Engine {
             }
         }
         for (hub, items) in by_hub {
+            if self.store.send_hub(peer)?.as_deref().is_some_and(|p| p != hub) {
+                continue;
+            }
             if let Some(c) = clients.get(&hub) {
                 let _ = c.receipts(&self.me, &items).await;
             }

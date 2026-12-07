@@ -83,8 +83,11 @@ impl Engine {
         Ok(())
     }
 
-    /// Drain queued `pending_reactions` owed to `url` before the next sync.
-    /// - 200: remove matching pending row and apply authoritative snapshot.
+    /// Drain queued `pending_reactions` owed to `url` before the next sync,
+    /// re-checking each contact's current hub pin (`chat_hub`) at drain time.
+    /// When pinned, sends ONLY via the pinned hub and ONLY if that hub holds
+    /// the message; otherwise keeps the reaction queued in a visible waiting state.
+    /// - 200: remove matching pending row(s) and apply authoritative snapshot.
     /// - 403 / 404 / 422: terminal refusal → drop pending op, revert optimistic
     ///   pill, emit `Event::ChatFilled` + `Event::ReactionFailed` toast.
     /// - 429 / 5xx: schedule retry backoff and continue syncing.
@@ -96,19 +99,29 @@ impl Engine {
         features: &[String],
     ) -> Result<()> {
         let now = unix_ms() as i64;
-        let pending = self.store.pending_reactions_for_hub(url, now)?;
+        let pending = self.store.drainable_pending_reactions_for_hub(url, now)?;
         if pending.is_empty() {
             return Ok(());
         }
         let me = self.me.address();
         if !features.iter().any(|f| f == FEATURE) {
-            for item in pending {
-                if let Some(peer) = self.store.drop_pending_reaction(
+            for (item, peer, pinned_here) in pending {
+                // Re-check current pin: never drop a reaction pinned to another hub.
+                let cur_pin = self.store.send_hub(&peer)?;
+                if cur_pin.as_deref().is_some_and(|p| p != url) {
+                    continue;
+                }
+                let all_hubs = pinned_here || cur_pin.as_deref() == Some(url);
+                if all_hubs && !self.store.message_held_on_hub(&item.message_id, url)? {
+                    continue;
+                }
+                if let Some(peer) = self.store.drop_pending_reaction_for(
                     url,
                     &item.message_id,
                     &item.emoji,
                     &item.op,
                     &me,
+                    all_hubs,
                 )? {
                     self.host.event(Event::ChatFilled { peer: peer.clone() });
                     self.host.event(Event::ReactionFailed {
@@ -120,19 +133,30 @@ impl Engine {
             }
             return Ok(());
         }
-        for item in pending {
+        for (item, peer, _) in pending {
+            // Re-check current pin immediately before each network POST (pin may
+            // have changed while an earlier item awaited its HTTP round-trip).
+            let cur_pin = self.store.send_hub(&peer)?;
+            if cur_pin.as_deref().is_some_and(|p| p != url) {
+                continue;
+            }
+            let pinned_here = cur_pin.as_deref() == Some(url);
+            if pinned_here && !self.store.message_held_on_hub(&item.message_id, url)? {
+                continue;
+            }
             match client
                 .react(&self.me, &item.message_id, &item.emoji, &item.op)
                 .await
             {
                 Ok(res) => {
-                    if let Some(peer) = self.store.complete_pending_reaction(
+                    if let Some(peer) = self.store.complete_pending_reaction_for(
                         url,
                         &item.message_id,
                         &item.emoji,
                         &item.op,
                         &res.reactions,
                         &me,
+                        pinned_here,
                     )? {
                         self.host.event(Event::ChatFilled { peer });
                     }
@@ -143,12 +167,13 @@ impl Engine {
                         Some(404) => "That message is no longer on the hub.".into(),
                         _ => e.to_string(),
                     };
-                    if let Some(peer) = self.store.drop_pending_reaction(
+                    if let Some(peer) = self.store.drop_pending_reaction_for(
                         url,
                         &item.message_id,
                         &item.emoji,
                         &item.op,
                         &me,
+                        pinned_here,
                     )? {
                         self.host.event(Event::ChatFilled { peer: peer.clone() });
                         self.host.event(Event::ReactionFailed {
@@ -161,13 +186,14 @@ impl Engine {
                 Err(e) if e.status().is_some() => {
                     let idx = (item.tries as usize).min(RETRY_MS.len() - 1);
                     let next = unix_ms() as i64 + RETRY_MS[idx];
-                    self.store.retry_pending_reaction(
+                    self.store.retry_pending_reaction_for(
                         url,
                         &item.message_id,
                         &item.emoji,
                         &item.op,
                         &e.to_string(),
                         next,
+                        pinned_here,
                     )?;
                 }
                 Err(e) => return Err(e),

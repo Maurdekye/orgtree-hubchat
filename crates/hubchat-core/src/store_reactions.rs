@@ -1,12 +1,12 @@
 //! Reaction persistence, lossless multi-hub union, and offline pending queue
 //! (Mail hub 2.9.0, feature `reactions`, store migration 28).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
 use super::{Message, Store};
-use crate::reactions::{canonical_emoji, PendingReaction, Reaction, ReactionChange, MAX_PER_ACTOR, MAX_PER_MESSAGE};
+use crate::reactions::{canonical_emoji, PendingReaction, PendingReactionView, Reaction, ReactionChange, MAX_PER_ACTOR, MAX_PER_MESSAGE};
 use crate::{Error, Result};
 
 /// Meta key holding the opt-in reaction notification switch (`"on"` / `"off"`;
@@ -65,6 +65,86 @@ pub(super) fn load_for_messages(c: &Connection, msgs: &mut [Message]) -> rusqlit
         }
         for m in chunk.iter_mut() {
             m.reactions = by.remove(&m.id).unwrap_or_default();
+        }
+
+        let mut pend_st = c.prepare(&format!(
+            "SELECT DISTINCT message_id, emoji, op
+             FROM pending_reactions
+             WHERE message_id IN ({marks})
+             ORDER BY message_id ASC, emoji ASC, op ASC"
+        ))?;
+        let mut pend_by: HashMap<String, Vec<(String, String)>> = HashMap::new();
+        let pend_rows = pend_st.query_map(
+            rusqlite::params_from_iter(chunk.iter().map(|m| m.id.as_str())),
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)),
+        )?;
+        for row in pend_rows {
+            let (id, emoji, op) = row?;
+            let list = pend_by.entry(id).or_default();
+            if !list.iter().any(|(e, _)| e == &emoji) {
+                list.push((emoji, op));
+            }
+        }
+        if !pend_by.is_empty() {
+            let pending_ids: Vec<&str> = pend_by.keys().map(String::as_str).collect();
+            let id_marks = vec!["?"; pending_ids.len()].join(",");
+            let mut hubs_by_msg: HashMap<String, HashSet<String>> = HashMap::new();
+            {
+                let mut mh = c.prepare(&format!(
+                    "SELECT id, hub FROM message_hubs WHERE id IN ({id_marks})"
+                ))?;
+                let rows = mh.query_map(rusqlite::params_from_iter(pending_ids.iter().copied()), |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                })?;
+                for row in rows {
+                    let (id, hub) = row?;
+                    hubs_by_msg.entry(id).or_default().insert(hub);
+                }
+            }
+            let contacts: Vec<&str> = chunk
+                .iter()
+                .filter(|m| pend_by.contains_key(&m.id))
+                .map(|m| crate::chat::contact(&m.peer))
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            let mut pin_by_contact: HashMap<String, String> = HashMap::new();
+            if !contacts.is_empty() {
+                let c_marks = vec!["?"; contacts.len()].join(",");
+                let mut ch = c.prepare(&format!(
+                    "SELECT peer, hub FROM chat_hub WHERE peer IN ({c_marks})"
+                ))?;
+                let rows = ch.query_map(rusqlite::params_from_iter(contacts.iter().copied()), |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                })?;
+                for row in rows {
+                    let (contact, hub) = row?;
+                    pin_by_contact.insert(contact, hub);
+                }
+            }
+            for m in chunk.iter_mut() {
+                let Some(items) = pend_by.remove(&m.id) else {
+                    m.pending_reactions.clear();
+                    continue;
+                };
+                let pin = pin_by_contact.get(crate::chat::contact(&m.peer));
+                let not_on_pinned_hub = match pin {
+                    Some(p) => {
+                        let on_mh = hubs_by_msg.get(&m.id).is_some_and(|s| s.contains(p));
+                        let on_msg = m.hub.as_deref() == Some(p.as_str());
+                        !on_mh && !on_msg
+                    }
+                    None => false,
+                };
+                m.pending_reactions = items
+                    .into_iter()
+                    .map(|(emoji, op)| PendingReactionView { emoji, op, not_on_pinned_hub })
+                    .collect();
+            }
+        } else {
+            for m in chunk.iter_mut() {
+                m.pending_reactions.clear();
+            }
         }
     }
     Ok(())
@@ -456,6 +536,10 @@ impl Store {
                     }
                 }
             }
+            tx.execute(
+                "DELETE FROM pending_reactions WHERE message_id=?1 AND emoji=?2 AND op!=?3",
+                params![message_id, emoji, op],
+            )?;
             for hub in target_hubs {
                 tx.execute(
                     "INSERT INTO pending_reactions(hub, message_id, emoji, op, tries, last_err, next_at)
@@ -513,6 +597,76 @@ impl Store {
         })
     }
 
+    /// Pending reaction ops eligible to drain on `hub` right now, re-checked against
+    /// each contact's current hub pin (`chat_hub`) and message presence (`message_hubs`):
+    /// - Contact unpinned: drains rows queued for `hub`.
+    /// - Contact pinned to `hub`: drains every queued reaction for messages held on `hub`
+    ///   (even if originally queued under another hub before the pin changed), deduped per
+    ///   `(message_id, emoji)`.
+    /// - Contact pinned elsewhere (or pinned to `hub` when `hub` does not hold the message):
+    ///   returns nothing; the reaction stays queued in a visible waiting state.
+    pub fn drainable_pending_reactions_for_hub(
+        &self,
+        hub: &str,
+        now_ms: i64,
+    ) -> Result<Vec<(PendingReaction, String, bool)>> {
+        self.with(|c| {
+            let mut st = c.prepare(
+                "SELECT p.hub, p.message_id, p.emoji, p.op, p.tries, p.last_err, p.next_at,
+                        m.peer, ch.hub IS NOT NULL AS is_pinned
+                 FROM pending_reactions p
+                 JOIN messages m ON m.id = p.message_id
+                 LEFT JOIN chat_hub ch ON ch.peer = m.contact
+                 WHERE p.next_at <= ?2
+                   AND (
+                     (ch.hub IS NULL AND p.hub = ?1)
+                     OR (ch.hub = ?1 AND (
+                           EXISTS(SELECT 1 FROM message_hubs mh WHERE mh.id = p.message_id AND mh.hub = ?1)
+                           OR m.hub = ?1
+                         ))
+                   )
+                 ORDER BY p.next_at ASC, p.message_id ASC, p.emoji ASC,
+                          CASE WHEN p.hub = ?1 THEN 0 ELSE 1 END ASC",
+            )?;
+            let rows = st.query_map(params![hub, now_ms], |r| {
+                Ok((
+                    PendingReaction {
+                        hub: r.get(0)?,
+                        message_id: r.get(1)?,
+                        emoji: r.get(2)?,
+                        op: r.get(3)?,
+                        tries: r.get(4)?,
+                        last_err: r.get(5)?,
+                        next_at: r.get(6)?,
+                    },
+                    r.get::<_, String>(7)?,
+                    r.get::<_, bool>(8)?,
+                ))
+            })?;
+            let mut out = Vec::new();
+            let mut seen: HashSet<(String, String)> = HashSet::new();
+            for row in rows {
+                let (item, peer, pinned_here) = row?;
+                if seen.insert((item.message_id.clone(), item.emoji.clone())) {
+                    out.push((item, peer, pinned_here));
+                }
+            }
+            Ok(out)
+        })
+    }
+
+    /// Whether `hub` currently holds `message_id` (in `message_hubs` or `messages.hub`).
+    pub fn message_held_on_hub(&self, message_id: &str, hub: &str) -> Result<bool> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM message_hubs WHERE id=?1 AND hub=?2)
+                     OR EXISTS(SELECT 1 FROM messages WHERE id=?1 AND hub=?2)",
+                params![message_id, hub],
+                |r| r.get(0),
+            )
+        })
+    }
+
     /// Mark a pending reaction op completed on `hub` (only if `op` still
     /// matches what was sent!) and apply the hub's authoritative snapshot.
     pub fn complete_pending_reaction(
@@ -524,12 +678,34 @@ impl Store {
         hub_snapshot: &[Reaction],
         me: &str,
     ) -> Result<Option<String>> {
+        self.complete_pending_reaction_for(hub, message_id, emoji, op, hub_snapshot, me, false)
+    }
+
+    /// Like `complete_pending_reaction`; when `all_hubs` is true (drained under a contact
+    /// pin), removes any stale off-pin pending rows for the same `(message_id, emoji, op)` too.
+    pub fn complete_pending_reaction_for(
+        &self,
+        hub: &str,
+        message_id: &str,
+        emoji: &str,
+        op: &str,
+        hub_snapshot: &[Reaction],
+        me: &str,
+        all_hubs: bool,
+    ) -> Result<Option<String>> {
         self.with(|c| {
             let tx = c.transaction()?;
-            tx.execute(
-                "DELETE FROM pending_reactions WHERE hub=? AND message_id=? AND emoji=? AND op=?",
-                params![hub, message_id, emoji, op],
-            )?;
+            if all_hubs {
+                tx.execute(
+                    "DELETE FROM pending_reactions WHERE message_id=? AND emoji=? AND op=?",
+                    params![message_id, emoji, op],
+                )?;
+            } else {
+                tx.execute(
+                    "DELETE FROM pending_reactions WHERE hub=? AND message_id=? AND emoji=? AND op=?",
+                    params![hub, message_id, emoji, op],
+                )?;
+            }
             let Some(peer) = tx
                 .query_row("SELECT peer FROM messages WHERE id=?", [message_id], |r| {
                     r.get::<_, String>(0)
@@ -569,12 +745,33 @@ impl Store {
         op: &str,
         me: &str,
     ) -> Result<Option<String>> {
+        self.drop_pending_reaction_for(hub, message_id, emoji, op, me, false)
+    }
+
+    /// Like `drop_pending_reaction`; when `all_hubs` is true (refused by the contact's
+    /// pinned hub), clears all matching pending rows for `(message_id, emoji, op)`.
+    pub fn drop_pending_reaction_for(
+        &self,
+        hub: &str,
+        message_id: &str,
+        emoji: &str,
+        op: &str,
+        me: &str,
+        all_hubs: bool,
+    ) -> Result<Option<String>> {
         self.with(|c| {
             let tx = c.transaction()?;
-            tx.execute(
-                "DELETE FROM pending_reactions WHERE hub=? AND message_id=? AND emoji=? AND op=?",
-                params![hub, message_id, emoji, op],
-            )?;
+            if all_hubs {
+                tx.execute(
+                    "DELETE FROM pending_reactions WHERE message_id=? AND emoji=? AND op=?",
+                    params![message_id, emoji, op],
+                )?;
+            } else {
+                tx.execute(
+                    "DELETE FROM pending_reactions WHERE hub=? AND message_id=? AND emoji=? AND op=?",
+                    params![hub, message_id, emoji, op],
+                )?;
+            }
             let Some(peer) = tx
                 .query_row("SELECT peer FROM messages WHERE id=?", [message_id], |r| {
                     r.get::<_, String>(0)
@@ -600,14 +797,39 @@ impl Store {
         err: &str,
         next_at_ms: i64,
     ) -> Result<()> {
+        self.retry_pending_reaction_for(hub, message_id, emoji, op, err, next_at_ms, false)
+    }
+
+    /// Like `retry_pending_reaction`; when `all_hubs` is true, updates backoff across
+    /// all rows for `(message_id, emoji, op)` so another row cannot bypass backoff.
+    pub fn retry_pending_reaction_for(
+        &self,
+        hub: &str,
+        message_id: &str,
+        emoji: &str,
+        op: &str,
+        err: &str,
+        next_at_ms: i64,
+        all_hubs: bool,
+    ) -> Result<()> {
         self.with(|c| {
-            c.execute(
-                "UPDATE pending_reactions
-                 SET tries=tries+1, last_err=?, next_at=?
-                 WHERE hub=? AND message_id=? AND emoji=? AND op=?",
-                params![err, next_at_ms, hub, message_id, emoji, op],
-            )
-            .map(|_| ())
+            if all_hubs {
+                c.execute(
+                    "UPDATE pending_reactions
+                     SET tries=tries+1, last_err=?, next_at=?
+                     WHERE message_id=? AND emoji=? AND op=?",
+                    params![err, next_at_ms, message_id, emoji, op],
+                )
+                .map(|_| ())
+            } else {
+                c.execute(
+                    "UPDATE pending_reactions
+                     SET tries=tries+1, last_err=?, next_at=?
+                     WHERE hub=? AND message_id=? AND emoji=? AND op=?",
+                    params![err, next_at_ms, hub, message_id, emoji, op],
+                )
+                .map(|_| ())
+            }
         })
     }
 }

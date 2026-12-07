@@ -80,6 +80,17 @@ pub struct PendingReaction {
     pub next_at: i64,
 }
 
+/// Locally queued reaction waiting to send on a message, serialized on `Message`
+/// so the UI exposes a visible waiting state (e.g. while a contact's pinned hub
+/// is offline or does not hold this message).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PendingReactionView {
+    pub emoji: String,
+    pub op: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub not_on_pinned_hub: bool,
+}
+
 // ------------------------------------------------ Unicode emoji validation
 
 const VS15: char = '\u{FE0E}';

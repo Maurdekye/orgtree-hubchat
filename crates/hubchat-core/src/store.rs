@@ -422,18 +422,17 @@ END;
        CREATE INDEX pending_reactions_due ON pending_reactions(hub, next_at);"#,
     // 31: contact-wide hub pinning (docket hub-pinning-covers-threads-a-contact-s-pinned-hu,
     // user 2026-12-07: "when i pin a particular hub, all thread communications should route
-    // over that hub as well"): a hub pin belongs to the contact (main chat + every thread).
-    // Drop any legacy per-thread chat_hub rows in favour of the contact's pin, and when the
-    // main chat had none, promote the most recent thread pin to the contact.
+    // over that hub as well"; bounce ruling 2026-12-07): a hub pin belongs to the contact
+    // (main chat + every thread). Legacy chat_hub rows have no timestamp and UPSERT keeps
+    // rowid, so when the main chat has no pin of its own, promote a thread pin ONLY when
+    // every pinned thread of that contact agrees on the same hub; if they disagree, leave
+    // the contact unpinned (normal Automatic routing). Always drop per-thread rows.
     r#"INSERT OR IGNORE INTO chat_hub(peer, hub)
-       SELECT substr(t.peer, 1, instr(t.peer, '/') - 1), t.hub
-       FROM chat_hub t
-       WHERE instr(t.peer, '/') > 1
-         AND t.rowid = (
-           SELECT MAX(t2.rowid) FROM chat_hub t2
-           WHERE instr(t2.peer, '/') > 1
-             AND substr(t2.peer, 1, instr(t2.peer, '/') - 1) = substr(t.peer, 1, instr(t.peer, '/') - 1)
-         );
+       SELECT substr(peer, 1, instr(peer, '/') - 1), MIN(hub)
+       FROM chat_hub
+       WHERE instr(peer, '/') > 1
+       GROUP BY substr(peer, 1, instr(peer, '/') - 1)
+       HAVING COUNT(DISTINCT hub) = 1;
        DELETE FROM chat_hub WHERE instr(peer, '/') > 0;"#,
 ];
 
@@ -509,6 +508,10 @@ pub struct Message {
     /// Active reactions on this message (Mail hub 2.9.0, feature `reactions`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reactions: Vec<crate::reactions::Reaction>,
+    /// Locally queued reaction changes waiting to send on this message
+    /// (surfaces visible waiting state, including when the pinned hub does not hold it).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_reactions: Vec<crate::reactions::PendingReactionView>,
 }
 
 /// How far back one hub has loaded one chat (lazy history).
@@ -2021,6 +2024,7 @@ impl Store {
                             .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
                             .and_then(|v| crate::hub_v2::Translation::checked(&v)),
                         reactions: Vec::new(),
+                        pending_reactions: Vec::new(),
                     })
                 })?
                 .collect::<rusqlite::Result<_>>()?;

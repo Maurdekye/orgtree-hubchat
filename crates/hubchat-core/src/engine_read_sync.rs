@@ -63,6 +63,10 @@ impl Engine {
     pub(super) async fn read_unloaded(&self, peer: &str, unloaded: &[Unloaded], clients: &HashMap<String, HubClient>) {
         let me = self.me.address();
         for u in unloaded {
+            // Re-check current contact pin at drain time before paging or posting receipts.
+            if self.store.send_hub(peer).ok().flatten().as_deref().is_some_and(|p| p != u.hub) {
+                continue;
+            }
             let Some(client) = clients.get(&u.hub) else { continue };
             let Some(state) = self.read_state_for(&u.hub) else { continue };
             let Ok(Some(scope)) = self.scope_on(&u.hub, peer) else { continue };
@@ -74,6 +78,9 @@ impl Engine {
             };
             let mut owed = u.count;
             for _ in 0..PAGES {
+                if self.store.send_hub(peer).ok().flatten().as_deref().is_some_and(|p| p != u.hub) {
+                    break;
+                }
                 let Ok(page) = client.history_in(&self.me, crate::chat::contact(peer), scope, &before, PAGE).await else { break };
                 let t = now();
                 let mut items = Vec::new();
@@ -88,6 +95,9 @@ impl Engine {
                     items.push((m.env.id.clone(), state, t.clone()));
                 }
                 owed -= items.len() as i64;
+                if self.store.send_hub(peer).ok().flatten().as_deref().is_some_and(|p| p != u.hub) {
+                    break;
+                }
                 if !items.is_empty() && client.receipts(&self.me, &items).await.is_err() {
                     break;
                 }

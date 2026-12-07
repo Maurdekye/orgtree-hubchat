@@ -596,19 +596,32 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onLeaveClosed, 
     rows.push(<div className="sysnote" key="pend"><Icon name="schedule" />{offlineNote(name, threadLastSeen(c, threadInfo, hubs))}. Your message waits on hub {via?.name} and is delivered when they reconnect.</div>);
   }
   const waiting = msgs.some((m) => m.outgoing && (m.state === "queued" || m.state === "sending"));
+  const waitingReaction = msgs.some((m) => (m.pending_reactions?.length ?? 0) > 0);
+  const reactionNotOnPin = msgs.some((m) => m.pending_reactions?.some((r) => r.not_on_pinned_hub));
+  const pinHub = route?.pinned ? hubByUrl(hubs, route.pinned) : undefined;
   if (waiting && route?.pinned && !route.next) {
     // a pinned hub that can't reach them (or doesn't hold this thread): say why, never switch on our own
     const pin = hubName(hubs, route.pinned);
     const onPin = !threadName || route.hubs.some((h) => h.url === route.pinned);
     const contactOnPin = (route.contact_hubs?.length ? route.contact_hubs : route.hubs).some((h) => h.url === route.pinned);
-    const why = hubByUrl(hubs, route.pinned)?.state === "disabled"
+    const why = pinHub?.state === "disabled"
       ? <>Messages to {name} wait until you enable hub {pin} on this device.</>
-      : hubByUrl(hubs, route.pinned)?.state !== "connected"
+      : pinHub?.state !== "connected"
       ? <>Messages to {name} wait until hub {pin} is back.</>
       : threadName && !onPin && contactOnPin
       ? <>Messages in this thread wait: hub {pin} doesn't hold this thread.</>
       : <>Messages to {name} wait: hub {pin} doesn't list them.</>;
-    rows.push(<div className="sysnote" key="pinwait"><Icon name="schedule" />{why} <button className="link" onClick={() => api.setSendHub(peer, null).catch((e) => toast(errText(e)))}>Use Automatic</button></div>);
+    rows.push(<div className="sysnote" key="pinwait" data-pinwait="1"><Icon name="schedule" />{why} <button className="link" onClick={() => api.setSendHub(peer, null).catch((e) => toast(errText(e)))}>Use Automatic</button></div>);
+  } else if (waitingReaction && route?.pinned && (reactionNotOnPin || !route.next || pinHub?.state !== "connected")) {
+    const pin = hubName(hubs, route.pinned);
+    const why = reactionNotOnPin
+      ? <>A queued reaction waits: hub {pin} doesn't hold that message.</>
+      : pinHub?.state === "disabled"
+      ? <>A queued reaction waits until you enable hub {pin} on this device.</>
+      : pinHub?.state !== "connected"
+      ? <>A queued reaction waits until hub {pin} is back.</>
+      : <>A queued reaction waits for hub {pin}.</>;
+    rows.push(<div className="sysnote" key="pinwait" data-pinwait="1"><Icon name="schedule" />{why} <button className="link" onClick={() => api.setSendHub(peer, null).catch((e) => toast(errText(e)))}>Use Automatic</button></div>);
   } else if (waiting && !viaHub(c, hubs)) {
     rows.push(<div className="sysnote" key="wait"><Icon name="schedule" />Waiting for a connection. Queued messages go out on their own.</div>);
   }

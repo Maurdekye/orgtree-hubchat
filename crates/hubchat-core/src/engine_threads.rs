@@ -215,7 +215,18 @@ impl Engine {
         let mut waits: std::collections::HashSet<(String, String)> = std::collections::HashSet::new();
         let mut any = false;
         for _pass in 0..4 {
-            let owed: Vec<_> = self.store.threads_owed(url)?.into_iter().filter(|o| !waits.contains(&(o.0.clone(), o.1.clone()))).collect();
+            let mut owed = Vec::new();
+            for o in self.store.threads_owed(url)? {
+                if waits.contains(&(o.0.clone(), o.1.clone())) {
+                    continue;
+                }
+                // Re-check current contact pin at drain time: never post off-pin thread state.
+                if self.store.send_hub(&o.0)?.as_deref().is_some_and(|p| p != url) {
+                    waits.insert((o.0, o.1));
+                    continue;
+                }
+                owed.push(o);
+            }
             if owed.is_empty() {
                 break;
             }
@@ -232,6 +243,10 @@ impl Engine {
     /// the hub failed, or that were not this pass's to ask.
     async fn tell_owed(&self, client: &HubClient, url: &str, able: bool, owed: Vec<(String, String, bool, Option<i64>, String)>, waits: &mut std::collections::HashSet<(String, String)>) -> Result<()> {
         for (contact, thread, open, rev, id) in owed {
+            if self.store.send_hub(&contact)?.as_deref().is_some_and(|p| p != url) {
+                waits.insert((contact, thread));
+                continue;
+            }
             // What comes back is about the thread with THIS id: the store applies it, and ends the debt, only
             // while this device still holds that thread on this hub (`thread_state_told`). An answer that
             // comes after another thread took the name changes nothing of the new one (second batch, finding 5).
@@ -369,6 +384,12 @@ impl Engine {
         if rows.is_empty() {
             return Ok(None);
         }
+        if let Some(pin) = self.store.send_hub(contact)? {
+            rows.retain(|r| r.hub == pin);
+            if rows.is_empty() {
+                return Ok(None);
+            }
+        }
         // Prefer hubs whose known metadata matches the winning active revision.
         if let Some(target_rev) = best_meta.as_ref().map(|m| m.revision.as_str()) {
             rows.sort_by_key(|r| r.picture.as_ref().map(|p| p.revision.as_str()) != Some(target_rev));
@@ -470,6 +491,9 @@ impl Engine {
         let mut winning: Option<PictureRecord> = None;
         let mut first_err: Option<Error> = None;
         for (client, id) in targets {
+            if self.store.send_hub(contact)?.as_deref().is_some_and(|p| p != client.address().as_str()) {
+                continue;
+            }
             match client.set_thread_picture(&self.me, contact, thread, Some(&id), &record).await {
                 Ok(answer) => {
                     self.admit_thread_picture(&client, &answer)?;

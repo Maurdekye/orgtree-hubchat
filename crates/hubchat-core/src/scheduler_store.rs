@@ -31,6 +31,17 @@ impl Store {
             tx.commit()
         })
     }
+    /// Clear send retry backoff for one contact (main chat and all threads) after a hub pin change.
+    pub(crate) fn wake_contact_send_retries(&self, contact: &str) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE transfer_send_state SET retry_at=0
+                 WHERE message_id IN (SELECT id FROM messages WHERE contact=?1 AND outgoing=1 AND state IN ('queued','sending'))",
+                [contact],
+            )
+            .map(|_| ())
+        })
+    }
     pub(crate) fn send_worker_failed(&self, id: &str) -> Result<()> {
         self.with(|c| {
             let tx=c.transaction()?;
