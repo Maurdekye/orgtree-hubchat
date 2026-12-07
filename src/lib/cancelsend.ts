@@ -28,7 +28,7 @@ export function canCancelMessage(m: Message, hubs: readonly HubStatus[]): boolea
 const inFlight = new Set<string>();
 
 export interface UnsendOptions {
-  /** Silent on refusal (used by Ctrl+Z / Cmd+Z shortcut per user ruling m19676d17bbd9). */
+  /** Suppress refusal toasts when explicitly requested by a caller (default false). */
   silentRefusal?: boolean;
   /** Current thread instance id (`Thread.of`) so a late restore stays scoped to that thread. */
   of?: string;
@@ -70,6 +70,14 @@ function draftToOutgoing(id: string, d: UnsentDraft, of?: string): NewOutgoing {
 /** Immediately unsend `m` and restore its composer state on success.
  *  Returns true when unsent, false when refused/skipped. */
 export async function cancelSend(m: Message, opts: UnsendOptions = {}): Promise<boolean> {
+  if (m.state === "read" || m.read_at) {
+    if (!opts.silentRefusal) toast("Already read, so it can't be unsent");
+    return false;
+  }
+  if (m.state === "failed") {
+    if (!opts.silentRefusal) toast("Message was not sent");
+    return false;
+  }
   if (inFlight.has(m.id)) return false;
   inFlight.add(m.id);
   try {

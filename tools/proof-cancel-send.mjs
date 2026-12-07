@@ -580,34 +580,75 @@ await group('C8-mac-web', async () => {
     cancelCalls.length === 1 && cancelCalls[0] === 'm-mac' && composerTa()?.value === 'sent on mac web');
 });
 
-await group('C8d-silent-read', async () => {
-  // Silent when unsend not possible (latest outgoing is read)
+await group('C8d-read-refusal', async () => {
+  // Ctrl+Z when latest outgoing is already read MUST show the same refusal notice as the menu (never silent)
   chatMsgs[MAYA] = [
     mkMsg('m-read-only', MAYA, 'already read', {outgoing: true, state: 'read', sec: 1}),
   ];
   await act(async () => { await store.refreshAll(); emit({type: 'chat_filled', peer: MAYA}); });
   await mountConv(MAYA);
   await wait(40);
-  const toastsBefore = toasts();
   await keyInBox('z', {ctrlKey: true});
   await wait(80);
-  check('C8d Ctrl+Z when latest outgoing is read silently does nothing (no call, no toast)',
-    cancelCalls.length === 0 && composerTa()?.value === '' && toasts() === toastsBefore);
+  check('C8d Ctrl+Z when latest outgoing is read shows refusal toast (never silent)',
+    !!document.getElementById('m-m-read-only') && composerTa()?.value === '' && toasts().includes("Already read, so it can't be unsent"));
 });
 
-await group('C8d-silent-409', async () => {
-  // Silent on hub 409 refusal too (e.g. delivered to no-read-receipts recipient)
+await group('C8d-409-refusal', async () => {
+  // Ctrl+Z on hub 409 refusal MUST show the exact refusal toast (never silent) and keep row intact
   chatMsgs[MAYA] = [
     mkMsg('m-norr', MAYA, 'delivered no-rr', {outgoing: true, state: 'delivered', sec: 1}),
   ];
   cancelFail = "Already delivered, so it can't be unsent";
   await act(async () => { await store.refreshAll(); emit({type: 'chat_filled', peer: MAYA}); });
   await mountConv(MAYA);
-  const toastsBefore409 = toasts();
   await keyInBox('z', {ctrlKey: true});
   await wait(80);
-  check('C8d-409 Ctrl+Z on hub 409 refusal silently does nothing (no toast, keeps row)',
-    cancelCalls.includes('m-norr') && !!document.getElementById('m-m-norr') && composerTa()?.value === '' && toasts() === toastsBefore409);
+  check('C8d-409 Ctrl+Z on hub 409 refusal shows exact refusal toast and keeps row',
+    cancelCalls.includes('m-norr') && !!document.getElementById('m-m-norr') && composerTa()?.value === '' && toasts().includes("Already delivered, so it can't be unsent"));
+});
+
+await group('C8f-outside-focus', async () => {
+  // Right after right-clicking a bubble and clicking Unsend, focus is outside the textarea (e.g. body/timeline).
+  // Pressing Ctrl+Z with an empty box must still unsend / show refusal, while a non-empty box or another input stays untouched.
+  chatMsgs[MAYA] = [
+    mkMsg('m-out-1', MAYA, 'unsend from body focus', {outgoing: true, state: 'sent', sec: 1}),
+  ];
+  await act(async () => { await store.refreshAll(); emit({type: 'chat_filled', peer: MAYA}); });
+  await mountConv(MAYA);
+  // Put an unrelated <input> in DOM and verify Ctrl+Z inside it does NOT hijack undo
+  const search = document.createElement('input');
+  search.id = 'other-input';
+  search.value = 'search query';
+  document.body.appendChild(search);
+  search.focus();
+  await act(async () => {
+    search.dispatchEvent(new window.KeyboardEvent('keydown', {key: 'z', ctrlKey: true, bubbles: true, cancelable: true}));
+  });
+  await wait(60);
+  const untouchedFromOtherInput = cancelCalls.length === 0 && !!document.getElementById('m-m-out-1');
+  search.remove();
+
+  // With text in the composer, Ctrl+Z from document.body must NOT destroy the draft
+  await typeInBox('draft stays');
+  composerTa().blur();
+  await act(async () => {
+    document.body.dispatchEvent(new window.KeyboardEvent('keydown', {key: 'z', ctrlKey: true, bubbles: true, cancelable: true}));
+  });
+  await wait(60);
+  const untouchedWithDraft = cancelCalls.length === 0 && composerTa()?.value === 'draft stays';
+
+  // Clear box, blur textarea (body focus) -> Ctrl+Z unsends m-out-1 and restores it!
+  await typeInBox('');
+  composerTa().blur();
+  await act(async () => {
+    document.body.dispatchEvent(new window.KeyboardEvent('keydown', {key: 'z', ctrlKey: true, bubbles: true, cancelable: true}));
+  });
+  await wait(120);
+  const unsentFromBody = cancelCalls.includes('m-out-1') && !document.getElementById('m-m-out-1') && composerTa()?.value === 'unsend from body focus';
+
+  check('C8f Ctrl+Z works from outside textarea when box is empty, and ignores non-empty box or other inputs',
+    untouchedFromOtherInput && untouchedWithDraft && unsentFromBody);
 });
 
 const out = process.env.HUBCHAT_RENDERER_OUT;

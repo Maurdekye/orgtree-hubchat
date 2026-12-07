@@ -9,7 +9,7 @@ import { Icon } from "../lib/icons";
 import { useFileDrop } from "../lib/drop";
 import { bytes, dayLabel, dayStart, MAX_FILES } from "../lib/format";
 import { copyText, errText } from "../lib/native";
-import { openMenu } from "../lib/ctxmenu";
+import { menuIsOpen, openMenu } from "../lib/ctxmenu";
 import { mentionWireToken } from "../lib/mentions";
 import { displayName, hubByUrl, hubName, hubStatusText, kindInfo, kindOf, limitFor, msgTime, notOnYourHubs, offlineNote, peerHubs, dmPresence, preview, threadLastSeen, viaHub } from "../lib/peers";
 import { scanSetup } from "../lib/setup";
@@ -29,7 +29,7 @@ import { refreshKey, useRestoredRefreshState, useRefreshState } from "../lib/ref
 import { HubHelpLink } from "./HubHelp";
 import { HubChip, routeLabel, routeVia } from "./HubPicker";
 import { MessageView } from "./MessageView";
-import { Addr, KindChip, KindGlyph, NoteCard, PeerAvatar, PresText, ThreadMark, pressKeys, useIsWindowsDesktop, useNow, usePlatform, useSeenTick } from "./ui";
+import { Addr, KindChip, KindGlyph, NoteCard, PeerAvatar, PresText, ThreadMark, pressKeys, useIsWindowsDesktop, useNow, useOs, usePlatform, useSeenTick } from "./ui";
 import { contactOf, isLeftover, shownThread, threadOf } from "../lib/chatkey";
 import { QUICK_EMOJIS, canReactOn, nextReactionOp } from "../lib/reactions";
 import { findThread, threadNames, threadPictureWhyNot, threadStatus, THREAD_CLOSED_NOTE, THREAD_GONE_NOTE, THREAD_LEFT_NOTE } from "../lib/threads";
@@ -391,8 +391,44 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onLeaveClosed, 
     void cancelSend(m, { of: threadInfo?.of, onRemoved: onUnsentRemoved }).then((ok) => { if (ok) reload(); });
   }, [reload, threadInfo?.of, onUnsentRemoved]);
   const unsendLast = useCallback((m: Message) => {
-    void cancelSend(m, { silentRefusal: true, of: threadInfo?.of, onRemoved: onUnsentRemoved }).then((ok) => { if (ok) reload(); });
+    void cancelSend(m, { of: threadInfo?.of, onRemoved: onUnsentRemoved }).then((ok) => { if (ok) reload(); });
   }, [reload, threadInfo?.of, onUnsentRemoved]);
+  const os = useOs();
+  const msgsRef = useRef(msgs);
+  msgsRef.current = msgs;
+  const unsendLastRef = useRef(unsendLast);
+  unsendLastRef.current = unsendLast;
+  // Conversation-level Ctrl+Z (Cmd+Z on macOS) for desktop and Web: works even when focus
+  // left the composer textarea (e.g. onto the timeline or body right after using a bubble's
+  // right-click menu), while leaving text undo in non-empty boxes, other inputs, and modals alone.
+  useEffect(() => {
+    if (platform === "android") return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.shiftKey || e.altKey || e.repeat || e.isComposing) return;
+      const undoMod = os === "macos" ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+      if (!undoMod || e.key.toLowerCase() !== "z") return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT"
+        || target.isContentEditable || !!target.closest?.("[contenteditable='true']"))) {
+        return;
+      }
+      if (menuIsOpen() || document.querySelector('[aria-modal="true"], .modal, .dialog, .scrim, .sheet, .imgview, .sketch-scr')) {
+        return;
+      }
+      if (!comp.current?.canUndoLast()) return;
+      const list = msgsRef.current;
+      for (let i = list.length - 1; i >= 0; i--) {
+        if (list[i].outgoing) {
+          e.preventDefault();
+          e.stopPropagation();
+          unsendLastRef.current(list[i]);
+          break;
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [platform, os]);
   // Reply adds one message; selection Reply merges every selected message
   // into this draft (user/coordinator 2026-10-14 multi-reply ruling).
   // (the box takes the focus only then: replies saved from before don't open the keyboard)

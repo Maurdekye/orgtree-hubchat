@@ -39,7 +39,6 @@ import { isSketchName, registerBox, requestSketch, type Made } from "../lib/sket
 import { KindGlyph, PeerAvatar, useOs, usePlatform, useWeb } from "./ui";
 import { refreshKey, useRestoredRefreshState, useRefreshState } from "../lib/refresh";
 import { sendsOnEnter, useEnterKey } from "../lib/enterKey";
-import { canCancelMessage } from "../lib/cancelsend";
 
 interface Props {
   peer: string;
@@ -72,7 +71,7 @@ interface Props {
   via?: string | null;
   /** Why nothing can be sent here (no hub lists the address): shown instead of the box. */
   off?: string | null;
-  /** Ctrl+Z (Cmd+Z on macOS) in an empty box unsends the newest outgoing message silently. */
+  /** Ctrl+Z (Cmd+Z on macOS) when the box is empty unsends the newest outgoing message (or shows its refusal). */
   onUnsendLast?: (m: Message) => void;
 }
 
@@ -83,6 +82,8 @@ export interface ComposerApi {
   focus: () => void;
   /** a send is in flight: the reply bar's × is disabled, so Escape waits too */
   busy: () => boolean;
+  /** true when the box is active, empty (no text or attachments), and ready for Ctrl/Cmd+Z unsend */
+  canUndoLast: () => boolean;
 }
 
 /** A file waiting to be sent: its name and size. */
@@ -464,7 +465,12 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
     setAtts(next);
     return next;
   };
-  useImperativeHandle(ref, () => ({ addFiles: (sources) => { if (!document.querySelector(".modal.sketch, .sketch-scr")) void addFiles(sources); }, focus: () => ta.current?.focus(), busy: () => sending }));
+  useImperativeHandle(ref, () => ({
+    addFiles: (sources) => { if (!document.querySelector(".modal.sketch, .sketch-scr")) void addFiles(sources); },
+    focus: () => ta.current?.focus(),
+    busy: () => sending,
+    canUndoLast: () => !sending && !off && !mentionOpen && textRef.current === "" && attsRef.current.length === 0,
+  }));
   // a file pasted into the box joins the attachments, an image since user 23:40Z and any file now (symmetry audit
   // ux10 S4, as Orgtree's composer); text still pastes as text. A file is read into memory to hand it to the app, so
   // one over MAX_PASTED_BYTES is refused with a pointer to the picker.
@@ -788,18 +794,16 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
               }
             }
             // Ctrl+Z (Cmd+Z on macOS) in an EMPTY box (no text, no attachments) unsends your
-            // most recent message in this chat or thread silently if possible; with text it keeps
-            // normal undo, and ArrowUp is untouched (user ruling 2026-12-06 m19676d17bbd9).
+            // most recent message in this chat or thread, or shows the same refusal notice as the
+            // menu (never silent); with text it keeps normal undo, and ArrowUp is untouched.
             const undoMod = os === "macos" ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
-            if (undoMod && !e.shiftKey && !e.altKey && !e.nativeEvent.isComposing && !mentionOpen && !sending
+            if (undoMod && !e.shiftKey && !e.altKey && !e.repeat && !e.nativeEvent.isComposing && !mentionOpen && !sending
               && e.key.toLowerCase() === "z" && text === "" && atts.length === 0 && onUnsendLast && msgs?.length) {
               for (let i = msgs.length - 1; i >= 0; i--) {
                 if (msgs[i].outgoing) {
-                  if (canCancelMessage(msgs[i], hubs)) {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    onUnsendLast(msgs[i]);
-                  }
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onUnsendLast(msgs[i]);
                   break;
                 }
               }
