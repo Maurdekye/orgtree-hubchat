@@ -9,8 +9,8 @@ app.commandLine.appendSwitch('mute-audio'); app.disableHardwareAcceleration(); a
 app.on('window-all-closed', () => {});
 const sessionOf = pid => { try { return Number(execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', `(Get-Process -Id ${pid}).SessionId`], { encoding: 'utf8', windowsHide: true }).trim()); } catch { return null; } };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const SCENARIOS = ['menus', 'crafted', 'draw', 'reedit', 'crop', 'chip'];
-const FIXTURE_SCENE = { menus: 'menu', crafted: 'crafted', draw: 'blank', reedit: 'reedit', crop: 'blank', chip: 'blank' };
+const SCENARIOS = ['menus', 'crafted', 'draw', 'reedit', 'undo', 'cases', 'crop', 'chip'];
+const FIXTURE_SCENE = { menus: 'menu', crafted: 'crafted', draw: 'blank', reedit: 'reedit', undo: 'reedit', cases: 'menu', crop: 'blank', chip: 'blank' };
 
 app.whenReady().then(async () => {
   const s = session.defaultSession;
@@ -103,7 +103,8 @@ app.whenReady().then(async () => {
         check('the × deletes pin 1', isWhite(await pixel(disc(P(0.26, 0.3)))));
         await attach();
         const text = await call('composerText');
-        check('Attach: one attachment, the remaining pin renumbered to 1 in the text', (await call('composerAtts')) === 1 && text === '1: wrong colour', { text });
+        // pin notes never go into the message box: they travel in the png (user 2026-12-07 ma72307ab8a62)
+        check('Attach: one attachment, and the message box text is untouched', (await call('composerAtts')) === 1 && text === '', { text });
         await shot('attached');
       }
       if (scenario === 'reedit') {
@@ -115,7 +116,57 @@ app.whenReady().then(async () => {
         key('Enter'); await sleep(150);
         await attach();
         const text = await call('composerText');
-        check("only the edited pin's note goes into the message (never the sketch's other notes)", text === '2: use the brand red', { text });
+        check('Edit sketch writes no pin note into the message box (user 2026-12-07)', text === '', { text });
+      }
+      if (scenario === 'undo') {
+        // a sketch opened again comes back as its steps (user 2026-12-07 mc8d6a4c101d3): Undo takes away its shapes one
+        // at a time, newest first (pin 3, pin 2, ... the box), then is disabled; Redo puts them back in order
+        await call('reedit'); await ready();
+        const btn = (l) => js(`(()=>{const b=document.querySelector('.sk-history button[aria-label="${l}"]');return b?!b.disabled:null})()`);
+        check('Edit sketch opens with Undo available, Redo not', (await btn('Undo')) === true && (await btn('Redo')) === false);
+        const pin3 = [420 - 0.55 * 35, 560], pin2 = [820 - 0.55 * 35, 640], boxEdge = [260, 520];
+        const isBlue = (p) => p[2] > 180 && p[0] < 110, isGreen = (p) => p[1] > 120 && p[0] < 90 && p[2] < 120;
+        check('before: pin 3 and the box are drawn', isBlue(await pixel(pin3)) && isGreen(await pixel(boxEdge)), { pin3: await pixel(pin3), box: await pixel(boxEdge) });
+        const undo = async () => { await js(`document.querySelector('.sk-history button[aria-label="Undo"]').click()`); await sleep(150); };
+        await undo();
+        check('one Undo takes away only the newest shape (pin 3)', isWhite(await pixel(pin3)) && isRed(await pixel(pin2)) && isGreen(await pixel(boxEdge)), { pin3: await pixel(pin3), pin2: await pixel(pin2) });
+        await undo();
+        check('the next takes away pin 2', isWhite(await pixel(pin2)) && isGreen(await pixel(boxEdge)));
+        for (let i = 0; i < 5; i++) await undo();
+        check('seven Undos take the page back to blank, and Undo is then disabled', isWhite(await pixel(boxEdge)) && (await btn('Undo')) === false && (await btn('Redo')) === true, { box: await pixel(boxEdge) });
+        await shot('undone');
+        await js(`document.querySelector('.sk-history button[aria-label="Redo"]').click()`); await sleep(150);
+        check('Redo puts the first shape (the box) back', isGreen(await pixel(boxEdge)) && isWhite(await pixel(pin3)));
+      }
+      if (scenario === 'cases') {
+        // the user's Edit sketch cases (2026-12-07): each made through this sheet, attached, then sent and received
+        const P = (fx, fy) => [page.cw * fx, page.ch * fy];
+        const made = {};
+        const box = async () => { await use('Box', 'Red'); await drag(line(P(0.3, 0.3), P(0.6, 0.6))); };
+        // (1) a sketch from a blank canvas
+        await call('blank'); await ready(); await box(); await attach(); made.blank = await call('lastSaved');
+        // (2) a photo uploaded into the message box, sketched on before sending (the pencil on its thumbnail)
+        await call('pastePhoto'); await sleep(900); await call('chipPencil'); await ready(); await box(); await attach(); made.upload = await call('lastSaved');
+        // (3) a received photo, sketched on (Sketch on it) and sent
+        await call('over'); await ready(); await box(); await attach(); made.received = await call('lastSaved');
+        check('each case attached a png', Object.values(made).every(x => typeof x === 'string' && x.length > 100), Object.keys(made));
+        await win.loadFile(path.join(out, platform + '.html'), { query: { platform, theme, scene: 'echo' } });
+        await js(`window.__echo=${JSON.stringify(made)}`);
+        await js(`(async()=>{const d=performance.now()+25000;while(!window.sketchFixtureReady){if(window.sketchFixtureError)throw Error(window.sketchFixtureError);if(performance.now()>d)throw Error('No fixture');await new Promise(r=>setTimeout(r,25));}})()`);
+        await sleep(600);
+        for (const k of Object.keys(made)) for (const dir of ['out', 'in']) {
+          const labels = await call('menuOf', `m-${dir}-${k}`); await call('closeMenu'); await sleep(150);
+          check(`${dir === 'out' ? 'sent' : "the recipient's copy of"} ${k}: its menu offers Edit sketch (not Sketch on it)`, !!labels && labels.includes('Edit sketch') && !labels.includes('Sketch on it'), labels);
+        }
+        // the received photo sketched on, reopened from the sent message: the picture under it, the box undoable
+        await call('openOn', 'm-out-received'); await ready();
+        check('it opens as Edit sketch', (await call('sheetTitle')) === 'Edit sketch');
+        const at = P(0.3, 0.45), photoAt = P(0.8, 0.15);
+        const nonWhite = (p) => !isWhite(p);
+        check('the picture is under the page again and the box is drawn', isRed(await pixel(at)) && nonWhite(await pixel(photoAt)), { box: await pixel(at), photo: await pixel(photoAt) });
+        await js(`document.querySelector('.sk-history button[aria-label="Undo"]').click()`); await sleep(200);
+        check('Undo takes the box away and leaves the picture', !isRed(await pixel(at)) && nonWhite(await pixel(photoAt)), { box: await pixel(at), photo: await pixel(photoAt) });
+        await shot('case3-undone');
       }
       if (scenario === 'crop') {
         await call('over'); await ready();

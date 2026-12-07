@@ -96,6 +96,19 @@ async function run() {
   }
   if (scene === "sent") chat.push(msg("m-sent", true, "Here's what I mean:\n1: make this bigger\n2: wrong colour\n3: align left", att("a-sent", "sketch-20261206-141500.png", sk)));
   const bytes: Record<string, ArrayBuffer> = { "a-shot": shot, "a-ksk": sk, "a-sent": sk, "a-bomb": bomb, "a-long": longKey };
+  // echo: the pngs phase 1 attached (the driver hands them back as base64), as sent messages and as the recipient's
+  // copies of the same bytes (user 2026-12-07: every picture carrying a sketch offers Edit sketch)
+  if (scene === "echo") {
+    const w = window as unknown as { __echo?: Record<string, string> };
+    for (let i = 0; !w.__echo && i < 400; i++) await sleep(25);
+    for (const [key, b64] of Object.entries(w.__echo ?? {})) {
+      const b = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)).buffer;
+      bytes["a-out-" + key] = b; bytes["a-in-" + key] = b;
+      chat.push(msg("m-out-" + key, true, "sent " + key, att("a-out-" + key, key + ".png", b)));
+      chat.push(msg("m-in-" + key, false, "their copy of " + key, att("a-in-" + key, key + ".png", b)));
+    }
+  }
+  const saved: Record<string, Uint8Array> = {};
   Object.assign(api, mockApi, {
     state: async () => ({ ...await mockApi.state(), me: { id: "scratch", address: ME, name: "Scratch", about: "" }, hubs: [{ url: "wss://hub-a.invalid", name: "Hub A", state: "connected", error: null, retry_at_ms: null, max_attachment_bytes: 1 << 30, features: ["v2"] }], platform, recovery_saved: true, file_background_hint: null }),
     directory: async () => directory,
@@ -109,6 +122,8 @@ async function run() {
     setupStatus: async () => null,
     sendRoute: async () => ({ pinned: null, automatic: "wss://hub-a.invalid", next: "wss://hub-a.invalid", hubs: [] }),
     loadOlder: async () => ({ added: 0, more: [], unreachable: [] }),
+    // what Attach hands the message box: kept, so the driver can send it back in phase 2
+    savePasted: async (name: string, data: Uint8Array) => { const p = await mockApi.savePasted(name, data); saved[p] = data.slice(); return p; },
   });
   try { localStorage.clear(); sessionStorage.clear(); } catch { /* file:// */ }
   createRoot(document.getElementById("root")!).render(<App />);
@@ -165,6 +180,19 @@ async function run() {
     },
     chipPencil: () => { document.querySelector<HTMLButtonElement>(".attthumb .att-edit")?.click(); },
     delPin: () => { document.querySelector<HTMLButtonElement>(".sk-inline-del")?.click(); },
+    // the last png the message box took, as base64 (phase 1 of the echo cases)
+    lastSaved: () => { const k = Object.keys(saved).at(-1); if (!k) return null; let s = ""; const b = saved[k]!; for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000)); return btoa(s); },
+    // the picture's menu on message `id`: its labels (the menu stays open: closeMenu)
+    menuOf: async (id: string) => {
+      const img = document.querySelector<HTMLElement>(`.msg[data-id="${id}"] img`);
+      if (!img) return null;
+      img.scrollIntoView({ block: "center" }); await sleep(250);
+      const r = img.getBoundingClientRect();
+      img.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: r.left + r.width * 0.6, clientY: r.top + r.height * 0.4 }));
+      await sleep(400);
+      return [...document.querySelectorAll(".ctxmenu button, [role=menu] [role=menuitem], .menu button")].map((e) => e.textContent?.trim());
+    },
+    openOn: (id: string) => { const m = chat.find((x) => x.id === id)!; void openSketch(m, m.attachments[0]!); },
     scrollBottom: () => { const s = document.querySelector<HTMLElement>(".timeline"); if (s) s.scrollTop = s.scrollHeight; },
   } as never;
   window.sketchFixtureReady = true;

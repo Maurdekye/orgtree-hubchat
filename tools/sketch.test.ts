@@ -151,3 +151,32 @@ test("a text's words and a pin's note are drawn by labelGeom, the one rule the f
   assert.deepEqual(model.labelGeom(text), { x: 270, y: 215, size: 42, font: "600 42px sans-serif" });
   assert.equal(model.labelGeom(pin).x, 420 + 6.6 * 5 * 1.4);
 });
+
+test("a private chunk (the picture under a sketch) round-trips, and a bad CRC, an oversize or a public type is refused", () => {
+  const data = new Uint8Array([1, 2, 3, 4, 5]);
+  const png = meta.addChunk(tinyPng(), "skPc", data);
+  assert.deepEqual([...meta.readChunk(png, "skPc", 100)!], [1, 2, 3, 4, 5]);
+  assert.equal(meta.readChunk(png, "skPc", 4), null, "longer than the cap");
+  assert.equal(meta.readChunk(tinyPng(), "skPc", 100), null, "absent");
+  const bad = png.slice(); bad[8 + 12 + 13 + 8] ^= 0xff; // a data byte of the new chunk
+  assert.equal(meta.readChunk(bad, "skPc", 100), null, "CRC");
+  assert.throws(() => meta.addChunk(tinyPng(), "IDAT", data));
+  // the shapes chunk is still found beside it
+  const both = meta.addTextChunk(png, model.SKETCH_KEY, JSON.stringify(DOC));
+  assert.equal(meta.readTextChunk(both, model.SKETCH_KEY), JSON.stringify(DOC));
+});
+
+test("a sketch over a picture opens again only with its picture and its place (bg); bg is bounded (user 2026-12-07)", () => {
+  const over = { ...DOC, over: true, bg: { x: -10, y: 5, w: 120, h: 80 } };
+  assert.deepEqual(model.parseDoc(JSON.stringify(over))?.bg, { x: -10, y: 5, w: 120, h: 80 });
+  for (const bg of [{ x: 0, y: 0, w: 0, h: 10 }, { x: 1e9, y: 0, w: 10, h: 10 }, { x: 0, y: 0, w: "9", h: 10 }, null])
+    assert.equal(model.parseDoc(JSON.stringify({ ...over, bg })), null, JSON.stringify(bg));
+  assert.equal(model.parseDoc(JSON.stringify({ ...DOC, bg: over.bg })), null, "bg on a blank page");
+  const plain = tinyPng(), withPic = meta.addChunk(tinyPng(), model.PICTURE_CHUNK, new Uint8Array([9, 9]));
+  const d = model.parseDoc(JSON.stringify(over))!, old = model.parseDoc(JSON.stringify({ ...DOC, over: true }))!;
+  assert.equal(model.reopenable(d, withPic), true);
+  assert.equal(model.reopenable(d, plain), false, "no picture in the png");
+  assert.equal(model.reopenable(old, withPic), false, "an older sketch over a picture: no bg");
+  assert.equal(model.reopenable(model.parseDoc(JSON.stringify(DOC)), plain), true, "a blank page needs no picture");
+  assert.equal(model.reopenable(null, withPic), false);
+});
