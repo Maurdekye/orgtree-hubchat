@@ -659,8 +659,8 @@ async fn pinned_contact_thread_typing_receipts_reactions_and_unsend_use_pinned_h
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn unsend_exception_contacts_all_holding_hubs_including_off_pin_and_is_documented() {
-    let dir = std::env::temp_dir().join(format!("hc-pin-unsend-exc-{}", uuid::Uuid::new_v4().simple()));
+async fn unsend_withdraws_from_holding_hubs_unchanged_and_docs_drop_pin_exception() {
+    let dir = std::env::temp_dir().join(format!("hc-pin-unsend-{}", uuid::Uuid::new_v4().simple()));
     std::fs::create_dir_all(&dir).unwrap();
     let (first, second) = ordered_hubs().await;
     let (e, _) = new_engine(dir.clone());
@@ -719,13 +719,29 @@ async fn unsend_exception_contacts_all_holding_hubs_including_off_pin_and_is_doc
     assert_eq!(second.seen()[0].1, "/api/messages/m-both/cancel");
     assert!(e.store.message("m-both").unwrap().is_none());
 
-    // Documented exception contract in docs/threads.md (ruling 2).
+    // User 2026-12-07: unsend is unchanged behaviour (not pin traffic), never described as a pin exception.
     let docs = include_str!("../../../docs/threads.md");
+    let pin_doc = docs
+        .lines()
+        .find(|l| l.contains("Hub pinning is per contact"))
+        .expect("docs/threads.md must document per-contact hub pinning")
+        .to_ascii_lowercase();
     assert!(
-        docs.to_ascii_lowercase().contains("unsend")
-            && docs.to_ascii_lowercase().contains("exception")
-            && docs.to_ascii_lowercase().contains("hubs that hold the message"),
-        "docs/threads.md must explicitly document unsend as the one exception contacting the hubs that hold the message"
+        !pin_doc.contains("exception"),
+        "docs/threads.md hub-pinning section must not describe unsend as a pin exception: {pin_doc}"
+    );
+    assert!(
+        docs.lines()
+            .filter(|l| {
+                let lc = l.to_ascii_lowercase();
+                lc.contains("unsend") || lc.contains("cancel_send")
+            })
+            .all(|l| !l.to_ascii_lowercase().contains("exception")),
+        "docs/threads.md must not describe unsend as an exception"
+    );
+    assert!(
+        pin_doc.contains("unsend") && pin_doc.contains("not pin traffic"),
+        "docs/threads.md hub-pinning section must state that unsend is not pin traffic: {pin_doc}"
     );
     assert!(
         !docs.contains("reactions, unsend,"),
