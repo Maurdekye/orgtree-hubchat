@@ -9,6 +9,7 @@ use crate::hub_v2::SyncedMessage;
 use crate::store::NewAttachment;
 
 const PAT: &str = "pat.abcdef";
+const PEER_OWNER: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 struct CapturingHost {
     events: Mutex<Vec<Event>>,
@@ -104,7 +105,7 @@ async fn mock_hub() -> MockHub {
                         "thread": {
                             "id": format!("created-{thread}"),
                             "with": with,
-                            "peer_owner": "o1",
+                            "peer_owner": PEER_OWNER,
                             "thread": thread,
                             "state": "open",
                             "rev": 1,
@@ -115,6 +116,77 @@ async fn mock_hub() -> MockHub {
                         }
                     })
                     .to_string()
+                } else if path == "/api/threads/state" {
+                    let req: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+                    let with = req["with"].as_str().unwrap_or(PAT);
+                    let thread = req["thread"].as_str().unwrap_or("t");
+                    let state = req["state"].as_str().unwrap_or("closed");
+                    let id = req["thread_ref"].as_str().unwrap_or("t-ref");
+                    let rev = req["if_rev"].as_i64().unwrap_or(1) + 1;
+                    serde_json::json!({
+                        "thread": {
+                            "id": id,
+                            "with": with,
+                            "peer_owner": PEER_OWNER,
+                            "thread": thread,
+                            "state": state,
+                            "rev": rev,
+                            "created_by": with,
+                            "created_at": "2026-12-07T00:00:00.000Z",
+                            "state_by": with,
+                            "state_at": "2026-12-07T00:05:00.000Z"
+                        }
+                    })
+                    .to_string()
+                } else if path == "/api/threads/picture" {
+                    let req: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+                    let id = req["thread_ref"].as_str().unwrap_or("t-ref");
+                    let with = req["with"].as_str().unwrap_or(PAT);
+                    let thread = req["thread"].as_str().unwrap_or("t");
+                    let pic = req["picture"].clone();
+                    let meta = serde_json::json!({
+                        "revision": pic["revision"],
+                        "sha256": pic["sha256"],
+                        "width": pic["width"],
+                        "height": pic["height"],
+                        "bytes": pic["bytes"]
+                    });
+                    serde_json::json!({
+                        "changed": true,
+                        "id": id,
+                        "with": with,
+                        "peer_owner": PEER_OWNER,
+                        "thread": {
+                            "id": id,
+                            "with": with,
+                            "peer_owner": PEER_OWNER,
+                            "thread": thread,
+                            "state": "open",
+                            "rev": 2,
+                            "picture": meta
+                        },
+                        "picture": pic
+                    })
+                    .to_string()
+                } else if path == "/api/reactions" {
+                    let req: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+                    let mid = req["message_id"].as_str().unwrap_or("m");
+                    let emoji = req["emoji"].as_str().unwrap_or("👍");
+                    let op = req["op"].as_str().unwrap_or("add");
+                    let reactions = if op == "add" {
+                        serde_json::json!([{ "by": "me.actor", "emoji": emoji, "at": "2026-12-07T00:02:00.000Z" }])
+                    } else {
+                        serde_json::json!([])
+                    };
+                    serde_json::json!({
+                        "ok": true,
+                        "message_id": mid,
+                        "changed": true,
+                        "reactions": reactions
+                    })
+                    .to_string()
+                } else if path == "/api/history" {
+                    r#"{"messages":[],"before":null}"#.to_string()
                 } else if path == "/api/attachments/copy" {
                     r#"{"id":"att-copy-1","name":"note.txt","bytes":5}"#.to_string()
                 } else if path == "/api/attachments" {
@@ -149,7 +221,7 @@ fn hub_thread(with: &str, name: &str, id: &str) -> HubThread {
     serde_json::from_value(serde_json::json!({
         "id": id,
         "with": with,
-        "peer_owner": "o1",
+        "peer_owner": PEER_OWNER,
         "thread": name,
         "state": "open",
         "rev": 1,
@@ -236,7 +308,16 @@ fn new_engine(root: PathBuf) -> (Arc<Engine>, Arc<CapturingHost>) {
 }
 
 fn all_features() -> &'static [&'static str] {
-    &["threads", "typing", "reactions", "cancel_send", "attachment-copy", "active", "client_kinds", "private_read"]
+    &["threads", "thread_pictures", "typing", "reactions", "cancel_send", "attachment-copy", "active", "client_kinds", "private_read"]
+}
+
+fn tiny_png() -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut enc = png::Encoder::new(&mut bytes, 1, 1);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.write_header().unwrap().write_image_data(&[42, 128, 220, 255]).unwrap();
+    bytes
 }
 
 fn queue_msg(store: &Store, id: &str, peer: &str, attachments: Vec<NewAttachment>) {
@@ -530,10 +611,10 @@ async fn pinned_contact_thread_typing_receipts_reactions_and_unsend_use_pinned_h
     assert!(e.store.pending_reactions_for_hub(&first.url, i64::MAX).unwrap().is_empty(), "reaction must not queue on non-pinned hub");
     assert_eq!(e.store.pending_reactions_for_hub(&second.url, i64::MAX).unwrap().len(), 1, "reaction must queue on pinned hub");
 
-    // 4. Unsend of our thread message hits ONLY pinned hub (and refuses without touching `first` if `second` is down).
+    // 4. Unsend of our thread message held on `second` hits only its holding hub `second` (and refuses if `second` is down).
     set_hub_state(&e, &second.url, HubState::Disconnected);
     assert!(e.cancel_message("m-pin").await.is_err());
-    assert!(first.seen().is_empty(), "unsend must never touch non-pinned hub when pinned hub is offline");
+    assert!(first.seen().is_empty(), "unsend must never touch non-holding hub");
     set_hub_state(&e, &second.url, HubState::Connected);
     let draft = e.cancel_message("m-pin").await.unwrap();
     assert_eq!(draft.peer, t1);
@@ -572,6 +653,325 @@ async fn pinned_contact_thread_typing_receipts_reactions_and_unsend_use_pinned_h
     assert!(first_act[0].get("thread").is_none(), "non-pinned hub must not get per-thread active pair: {}", first_act[0]);
     assert_eq!(second_act.len(), 1);
     assert_eq!(second_act[0]["thread"]["thread"], "design", "pinned hub must get per-thread active pair: {}", second_act[0]);
+
+    e.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unsend_exception_contacts_all_holding_hubs_including_off_pin_and_is_documented() {
+    let dir = std::env::temp_dir().join(format!("hc-pin-unsend-exc-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (first, second) = ordered_hubs().await;
+    let (e, _) = new_engine(dir.clone());
+    attach_hub(&e, &first.url, "Office", HubState::Connected, all_features());
+    attach_hub(&e, &second.url, "Home", HubState::Connected, all_features());
+    e.store.set_roster(&first.url, &[roster_pat(true)]).unwrap();
+    e.store.set_roster(&second.url, &[roster_pat(true)]).unwrap();
+
+    let t1 = crate::chat::key(PAT, Some("design"));
+    e.store.put_thread(&first.url, &hub_thread(PAT, "design", "td-1")).unwrap();
+    e.store.put_thread(&second.url, &hub_thread(PAT, "design", "td-2")).unwrap();
+
+    // Send a thread message on `first` BEFORE pinning to `second`.
+    queue_msg(&e.store, "m-pre-pin", &t1, vec![]);
+    assert!(e.send_one("m-pre-pin").await.unwrap());
+    assert_eq!(first.seen().len(), 1);
+    assert_eq!(first.seen()[0].1, "/api/threads/send");
+    first.clear();
+
+    // Seed a second outgoing thread message held on BOTH `first` and `second`.
+    let out_both = synced_incoming("m-both", &e.me.address(), PAT, Some("design"), "on both", None);
+    e.store.upsert_synced(&first.url, &e.me.address(), &out_both).unwrap();
+    e.store.upsert_synced(&second.url, &e.me.address(), &out_both).unwrap();
+
+    // Pin contact to `second`.
+    e.set_send_hub(PAT, Some(&second.url)).unwrap();
+
+    // Unsend of `m-pre-pin` (held ONLY on off-pin `first`): refuses if `first` is down,
+    // and when `first` is connected contacts ONLY `first` (never `second`).
+    set_hub_state(&e, &first.url, HubState::Disconnected);
+    assert!(e.cancel_message("m-pre-pin").await.is_err(), "unsend must refuse when off-pin holding hub is disconnected");
+    assert!(second.seen().is_empty(), "unsend must not contact non-holding pinned hub");
+    assert!(e.store.message("m-pre-pin").unwrap().is_some(), "local copy stays when holding hub unreachable");
+
+    set_hub_state(&e, &first.url, HubState::Connected);
+    let draft = e.cancel_message("m-pre-pin").await.unwrap();
+    assert_eq!(draft.peer, t1);
+    assert_eq!(first.seen().len(), 1, "unsend must contact off-pin holding hub: {:?}", first.seen());
+    assert_eq!(first.seen()[0].1, "/api/messages/m-pre-pin/cancel");
+    assert!(second.seen().is_empty(), "unsend must not contact non-holding pinned hub: {:?}", second.seen());
+    assert!(e.store.message("m-pre-pin").unwrap().is_none());
+    first.clear();
+
+    // Unsend of `m-both` (held on BOTH `first` and `second`): refuses if off-pin `first` is down,
+    // and when both are connected contacts BOTH hubs so no off-pin copy remains deliverable.
+    set_hub_state(&e, &first.url, HubState::Disconnected);
+    assert!(e.cancel_message("m-both").await.is_err(), "unsend must refuse when any holding hub is unreachable");
+    assert!(second.seen().is_empty(), "no partial cancel when off-pin holding hub is disconnected");
+    assert!(e.store.message("m-both").unwrap().is_some());
+
+    set_hub_state(&e, &first.url, HubState::Connected);
+    e.cancel_message("m-both").await.unwrap();
+    assert_eq!(first.seen().len(), 1, "unsend must cancel off-pin copy on first: {:?}", first.seen());
+    assert_eq!(first.seen()[0].1, "/api/messages/m-both/cancel");
+    assert_eq!(second.seen().len(), 1, "unsend must cancel pinned copy on second: {:?}", second.seen());
+    assert_eq!(second.seen()[0].1, "/api/messages/m-both/cancel");
+    assert!(e.store.message("m-both").unwrap().is_none());
+
+    // Documented exception contract in docs/threads.md (ruling 2).
+    let docs = include_str!("../../../docs/threads.md");
+    assert!(
+        docs.to_ascii_lowercase().contains("unsend")
+            && docs.to_ascii_lowercase().contains("exception")
+            && docs.to_ascii_lowercase().contains("hubs that hold the message"),
+        "docs/threads.md must explicitly document unsend as the one exception contacting the hubs that hold the message"
+    );
+    assert!(
+        !docs.contains("reactions, unsend,"),
+        "docs/threads.md must not list unsend as pin-only traffic"
+    );
+
+    e.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queued_reactions_recheck_current_pin_at_drain_and_expose_visible_waiting_state() {
+    let dir = std::env::temp_dir().join(format!("hc-pin-react-drain-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (first, second) = ordered_hubs().await;
+    let (e, host) = new_engine(dir.clone());
+    attach_hub(&e, &first.url, "Office", HubState::Connected, all_features());
+    attach_hub(&e, &second.url, "Home", HubState::Connected, all_features());
+    e.store.set_hub_reactions(&first.url, true).unwrap();
+    e.store.set_hub_reactions(&second.url, true).unwrap();
+    e.store.set_roster(&first.url, &[roster_pat(true)]).unwrap();
+    e.store.set_roster(&second.url, &[roster_pat(true)]).unwrap();
+
+    e.store.put_thread(&first.url, &hub_thread(PAT, "design", "td-1")).unwrap();
+    e.store.put_thread(&second.url, &hub_thread(PAT, "design", "td-2")).unwrap();
+
+    let client_first = e.hubs.lock().unwrap().get(&first.url).unwrap().client.clone();
+    let client_second = e.hubs.lock().unwrap().get(&second.url).unwrap().client.clone();
+    let rx_feats = vec!["reactions".to_string()];
+
+    // Case A: message ONLY on `first`. Queue reaction while unpinned, then pin contact to `second`.
+    let m_first_only = synced_incoming("rx-first-only", PAT, &e.me.address(), Some("design"), "office only", None);
+    e.store.upsert_synced(&first.url, &e.me.address(), &m_first_only).unwrap();
+    e.react("rx-first-only", "👍", "add").unwrap();
+    assert_eq!(e.store.pending_reactions_for_hub(&first.url, i64::MAX).unwrap().len(), 1);
+
+    e.set_send_hub(PAT, Some(&second.url)).unwrap();
+
+    // Drain on `first` MUST NOT send off-pin; drain on `second` MUST NOT send because `second` lacks message.
+    e.tell_reactions(&client_first, &first.url, &rx_feats).await.unwrap();
+    e.tell_reactions(&client_second, &second.url, &rx_feats).await.unwrap();
+    assert!(first.seen().is_empty(), "tell_reactions must never drain to off-pin hub: {:?}", first.seen());
+    assert!(second.seen().is_empty(), "pinned hub must not post reaction for message it doesn't hold: {:?}", second.seen());
+    assert_eq!(
+        e.store.pending_reactions_for_hub(&first.url, i64::MAX).unwrap().len(),
+        1,
+        "queued reaction must remain queued while pinned hub doesn't hold message"
+    );
+
+    // Off-pin hub lacking `reactions` feature must NOT drop a reaction pinned elsewhere.
+    host.take_events();
+    e.tell_reactions(&client_first, &first.url, &[]).await.unwrap();
+    assert_eq!(
+        e.store.pending_reactions_for_hub(&first.url, i64::MAX).unwrap().len(),
+        1,
+        "off-pin hub lacking reactions feature must not drop queued reaction"
+    );
+    assert!(
+        !host.take_events().iter().any(|ev| matches!(ev, Event::ReactionFailed { .. })),
+        "off-pin hub must not emit ReactionFailed"
+    );
+
+    // Message JSON must expose visible waiting state (`pending_reactions` with `not_on_pinned_hub: true`).
+    let msg_json = serde_json::to_value(e.store.message("rx-first-only").unwrap().unwrap()).unwrap();
+    let pending_arr = msg_json["pending_reactions"]
+        .as_array()
+        .expect("Message JSON must expose pending_reactions for visible waiting state");
+    assert_eq!(pending_arr.len(), 1, "expected 1 pending reaction: {msg_json}");
+    assert_eq!(pending_arr[0]["emoji"], "👍");
+    assert_eq!(pending_arr[0]["op"], "add");
+    assert_eq!(pending_arr[0]["not_on_pinned_hub"], true);
+
+    // Unpin back to Automatic -> `first` now drains the queued reaction and clears visible waiting state.
+    e.set_send_hub(PAT, None).unwrap();
+    e.tell_reactions(&client_first, &first.url, &rx_feats).await.unwrap();
+    assert_eq!(first.seen().len(), 1, "after unpinning, first must drain queued reaction: {:?}", first.seen());
+    assert_eq!(first.seen()[0].1, "/api/reactions");
+    assert!(e.store.pending_reactions_for_hub(&first.url, i64::MAX).unwrap().is_empty());
+    let msg_after = serde_json::to_value(e.store.message("rx-first-only").unwrap().unwrap()).unwrap();
+    assert!(
+        msg_after.get("pending_reactions").is_none(),
+        "completed reaction must clear pending_reactions: {msg_after}"
+    );
+    first.clear();
+
+    // Case B: message held on BOTH `first` and `second`.
+    // Queue while pinned to `first` (offline), then switch pin to `second` (connected).
+    let m_both = synced_incoming("rx-both", PAT, &e.me.address(), Some("design"), "on both", None);
+    e.store.upsert_synced(&first.url, &e.me.address(), &m_both).unwrap();
+    e.store.upsert_synced(&second.url, &e.me.address(), &m_both).unwrap();
+    e.set_send_hub(PAT, Some(&first.url)).unwrap();
+    set_hub_state(&e, &first.url, HubState::Disconnected);
+    e.react("rx-both", "❤️", "add").unwrap();
+    assert_eq!(e.store.pending_reactions_for_hub(&first.url, i64::MAX).unwrap().len(), 1);
+    assert!(e.store.pending_reactions_for_hub(&second.url, i64::MAX).unwrap().is_empty());
+
+    // Reconnect `first`, switch pin to `second`.
+    set_hub_state(&e, &first.url, HubState::Connected);
+    e.set_send_hub(PAT, Some(&second.url)).unwrap();
+    e.tell_reactions(&client_first, &first.url, &rx_feats).await.unwrap();
+    assert!(first.seen().is_empty(), "old pinned hub must not drain after pin moved: {:?}", first.seen());
+
+    e.tell_reactions(&client_second, &second.url, &rx_feats).await.unwrap();
+    assert_eq!(second.seen().len(), 1, "new pinned hub holding message must drain queued reaction: {:?}", second.seen());
+    assert_eq!(second.seen()[0].1, "/api/reactions");
+    assert!(
+        e.store.pending_reactions_for_hub(&first.url, i64::MAX).unwrap().is_empty(),
+        "stale off-pin pending row must be cleared once pinned hub completes it"
+    );
+    assert!(e.store.pending_reactions_for_hub(&second.url, i64::MAX).unwrap().is_empty());
+    let both_after = serde_json::to_value(e.store.message("rx-both").unwrap().unwrap()).unwrap();
+    assert!(both_after.get("pending_reactions").is_none());
+
+    e.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queued_and_retried_outbound_paths_recheck_current_pin_at_drain() {
+    let dir = std::env::temp_dir().join(format!("hc-pin-all-drain-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("note.txt");
+    std::fs::write(&file, b"hello").unwrap();
+
+    let (first, second) = ordered_hubs().await;
+    let (e, _) = new_engine(dir.clone());
+    attach_hub(&e, &first.url, "Office", HubState::Connected, all_features());
+    attach_hub(&e, &second.url, "Home", HubState::Connected, all_features());
+    e.store.set_roster(&first.url, &[roster_pat(true)]).unwrap();
+    e.store.set_roster(&second.url, &[roster_pat(true)]).unwrap();
+
+    let t1 = crate::chat::key(PAT, Some("design"));
+    e.store.put_thread(&first.url, &hub_thread(PAT, "design", "td-1")).unwrap();
+    e.store.put_thread(&second.url, &hub_thread(PAT, "design", "td-2")).unwrap();
+
+    let client_first = e.hubs.lock().unwrap().get(&first.url).unwrap().client.clone();
+    let client_second = e.hubs.lock().unwrap().get(&second.url).unwrap().client.clone();
+
+    // 1. Queued hub-only forwarded attachment: server-copied on `first` while unpinned, then pinned to `second`.
+    // At drain time `route_of` MUST NOT route to off-pin `first`; must wait until unpinned.
+    let src = synced_incoming("src-fwd", PAT, &e.me.address(), None, "file from office", Some("att-src"));
+    e.store.upsert_synced(&first.url, &e.me.address(), &src).unwrap();
+    e.forward("fwd-off-pin", &t1, "src-fwd").await.unwrap();
+    assert!(first.seen().iter().any(|(_, p, _)| p == "/api/attachments/copy"));
+    first.clear();
+
+    e.set_send_hub(PAT, Some(&second.url)).unwrap();
+    let fwd_msg = e.store.message("fwd-off-pin").unwrap().unwrap();
+    assert!(
+        e.route_of(&fwd_msg, &e.connected_hubs()).unwrap().is_none(),
+        "hub-only forward on off-pin hub must wait rather than bypassing the pin"
+    );
+    assert!(!e.send_one("fwd-off-pin").await.unwrap());
+    assert!(first.seen().is_empty(), "off-pin hub must not receive queued forward send: {:?}", first.seen());
+
+    // Unpinning allows the queued forward on `first` to drain.
+    e.set_send_hub(PAT, None).unwrap();
+    assert!(e.send_one("fwd-off-pin").await.unwrap());
+    assert!(first.seen().iter().any(|(_, p, _)| p == "/api/threads/send"));
+    first.clear();
+
+    // 2. Stale-route `send_one_on` (sends & attachments): route picked for `first` BEFORE pin changed to `second`.
+    // Must re-check current pin before uploading/sending, leave row cleanly queued, and zero requests on `first`.
+    queue_msg(
+        &e.store,
+        "m-stale-route",
+        &t1,
+        vec![NewAttachment { name: "note.txt".into(), bytes: 5, source: file.to_string_lossy().into_owned() }],
+    );
+    let stale_route = (first.url.clone(), client_first.clone(), 10_000_000u64);
+    e.set_send_hub(PAT, Some(&second.url)).unwrap();
+    assert!(
+        !e.send_one_on("m-stale-route", stale_route).await.unwrap(),
+        "send_one_on must refuse stale off-pin route"
+    );
+    assert!(first.seen().is_empty(), "off-pin hub must receive zero uploads or sends: {:?}", first.seen());
+    let queued_row = e.store.message("m-stale-route").unwrap().unwrap();
+    assert_eq!(queued_row.state, "queued");
+    assert!(queued_row.error.is_none());
+    // Now normal drain uses pinned `second`.
+    assert!(e.send_one("m-stale-route").await.unwrap());
+    assert!(second.seen().iter().any(|(_, p, _)| p == "/api/attachments"));
+    assert!(second.seen().iter().any(|(_, p, _)| p == "/api/threads/send"));
+    second.clear();
+
+    // 3. Queued thread close/reopen (`tell_threads`): queued while unpinned on both hubs, then pinned to `second`.
+    e.set_send_hub(PAT, None).unwrap();
+    e.set_thread_open(PAT, "design", false).unwrap();
+    e.set_send_hub(PAT, Some(&second.url)).unwrap();
+    let thread_feats = vec!["threads".to_string()];
+    e.tell_threads(&client_first, &first.url, &thread_feats).await.unwrap();
+    assert!(first.seen().is_empty(), "tell_threads must not post state change to off-pin hub: {:?}", first.seen());
+    e.tell_threads(&client_second, &second.url, &thread_feats).await.unwrap();
+    assert_eq!(second.seen().len(), 1, "pinned hub must receive owed thread state: {:?}", second.seen());
+    assert_eq!(second.seen()[0].1, "/api/threads/state");
+    second.clear();
+
+    // 4. Unloaded read receipts (`read_unloaded`): must skip off-pin hub even if caller passed it.
+    let mut clients = HashMap::new();
+    clients.insert(first.url.clone(), client_first.clone());
+    clients.insert(second.url.clone(), client_second.clone());
+    e.store.set_meta(&start_key(&first.url), "1700000000000").unwrap();
+    e.read_unloaded(
+        &t1,
+        &[crate::store::Unloaded {
+            hub: first.url.clone(),
+            count: 2,
+            before: None,
+            listed_id: None,
+        }],
+        &clients,
+    )
+    .await;
+    assert!(first.seen().is_empty(), "read_unloaded must not contact off-pin hub: {:?}", first.seen());
+
+    // 5. Thread picture (`set_thread_picture`): posts ONLY to pinned hub, never off-pin hub.
+    e.set_thread_picture(PAT, "design", None, Some((tiny_png(), 1))).await.unwrap();
+    assert!(first.seen().is_empty(), "set_thread_picture must not post to off-pin hub: {:?}", first.seen());
+    assert_eq!(second.seen().len(), 1);
+    assert_eq!(second.seen()[0].1, "/api/threads/picture");
+    second.clear();
+
+    // 6. Mid-typing pin switch: beats redirect immediately from `first` to `second`.
+    e.set_send_hub(PAT, Some(&first.url)).unwrap();
+    e.composing(&t1, true);
+    for _ in 0..20 {
+        if !first.seen().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(!first.seen().is_empty(), "typing must start on first while pinned to first");
+    e.set_send_hub(PAT, Some(&second.url)).unwrap();
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    first.clear();
+    second.clear();
+    e.composing(&t1, true);
+    for _ in 0..50 {
+        if !second.seen().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    e.composing(&t1, false);
+    assert!(first.seen().is_empty(), "typing after pin switch must not hit old hub: {:?}", first.seen());
+    assert!(!second.seen().is_empty() && second.seen().iter().all(|(_, p, _)| p == "/api/typing"));
 
     e.shutdown();
     let _ = std::fs::remove_dir_all(&dir);

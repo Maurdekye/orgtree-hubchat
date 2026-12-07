@@ -209,6 +209,44 @@ async function run() {
       oneHome?.getAttribute("aria-checked") === "true" && /following main chat/i.test(oneHome?.textContent || "") && /doesn't hold this thread/i.test(oneOffice?.textContent || ""),
       { homeText: oneHome?.textContent, officeText: oneOffice?.textContent });
 
+    // Close picker cleanly before verifying reaction pin-wait state.
+    if (platform === "android") {
+      document.querySelector<HTMLElement>(".sheet-scrim")?.click();
+      openMenuOuter?.(false);
+    } else {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    }
+    await settle(60);
+
+    // 4. Queued reaction on an off-pin message shows visible waiting state (pending badge + pinwait banner with Use Automatic).
+    const baseMsgs = MESSAGES[THREAD_BOTH];
+    MESSAGES[THREAD_BOTH] = [
+      {
+        ...baseMsgs[0],
+        hub: OFFICE,
+        reactions: [{ by: "alex.123456", emoji: "👍", at: at(11) }],
+        pending_reactions: [{ emoji: "👍", op: "add", not_on_pinned_hub: true }],
+      } as unknown as Message,
+      baseMsgs[1],
+    ];
+    pinned = HOME;
+    setPeerOuter?.(THREAD_BOTH);
+    await settle(160);
+    const pendingBadge = document.querySelector<HTMLButtonElement>('.react-badge.pending[data-pending="add"]');
+    const pinWait = document.querySelector<HTMLElement>('.sysnote[data-pinwait="1"]');
+    pcheck("queued reaction waiting on pinned hub shows pending reaction badge",
+      !!pendingBadge && /waiting/i.test(pendingBadge.title || ""),
+      { found: !!pendingBadge, title: pendingBadge?.title, cls: pendingBadge?.className });
+    pcheck("queued reaction waiting on pinned hub shows pinwait banner with Use Automatic",
+      !!pinWait && /reaction waits/i.test(pinWait.textContent || "") && /Use Automatic/.test(pinWait.textContent || ""),
+      { text: pinWait?.textContent });
+    pinWait?.querySelector<HTMLButtonElement>("button.link")?.click();
+    await settle(140);
+    pcheck("clicking Use Automatic in reaction pinwait banner unpins contact",
+      pinned === null && !document.querySelector('.sysnote[data-pinwait="1"]'),
+      { pinned, bannerStillShown: !!document.querySelector('.sysnote[data-pinwait="1"]') });
+    MESSAGES[THREAD_BOTH] = baseMsgs;
+
     return post;
   };
 
