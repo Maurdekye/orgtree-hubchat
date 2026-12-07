@@ -8,7 +8,7 @@ hubchat-take-in-itamar-s-sketch-sketch-on-it-fea; approved "keep Attach").
 
 ## What people do
 
-- The paperclip folds out **Attach files** and **Sketch** (a blank page).
+- The paperclip folds out **Attach files** and **New Sketch** (a blank page; the sheet is titled Sketch).
 - A picture's menu (bubble right-click, Android long-press, the zoomed viewer, Contact info) and the viewer's caption
   offer **Sketch on it**, or **Edit sketch** on a sketch made in Hubchat: never both. Edit sketch is offered on every
   picture that carries a sketch it can open again: sent or received, from a blank page or over a picture (user

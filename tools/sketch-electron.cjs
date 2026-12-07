@@ -70,7 +70,7 @@ app.whenReady().then(async () => {
         await call('closeMenu'); await sleep(150);
         await call('clip'); await sleep(200);
         const clip = await call('menuLabels');
-        check('the paperclip folds out Attach files and Sketch', clip.includes('Attach files') && clip.includes('Sketch'), clip);
+        check('the paperclip folds out Attach files and New Sketch (user 2026-12-07)', clip.includes('Attach files') && clip.includes('New Sketch') && !clip.includes('Sketch'), clip);
         await shot('clip');
       }
       if (scenario === 'crafted') {

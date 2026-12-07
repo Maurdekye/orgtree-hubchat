@@ -511,7 +511,7 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
     const r = e.currentTarget.getBoundingClientRect();
     openMenu(r.left, r.top, [
       { label: "Attach files", icon: "upload", run: () => void attach() },
-      { label: "Sketch", icon: "edit", run: () => requestSketch({ peer, mode: "blank" }) },
+      { label: "New Sketch", icon: "edit", run: () => requestSketch({ peer, mode: "blank" }) },
     ]);
   };
   const attach = async () => {
