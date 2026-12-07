@@ -34,6 +34,7 @@ import { toast } from "./toast";
 import { contactOf as chatContact, threadOf } from "./chatkey";
 import { cardStates } from "./questions";
 import { replyIds } from "./replies";
+import { photoName } from "./photo";
 
 const params = new URLSearchParams(location.search);
 const intent = { link: "", peer: "" };
@@ -1077,6 +1078,11 @@ export const mockApi: Api = {
     { device_id: "hc-mock-phone", name: "Android phone", created_at: null, last_seen: "2026-10-08T17:58:00.000Z", online: false },
   ] }),
   fileInfo: async (source) => { const name = source.split(/[\\/]/).pop() || "file"; return { name, bytes: pasted.get(source)?.length ?? SIZES[name] ?? 12345 }; },
+  takePhoto: async () => {
+    const name = photoName(new Date());
+    const bytes = new Uint8Array(await picture(name, true));
+    return await mockApi.savePasted(name, bytes);
+  },
   attachmentPreview: async (messageId, localId) => {
     const m = find(messageId); const a = m?.attachments.find((x) => x.local_id === localId);
     if (!m || !a) throw "no such attachment";

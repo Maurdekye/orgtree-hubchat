@@ -739,6 +739,8 @@ export const makeApi = ({ invoke, listen, mediaUrl }: Transport) => ({
   /** `of`: the thread the box is open on (`Thread.of`); a save for a thread that has gone is not kept. */
   setDraft: (peer: string, body: string, of?: string) => invoke<void>("hc_set_draft", { peer, body, of: of ?? null }),
   fileInfo: (source: string) => invoke<{ name: string; bytes: number }>("hc_file_info", { source }),
+  /** Android: open the system camera and return its staged FileProvider content:// URI, or null on cancel. */
+  takePhoto: () => invoke<string | null>("hc_take_photo"),
   /** An image attachment's bytes for its preview (fetched from the hub once
    *  if this device hasn't got it; never into Downloads). */
   attachmentPreview: (messageId: string, localId: string) => invoke<ArrayBuffer>("hc_attachment_preview", { messageId, localId }),

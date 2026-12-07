@@ -8,7 +8,8 @@ import { Icon } from "../lib/icons";
 import { bytes, fileTitle, isLong, MAX_FILES, num, utf8Len } from "../lib/format";
 import { imageType, isImage, isPastedImage, MAX_PASTED_BYTES, needsNativePaste, pastedFiles, pastedName, thumbable, useFilePreview } from "../lib/images";
 import { openMenu, pasteInto } from "../lib/ctxmenu";
-import { errText, pickFiles } from "../lib/native";
+import { errText, pickFiles, takePhoto } from "../lib/native";
+import { canTakePhoto, composerAttachEntries } from "../lib/photo";
 import { displayName, kindOf, limitFor, msgTime, preview } from "../lib/peers";
 // `peer` is the chat's key (docs/threads.md): drafts, sends and typing go by it; who the chat is with is its contact
 import { contactOf, threadOf } from "../lib/chatkey";
@@ -506,19 +507,36 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
   const takeRef = useRef(takeSketch);
   takeRef.current = takeSketch;
   useEffect(() => (off ? undefined : registerBox(peer, (png, reply, m) => takeRef.current(png, reply, m))), [peer, off]);
-  // the paperclip folds out: attach files, or sketch (user 2026-12-06 m346a6419701e)
+  // the paperclip folds out: attach files, take a photo (Android / installed phone Web), or new sketch
+  const peerRef = useRef(peer);
+  peerRef.current = peer;
+  useEffect(() => { peerRef.current = peer; return () => { peerRef.current = ""; }; }, [peer]);
   const clip = (e: ReactMouseEvent<HTMLButtonElement>) => {
     const r = e.currentTarget.getBoundingClientRect();
-    openMenu(r.left, r.top, [
-      { label: "Attach files", icon: "upload", run: () => void attach() },
-      { label: "New Sketch", icon: "edit", run: () => requestSketch({ peer, mode: "blank" }) },
-    ]);
+    openMenu(r.left, r.top, composerAttachEntries({
+      showTakePhoto: canTakePhoto(platform, web),
+      onAttach: () => void attach(),
+      onTakePhoto: () => void capturePhoto(),
+      onSketch: () => requestSketch({ peer, mode: "blank" }),
+    }));
   };
   const attach = async () => {
     setErr(null);
     let picked: string[];
     try { picked = await pickFiles(); } catch (e) { setErr(errText(e)); return; }
     await addFiles(picked);
+  };
+  const capturePhoto = async () => {
+    if (sending) return;
+    const targetPeer = peer;
+    setErr(null);
+    let source: string | null;
+    try { source = await takePhoto(); } catch (e) {
+      if (peerRef.current === targetPeer) setErr(errText(e));
+      return;
+    }
+    if (!source || peerRef.current !== targetPeer) return;
+    await addFiles([source]);
   };
 
   const send = async () => {

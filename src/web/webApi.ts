@@ -10,7 +10,8 @@ import type { InvokeArgs, InvokeOptions } from "@tauri-apps/api/core";
 import { makeApi, type Api, type Probe } from "../api";
 import { installWebNative } from "../lib/native";
 import { deviceName, layout } from "./device";
-import { pickFile, pickFilesToSend, pickedText } from "./files";
+import { pickFile, pickFilesToSend, pickedText, takePhotoFile } from "./files";
+import { photoName } from "../lib/photo";
 import { saveFile, saveText } from "./save";
 import { scanQr } from "./scan";
 import { serverName, suggestedHubs } from "./suggest";
@@ -263,6 +264,11 @@ export async function openCore(takeOver = false): Promise<Core | null> {
       const paths: string[] = [];
       for (const file of await pickFilesToSend()) paths.push(await keepFile(file, file.name));
       return paths;
+    },
+    takePhoto: async () => {
+      const file = await takePhotoFile();
+      if (!file) return null;
+      return await keepFile(file, photoName(new Date()));
     },
     saveKeyFileTo: () => Promise.resolve(KEY_FILE_DEST),
     suggestedHubs: tellSuggested,

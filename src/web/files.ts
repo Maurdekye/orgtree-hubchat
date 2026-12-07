@@ -57,6 +57,31 @@ export function pickFilesToSend(): Promise<File[]> {
   });
 }
 
+/** Open the device camera via a hidden file input (rear camera). Null: cancelled. Call it in a click. */
+export function takePhotoFile(doc: Document = document): Promise<File | null> {
+  return new Promise((resolve) => {
+    const input = doc.createElement("input");
+    input.type = "file";
+    input.accept = "image/*";
+    input.setAttribute("capture", "environment");
+    input.style.display = "none";
+    let settled = false;
+    const settle = (file: File | null) => {
+      if (settled) return;
+      settled = true;
+      input.remove();
+      resolve(file);
+    };
+    input.onchange = () => {
+      const file = input.files?.[0] ?? null;
+      settle(file && file.size > 0 ? file : null);
+    };
+    input.addEventListener("cancel", () => settle(null));
+    doc.body.appendChild(input);
+    input.click();
+  });
+}
+
 /** The text of a file picked with `pickFile`, at most `limit` bytes of it. Rejects with a sentence. */
 export async function pickedText(token: string, limit: number): Promise<string> {
   const file = picked.get(token);

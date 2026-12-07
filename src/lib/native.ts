@@ -18,6 +18,8 @@ export interface WebNative {
   scanQr(): Promise<string | null>;
   /** Choose files to send: what stands for each as an attachment's source (the core keeps its copy). */
   pickFiles(): Promise<string[]>;
+  /** Take one photo with the phone's rear camera. Null: cancelled. */
+  takePhoto(): Promise<string | null>;
   /** Choose a key file: what stands for it in `api.keyFileImport`. */
   pickKeyFile(): Promise<string | null>;
   /** What stands for "where to save the key file" in `api.keyFileExport`: the browser decides where. */
@@ -62,6 +64,12 @@ export async function pickFiles(): Promise<string[]> {
   const r = await open({ multiple: true });
   if (!r) return [];
   return Array.isArray(r) ? r : [r];
+}
+
+/** Take a photo with the device camera (Android app or installed mobile Hubchat Web). Null when cancelled. */
+export async function takePhoto(): Promise<string | null> {
+  if (isWeb) return onWeb().takePhoto();
+  return await api.takePhoto();
 }
 
 export async function openFile(path: string): Promise<void> {
