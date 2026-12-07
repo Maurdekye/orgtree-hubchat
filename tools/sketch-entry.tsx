@@ -6,8 +6,8 @@ import { createRoot } from "react-dom/client";
 import App from "../src/App";
 import { api, type Contact, type Message } from "../src/api";
 import { mockApi } from "../src/lib/mock";
-import { addTextChunk, ascii } from "../src/lib/pngmeta";
-import { paintStroke, requestSketch, SKETCH_KEY, type SketchDoc, type Stroke } from "../src/lib/sketch";
+import { addTextChunk, ascii, readTextChunk } from "../src/lib/pngmeta";
+import { paintStroke, parseDoc, requestSketch, SKETCH_KEY, type SketchDoc, type Stroke } from "../src/lib/sketch";
 import { openSketch } from "../src/lib/sketchOpen";
 
 declare global { interface Window { sketchFixture?: Record<string, (...a: never[]) => unknown>; sketchFixtureReady?: boolean; sketchFixtureError?: string } }
@@ -181,6 +181,12 @@ async function run() {
     chipPencil: () => { document.querySelector<HTMLButtonElement>(".attthumb .att-edit")?.click(); },
     delPin: () => { document.querySelector<HTMLButtonElement>(".sk-inline-del")?.click(); },
     // the last png the message box took, as base64 (phase 1 of the echo cases)
+    // the shapes inside the last png the message box took (what is sent)
+    savedDoc: () => { const k = Object.keys(saved).at(-1); return k ? parseDoc(readTextChunk(saved[k]!, SKETCH_KEY)) : null; },
+    // a control's box in window (CSS) pixels, for the driver's real pointer input (a click by script would not move focus)
+    rectOf: (sel: string) => { const e = document.querySelector(sel); if (!e) return null; const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; },
+    focusIsField: () => document.activeElement?.classList.contains("sk-inline-in") ?? false,
+    pressed: () => [...document.querySelectorAll(".sk-size")].filter((b) => b.getAttribute("aria-pressed") === "true" || b.getAttribute("aria-selected") === "true").map((b) => b.getAttribute("aria-label")),
     lastSaved: () => { const k = Object.keys(saved).at(-1); if (!k) return null; let s = ""; const b = saved[k]!; for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000)); return btoa(s); },
     // the picture's menu on message `id`: its labels (the menu stays open: closeMenu)
     menuOf: async (id: string) => {
