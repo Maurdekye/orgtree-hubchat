@@ -119,9 +119,11 @@ export function EmojiPicker({
     return list;
   }, [recents.length]);
 
+  const visible = asSheet || pos !== null;
+
   useLayoutEffect(() => {
-    searchRef.current?.focus({ preventScroll: true });
-  }, []);
+    if (visible) searchRef.current?.focus({ preventScroll: true });
+  }, [visible]);
 
   useLayoutEffect(() => {
     if (asSheet) {

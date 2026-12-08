@@ -278,9 +278,17 @@ app.whenReady().then(async () => {
             const more = document.querySelector('.react-strip .react-strip-more');
             if (!more) return { found: false };
             more.click();
-            await new Promise(r => setTimeout(r, 150));
+            await new Promise(r => setTimeout(r, 80));
             const sheet = document.querySelector('.sheet.emoji-sheet');
             if (!sheet) return { found: true, opened: false };
+            if (typeof sheet.getAnimations === 'function') {
+              await Promise.race([
+                Promise.allSettled(sheet.getAnimations().map(a => a.finished)),
+                new Promise(r => setTimeout(r, 500)),
+              ]);
+            } else {
+              await new Promise(r => setTimeout(r, 320));
+            }
             const r = sheet.getBoundingClientRect();
             const cs = getComputedStyle(sheet);
             const inp = sheet.querySelector('input[type="search"]');
