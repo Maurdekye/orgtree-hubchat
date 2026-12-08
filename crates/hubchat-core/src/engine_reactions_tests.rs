@@ -245,3 +245,610 @@ async fn tell_reactions_applies_200_and_reverts_on_403() {
     assert!(cap2.0.lock().unwrap().iter().any(|ev| matches!(ev, Event::ReactionFailed { .. })));
     t2.abort();
 }
+
+#[test]
+fn message_exposes_hubs_and_hub_status_exposes_cached_reactions() {
+    let (e, s, _cap, me) = setup();
+    let (hub_a, hub_b) = ("http://hub-a:7370", "http://hub-b:7370");
+    seed(&s, &[hub_a, hub_b], "m-multi", "bob.222222", &me, "hello both");
+    s.set_hub_reactions(hub_a, false).unwrap();
+    s.set_hub_reactions(hub_b, true).unwrap();
+
+    // Message JSON exposes all holding hubs from `message_hubs` (not only first-arrival `hub`).
+    let msg = s.message("m-multi").unwrap().unwrap();
+    let msg_json = serde_json::to_value(&msg).unwrap();
+    assert_eq!(msg.hub.as_deref(), Some(hub_a));
+    assert_eq!(
+        msg_json["hubs"],
+        serde_json::json!([hub_a, hub_b]),
+        "Message must expose all message_hubs: {msg_json}"
+    );
+
+    // Disabled hub exposes persisted supports_reactions_cached in HubStatus,
+    // while Engine::has_reactions refuses disabled hubs.
+    s.set_hub_enabled(hub_b, false).unwrap();
+    assert!(!e.has_reactions(hub_b), "disabled hub must not accept reactions");
+    let statuses = e.hub_statuses();
+    let st_b = statuses.iter().find(|h| h.url == hub_b).expect("disabled hub_b listed");
+    let st_b_json = serde_json::to_value(st_b).unwrap();
+    assert_eq!(
+        st_b_json["supports_reactions_cached"],
+        serde_json::json!(true),
+        "HubStatus must expose persisted hub.reactions flag: {st_b_json}"
+    );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod upgrade_reprobe_tests {
+    use super::*;
+    use futures_util::{SinkExt, StreamExt};
+    use serde_json::{json, Value};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio::sync::Notify;
+    use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+    use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+    use tokio_tungstenite::tungstenite::Message as WsMessage;
+
+    struct UpgradeState {
+        version: String,
+        features: Vec<String>,
+        close_ws_code: Option<u16>,
+        pending_typing_only: bool,
+        reactions_on_m1: Vec<Reaction>,
+        reaction_seq: u64,
+        reaction_posts: Vec<(String, String, String)>,
+    }
+
+    struct UpgradeHub {
+        url: String,
+        state: Arc<Mutex<UpgradeState>>,
+        notify: Arc<Notify>,
+        healthz_count: Arc<AtomicUsize>,
+        ws_connections: Arc<AtomicUsize>,
+        parked_syncs: Arc<AtomicUsize>,
+        task: tokio::task::JoinHandle<()>,
+    }
+
+    impl Drop for UpgradeHub {
+        fn drop(&mut self) {
+            self.task.abort();
+        }
+    }
+
+    impl UpgradeHub {
+        async fn start(version: &str, features: &[&str]) -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let state = Arc::new(Mutex::new(UpgradeState {
+                version: version.into(),
+                features: features.iter().map(|s| s.to_string()).collect(),
+                close_ws_code: None,
+                pending_typing_only: false,
+                reactions_on_m1: Vec::new(),
+                reaction_seq: 0,
+                reaction_posts: Vec::new(),
+            }));
+            let notify = Arc::new(Notify::new());
+            let healthz_count = Arc::new(AtomicUsize::new(0));
+            let ws_connections = Arc::new(AtomicUsize::new(0));
+            let parked_syncs = Arc::new(AtomicUsize::new(0));
+            let (s2, n2, hz2, ws2, pk2) = (
+                state.clone(),
+                notify.clone(),
+                healthz_count.clone(),
+                ws_connections.clone(),
+                parked_syncs.clone(),
+            );
+            let task = tokio::spawn(async move {
+                while let Ok((sock, _)) = listener.accept().await {
+                    let (s, n, hz, ws, pk) =
+                        (s2.clone(), n2.clone(), hz2.clone(), ws2.clone(), pk2.clone());
+                    tokio::spawn(async move { serve_conn(sock, s, n, hz, ws, pk).await });
+                }
+            });
+            Self {
+                url,
+                state,
+                notify,
+                healthz_count,
+                ws_connections,
+                parked_syncs,
+                task,
+            }
+        }
+    }
+
+    fn build_sync_answer(st: &mut UpgradeState, req_body: &Value) -> Option<Value> {
+        let wait = req_body["wait"].as_u64().unwrap_or(0);
+        let rx_asked = req_body.get("reactions").and_then(Value::as_str);
+        if st.pending_typing_only {
+            st.pending_typing_only = false;
+            return Some(json!({
+                "name": "star-hub",
+                "version": st.version,
+                "cursor": req_body["cursor"].as_str().unwrap_or("c0"),
+                "changes": [],
+                "roster": [],
+                "roster_removed": [],
+                "more": false,
+                "typing_only": true,
+                "typing": [{ "from": "bob.222222" }],
+                "typing_seq": 1
+            }));
+        }
+        let rx_due = rx_asked.is_some_and(|cur| {
+            let cur_n = cur.parse::<u64>().unwrap_or(0);
+            cur.is_empty() || cur_n < st.reaction_seq
+        });
+        if wait > 0 && !rx_due {
+            return None;
+        }
+        let mut ans = json!({
+            "name": "star-hub",
+            "version": st.version,
+            "cursor": "c1",
+            "changes": [],
+            "roster": [],
+            "roster_removed": [],
+            "more": false
+        });
+        if rx_asked.is_some() {
+            let changes = if st.reactions_on_m1.is_empty() {
+                json!([])
+            } else {
+                json!([{
+                    "message_id": "m-1",
+                    "reactions": st.reactions_on_m1
+                }])
+            };
+            ans["reactions"] = json!({
+                "cursor": st.reaction_seq.to_string(),
+                "changes": changes,
+                "more": false,
+                "reset": false
+            });
+        }
+        Some(ans)
+    }
+
+    async fn serve_conn(
+        mut sock: TcpStream,
+        state: Arc<Mutex<UpgradeState>>,
+        notify: Arc<Notify>,
+        healthz_count: Arc<AtomicUsize>,
+        ws_connections: Arc<AtomicUsize>,
+        parked_syncs: Arc<AtomicUsize>,
+    ) {
+        let mut buf = vec![0u8; 8192];
+        let mut n;
+        loop {
+            n = sock.peek(&mut buf).await.unwrap_or(0);
+            if n == 0 {
+                return;
+            }
+            if buf[..n].windows(4).any(|w| w == b"\r\n\r\n") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        let head = String::from_utf8_lossy(&buf[..n]).to_string();
+        let first = head.lines().next().unwrap_or("").to_string();
+        if head.to_ascii_lowercase().contains("upgrade: websocket") {
+            ws_connections.fetch_add(1, Ordering::SeqCst);
+            let cb = |_req: &Request, mut resp: Response| {
+                resp.headers_mut()
+                    .insert("sec-websocket-protocol", "orgtree-hub-stream.1".parse().unwrap());
+                Ok(resp)
+            };
+            let Ok(mut ws) = tokio_tungstenite::accept_hdr_async(sock, cb).await else {
+                return;
+            };
+            serve_ws(&mut ws, state, notify, parked_syncs).await;
+            return;
+        }
+
+        let mut total = 0;
+        while total < n {
+            let k = sock.read(&mut buf[total..n]).await.unwrap_or(0);
+            if k == 0 {
+                break;
+            }
+            total += k;
+        }
+        let have = buf[..total].to_vec();
+        let want: usize = head
+            .to_ascii_lowercase()
+            .lines()
+            .find_map(|l| l.strip_prefix("content-length:").and_then(|v| v.trim().parse().ok()))
+            .unwrap_or(0);
+        let head_len = have
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .map(|i| i + 4)
+            .unwrap_or(have.len());
+        let mut body_bytes = have[head_len..].to_vec();
+        while body_bytes.len() < want {
+            let mut more = vec![0u8; 8192];
+            let k = sock.read(&mut more).await.unwrap_or(0);
+            if k == 0 {
+                break;
+            }
+            body_bytes.extend_from_slice(&more[..k]);
+        }
+        let req_json: Value = serde_json::from_slice(&body_bytes).unwrap_or(Value::Null);
+
+        let (status, body) = if first.contains("/healthz") {
+            healthz_count.fetch_add(1, Ordering::SeqCst);
+            let st = state.lock().unwrap();
+            (
+                200,
+                json!({
+                    "ok": true,
+                    "name": "star-hub",
+                    "orgs": 1,
+                    "version": st.version,
+                    "features": st.features,
+                    "max_attachment_bytes": 1_000_000
+                }),
+            )
+        } else if first.contains("/api/register") {
+            (200, json!({ "name": "star-hub", "roster": [] }))
+        } else if first.contains("/api/roster") {
+            (200, json!({ "roster": [] }))
+        } else if first.contains("/api/reactions") {
+            let mid = req_json["message_id"].as_str().unwrap_or("").to_string();
+            let emoji = req_json["emoji"].as_str().unwrap_or("").to_string();
+            let op = req_json["op"].as_str().unwrap_or("").to_string();
+            let mut st = state.lock().unwrap();
+            st.reaction_posts.push((mid.clone(), emoji.clone(), op.clone()));
+            if op == "add" {
+                if !st
+                    .reactions_on_m1
+                    .iter()
+                    .any(|r| r.by == "me.local" && r.emoji == emoji)
+                {
+                    st.reactions_on_m1.push(Reaction {
+                        by: "me.local".into(),
+                        emoji,
+                        at: "2026-12-08T12:25:00.000Z".into(),
+                    });
+                }
+            } else {
+                st.reactions_on_m1
+                    .retain(|r| !(r.by == "me.local" && r.emoji == emoji));
+            }
+            st.reaction_seq += 1;
+            let snap = st.reactions_on_m1.clone();
+            notify.notify_waiters();
+            (
+                200,
+                json!({
+                    "ok": true,
+                    "message_id": mid,
+                    "changed": true,
+                    "reactions": snap
+                }),
+            )
+        } else if first.contains("/api/sync") {
+            let mut counted = false;
+            let ans = loop {
+                let notified = notify.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if let Some(a) = build_sync_answer(&mut state.lock().unwrap(), &req_json) {
+                    break a;
+                }
+                if !counted {
+                    counted = true;
+                    parked_syncs.fetch_add(1, Ordering::SeqCst);
+                }
+                if tokio::time::timeout(Duration::from_secs(10), notified)
+                    .await
+                    .is_err()
+                {
+                    let st = state.lock().unwrap();
+                    break json!({
+                        "name": "star-hub",
+                        "version": st.version,
+                        "cursor": "c1",
+                        "changes": [],
+                        "roster": [],
+                        "roster_removed": [],
+                        "more": false
+                    });
+                }
+            };
+            (200, ans)
+        } else {
+            (200, json!({ "ok": true }))
+        };
+        let text = body.to_string();
+        let resp = format!(
+            "HTTP/1.1 {status} OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{text}",
+            text.len()
+        );
+        let _ = sock.write_all(resp.as_bytes()).await;
+    }
+
+    async fn serve_ws(
+        ws: &mut tokio_tungstenite::WebSocketStream<TcpStream>,
+        state: Arc<Mutex<UpgradeState>>,
+        notify: Arc<Notify>,
+        parked_syncs: Arc<AtomicUsize>,
+    ) {
+        let Some(Ok(WsMessage::Text(_hello))) = ws.next().await else {
+            return;
+        };
+        let version = state.lock().unwrap().version.clone();
+        let welcome = json!({
+            "type": "welcome",
+            "v": 1,
+            "hub": "star-hub",
+            "version": version,
+            "slugs": ["alice.test"],
+            "ping_s": 25,
+            "max_request": 65536
+        });
+        if ws.send(WsMessage::Text(welcome.to_string().into())).await.is_err() {
+            return;
+        }
+        let mut parked: Option<(u64, Value)> = None;
+        loop {
+            let close_code = { state.lock().unwrap().close_ws_code.take() };
+            if let Some(code) = close_code {
+                let _ = ws
+                    .send(WsMessage::Close(Some(CloseFrame {
+                        code: code.into(),
+                        reason: "upgrade".into(),
+                    })))
+                    .await;
+                return;
+            }
+            if let Some((id, req_body)) = parked.clone() {
+                let ans = { build_sync_answer(&mut state.lock().unwrap(), &req_body) };
+                if let Some(ans) = ans {
+                    parked = None;
+                    let frame = json!({ "type": "answer", "id": id, "status": 200, "body": ans });
+                    if ws.send(WsMessage::Text(frame.to_string().into())).await.is_err() {
+                        return;
+                    }
+                }
+            }
+            let notified = notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            tokio::select! {
+                msg = ws.next() => {
+                    let Some(Ok(m)) = msg else { return };
+                    let WsMessage::Text(t) = m else { continue };
+                    let Ok(v) = serde_json::from_str::<Value>(t.as_str()) else { continue };
+                    if v["type"] != "sync" { continue; }
+                    let id = v["id"].as_u64().unwrap_or(0);
+                    let req_body = v["body"].clone();
+                    let ans = { build_sync_answer(&mut state.lock().unwrap(), &req_body) };
+                    if let Some(ans) = ans {
+                        let frame = json!({ "type": "answer", "id": id, "status": 200, "body": ans });
+                        if ws.send(WsMessage::Text(frame.to_string().into())).await.is_err() {
+                            return;
+                        }
+                    } else {
+                        parked = Some((id, req_body));
+                        parked_syncs.fetch_add(1, Ordering::SeqCst);
+                    }
+                }
+                _ = notified => {}
+            }
+        }
+    }
+
+    async fn wait_for(label: &str, max_ms: u64, mut cond: impl FnMut() -> bool) {
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(max_ms);
+        loop {
+            if cond() {
+                return;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out after {max_ms} ms waiting for: {label}"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn hub_upgrade_over_ws_1012_refreshes_features_and_enables_reactions() {
+        let hub = UpgradeHub::start("2.8.0", &["sync", "stream", "typing"]).await;
+        let (e, s, cap, me) = setup();
+        seed(&s, &[&hub.url], "m-1", "bob.222222", &me, "hello");
+        e.start().unwrap();
+
+        wait_for("initial 2.8.0 WS connect and parked sync", 5_000, || {
+            e.hub_statuses()
+                .iter()
+                .any(|h| h.url == hub.url && h.state == HubState::Connected && h.version.as_deref() == Some("2.8.0"))
+                && hub.ws_connections.load(Ordering::SeqCst) >= 1
+                && hub.parked_syncs.load(Ordering::SeqCst) >= 1
+        })
+        .await;
+        assert!(!e.has_reactions(&hub.url));
+        assert!(!s.hub_supports_reactions(&hub.url).unwrap());
+        cap.0.lock().unwrap().clear();
+
+        // In-place upgrade 2.8.0 -> 2.9.0 with WS 1012 Service Restart.
+        {
+            let mut st = hub.state.lock().unwrap();
+            st.version = "2.9.0".into();
+            st.features = vec![
+                "sync".into(),
+                "stream".into(),
+                "typing".into(),
+                "reactions".into(),
+                "client_kinds".into(),
+            ];
+            st.reactions_on_m1.push(Reaction {
+                by: "bob.222222".into(),
+                emoji: "🔥".into(),
+                at: "2026-12-08T12:24:00.000Z".into(),
+            });
+            st.reaction_seq = 1;
+            st.close_ws_code = Some(1012);
+        }
+        hub.notify.notify_waiters();
+
+        // Without restarting Engine, /healthz is re-probed, features/persisted flags update,
+        // incoming peer reactions sync live, and Engine::react drains POST /api/reactions.
+        wait_for("2.9.0 reactions feature after WS 1012 upgrade", 8_000, || {
+            e.hub_statuses().iter().any(|h| {
+                h.url == hub.url
+                    && h.state == HubState::Connected
+                    && h.version.as_deref() == Some("2.9.0")
+                    && h.features.iter().any(|f| f == "reactions")
+                    && h.features.iter().any(|f| f == "client_kinds")
+            })
+        })
+        .await;
+        assert!(e.has_reactions(&hub.url));
+        assert!(hub.healthz_count.load(Ordering::SeqCst) >= 2, "must re-probe /healthz after upgrade");
+        assert!(s.hub_supports_reactions(&hub.url).unwrap());
+        assert_eq!(
+            s.meta(&crate::store::hub_client_kinds_key(&hub.url))
+                .unwrap()
+                .as_deref(),
+            Some("1")
+        );
+        assert!(
+            cap.0
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|ev| matches!(ev, Event::Hub { url } if url == &hub.url)),
+            "upgrade reprobe must emit Event::Hub"
+        );
+
+        wait_for("incoming peer reaction synced after upgrade", 5_000, || {
+            s.message("m-1")
+                .unwrap()
+                .is_some_and(|m| m.reactions.iter().any(|r| r.by == "bob.222222" && r.emoji == "🔥"))
+        })
+        .await;
+
+        e.react("m-1", "👍", "add").unwrap();
+        wait_for("outbound POST /api/reactions drained after upgrade", 5_000, || {
+            hub.state
+                .lock()
+                .unwrap()
+                .reaction_posts
+                .iter()
+                .any(|(mid, em, op)| mid == "m-1" && em == "👍" && op == "add")
+                && s.pending_reactions_for_hub(&hub.url, i64::MAX).unwrap().is_empty()
+        })
+        .await;
+        e.shutdown();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn hub_upgrade_over_long_poll_typing_only_refreshes_features() {
+        // Pure HTTP long-poll (no "stream"): covers non-stream native hubs and Hubchat Web.
+        let hub = UpgradeHub::start("2.8.0", &["sync", "typing"]).await;
+        let (e, s, _cap, me) = setup();
+        seed(&s, &[&hub.url], "m-1", "bob.222222", &me, "hello long poll");
+        e.start().unwrap();
+
+        wait_for("initial 2.8.0 long-poll connect and parked sync", 5_000, || {
+            e.hub_statuses()
+                .iter()
+                .any(|h| h.url == hub.url && h.state == HubState::Connected && h.version.as_deref() == Some("2.8.0"))
+                && hub.parked_syncs.load(Ordering::SeqCst) >= 1
+        })
+        .await;
+        assert_eq!(hub.ws_connections.load(Ordering::SeqCst), 0);
+        assert!(!e.has_reactions(&hub.url));
+
+        // In-place upgrade 2.8.0 -> 2.9.0 delivered first on a `typing_only` long-poll answer.
+        {
+            let mut st = hub.state.lock().unwrap();
+            st.version = "2.9.0".into();
+            st.features = vec!["sync".into(), "typing".into(), "reactions".into()];
+            st.reactions_on_m1.push(Reaction {
+                by: "bob.222222".into(),
+                emoji: "👀".into(),
+                at: "2026-12-08T12:24:30.000Z".into(),
+            });
+            st.reaction_seq = 1;
+            st.pending_typing_only = true;
+        }
+        hub.notify.notify_waiters();
+
+        wait_for("2.9.0 reactions feature after typing_only long-poll answer", 5_000, || {
+            e.hub_statuses().iter().any(|h| {
+                h.url == hub.url
+                    && h.state == HubState::Connected
+                    && h.version.as_deref() == Some("2.9.0")
+                    && h.features.iter().any(|f| f == "reactions")
+            })
+        })
+        .await;
+        assert!(e.has_reactions(&hub.url));
+        assert!(hub.healthz_count.load(Ordering::SeqCst) >= 2, "must re-probe /healthz after upgrade");
+        assert!(s.hub_supports_reactions(&hub.url).unwrap());
+
+        wait_for("incoming peer reaction synced over long-poll after upgrade", 5_000, || {
+            s.message("m-1")
+                .unwrap()
+                .is_some_and(|m| m.reactions.iter().any(|r| r.by == "bob.222222" && r.emoji == "👀"))
+        })
+        .await;
+
+        e.react("m-1", "❤️", "add").unwrap();
+        wait_for("outbound POST /api/reactions drained over long-poll", 5_000, || {
+            hub.state
+                .lock()
+                .unwrap()
+                .reaction_posts
+                .iter()
+                .any(|(mid, em, op)| mid == "m-1" && em == "❤️" && op == "add")
+                && s.pending_reactions_for_hub(&hub.url, i64::MAX).unwrap().is_empty()
+        })
+        .await;
+        e.shutdown();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn ws_reconnect_same_version_refreshes_changed_features() {
+        let hub = UpgradeHub::start("2.9.0", &["sync", "stream"]).await;
+        let (e, s, _cap, me) = setup();
+        seed(&s, &[&hub.url], "m-1", "bob.222222", &me, "hello same-version");
+        e.start().unwrap();
+
+        wait_for("initial 2.9.0 WS connect without reactions", 5_000, || {
+            e.hub_statuses()
+                .iter()
+                .any(|h| h.url == hub.url && h.state == HubState::Connected)
+                && hub.ws_connections.load(Ordering::SeqCst) >= 1
+                && hub.parked_syncs.load(Ordering::SeqCst) >= 1
+        })
+        .await;
+        assert!(!e.has_reactions(&hub.url));
+
+        // Same version "2.9.0", new feature enabled across a WS 1012 restart.
+        {
+            let mut st = hub.state.lock().unwrap();
+            st.features = vec!["sync".into(), "stream".into(), "reactions".into()];
+            st.close_ws_code = Some(1012);
+        }
+        hub.notify.notify_waiters();
+
+        wait_for("same-version feature change picked up after WS reconnect", 8_000, || {
+            e.hub_statuses().iter().any(|h| {
+                h.url == hub.url
+                    && h.state == HubState::Connected
+                    && h.features.iter().any(|f| f == "reactions")
+            })
+        })
+        .await;
+        assert!(e.has_reactions(&hub.url));
+        e.shutdown();
+    }
+}
