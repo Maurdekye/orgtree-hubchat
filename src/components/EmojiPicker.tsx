@@ -5,6 +5,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEve
 import { createPortal } from "react-dom";
 import {
   applySkinTone,
+  describeEmoji,
   EMOJI_CATEGORIES,
   getEmojiByChar,
   getEmojiEntries,
@@ -82,8 +83,8 @@ export function EmojiPicker({
           id: "search",
           label: "Search results",
           items: hits.map((e) => {
-            const em = applySkinTone(e, tone);
-            return { emoji: em, name: e.name, key: "s:" + e.emoji };
+            const em = e.literal ? e.emoji : applySkinTone(e, tone);
+            return { emoji: em, name: e.name, key: (e.literal ? "l:" : "s:") + em };
           }),
         },
       ];
@@ -95,7 +96,7 @@ export function EmojiPicker({
         label: "Recently used",
         items: recents.map((em) => ({
           emoji: em,
-          name: byChar.get(em)?.name ?? em,
+          name: describeEmoji(em, byChar),
           key: "r:" + em,
         })),
       });
@@ -277,7 +278,10 @@ export function EmojiPicker({
             type="search"
             className="ep-search"
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setPreview(null);
+            }}
             onKeyDown={onSearchKeyDown}
             placeholder="Search emoji…"
             aria-label="Search emoji"
