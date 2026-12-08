@@ -369,3 +369,9 @@ as `Hubchat-android.apk`, a name that never changes
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+The bundled offline emoji table (`src/lib/emojiData.ts`) is derived from
+Unicode Emoji 16.0 (`emoji-test.txt`) and Unicode CLDR 46 English annotations
+(`common/annotations/en.xml`, `common/annotationsDerived/en.xml`), Copyright ©
+Unicode, Inc., licensed under the Unicode License v3 (`Unicode-3.0`,
+https://www.unicode.org/license.txt).
