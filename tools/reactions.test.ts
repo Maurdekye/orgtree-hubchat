@@ -242,3 +242,95 @@ test("canReactOn attributes connected missing-feature hubs by version (< 2.9.0 v
   const h30: HubStatus = { ...h28, version: "v3.0.0" };
   assert.equal(canReactOn(baseMsg(h30.url), ctx(h30)).reason, "Update Hubchat to react on star-hub.");
 });
+
+test("canReactOn distinguishes authoritative empty hubs from legacy fixtures without hubs", async () => {
+  const { canReactOn } = await load();
+  const readdedHub: HubStatus = {
+    url: "https://star.invalid", name: "star-hub", state: "connected", error: null,
+    retry_at_ms: null, max_attachment_bytes: 1e6, features: ["sync", "reactions"], version: "2.9.0",
+    supports_reactions_cached: true,
+  };
+  const baseCtx = {
+    hubs: [readdedHub], local: false, blocked: false, lockedClosed: false, leftover: false, threadGone: false,
+  };
+
+  // Retained message whose sole hub was removed and later re-added: historical m.hub still names
+  // star-hub, while authoritative m.hubs is explicitly []. Must stay disabled on Automatic and pinned.
+  const retainedEmpty: Message = {
+    id: "m-retained-empty", peer: "bob.222222", outgoing: false,
+    hub: readdedHub.url, hubs: [],
+    body: "kept locally after hub removal", kind: null, reply_to: null, sent_at: null,
+    received_at: "2026-12-08T12:00:00.000Z", created_at: "2026-12-08T12:00:00.000Z",
+    state: "received", fetched_at: null, delivered_at: null, read_at: null, error: null, seen: true, attachments: [],
+  };
+  const autoRes = canReactOn(retainedEmpty, { ...baseCtx, pinnedHub: null });
+  assert.equal(autoRes.ok, false);
+  assert.equal(autoRes.needsHubUpdate, true);
+  assert.equal(autoRes.reason, "This message isn't on any hub.");
+
+  const pinRes = canReactOn(retainedEmpty, { ...baseCtx, pinnedHub: readdedHub.url });
+  assert.equal(pinRes.ok, false);
+  assert.equal(pinRes.needsHubUpdate, true);
+  assert.equal(pinRes.reason, "This message isn't on star-hub.");
+
+  // Legacy fixture without the `hubs` field falls back to `m.hub`.
+  const legacyMsg: Message = {
+    id: "m-legacy", peer: "bob.222222", outgoing: false,
+    hub: readdedHub.url,
+    body: "legacy fixture", kind: null, reply_to: null, sent_at: null,
+    received_at: "2026-12-08T12:00:00.000Z", created_at: "2026-12-08T12:00:00.000Z",
+    state: "received", fetched_at: null, delivered_at: null, read_at: null, error: null, seen: true, attachments: [],
+  };
+  assert.equal(canReactOn(legacyMsg, { ...baseCtx, pinnedHub: null }).ok, true);
+  assert.equal(canReactOn(legacyMsg, { ...baseCtx, pinnedHub: readdedHub.url }).ok, true);
+});
+
+test("canReactOn + chatwindow: full reload updates older row holders beyond WINDOW while routine Chat stays windowed", async () => {
+  const { canReactOn } = await load();
+  const { WINDOW, readPlan, mergeWindow } = await import("../src/lib/chatwindow.ts");
+  const oldHub: HubStatus = {
+    url: "https://old.invalid", name: "legacy-hub", state: "connected", error: null,
+    retry_at_ms: null, max_attachment_bytes: 1e6, features: ["sync"], version: "2.8.0",
+  };
+  const modernHub: HubStatus = {
+    url: "https://new.invalid", name: "modern-hub", state: "connected", error: null,
+    retry_at_ms: null, max_attachment_bytes: 1e6, features: ["sync", "reactions"], version: "2.9.0",
+  };
+  const baseCtx = {
+    hubs: [oldHub, modernHub], local: false, blocked: false, lockedClosed: false, leftover: false, threadGone: false,
+  };
+  const rows: Message[] = Array.from({ length: WINDOW + 5 }, (_, i) => ({
+    id: `m-${String(i).padStart(4, "0")}`,
+    peer: "bob.222222",
+    outgoing: false,
+    hub: oldHub.url,
+    hubs: [oldHub.url],
+    body: `msg ${i}`,
+    kind: null,
+    reply_to: null,
+    sent_at: null,
+    received_at: new Date(Date.UTC(2026, 11, 8, 12, 0, i)).toISOString(),
+    created_at: new Date(Date.UTC(2026, 11, 8, 12, 0, i)).toISOString(),
+    state: "received",
+    fetched_at: null,
+    delivered_at: null,
+    read_at: null,
+    error: null,
+    seen: true,
+    attachments: [],
+  }));
+
+  assert.equal(canReactOn(rows[0], { ...baseCtx, pinnedHub: null }).ok, false);
+  // Routine Event::Chat keeps bounded window refresh.
+  assert.equal(readPlan({ windowed: true, forceFull: false }, rows.length), "window");
+  const afterWindow = mergeWindow(rows, rows.slice(-WINDOW), WINDOW);
+  assert.equal(afterWindow[0], rows[0]);
+
+  // Holder change emits Event::ChatFilled -> forceFull wins over windowed, refreshing m-0000's hubs.
+  assert.equal(readPlan({ windowed: true, forceFull: true }, rows.length), "full");
+  const reloaded: Message[] = rows.map((m, idx) =>
+    idx === 0 ? { ...m, hubs: [oldHub.url, modernHub.url] } : m,
+  );
+  assert.equal(canReactOn(reloaded[0], { ...baseCtx, pinnedHub: null }).ok, true);
+  assert.equal(canReactOn(reloaded[0], { ...baseCtx, pinnedHub: modernHub.url }).ok, true);
+});

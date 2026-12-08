@@ -296,6 +296,7 @@ mod upgrade_reprobe_tests {
         features: Vec<String>,
         close_ws_code: Option<u16>,
         pending_typing_only: bool,
+        pending_changes: Vec<Value>,
         reactions_on_m1: Vec<Reaction>,
         reaction_seq: u64,
         reaction_posts: Vec<(String, String, String)>,
@@ -326,6 +327,7 @@ mod upgrade_reprobe_tests {
                 features: features.iter().map(|s| s.to_string()).collect(),
                 close_ws_code: None,
                 pending_typing_only: false,
+                pending_changes: Vec::new(),
                 reactions_on_m1: Vec::new(),
                 reaction_seq: 0,
                 reaction_posts: Vec::new(),
@@ -382,14 +384,16 @@ mod upgrade_reprobe_tests {
             let cur_n = cur.parse::<u64>().unwrap_or(0);
             cur.is_empty() || cur_n < st.reaction_seq
         });
-        if wait > 0 && !rx_due {
+        let has_changes = !st.pending_changes.is_empty();
+        if wait > 0 && !rx_due && !has_changes {
             return None;
         }
+        let changes = std::mem::take(&mut st.pending_changes);
         let mut ans = json!({
             "name": "star-hub",
             "version": st.version,
             "cursor": "c1",
-            "changes": [],
+            "changes": changes,
             "roster": [],
             "roster_removed": [],
             "more": false
@@ -849,6 +853,190 @@ mod upgrade_reprobe_tests {
         })
         .await;
         assert!(e.has_reactions(&hub.url));
+        e.shutdown();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sync_new_hub_copy_emits_chat_filled_while_receipt_update_stays_chat() {
+        let hub_old = UpgradeHub::start("2.8.0", &["sync"]).await;
+        let hub_new = UpgradeHub::start("2.9.0", &["sync", "reactions"]).await;
+        let (e, s, cap, me) = setup();
+        s.add_hub(&hub_old.url, "2026-12-08T12:00:00.000Z").unwrap();
+        s.add_hub(&hub_new.url, "2026-12-08T12:00:00.000Z").unwrap();
+        // Existing outgoing message initially held only by hub_old (e.g., older than the 200-row window).
+        s.upsert_synced(
+            &hub_old.url,
+            &me,
+            &crate::hub_v2::SyncedMessage {
+                env: crate::hub::Envelope {
+                    id: "m-old".into(),
+                    from: me.clone(),
+                    to: "bob.222222".into(),
+                    body: "older row".into(),
+                    kind: None,
+                    reply_to: None,
+                    thread_id: None,
+                    sent_at: Some("2026-12-08T12:00:00.000Z".into()),
+                    received_at: "2026-12-08T12:00:00.000Z".into(),
+                    attachments: vec![],
+                    meta: None,
+                },
+                fetched_at: None,
+                delivered_at: None,
+                read_at: None,
+                seen_at: None,
+                thread: None,
+                translation: None,
+                body_bytes: None,
+                reactions: vec![],
+            },
+        )
+        .unwrap();
+        e.start().unwrap();
+
+        wait_for("both hubs connected and parked in sync", 5_000, || {
+            let statuses = e.hub_statuses();
+            statuses.iter().any(|h| h.url == hub_old.url && h.state == HubState::Connected)
+                && statuses.iter().any(|h| h.url == hub_new.url && h.state == HubState::Connected)
+                && hub_old.parked_syncs.load(Ordering::SeqCst) >= 1
+                && hub_new.parked_syncs.load(Ordering::SeqCst) >= 1
+        })
+        .await;
+        cap.0.lock().unwrap().clear();
+
+        // 1. Ordinary receipt update from hub_old (already holds m-old):
+        // must emit Event::Chat, NOT Event::ChatFilled (preserves bounded 200-row refresh).
+        hub_old.state.lock().unwrap().pending_changes.push(json!({
+            "type": "message",
+            "message": {
+                "id": "m-old",
+                "from": me,
+                "to": "bob.222222",
+                "body": "older row",
+                "sent_at": "2026-12-08T12:00:00.000Z",
+                "received_at": "2026-12-08T12:00:00.000Z",
+                "delivered_at": "2026-12-08T12:00:05.000Z"
+            }
+        }));
+        hub_old.notify.notify_waiters();
+        wait_for("receipt update applied on m-old", 5_000, || {
+            s.message("m-old").unwrap().is_some_and(|m| m.delivered_at.is_some())
+        })
+        .await;
+        {
+            let evs = cap.0.lock().unwrap();
+            assert!(
+                evs.iter().any(|ev| matches!(ev, Event::Chat { peer } if peer == "bob.222222")),
+                "receipt update must emit Event::Chat: {evs:?}"
+            );
+            assert!(
+                !evs.iter().any(|ev| matches!(ev, Event::ChatFilled { peer } if peer == "bob.222222")),
+                "ordinary receipt update must NOT emit Event::ChatFilled: {evs:?}"
+            );
+        }
+        cap.0.lock().unwrap().clear();
+
+        // 2. Second hub copy of m-old arrives from hub_new:
+        // message_hubs gains hub_new -> MUST emit Event::ChatFilled so loaded rows outside the 200-row window refresh.
+        hub_new.state.lock().unwrap().pending_changes.push(json!({
+            "type": "message",
+            "message": {
+                "id": "m-old",
+                "from": me,
+                "to": "bob.222222",
+                "body": "older row",
+                "sent_at": "2026-12-08T12:00:00.000Z",
+                "received_at": "2026-12-08T12:00:00.000Z",
+                "delivered_at": "2026-12-08T12:00:05.000Z"
+            }
+        }));
+        hub_new.notify.notify_waiters();
+        wait_for("hub_new recorded in message_hubs for m-old", 5_000, || {
+            s.message_hubs("m-old").unwrap().contains(&hub_new.url)
+        })
+        .await;
+        wait_for("Event::ChatFilled emitted on new hub holder", 2_000, || {
+            cap.0
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|ev| matches!(ev, Event::ChatFilled { peer } if peer == "bob.222222"))
+        })
+        .await;
+
+        let msg = e
+            .chat("bob.222222", None, None, 50)
+            .unwrap()
+            .into_iter()
+            .find(|m| m.id == "m-old")
+            .unwrap();
+        assert!(msg.hubs.contains(&hub_old.url) && msg.hubs.contains(&hub_new.url));
+        e.shutdown();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn removed_sole_hub_readded_serializes_empty_hubs_and_rejects_react() {
+        let hub_a = UpgradeHub::start("2.9.0", &["sync", "reactions"]).await;
+        let (e, s, cap, me) = setup();
+        seed(&s, &[&hub_a.url], "m-sole", "bob.222222", &me, "hello sole");
+        e.start().unwrap();
+
+        wait_for("hub_a connected with reactions", 5_000, || {
+            e.hub_statuses().iter().any(|h| {
+                h.url == hub_a.url
+                    && h.state == HubState::Connected
+                    && h.features.iter().any(|f| f == "reactions")
+            })
+        })
+        .await;
+        cap.0.lock().unwrap().clear();
+
+        // Remove hub_a: message_hubs becomes empty while messages.hub keeps the historical label.
+        e.remove_hub(&hub_a.url, false).await.unwrap();
+        assert!(
+            cap.0
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|ev| matches!(ev, Event::ChatFilled { peer } if peer == "bob.222222")),
+            "removing a hub holding plain DM messages must emit Event::ChatFilled"
+        );
+        assert!(s.message_hubs("m-sole").unwrap().is_empty());
+        assert!(!s.message_held_on_hub("m-sole", &hub_a.url).unwrap());
+
+        // Re-add the same hub URL before any matching copy exists on it.
+        e.add_hub(&hub_a.url).unwrap();
+        wait_for("re-added hub_a connected with reactions", 5_000, || {
+            e.hub_statuses().iter().any(|h| {
+                h.url == hub_a.url
+                    && h.state == HubState::Connected
+                    && h.features.iter().any(|f| f == "reactions")
+            })
+        })
+        .await;
+
+        let msg = e
+            .chat("bob.222222", None, None, 50)
+            .unwrap()
+            .into_iter()
+            .find(|m| m.id == "m-sole")
+            .unwrap();
+        assert_eq!(msg.hub.as_deref(), Some(hub_a.url.as_str()));
+        assert!(msg.hubs.is_empty());
+        let json = serde_json::to_value(&msg).unwrap();
+        assert_eq!(
+            json.get("hubs"),
+            Some(&json!([])),
+            "authoritative empty holdings must serialize as explicit hubs: [], not omitted: {json}"
+        );
+
+        let err_auto = e.react("m-sole", "👍", "add").unwrap_err().to_string();
+        assert_eq!(err_auto, "This message isn't on any hub.");
+
+        s.set_send_hub("bob.222222", Some(&hub_a.url)).unwrap();
+        let err_pin = e.react("m-sole", "👍", "add").unwrap_err().to_string();
+        assert_eq!(err_pin, "This message isn't on star-hub.");
+        assert!(s.pending_reactions_for_hub(&hub_a.url, i64::MAX).unwrap().is_empty());
         e.shutdown();
     }
 }
