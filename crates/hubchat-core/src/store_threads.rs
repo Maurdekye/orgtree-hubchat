@@ -115,6 +115,14 @@ pub(crate) fn threads_refile_key(url: &str) -> String {
     format!("threads.refile_due.{url}")
 }
 
+/// Whether `url` has already been seen advertising Mail hub 2.9.0+ `thread_pictures`.
+/// Transitioning to supported atomically deletes `threads.cursor.<url>` so upgrading
+/// clients (and live hubs upgrading 2.8.0 -> 2.9.0) replay thread news once to backfill
+/// `picture_meta` and `peer_owner`.
+pub(crate) fn hub_thread_pictures_key(url: &str) -> String {
+    format!("hub.thread_pictures.{url}")
+}
+
 /// Whether each question of chat `key` still waits, by the taskbar's rule
 /// (taskbar_later_reply.sql): for after messages moved between chats.
 fn retime_attention(tx: &rusqlite::Transaction<'_>, key: &str) -> rusqlite::Result<()> {
@@ -384,6 +392,37 @@ fn put(tx: &rusqlite::Transaction<'_>, hub: &str, t: &HubThread) -> rusqlite::Re
 }
 
 impl Store {
+    /// Record whether `url` advertises Mail hub 2.9.0+ `thread_pictures`.
+    /// Returns `true` when `url` transitions from not advertising it to advertising it,
+    /// and atomically deletes `threads.cursor.<url>` in the same SQLite transaction so
+    /// the next sync replays thread news from the beginning once to backfill `picture_meta`
+    /// and `peer_owner` for existing threads whose pictures were set before this client
+    /// (or hub) upgraded.
+    pub fn set_hub_thread_pictures(&self, url: &str, supported: bool) -> Result<bool> {
+        let key = hub_thread_pictures_key(url);
+        let cur = threads_cursor_key(url);
+        self.with(|c| {
+            let tx = c.transaction()?;
+            if supported {
+                let was: Option<String> = tx
+                    .query_row("SELECT value FROM meta WHERE key=?", [&key], |r| r.get(0))
+                    .optional()?;
+                if was.as_deref() != Some("1") {
+                    tx.execute("INSERT OR REPLACE INTO meta(key, value) VALUES(?, '1')", [&key])?;
+                    tx.execute("DELETE FROM meta WHERE key=?", [&cur])?;
+                    tx.commit()?;
+                    return Ok(true);
+                }
+                tx.commit()?;
+                Ok(false)
+            } else {
+                tx.execute("DELETE FROM meta WHERE key=?", [&key])?;
+                tx.commit()?;
+                Ok(false)
+            }
+        })
+    }
+
     /// Thread news from `hub` (sync's `threads`, or a list): threads that
     /// are new or changed there and ones it removed; `reset` first forgets
     /// what the hub said before (its news starts over). Returns the chat
@@ -1724,5 +1763,32 @@ mod tests {
         let cached: i64 = s.with(|c| c.query_row("SELECT COUNT(*) FROM meta WHERE key LIKE 'thread_picture.data.%'", [], |r| r.get(0))).unwrap();
         assert!(cached <= 80, "expected <= 80 cached thread pictures, got {cached}");
         assert!(s.thread_picture("other.999999", ORG, "t-84").unwrap().is_none());
+    }
+
+    #[test]
+    fn set_hub_thread_pictures_atomically_resets_cursor_once_and_forgets_with_hub() {
+        let s = Store::open_in_memory().unwrap();
+        s.add_hub(HUB, "primordial").unwrap();
+        s.set_meta(&threads_cursor_key(HUB), "42").unwrap();
+
+        // Not supported yet: leaves saved threads cursor untouched.
+        assert!(!s.set_hub_thread_pictures(HUB, false).unwrap());
+        assert_eq!(s.meta(&threads_cursor_key(HUB)).unwrap().as_deref(), Some("42"));
+        assert!(s.meta(&hub_thread_pictures_key(HUB)).unwrap().is_none());
+
+        // First transition to supported: records flag AND clears threads cursor in one transaction.
+        assert!(s.set_hub_thread_pictures(HUB, true).unwrap());
+        assert_eq!(s.meta(&hub_thread_pictures_key(HUB)).unwrap().as_deref(), Some("1"));
+        assert!(s.meta(&threads_cursor_key(HUB)).unwrap().is_none());
+
+        // Subsequent reconnect after sync advances cursor: idempotent, keeps cursor intact.
+        s.set_meta(&threads_cursor_key(HUB), "42").unwrap();
+        assert!(!s.set_hub_thread_pictures(HUB, true).unwrap());
+        assert_eq!(s.meta(&threads_cursor_key(HUB)).unwrap().as_deref(), Some("42"));
+
+        // Removing the hub clears hub.thread_pictures.<url> along with its cursor.
+        s.remove_hub(HUB).unwrap();
+        assert!(s.meta(&hub_thread_pictures_key(HUB)).unwrap().is_none());
+        assert!(s.meta(&threads_cursor_key(HUB)).unwrap().is_none());
     }
 }

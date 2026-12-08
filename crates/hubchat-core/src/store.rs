@@ -2412,6 +2412,7 @@ fn forget_hub_sync(tx: &rusqlite::Transaction, url: &str) -> rusqlite::Result<()
         webpush_said_key(url),
         store_threads::threads_cursor_key(url),
         store_threads::threads_refile_key(url),
+        store_threads::hub_thread_pictures_key(url),
         store_reactions::reactions_cursor_key(url),
         store_reactions::hub_reactions_key(url),
         store_hub_enabled::disabled_key(url),

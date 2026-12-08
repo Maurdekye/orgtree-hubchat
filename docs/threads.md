@@ -135,6 +135,7 @@ A thread may carry an optional picture (Mail hub 2.9.0+, hub feature `thread_pic
 - Shown as a rounded square in thread rows (`.crow-tmark`), Forward-to rows, the conversation header's `.tname` chip (beside the contact's `PeerAvatar` + presence dot on the left), and own `@thread:` chips in messages (`MentionMark.tsx::useThreadRefMarks`).
 - Edited from the thread row menu, conversation header `.tname` click / header menu, or Android's `⋮` sheet (`ThreadPictureModal.tsx`). Hubs lacking `thread_pictures` disable the edit action with an explanation.
 - Cached bytes are verified on receipt, bounded to 80 entries, and scoped to `(owner, contact, thread, hub, id, peer_owner)` so identity switches, thread replacement, and peer address turnover never inherit stale images.
+- When a hub is first seen advertising `thread_pictures` (`hub.thread_pictures.<url>`), `Store::set_hub_thread_pictures` atomically clears `threads.cursor.<url>` once so devices upgraded past an earlier picture assignment (and live 2.8.0 -> 2.9.0 hub upgrades) replay thread news to backfill `picture_meta` and `peer_owner`. `useThreadPicture` includes `thread_pictures` capability in its hub effect key so live reprobes retry immediately.
 
 ### Links and notifications
 

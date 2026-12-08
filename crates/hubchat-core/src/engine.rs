@@ -1178,6 +1178,7 @@ impl Engine {
         let supports_reactions = health.supports(crate::reactions::FEATURE);
         self.store.set_hub_client_kinds(url, health.supports("client_kinds"))?;
         self.store.set_hub_reactions(url, supports_reactions)?;
+        self.store.set_hub_thread_pictures(url, health.supports(crate::hub_threads::FEATURE_PICTURES))?;
         self.store.wake_transfer_retries(Some(url))?;
         self.body_changed.notify_one();
         self.set_status_for(url, stop, |s| {
@@ -1405,6 +1406,7 @@ impl Engine {
         let mut thread_cursor = if threads_wanted { Some(self.store.meta(&crate::store::threads_cursor_key(url))?.unwrap_or_default()) } else { None };
         // a thread snapshot that started over is under way (`hear_thread_news`)
         let mut thread_snapshot = false;
+        let mut threads_more = false;
         // reaction news (hub feature `reactions`, Mail hub 2.9.0): opt-in per-hub
         // cursor; initial catch-up (no saved cursor yet) is always silent.
         let reactions_wanted = features.iter().any(|f| f == crate::reactions::FEATURE);
@@ -1453,7 +1455,7 @@ impl Engine {
                     lazy,
                     // While catching up, don't park: a live message arriving
                     // during the history fetch must still count as news.
-                    if catching_up || reactions_catching_up || reactions_more {
+                    if catching_up || reactions_catching_up || reactions_more || threads_more {
                         0
                     } else {
                         crate::hub::POLL_WAIT_SECS
@@ -1509,6 +1511,7 @@ impl Engine {
                         self.wake_fill(url);
                     }
                 }
+                threads_more = news.more;
                 thread_cursor = Some(news.cursor.clone());
             }
             // nothing but typing heartbeats (the hub answered from memory):

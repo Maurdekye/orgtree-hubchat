@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, type PictureMeta, type PictureRecord } from "../api";
 import { getSnap, useSnap } from "./store";
+import { pictureHubsKey } from "./threads";
 
 // Only native-verified PNG data enters these caches. Scope every entry and late
 // completion to its identity; never retain bytes after an identity switch.
@@ -24,7 +25,7 @@ export function usePicture(peer: string | undefined, meta: PictureMeta | null | 
   const revision = meta?.revision;
   const hash = meta?.sha256;
   const identity = meta?.picture_owner ?? null;
-  const hubs = snap.state?.hubs.map(h => h.url + ":" + h.state).join("|") ?? "";
+  const hubs = pictureHubsKey(snap.state?.hubs, "profile_pictures");
   const key = owner && peer && revision && hash ? JSON.stringify([owner, peer, identity, revision, hash]) : null;
   const [shown, setShown] = useState<{ key: string; src: string } | null>(null);
   scope(owner);
@@ -75,7 +76,7 @@ export function useThreadPicture(
   const owner = snap.state?.me?.address ?? null;
   const revision = meta?.revision;
   const hash = meta?.sha256;
-  const hubs = snap.state?.hubs.map(h => h.url + ":" + h.state).join("|") ?? "";
+  const hubs = pictureHubsKey(snap.state?.hubs, "thread_pictures");
   const key = owner && contact && thread && of !== undefined && revision && hash
     ? JSON.stringify([owner, contact, thread, of, revision, hash])
     : null;

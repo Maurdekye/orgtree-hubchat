@@ -100,6 +100,16 @@ export function threadPictureWhyNot(
     : "None of the hubs holding this thread supports thread pictures yet (needs Mail hub 2.9.0 or later).";
 }
 
+/** Effect dependency key for picture fetch hooks: changes whenever any hub's connection
+ *  state or support for `feature` changes (for example, a live hub upgrade reprobe that
+ *  keeps `state === "connected"`). */
+export function pictureHubsKey(
+  hubs: readonly { url: string; state: string; features?: readonly string[] | null }[] | null | undefined,
+  feature: string,
+): string {
+  return hubs?.map((h) => h.url + ":" + h.state + ":" + ((h.features || []).includes(feature) ? "1" : "0")).join("|") ?? "";
+}
+
 // ---------------------------------------------------------------- the list
 
 export type ChatFilter = "all" | "agents" | "people" | "systems" | "other";
