@@ -1,0 +1,1 @@
+Reactions become available when your hub adds support, without restarting Hubchat. If an update is needed, Hubchat tells you which side needs it.
