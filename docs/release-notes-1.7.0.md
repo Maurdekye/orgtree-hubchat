@@ -1,0 +1,6 @@
+- **React in chats and threads.** Add or remove an emoji reaction and see it sync across devices on Mail hub 2.9.0.
+- **Take back an unread message.** Choose **Unsend** or press **Ctrl+Z** (**Command+Z** on Mac) with an empty composer. A successful unsend restores the original draft. An already-read refusal stays quiet after a minute.
+- **Sketch on a blank page or over a photo.** Choose **New Sketch**, type labels and pin notes directly on the canvas, and choose from four text sizes. Use **Take a photo** in the attachment menu on Android or installed mobile Hubchat Web.
+- **Use rich formatting in messages.** Callouts, highlights, colours and text sizes work alongside Markdown, LaTeX and mentions.
+- **Organize chats and threads.** Set a picture for a thread and pin a contact to a hub for both the main chat and its threads. Automated system clients have teal styling and a **Systems** filter.
+- **Keep the latest message in view after sending.** The chat scrolls to the sent message on Steam Frame.

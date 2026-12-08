@@ -1,0 +1,1 @@
+React to messages, take back unread mail, and sketch with four text sizes. This update also adds rich formatting, thread pictures and a camera shortcut on mobile.
