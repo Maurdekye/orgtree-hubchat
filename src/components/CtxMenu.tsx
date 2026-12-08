@@ -109,6 +109,27 @@ export function CtxMenu() {
                 </button>
               );
             })}
+            {m.reactions.onMore ? (
+              <button
+                type="button"
+                tabIndex={-1}
+                className="ctx-react-more"
+                disabled={m.reactions.disabled}
+                aria-label="More reactions"
+                title={m.reactions.title ?? "More reactions"}
+                onMouseDown={(ev) => ev.preventDefault()}
+                onClick={(ev) => {
+                  if (!m.reactions!.disabled && m.reactions!.onMore) {
+                    const r = ev.currentTarget.getBoundingClientRect();
+                    const fn = m.reactions!.onMore;
+                    closeMenu();
+                    fn({ left: r.left, right: r.right, top: r.top, bottom: r.bottom });
+                  }
+                }}
+              >
+                <Icon name="add" />
+              </button>
+            ) : null}
           </div>
           {m.items.length ? <div className="sep" role="separator" /> : null}
         </>

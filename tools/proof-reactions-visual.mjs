@@ -47,21 +47,26 @@ try {
   dom("esbuild").stop();
 }
 
-for (const platform of ["desktop", "android"]) {
+for (const mode of ["desktop", "android", "web-mobile"]) {
+  const isDesktop = mode === "desktop";
   const names = [
-    "tokens.css",
-    "base.css",
-    "app.css",
-    ...(platform === "desktop" ? ["desktop.css", "app-desktop.css"] : ["mobile.css", "app-mobile.css"]),
+    "src/styles/tokens.css",
+    "src/styles/base.css",
+    "src/styles/app.css",
+    ...(isDesktop
+      ? ["src/styles/desktop.css", "src/styles/app-desktop.css"]
+      : ["src/styles/mobile.css", "src/styles/app-mobile.css"]),
+    ...(mode === "web-mobile" ? ["src/web/web.css"] : []),
   ];
   fs.writeFileSync(
-    out + "/" + platform + ".css",
-    names.map((n) => fs.readFileSync(repo + "/src/styles/" + n, "utf8")).join("\n"),
+    out + "/" + mode + ".css",
+    names.map((n) => fs.readFileSync(repo + "/" + n, "utf8")).join("\n"),
   );
   const own = fs.existsSync(out + "/entry.css") ? '<link rel="stylesheet" href="entry.css">' : "";
+  const dataPlat = isDesktop ? "desktop" : "android";
   fs.writeFileSync(
-    out + "/" + platform + ".html",
-    `<!doctype html><html class="theme-dark" data-platform="${platform}"><head><meta charset="utf-8"><link rel="stylesheet" href="${platform}.css">${own}</head><body style="margin:0;overflow:hidden"><div id="root" style="height:100vh"></div><script>window.addEventListener('error',e=>window.reactionsVisualError=e.message);</script><script src="entry.js"></script></body></html>`,
+    out + "/" + mode + ".html",
+    `<!doctype html><html class="theme-dark" data-platform="${dataPlat}"><head><meta charset="utf-8"><link rel="stylesheet" href="${mode}.css">${own}</head><body style="margin:0;overflow:hidden"><div id="root" style="height:100vh"></div><script>window.addEventListener('error',e=>window.reactionsVisualError=e.message);</script><script src="entry.js"></script></body></html>`,
   );
 }
 

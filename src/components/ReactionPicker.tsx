@@ -6,16 +6,20 @@ import { createPortal } from "react-dom";
 import type { Contact, Reaction } from "../api";
 import { dayLabel, ms, timeSec } from "../lib/format";
 import { QUICK_EMOJIS, clampPickerRect, reactionAttributionRows } from "../lib/reactions";
+import type { AnchorRect } from "../lib/emojiPicker";
+import { Icon } from "../lib/icons";
 
 export function ReactionPicker({
   anchor,
   mine,
   onPick,
+  onMore,
   onClose,
 }: {
   anchor: HTMLElement;
   mine: ReadonlySet<string>;
   onPick: (emoji: string) => void;
+  onMore?: (anchorRect: AnchorRect) => void;
   onClose: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -96,6 +100,22 @@ export function ReactionPicker({
           </button>
         );
       })}
+      {onMore ? (
+        <button
+          type="button"
+          className="react-pick-more"
+          aria-label="More reactions"
+          title="More reactions"
+          onClick={(e) => {
+            e.stopPropagation();
+            const r = anchor.getBoundingClientRect();
+            onClose();
+            onMore({ left: r.left, right: r.right, top: r.top, bottom: r.bottom });
+          }}
+        >
+          <Icon name="add" />
+        </button>
+      ) : null}
     </div>,
     document.body,
   );

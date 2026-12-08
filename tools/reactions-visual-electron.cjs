@@ -38,7 +38,8 @@ app.whenReady().then(async () => {
   const mainSession = sessionOf(mainPid);
   const results = [];
 
-  for (const platform of ["desktop", "android"]) {
+  for (const mode of ["desktop", "android", "web-mobile"]) {
+    const platform = mode === "desktop" ? "desktop" : "android";
     for (const theme of ["dark", "light"]) {
       const checks = [];
       const check = (name, ok, detail) => checks.push({ name, ok: !!ok, ...(ok ? {} : { detail }) });
@@ -59,7 +60,7 @@ app.whenReady().then(async () => {
       const shot = async (tag) => {
         win.webContents.invalidate();
         await waitPaint();
-        const file = `after-${platform}-${tag}-${theme}.png`;
+        const file = `after-${mode}-${tag}-${theme}.png`;
         fs.writeFileSync(path.join(out, file), (await win.webContents.capturePage()).toPNG());
         return file;
       };
@@ -69,8 +70,10 @@ app.whenReady().then(async () => {
       let rendererPid = null;
       let rendererSession = null;
       try {
-        await win.loadFile(path.join(out, platform + ".html"), { query: { platform, theme } });
+        await win.loadFile(path.join(out, mode + ".html"), { query: { mode, platform, theme } });
         await js(`(async () => {
+          localStorage.setItem('hubchat.emoji.recent', JSON.stringify(['🚀', '👍', '❤️', '😂', '👀', '✅']));
+          localStorage.setItem('hubchat.emoji.tone', '0');
           const d = performance.now() + 25000;
           while (!window.reactionsVisualReady) {
             if (window.reactionsVisualError) throw Error(window.reactionsVisualError);
@@ -120,6 +123,7 @@ app.whenReady().then(async () => {
               opened: true,
               inBody: p.parentElement === document.body,
               count: p.querySelectorAll('.react-pick').length,
+              moreCount: p.querySelectorAll('.react-pick-more').length,
               top: r.top,
               left: r.left,
               right: r.right,
@@ -129,12 +133,69 @@ app.whenReady().then(async () => {
               actionsVis: actions ? getComputedStyle(actions).visibility : null,
             };
           })()`);
-          check("desktop picker portal opens in document.body with 7 quick emojis", pickerMetrics.opened && pickerMetrics.inBody && pickerMetrics.count === 7, pickerMetrics);
+          check("desktop picker portal opens in document.body with 7 quick emojis + '+'", pickerMetrics.opened && pickerMetrics.inBody && pickerMetrics.count === 7 && pickerMetrics.moreCount === 1, pickerMetrics);
           check("desktop picker stays below 32px titlebar and inside 1000x700 viewport", pickerMetrics.top >= 40 && pickerMetrics.left >= 8 && pickerMetrics.right <= width - 8 && pickerMetrics.bottom <= height - 8 && pickerMetrics.vis === "visible", pickerMetrics);
           check("desktop picker has non-transparent surface background and keeps msg-actions visible", pickerMetrics.bg && pickerMetrics.bg !== "rgba(0, 0, 0, 0)" && pickerMetrics.actionsVis === "visible", pickerMetrics);
           shots.push(await shot("chat-picker"));
 
-          // Close picker and open right-click context menu on second message to verify quick emoji row
+          // Click '+' in .react-picker to open searchable full .emoji-picker
+          const fullMetrics = await js(`(async () => {
+            const more = document.querySelector('.react-picker .react-pick-more');
+            if (!more) return { found: false };
+            more.click();
+            await new Promise(r => setTimeout(r, 150));
+            const ep = document.querySelector('.emoji-picker');
+            if (!ep) return { found: true, opened: false };
+            const r = ep.getBoundingClientRect();
+            const cs = getComputedStyle(ep);
+            const inp = ep.querySelector('input[type="search"]');
+            const recent = ep.querySelector('[data-emoji-cat="recent"]');
+            const tabs = ep.querySelectorAll('[role="tab"]').length;
+            const tones = ep.querySelectorAll('[role="radio"]').length;
+            return {
+              found: true,
+              opened: true,
+              inBody: ep.parentElement === document.body,
+              focused: document.activeElement === inp,
+              hasRecent: !!recent && recent.textContent.includes('🚀'),
+              tabs,
+              tones,
+              top: r.top,
+              left: r.left,
+              right: r.right,
+              bottom: r.bottom,
+              width: r.width,
+              height: r.height,
+              bg: cs.backgroundColor,
+              vis: cs.visibility,
+            };
+          })()`);
+          check("desktop '+' opens searchable .emoji-picker with focused search, recents, tabs and 6 skin tones",
+            fullMetrics.opened && fullMetrics.inBody && fullMetrics.focused && fullMetrics.hasRecent && fullMetrics.tabs === 10 && fullMetrics.tones === 6, fullMetrics);
+          check("desktop .emoji-picker stays below 32px titlebar and inside 1000x700 viewport with opaque surface",
+            fullMetrics.top >= 40 && fullMetrics.left >= 8 && fullMetrics.right <= width - 8 && fullMetrics.bottom <= height - 8 && fullMetrics.vis === "visible" && fullMetrics.bg !== "rgba(0, 0, 0, 0)", fullMetrics);
+          shots.push(await shot("emoji-picker"));
+
+          // Test search + skin tone in .emoji-picker
+          const searchMetrics = await js(`(async () => {
+            const ep = document.querySelector('.emoji-picker');
+            const toneBtn = ep?.querySelector('[role="radio"][data-tone="3"]');
+            toneBtn?.click();
+            await new Promise(r => setTimeout(r, 80));
+            const inp = ep?.querySelector('input[type="search"]');
+            if (inp) {
+              const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+              setter.call(inp, 'thumbs');
+              inp.dispatchEvent(new Event('input', { bubbles: true }));
+            }
+            await new Promise(r => setTimeout(r, 100));
+            const cells = [...(ep?.querySelectorAll('.ep-cell') || [])].map(c => c.textContent);
+            return { count: cells.length, first: cells[0] || null, hasToned: cells.includes('👍🏽') };
+          })()`);
+          check("desktop .emoji-picker search + Medium skin tone displays 👍🏽", searchMetrics.count > 0 && searchMetrics.hasToned, searchMetrics);
+          shots.push(await shot("emoji-search"));
+
+          // Close picker and open right-click context menu on second message to verify quick emoji row + '+'
           const ctxMetrics = await js(`(async () => {
             window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
             await new Promise(r => setTimeout(r, 80));
@@ -150,13 +211,14 @@ app.whenReady().then(async () => {
               found: true,
               opened: true,
               reactBtns: ctx.querySelectorAll('.ctx-react').length,
+              moreBtns: ctx.querySelectorAll('.ctx-react-more').length,
               mineBtns: ctx.querySelectorAll('.ctx-react.mine').length,
               top: r.top,
               right: r.right,
               bottom: r.bottom,
             };
           })()`);
-          check("desktop context menu shows 7 quick reactions with own reaction highlighted", ctxMetrics.opened && ctxMetrics.reactBtns === 7 && ctxMetrics.mineBtns === 1 && ctxMetrics.top >= 32 && ctxMetrics.right <= width && ctxMetrics.bottom <= height, ctxMetrics);
+          check("desktop context menu shows 7 quick reactions + '+' with own reaction highlighted", ctxMetrics.opened && ctxMetrics.reactBtns === 7 && ctxMetrics.moreBtns === 1 && ctxMetrics.mineBtns === 1 && ctxMetrics.top >= 32 && ctxMetrics.right <= width && ctxMetrics.bottom <= height, ctxMetrics);
           shots.push(await shot("ctx-menu"));
           await js(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
 
@@ -191,12 +253,15 @@ app.whenReady().then(async () => {
             const strip = document.querySelector('.react-strip');
             if (!strip) return { found: true, opened: false };
             const btns = [...strip.querySelectorAll('.react-strip-btn')];
-            const rects = btns.map(b => b.getBoundingClientRect());
+            const more = strip.querySelector('.react-strip-more');
+            const all = more ? [...btns, more] : btns;
+            const rects = all.map(b => b.getBoundingClientRect());
             const sr = strip.getBoundingClientRect();
             return {
               found: true,
               opened: true,
               count: btns.length,
+              moreCount: more ? 1 : 0,
               minW: Math.min(...rects.map(r => r.width)),
               minH: Math.min(...rects.map(r => r.height)),
               stripW: sr.width,
@@ -204,14 +269,51 @@ app.whenReady().then(async () => {
               innerW: window.innerWidth,
             };
           })()`);
-          check("phone long-press opens mobile .react-strip with 7 emojis", stripMetrics.opened && stripMetrics.count === 7, stripMetrics);
-          check("phone .react-strip buttons meet 44x44 touch target floor without page overflow", stripMetrics.minW >= 44 && stripMetrics.minH >= 44 && stripMetrics.scrollW <= stripMetrics.innerW + 1, stripMetrics);
+          check(`${mode} long-press opens mobile .react-strip with 7 emojis + '+'`, stripMetrics.opened && stripMetrics.count === 7 && stripMetrics.moreCount === 1, stripMetrics);
+          check(`${mode} .react-strip buttons meet 44x44 touch target floor without page overflow`, stripMetrics.minW >= 44 && stripMetrics.minH >= 44 && stripMetrics.scrollW <= stripMetrics.innerW + 1, stripMetrics);
           shots.push(await shot("strip"));
 
-          // Close selection, then long-press a reaction badge to open mobile .react-sheet
+          // Tap '+' on .react-strip to open touch-friendly .sheet.emoji-sheet
+          const emojiSheetMetrics = await js(`(async () => {
+            const more = document.querySelector('.react-strip .react-strip-more');
+            if (!more) return { found: false };
+            more.click();
+            await new Promise(r => setTimeout(r, 150));
+            const sheet = document.querySelector('.sheet.emoji-sheet');
+            if (!sheet) return { found: true, opened: false };
+            const r = sheet.getBoundingClientRect();
+            const cs = getComputedStyle(sheet);
+            const inp = sheet.querySelector('input[type="search"]');
+            const inpSize = inp ? parseFloat(getComputedStyle(inp).fontSize) : 0;
+            const cells = [...sheet.querySelectorAll('.ep-cell')].slice(0, 12);
+            const cellRects = cells.map(c => c.getBoundingClientRect());
+            return {
+              found: true,
+              opened: true,
+              width: r.width,
+              bottom: r.bottom,
+              height: r.height,
+              bg: cs.backgroundColor,
+              hasGrip: !!sheet.querySelector('.grip'),
+              hasRecent: !!sheet.querySelector('[data-emoji-cat="recent"]'),
+              tones: sheet.querySelectorAll('[role="radio"]').length,
+              inpSize,
+              minCellW: Math.min(...cellRects.map(c => c.width)),
+              minCellH: Math.min(...cellRects.map(c => c.height)),
+              scrollW: document.documentElement.scrollWidth,
+              innerW: window.innerWidth,
+            };
+          })()`);
+          check(`${mode} '+' opens touch-friendly .sheet.emoji-sheet with grip, recents, 6 tones, 44x44 cells and >=16px search font`,
+            emojiSheetMetrics.opened && emojiSheetMetrics.hasGrip && emojiSheetMetrics.hasRecent && emojiSheetMetrics.tones === 6 && emojiSheetMetrics.minCellW >= 44 && emojiSheetMetrics.minCellH >= 44 && emojiSheetMetrics.inpSize >= 16, emojiSheetMetrics);
+          check(`${mode} .sheet.emoji-sheet pins cleanly to 390px viewport bottom with opaque surface and no overflow`,
+            emojiSheetMetrics.width >= width - 1 && emojiSheetMetrics.bottom <= height + 1 && emojiSheetMetrics.bg !== "rgba(0, 0, 0, 0)" && emojiSheetMetrics.scrollW <= emojiSheetMetrics.innerW + 1, emojiSheetMetrics);
+          shots.push(await shot("emoji-sheet"));
+
+          // Close emoji sheet via scrim, then long-press a reaction badge to open .react-sheet attribution sheet
           const sheetMetrics = await js(`(async () => {
-            const closeBtn = document.querySelector('.appbar.select button[aria-label="Cancel"]');
-            if (closeBtn) closeBtn.click();
+            const scrim = document.querySelector('.sheet-scrim');
+            if (scrim) scrim.click();
             await new Promise(r => setTimeout(r, 120));
             const pill = document.querySelector('.react-badge');
             if (!pill) return { found: false };
@@ -237,8 +339,8 @@ app.whenReady().then(async () => {
               hasAttribution: txt.includes('Reactions') && txt.includes('Maya Lin') && txt.includes('You'),
             };
           })()`);
-          check("phone long-press on pill opens .react-sheet attribution sheet with grip", sheetMetrics.opened && sheetMetrics.hasGrip && sheetMetrics.hasAttribution, sheetMetrics);
-          check("phone .react-sheet pins cleanly to 390px viewport bottom with opaque surface", sheetMetrics.width >= width - 1 && sheetMetrics.bottom <= height + 1 && sheetMetrics.bg !== "rgba(0, 0, 0, 0)", sheetMetrics);
+          check(`${mode} long-press on pill opens .react-sheet attribution sheet with grip`, sheetMetrics.opened && sheetMetrics.hasGrip && sheetMetrics.hasAttribution, sheetMetrics);
+          check(`${mode} .react-sheet pins cleanly to 390px viewport bottom with opaque surface`, sheetMetrics.width >= width - 1 && sheetMetrics.bottom <= height + 1 && sheetMetrics.bg !== "rgba(0, 0, 0, 0)", sheetMetrics);
           shots.push(await shot("sheet"));
         }
       } catch (e) {
@@ -251,6 +353,7 @@ app.whenReady().then(async () => {
       const isolated = mainSession === 0 && rendererSession === 0;
       const verdict = !error && failed.length === 0 && isolated;
       results.push({
+        mode,
         platform,
         theme,
         width,
@@ -268,7 +371,7 @@ app.whenReady().then(async () => {
     }
   }
 
-  const passed = results.length === 4 && results.every((r) => r.verdict);
+  const passed = results.length === 6 && results.every((r) => r.verdict);
   const receipt = {
     passed,
     mainPid,
@@ -279,6 +382,6 @@ app.whenReady().then(async () => {
     results,
   };
   fs.writeFileSync(path.join(out, "result.json"), JSON.stringify(receipt, null, 2));
-  console.log(JSON.stringify({ passed, mainSession, results: results.map((r) => ({ platform: r.platform, theme: r.theme, verdict: r.verdict, session: r.session, checks: r.checksCount, failed: r.failed, shots: r.shots, error: r.error })) }, null, 2));
+  console.log(JSON.stringify({ passed, mainSession, results: results.map((r) => ({ mode: r.mode, platform: r.platform, theme: r.theme, verdict: r.verdict, session: r.session, checks: r.checksCount, failed: r.failed, shots: r.shots, error: r.error })) }, null, 2));
   app.exit(passed ? 0 : 1);
 });

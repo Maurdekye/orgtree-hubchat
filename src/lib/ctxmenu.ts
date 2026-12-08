@@ -24,6 +24,7 @@ export interface MenuReactions {
   emojis: readonly string[];
   mine: ReadonlySet<string>;
   onPick: (emoji: string) => void;
+  onMore?: (anchorRect: { left: number; right: number; top: number; bottom: number }) => void;
   disabled?: boolean;
   title?: string;
 }

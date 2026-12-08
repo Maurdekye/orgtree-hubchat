@@ -32,6 +32,8 @@ import { MessageView } from "./MessageView";
 import { Addr, KindChip, KindGlyph, NoteCard, PeerAvatar, PresText, ThreadMark, pressKeys, useIsWindowsDesktop, useNow, useOs, usePlatform, useSeenTick } from "./ui";
 import { contactOf, isLeftover, shownThread, threadOf } from "../lib/chatkey";
 import { QUICK_EMOJIS, canReactOn, nextReactionOp } from "../lib/reactions";
+import { recordRecentEmoji, type AnchorRect } from "../lib/emojiPicker";
+import { EmojiPicker } from "./EmojiPicker";
 import { findThread, threadNames, threadPictureWhyNot, threadStatus, THREAD_CLOSED_NOTE, THREAD_GONE_NOTE, THREAD_LEFT_NOTE } from "../lib/threads";
 import { newThreadEntry, openThreadPictureModal, setThreadOpen, threadOpenEntry, threadPictureEntries } from "../lib/threadui";
 
@@ -442,8 +444,15 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onLeaveClosed, 
   const reply = useCallback((m: Message) => { if (collectReplies([m.id])) { setSel([]); comp.current?.focus(); } },[collectReplies]);
   const meRef = useRef<string | null>(null);
   meRef.current = snap.state?.me?.address ?? null;
+  const [fullPicker, setFullPicker] = useState<{ msg: Message; rect: AnchorRect } | null>(null);
+  useEffect(() => { setFullPicker(null); }, [peer]);
+  const openFullPicker = useCallback((m: Message, rect: AnchorRect) => {
+    setFullPicker({ msg: m, rect });
+  }, []);
+  const closeFullPicker = useCallback(() => setFullPicker(null), []);
   const react = useCallback((m: Message, emoji: string) => {
     const op = nextReactionOp(m, emoji, meRef.current);
+    if (op === "add") recordRecentEmoji(emoji);
     api.react(m.id, emoji, op).catch((e) => toast(errText(e)));
   }, []);
   const toggleSel = useCallback((m: Message) => setSel((s) => (s.includes(m.id) ? s.filter((x) => x !== m.id) : [...s, m.id])), []);
@@ -618,13 +627,13 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onLeaveClosed, 
       const first = !prev || prev.outgoing !== m.outgoing || t - msgTime(prev) > GROUP_GAP || (!m.outgoing && m.kind === "question");
       out.push(
         <MessageView key={m.id} m={m} first={first} peerName={name} peerKind={kind} ownThreads={ownThreads} reactCtx={reactCtx} quoted={quotedOf(m.reply_to)} quotes={quoteLists.get(m.id)} card={cards.get(m.id)} picks={pending.picks[m.id]} notes={notes.get(m.id)} hover={platform === "desktop"} selected={sel.includes(m.id)} highlighted={hl === m.id} canCancel={canCancelMessage(m, hubs)}
-          onReply={reply} onReact={react} onForward={canForwardHere ? forwardOne : undefined} onSelect={toggleSel} onPick={closed ? undefined : onPick} closed={closed} onInfo={info} onDelete={del} onCancel={cancelOne} onJump={jump} onOpenAddr={onOpenAddr} onContactInfo={onContactInfo} />,
+          onReply={reply} onReact={react} onMoreReact={openFullPicker} onForward={canForwardHere ? forwardOne : undefined} onSelect={toggleSel} onPick={closed ? undefined : onPick} closed={closed} onInfo={info} onDelete={del} onCancel={cancelOne} onJump={jump} onOpenAddr={onOpenAddr} onContactInfo={onContactInfo} />,
       );
       prev = m;
       if (setup?.reply_id === m.id) out.push(setupNote(setup, platform, isWin));
     }
     return out;
-  }, [msgs, newId, name, kind, byId, extra, quoteLists, cards, pending.picks, notes, platform, sel, hl, hubs, reply, react, canForwardHere, forwardOne, toggleSel, onPick, info, del, cancelOne, jump, onOpenAddr, onContactInfo, setup, isWin, closed, ownThreads, reactCtx]);
+  }, [msgs, newId, name, kind, byId, extra, quoteLists, cards, pending.picks, notes, platform, sel, hl, hubs, reply, react, openFullPicker, canForwardHere, forwardOne, toggleSel, onPick, info, del, cancelOne, jump, onOpenAddr, onContactInfo, setup, isWin, closed, ownThreads, reactCtx]);
   rows.push(...msgRows);
   if (setup && (!setup.outcome || !msgs.some((m) => m.id === setup.reply_id))) rows.push(setupNote(setup, platform, isWin));
   const p = dmPresence(c, hubs, threadInfo);
@@ -777,6 +786,23 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onLeaveClosed, 
     )
   ) : null;
 
+  const fullPickerMsg = fullPicker ? (byId.get(fullPicker.msg.id) ?? fullPicker.msg) : null;
+  const fullPickerMine = useMemo(() => {
+    const s = new Set<string>();
+    if (fullPickerMsg && meAddr && fullPickerMsg.reactions) {
+      for (const r of fullPickerMsg.reactions) if (r.by === meAddr) s.add(r.emoji);
+    }
+    return s;
+  }, [fullPickerMsg, meAddr]);
+  const fullPickerNode = fullPicker && fullPickerMsg ? (
+    <EmojiPicker
+      anchorRect={fullPicker.rect}
+      mine={fullPickerMine}
+      onPick={(emoji) => react(fullPickerMsg, emoji)}
+      onClose={closeFullPicker}
+    />
+  ) : null;
+
   if (platform === "android") {
     const selMsg = sel.length === 1 ? byId.get(sel[0]) : undefined;
     const selReactGate = selMsg ? canReactOn(selMsg, { hubs, pinnedHub, local: isLocalId(selMsg.id), blocked, lockedClosed, leftover: leftoverHere, threadGone }) : { ok: false };
@@ -812,6 +838,19 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onLeaveClosed, 
                   </button>
                 );
               })}
+              <button
+                type="button"
+                className="react-strip-more"
+                aria-label="More reactions"
+                title="More reactions"
+                onClick={(e) => {
+                  const r = e.currentTarget.getBoundingClientRect();
+                  openFullPicker(selMsg, { left: r.left, right: r.right, top: r.top, bottom: r.bottom });
+                  setSel([]);
+                }}
+              >
+                <Icon name="add" />
+              </button>
             </div>
           ) : null}
           </>
@@ -840,6 +879,7 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onLeaveClosed, 
           {jumpBtn}
         </div>
         {bottom}
+        {fullPickerNode}
       </div>
     );
   }
@@ -884,6 +924,7 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onLeaveClosed, 
         </div>
       ) : null}
       {bottom}
+      {fullPickerNode}
       <div className="sr" role="status" aria-live="polite">{said}</div>
     </section>
   );

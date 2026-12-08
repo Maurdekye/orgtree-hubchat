@@ -16,6 +16,7 @@ import { previewable } from "../lib/images";
 import { playable } from "../lib/media";
 import { openMenu, selectionIn, type MenuEntry, type MenuReactions } from "../lib/ctxmenu";
 import { QUICK_EMOJIS, aggregateReactions, canReactOn, reactionTooltip, type ReactGateResult } from "../lib/reactions";
+import type { AnchorRect } from "../lib/emojiPicker";
 import { ReactionPicker, ReactionSheet } from "./ReactionPicker";
 import { mentionReach, mentionWireToken } from "../lib/mentions";
 import { useLocalOrgtree } from "../lib/localOrgtree";
@@ -100,6 +101,8 @@ export interface MsgHandlers {
   onReply: (m: Message) => void;
   /** Toggle an emoji reaction on `m` (absent in read-only previews). */
   onReact?: (m: Message, emoji: string) => void;
+  /** Open the searchable full emoji picker for `m` anchored at `rect`. */
+  onMoreReact?: (m: Message, rect: AnchorRect) => void;
   /** Forward the message to other chats (absent where nothing can be forwarded, as in a Message info preview). */
   onForward?: (m: Message) => void;
   /** Add the message to the selection, or take it out. */
@@ -259,7 +262,7 @@ function ReactionBar({ m, gate, onReact }: { m: Message; gate: ReactGateResult; 
   );
 }
 
-export const MessageView = memo(function MessageView({ m, first, peerName, peerKind, quoted, quotes, card, picks, notes, hover, selected, highlighted, mentionOpen = true, canCancel = false, ownThreads, reactCtx, onReply, onReact, onForward, onSelect, onPick, onInfo, onDelete, onCancel, onJump, onOpenAddr, onContactInfo, closed = false }: Props) {
+export const MessageView = memo(function MessageView({ m, first, peerName, peerKind, quoted, quotes, card, picks, notes, hover, selected, highlighted, mentionOpen = true, canCancel = false, ownThreads, reactCtx, onReply, onReact, onMoreReact, onForward, onSelect, onPick, onInfo, onDelete, onCancel, onJump, onOpenAddr, onContactInfo, closed = false }: Props) {
   const platform = usePlatform();
   const [open, setOpen] = useState(false);
   const [allQuotes, setAllQuotes] = useState(false);
@@ -521,7 +524,14 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
     if (canCancel && onCancel) items.push("sep", { label: UNSEND_LABEL, icon: "undo", bad: true, run: () => onCancel(m) });
     if (failed) items.push("sep", { label: "Retry", icon: "refresh", run: () => (local ? retryLocal(m.id) : void api.retry(m.id).catch((er) => toast(errText(er)))) }, local ? { label: "Discard", icon: "delete", bad: true, run: () => discardLocal(m.id) } : { label: "Delete", icon: "delete", bad: true, run: () => onDelete(m) });
     const menuReactions: MenuReactions | undefined = onReact && (reactGate.ok || reactGate.needsHubUpdate)
-      ? { emojis: QUICK_EMOJIS, mine: mineSet, onPick: (emoji) => onReact(m, emoji), disabled: !reactGate.ok, title: reactGate.ok ? undefined : reactGate.reason }
+      ? {
+          emojis: QUICK_EMOJIS,
+          mine: mineSet,
+          onPick: (emoji) => onReact(m, emoji),
+          onMore: onMoreReact ? (rect) => onMoreReact(m, rect) : undefined,
+          disabled: !reactGate.ok,
+          title: reactGate.ok ? undefined : reactGate.reason,
+        }
       : undefined;
     openMenu(e.clientX, e.clientY, items, menuReactions);
   };
@@ -592,7 +602,13 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
       </div>
       {(m.reactions?.length || m.pending_reactions?.length) ? <ReactionBar m={m} gate={reactGate} onReact={onReact} /> : null}
       {pickerAnchor && onReact && reactGate.ok ? (
-        <ReactionPicker anchor={pickerAnchor} mine={mineSet} onPick={(emoji) => onReact(m, emoji)} onClose={closePicker} />
+        <ReactionPicker
+          anchor={pickerAnchor}
+          mine={mineSet}
+          onPick={(emoji) => onReact(m, emoji)}
+          onMore={onMoreReact ? (rect) => onMoreReact(m, rect) : undefined}
+          onClose={closePicker}
+        />
       ) : null}
       {failed ? (
         <div className="failed-line">

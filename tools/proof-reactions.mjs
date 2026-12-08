@@ -5,7 +5,7 @@ import { boot } from "./symmetry-s4-harness.mjs";
 const { mod, h, act, check, settle, click, render, finish, document, window } = await boot("reactions-entry.tsx");
 const { api, store, Conversation, MessageInfoBody, SettingsSection, CtxMenu, closeMenu, OsCtx, PlatformCtx, WebCtx, ToastProbe } = mod;
 
-for (const k of ["getComputedStyle", "MutationObserver"]) {
+for (const k of ["getComputedStyle", "MutationObserver", "HTMLMediaElement"]) {
   if (window[k]) Object.defineProperty(globalThis, k, { value: k === "getComputedStyle" ? window[k].bind(window) : window[k], configurable: true });
 }
 Object.defineProperty(globalThis, "requestAnimationFrame", { value: (f) => setTimeout(f, 0), configurable: true, writable: true });

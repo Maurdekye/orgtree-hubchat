@@ -12,7 +12,9 @@ import { OsCtx, PlatformCtx, WebCtx } from "../src/components/ui";
 import * as store from "../src/lib/store";
 
 const params = new URLSearchParams(location.search);
-const platform: "desktop" | "android" = params.get("platform") === "android" ? "android" : "desktop";
+const mode = params.get("mode") || params.get("platform") || "desktop";
+const platform: "desktop" | "android" = mode === "desktop" ? "desktop" : "android";
+const isWebMode = mode === "web-mobile" || params.get("web") === "1";
 const theme: "dark" | "light" = params.get("theme") === "light" ? "light" : "dark";
 document.documentElement.className = "theme-" + theme;
 document.documentElement.dataset.platform = platform;
@@ -165,7 +167,7 @@ function FixtureApp() {
   return (
     <PlatformCtx.Provider value={platform}>
       <OsCtx.Provider value={platform === "desktop" ? "windows" : "android"}>
-        <WebCtx.Provider value={false}>
+        <WebCtx.Provider value={isWebMode}>
           {content}
           <CtxMenu />
         </WebCtx.Provider>

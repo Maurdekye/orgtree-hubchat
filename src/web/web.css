@@ -20,6 +20,7 @@
    the home bar's inset is under the keyboard then. */
 html[data-keyboard] .screen { top: var(--visible-top); bottom: auto; height: var(--visible-height); padding-bottom: 0; }
 html[data-keyboard] .ob { bottom: 0; }
+html[data-keyboard] .sheet.emoji-sheet { top: calc(var(--visible-top, 0px) + 12px); bottom: auto; height: calc(var(--visible-height, 100vh) - 12px); max-height: calc(var(--visible-height, 100vh) - 12px); padding-bottom: 8px; }
 
 /* The camera, while a QR code is scanned (scan.ts): over everything, the picture filling the screen. */
 .web-scan { position: fixed; inset: 0; z-index: 1000; background: #000; display: flex; align-items: center; justify-content: center; }

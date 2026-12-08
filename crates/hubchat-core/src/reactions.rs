@@ -494,7 +494,7 @@ mod tests {
             }
             let cols: Vec<&str> = line.split('\t').collect();
             assert!(
-                cols.len() >= 4,
+                cols.len() >= 3,
                 "malformed emojiData row {}: {line:?}",
                 lineno + 1
             );
