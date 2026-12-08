@@ -37,6 +37,8 @@ export interface HubStatus {
   clock_offset_ms?: number | null;
   /** Whether the hub translates (Mail hub 2.4.0): off, ok, no_key or key_refused; null when it doesn't say. */
   translation?: string | null;
+  /** Persisted `hub.reactions.<url>` flag from the last `/healthz` read (allows offline queueing while connecting/disconnected). */
+  supports_reactions_cached?: boolean;
 }
 
 /** What one step back through a chat's hub history did (lazy history). */
@@ -237,6 +239,8 @@ export interface Message {
   peer: string;
   outgoing: boolean;
   hub: string | null;
+  /** Every hub holding this message (`message_hubs`, sorted by URL). Absent on unsent local messages or older fixtures. */
+  hubs?: string[];
   body: string;
   kind: string | null;
   reply_to: string | null;

@@ -3,34 +3,120 @@
 
 use std::collections::BTreeSet;
 
-use super::{unix_ms, Engine, Event};
+use super::{unix_ms, Engine, Event, HubState};
 use crate::reactions::{ReactionNews, FEATURE};
 use crate::{Error, HubClient, Result};
 
 /// Backoff sequence (ms) for retryable 429 / 5xx reaction POST failures.
 const RETRY_MS: [i64; 4] = [2_000, 5_000, 15_000, 30_000];
 
+/// True when `version` parses as Mail hub >= 2.9.0 (ignores leading `v` and prerelease suffix).
+fn is_hub_version_at_least_290(version: Option<&str>) -> bool {
+    let Some(raw) = version else {
+        return false;
+    };
+    let s = raw.trim().strip_prefix('v').unwrap_or(raw.trim());
+    let mut parts = s.split('.');
+    let Some(major_s) = parts.next() else {
+        return false;
+    };
+    let Some(minor_s) = parts.next() else {
+        return false;
+    };
+    let Ok(major) = major_s.parse::<u32>() else {
+        return false;
+    };
+    let minor_digits: String = minor_s.chars().take_while(|c| c.is_ascii_digit()).collect();
+    let Ok(minor) = minor_digits.parse::<u32>() else {
+        return false;
+    };
+    major > 2 || (major == 2 && minor >= 9)
+}
+
+fn strip_scheme(url: &str) -> &str {
+    url.strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .unwrap_or(url)
+}
+
 impl Engine {
-    /// Whether hub `url` advertises Mail hub 2.9.0 `reactions` (from its live
-    /// `/healthz` features or persisted `hub.reactions.<url>` when offline).
-    pub fn has_reactions(&self, url: &str) -> bool {
+    fn hub_label(&self, url: &str) -> String {
+        if let Some(name) = self
+            .hubs
+            .lock()
+            .unwrap()
+            .get(url)
+            .map(|h| h.status.name.trim().to_string())
+            .filter(|n| !n.is_empty())
+        {
+            return name;
+        }
+        if let Ok(saved) = self.store.hubs() {
+            if let Some(name) = saved
+                .into_iter()
+                .find(|h| h.url == url)
+                .map(|h| h.name.trim().to_string())
+                .filter(|n| !n.is_empty())
+            {
+                return name;
+            }
+        }
+        let s = strip_scheme(url);
+        if s.is_empty() {
+            "This hub".into()
+        } else {
+            s.to_string()
+        }
+    }
+
+    fn hub_reactions_reason(&self, url: &str) -> String {
+        let label = self.hub_label(url);
+        if !self.store.hub_enabled(url).unwrap_or(false) {
+            return format!("{label} is disabled.");
+        }
         let live = self
             .hubs
             .lock()
             .unwrap()
             .get(url)
-            .map(|h| h.status.features.iter().any(|f| f == FEATURE));
-        if live == Some(true) {
+            .map(|h| (h.status.state.clone(), h.status.version.clone()));
+        match live {
+            Some((HubState::Disabled, _)) => format!("{label} is disabled."),
+            Some((HubState::Connecting, _)) => format!("Connecting to {label}…"),
+            Some((HubState::Disconnected | HubState::Refused, _)) | None => {
+                format!("{label} is offline.")
+            }
+            Some((HubState::Connected, version)) => {
+                if is_hub_version_at_least_290(version.as_deref()) {
+                    format!("Update Hubchat to react on {label}.")
+                } else {
+                    format!("{label} needs an update for reactions.")
+                }
+            }
+        }
+    }
+
+    /// Whether hub `url` advertises Mail hub 2.9.0 `reactions` (from its live
+    /// `/healthz` features or persisted `hub.reactions.<url>` when offline).
+    pub fn has_reactions(&self, url: &str) -> bool {
+        if !self.store.hub_enabled(url).unwrap_or(false) {
+            return false;
+        }
+        let (live, known_live) = {
+            let hubs = self.hubs.lock().unwrap();
+            match hubs.get(url) {
+                Some(h) => (
+                    h.status.features.iter().any(|f| f == FEATURE),
+                    h.status.state == HubState::Connected || !h.status.features.is_empty(),
+                ),
+                None => (false, false),
+            }
+        };
+        if live {
             return true;
         }
         // While disconnected/connecting before healthz ran, fall back to the
         // last known persisted feature flag so offline reactions can queue.
-        let known_live = self
-            .hubs
-            .lock()
-            .unwrap()
-            .get(url)
-            .is_some_and(|h| !h.status.features.is_empty());
         if known_live {
             return false;
         }
@@ -56,19 +142,23 @@ impl Engine {
         if let Some(pin) = pinned.as_deref() {
             hubs_holding.retain(|u| u == pin);
             if hubs_holding.is_empty() {
-                return Err(Error::Invalid(
-                    "This message isn't on this contact's pinned hub.".into(),
-                ));
+                return Err(Error::Invalid(format!(
+                    "This message isn't on {}.",
+                    self.hub_label(pin)
+                )));
             }
         }
         let eligible: Vec<String> = hubs_holding
-            .into_iter()
+            .iter()
             .filter(|u| self.has_reactions(u))
+            .cloned()
             .collect();
         if eligible.is_empty() {
-            return Err(Error::Invalid(
-                "This hub needs an update for reactions.".into(),
-            ));
+            let reason = hubs_holding
+                .first()
+                .map(|u| self.hub_reactions_reason(u))
+                .unwrap_or_else(|| "This hub needs an update for reactions.".into());
+            return Err(Error::Invalid(reason));
         }
         let peer = self.store.queue_local_reaction(
             message_id,
@@ -127,7 +217,7 @@ impl Engine {
                     self.host.event(Event::ReactionFailed {
                         peer,
                         message_id: item.message_id,
-                        reason: "This hub needs an update for reactions.".into(),
+                        reason: self.hub_reactions_reason(url),
                     });
                 }
             }

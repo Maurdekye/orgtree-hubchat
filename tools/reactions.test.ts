@@ -134,34 +134,34 @@ test("canReactOn aligns with multi-hub and pinned-hub routing", async () => {
     retry_at_ms: null, max_attachment_bytes: 1e6, features: ["sync", "reactions"], version: "2.9.0",
   };
   // Message arrived first on oldHub (m.hub = oldHub.url), also synced on modernHub (m.hubs = [oldHub, modernHub]).
-  const msg = {
+  const msg: Message = {
     id: "m-multi", peer: "bob.222222", outgoing: false, hub: oldHub.url, hubs: [oldHub.url, modernHub.url],
     body: "hi", kind: null, reply_to: null, sent_at: null, received_at: "2026-12-08T12:00:00.000Z",
     created_at: "2026-12-08T12:00:00.000Z", state: "received", fetched_at: null, delivered_at: null,
     read_at: null, error: null, seen: true, attachments: [],
-  } as Message;
+  };
   const baseCtx = {
     hubs: [oldHub, modernHub, otherHub], local: false, blocked: false,
     lockedClosed: false, leftover: false, threadGone: false,
   };
 
   // Unpinned: modernHub holds the message and supports reactions -> enabled despite m.hub being oldHub.
-  assert.equal(canReactOn(msg, { ...baseCtx, pinnedHub: null } as never).ok, true);
+  assert.equal(canReactOn(msg, { ...baseCtx, pinnedHub: null }).ok, true);
 
   // Pinned to oldHub: strictly checks oldHub -> disabled naming oldHub.
-  const pinOld = canReactOn(msg, { ...baseCtx, pinnedHub: oldHub.url } as never);
+  const pinOld = canReactOn(msg, { ...baseCtx, pinnedHub: oldHub.url });
   assert.equal(pinOld.ok, false);
   assert.equal(pinOld.needsHubUpdate, true);
   assert.equal(pinOld.reason, "legacy-hub needs an update for reactions.");
 
   // Pinned to otherHub (does not hold the message): disabled naming otherHub.
-  const pinMissing = canReactOn(msg, { ...baseCtx, pinnedHub: otherHub.url } as never);
+  const pinMissing = canReactOn(msg, { ...baseCtx, pinnedHub: otherHub.url });
   assert.equal(pinMissing.ok, false);
   assert.equal(pinMissing.needsHubUpdate, true);
   assert.equal(pinMissing.reason, "This message isn't on other-hub.");
 
   // Pinned to modernHub: enabled.
-  assert.equal(canReactOn(msg, { ...baseCtx, pinnedHub: modernHub.url } as never).ok, true);
+  assert.equal(canReactOn(msg, { ...baseCtx, pinnedHub: modernHub.url }).ok, true);
 });
 
 test("canReactOn distinguishes connecting, offline, and disabled hubs and honors cached flag", async () => {
@@ -170,11 +170,11 @@ test("canReactOn distinguishes connecting, offline, and disabled hubs and honors
     id: "m-state", peer: "bob.222222", outgoing: false, hub: url, hubs: [url], body: "hi", kind: null,
     reply_to: null, sent_at: null, received_at: "2026-12-08T12:00:00.000Z", created_at: "2026-12-08T12:00:00.000Z",
     state: "received", fetched_at: null, delivered_at: null, read_at: null, error: null, seen: true, attachments: [],
-  } as Message);
+  });
   const mkHub = (state: HubStatus["state"], cached: boolean): HubStatus => ({
     url: "https://star.invalid", name: "star-hub", state, error: null, retry_at_ms: null,
     max_attachment_bytes: 1e6, features: [], version: null, supports_reactions_cached: cached,
-  } as HubStatus);
+  });
   const ctx = (h: HubStatus) => ({
     hubs: [h], local: false, blocked: false, lockedClosed: false, leftover: false, threadGone: false,
   });
@@ -210,7 +210,7 @@ test("canReactOn attributes connected missing-feature hubs by version (< 2.9.0 v
     id: "m-ver", peer: "bob.222222", outgoing: false, hub: url, hubs: [url], body: "hi", kind: null,
     reply_to: null, sent_at: null, received_at: "2026-12-08T12:00:00.000Z", created_at: "2026-12-08T12:00:00.000Z",
     state: "received", fetched_at: null, delivered_at: null, read_at: null, error: null, seen: true, attachments: [],
-  } as Message);
+  });
   const ctx = (h: HubStatus) => ({
     hubs: [h], local: false, blocked: false, lockedClosed: false, leftover: false, threadGone: false,
   });
@@ -227,6 +227,10 @@ test("canReactOn attributes connected missing-feature hubs by version (< 2.9.0 v
   // v1 hub with null version -> hub needs update.
   const hV1: HubStatus = { ...h28, name: "legacy", version: null, features: [] };
   assert.equal(canReactOn(baseMsg(hV1.url), ctx(hV1)).reason, "legacy needs an update for reactions.");
+
+  // Unnamed hub falls back to scheme-stripped URL.
+  const hUnnamed: HubStatus = { ...h28, url: "https://old.example.com", name: "" };
+  assert.equal(canReactOn(baseMsg(hUnnamed.url), ctx(hUnnamed)).reason, "old.example.com needs an update for reactions.");
 
   // >= 2.9.0 hub omitting "reactions" -> blame Hubchat, not the hub.
   const h29: HubStatus = { ...h28, version: "2.9.0" };

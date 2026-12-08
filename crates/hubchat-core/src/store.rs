@@ -487,6 +487,9 @@ pub struct Message {
     pub peer: String,
     pub outgoing: bool,
     pub hub: Option<String>,
+    /// Every hub that holds this message (`message_hubs`, sorted by URL).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hubs: Vec<String>,
     pub body: String,
     pub kind: Option<String>,
     pub reply_to: Option<String>,
@@ -2005,6 +2008,7 @@ impl Store {
                         peer: r.get(1)?,
                         outgoing: r.get(2)?,
                         hub: r.get(3)?,
+                        hubs: Vec::new(),
                         body: r.get(4)?,
                         kind: r.get(5)?,
                         reply_to: r.get(6)?,

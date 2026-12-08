@@ -332,6 +332,7 @@ async fn a_copy_that_fails_does_not_bring_the_file_to_this_device() {
                 waiting_since_ms: None,
                 translation: None,
                 clock_offset_ms: None,
+                supports_reactions_cached: false,
             },
             retry_now: Arc::new(Notify::new()),
             kick: Arc::new(Notify::new()),

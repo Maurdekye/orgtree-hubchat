@@ -145,7 +145,7 @@ interface Props extends MsgHandlers {
    *  Absent (a preview): no reference is the reader's own. */
   ownThreads?: { me: string; has: (thread: string) => boolean };
   /** Reaction gating context for this chat (absent in MessageInfo preview). */
-  reactCtx?: { hubs: readonly HubStatus[]; blocked: boolean; lockedClosed: boolean; leftover: boolean; threadGone: boolean; me: string | null };
+  reactCtx?: { hubs: readonly HubStatus[]; pinnedHub?: string | null; blocked: boolean; lockedClosed: boolean; leftover: boolean; threadGone: boolean; me: string | null };
 }
 
 /** Pill bar rendered beneath `.row` only when a message has >= 1 active or queued reaction.
@@ -428,7 +428,7 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
   // a just-sent message the core has not stored yet: its Retry and Discard are the store's, not the core's
   const local = isLocalId(m.id);
   const reactGate: ReactGateResult = reactCtx
-    ? canReactOn(m, { hubs: reactCtx.hubs, local, blocked: reactCtx.blocked, lockedClosed: reactCtx.lockedClosed, leftover: reactCtx.leftover, threadGone: reactCtx.threadGone })
+    ? canReactOn(m, { hubs: reactCtx.hubs, pinnedHub: reactCtx.pinnedHub, local, blocked: reactCtx.blocked, lockedClosed: reactCtx.lockedClosed, leftover: reactCtx.leftover, threadGone: reactCtx.threadGone })
     : { ok: false };
   const mineSet = useMemo(() => {
     const s = new Set<string>();

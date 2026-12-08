@@ -510,6 +510,7 @@ async fn report_active_sends_per_hub_thread_ref_and_skips_unheld_or_replaced_thr
                 waiting_since_ms: None,
                 translation: None,
                 clock_offset_ms: None,
+                supports_reactions_cached: false,
             },
             retry_now: Arc::new(Notify::new()),
             kick: Arc::new(Notify::new()),

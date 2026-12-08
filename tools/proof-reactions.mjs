@@ -192,7 +192,7 @@ await render(wrap("desktop", h(Conversation, { peer: DAN, onBack: () => {}, onIn
 await settle(6);
 const legacyReactBtn = document.querySelector('.msg-actions button[aria-label="React"]');
 check("desktop: legacy hub renders disabled [React] button with update hint",
-  !!legacyReactBtn && legacyReactBtn.disabled === true && /hub/i.test(legacyReactBtn.title));
+  !!legacyReactBtn && legacyReactBtn.disabled === true && /legacy needs an update for reactions\./.test(legacyReactBtn.title));
 const legacyBubble = document.querySelector('.msg[data-id="m-legacy-1"] .bubble');
 await act(async () => {
   legacyBubble.dispatchEvent(new window.MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 200, clientY: 200 }));

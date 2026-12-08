@@ -621,6 +621,7 @@ mod tests {
                     waiting_since_ms: None,
                     translation: None,
                     clock_offset_ms: None,
+                    supports_reactions_cached: false,
                 },
             },
         );

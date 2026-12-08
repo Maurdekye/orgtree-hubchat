@@ -67,6 +67,22 @@ pub(super) fn load_for_messages(c: &Connection, msgs: &mut [Message]) -> rusqlit
             m.reactions = by.remove(&m.id).unwrap_or_default();
         }
 
+        let mut mh = c.prepare(&format!(
+            "SELECT id, hub FROM message_hubs WHERE id IN ({marks}) ORDER BY hub ASC"
+        ))?;
+        let mut hubs_by_msg: HashMap<String, Vec<String>> = HashMap::new();
+        let mh_rows = mh.query_map(
+            rusqlite::params_from_iter(chunk.iter().map(|m| m.id.as_str())),
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+        )?;
+        for row in mh_rows {
+            let (id, hub) = row?;
+            hubs_by_msg.entry(id).or_default().push(hub);
+        }
+        for m in chunk.iter_mut() {
+            m.hubs = hubs_by_msg.remove(&m.id).unwrap_or_default();
+        }
+
         let mut pend_st = c.prepare(&format!(
             "SELECT DISTINCT message_id, emoji, op
              FROM pending_reactions
@@ -86,21 +102,6 @@ pub(super) fn load_for_messages(c: &Connection, msgs: &mut [Message]) -> rusqlit
             }
         }
         if !pend_by.is_empty() {
-            let pending_ids: Vec<&str> = pend_by.keys().map(String::as_str).collect();
-            let id_marks = vec!["?"; pending_ids.len()].join(",");
-            let mut hubs_by_msg: HashMap<String, HashSet<String>> = HashMap::new();
-            {
-                let mut mh = c.prepare(&format!(
-                    "SELECT id, hub FROM message_hubs WHERE id IN ({id_marks})"
-                ))?;
-                let rows = mh.query_map(rusqlite::params_from_iter(pending_ids.iter().copied()), |r| {
-                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-                })?;
-                for row in rows {
-                    let (id, hub) = row?;
-                    hubs_by_msg.entry(id).or_default().insert(hub);
-                }
-            }
             let contacts: Vec<&str> = chunk
                 .iter()
                 .filter(|m| pend_by.contains_key(&m.id))
@@ -130,7 +131,7 @@ pub(super) fn load_for_messages(c: &Connection, msgs: &mut [Message]) -> rusqlit
                 let pin = pin_by_contact.get(crate::chat::contact(&m.peer));
                 let not_on_pinned_hub = match pin {
                     Some(p) => {
-                        let on_mh = hubs_by_msg.get(&m.id).is_some_and(|s| s.contains(p));
+                        let on_mh = m.hubs.iter().any(|h| h == p);
                         let on_msg = m.hub.as_deref() == Some(p.as_str());
                         !on_mh && !on_msg
                     }

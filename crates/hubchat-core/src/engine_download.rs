@@ -544,7 +544,7 @@ mod tests {
                     version: None,
                     answered_ms: None,
                     waiting_since_ms: None,
-                    translation: None, clock_offset_ms: None,
+                    translation: None, clock_offset_ms: None, supports_reactions_cached: false,
                 },
                 retry_now: Arc::new(Notify::new()),
                 kick: Arc::new(Notify::new()), fill: Arc::new(Notify::new()),

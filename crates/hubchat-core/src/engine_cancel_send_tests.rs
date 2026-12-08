@@ -181,6 +181,7 @@ fn attach_hub(e: &Engine, url: &str, name: &str, state: HubState, features: &[&s
                 waiting_since_ms: None,
                 clock_offset_ms: None,
                 translation: None,
+                supports_reactions_cached: false,
             },
             retry_now: Arc::new(Notify::new()),
             kick: Arc::new(Notify::new()),

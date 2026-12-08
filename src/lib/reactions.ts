@@ -26,6 +26,8 @@ export interface ReactionAttributionRow {
 
 export interface ReactGateContext {
   hubs: readonly HubStatus[];
+  /** Contact's pinned hub URL (`route?.pinned`), or null/undefined for Automatic. */
+  pinnedHub?: string | null;
   local: boolean;
   blocked: boolean;
   lockedClosed: boolean;
@@ -35,8 +37,8 @@ export interface ReactGateContext {
 
 export interface ReactGateResult {
   ok: boolean;
-  /** True when the chat & message allow reactions in principle, but the hub
-   *  holding the message lacks `"reactions"` (show disabled tooltip). */
+  /** True when the chat & message allow reactions in principle, but the target
+   *  hub(s) cannot carry them right now (show disabled control with reason tooltip). */
   needsHubUpdate?: boolean;
   reason?: string;
 }
@@ -117,6 +119,58 @@ export function reactionTooltip(
   return who + (pill.mine ? " · click to remove" : " · click to add");
 }
 
+const hubLabel = (hub: HubStatus | undefined, url: string) =>
+  (hub?.name && hub.name.trim()) || url.replace(/^https?:\/\//, "") || "This hub";
+
+/** True when `version` parses as Mail hub >= 2.9.0 (ignores leading `v` and prerelease suffix). */
+export function isHubVersionAtLeast290(version: string | null | undefined): boolean {
+  if (!version) return false;
+  const m = /^v?(\d+)\.(\d+)(?:\.(\d+))?/.exec(version.trim());
+  if (!m) return false;
+  const major = Number(m[1]);
+  const minor = Number(m[2]);
+  return major > 2 || (major === 2 && minor >= 9);
+}
+
+interface HubEval {
+  ok: boolean;
+  /** Priority when all candidate hubs are ineligible: connecting (0) < connected (1) < offline (2) < disabled (3). */
+  rank: number;
+  reason?: string;
+}
+
+function evaluateHubForReactions(hub: HubStatus | undefined, url: string): HubEval {
+  const label = hubLabel(hub, url);
+  if (!hub) {
+    return { ok: false, rank: 2, reason: `${label} is offline.` };
+  }
+  if (hub.state === "disabled") {
+    return { ok: false, rank: 3, reason: `${label} is disabled.` };
+  }
+  if (hub.state === "connected") {
+    if (hub.features.includes("reactions")) {
+      return { ok: true, rank: 0 };
+    }
+    const reason = isHubVersionAtLeast290(hub.version)
+      ? `Update Hubchat to react on ${label}.`
+      : `${label} needs an update for reactions.`;
+    return { ok: false, rank: 1, reason };
+  }
+  if (hub.state === "connecting") {
+    if (hub.features.includes("reactions") || hub.supports_reactions_cached === true) {
+      return { ok: true, rank: 0 };
+    }
+    return { ok: false, rank: 0, reason: `Connecting to ${label}…` };
+  }
+  if (
+    hub.state === "disconnected" &&
+    (hub.features.includes("reactions") || hub.supports_reactions_cached === true)
+  ) {
+    return { ok: true, rank: 0 };
+  }
+  return { ok: false, rank: 2, reason: `${label} is offline.` };
+}
+
 /** Whether reaction controls may fire on `m` in the current chat context. */
 export function canReactOn(m: Message, ctx: ReactGateContext): ReactGateResult {
   if (ctx.local) return { ok: false, reason: "Message has not been sent yet." };
@@ -126,15 +180,31 @@ export function canReactOn(m: Message, ctx: ReactGateContext): ReactGateResult {
   if (ctx.blocked) return { ok: false, reason: "Blocked conversation." };
   if (ctx.lockedClosed) return { ok: false, reason: "Contact is in lockdown." };
   if (ctx.leftover || ctx.threadGone) return { ok: false, reason: "This thread is no longer on any hub." };
-  if (m.hub) {
-    const hub = ctx.hubs.find((h) => h.url === m.hub);
-    if (hub && !hub.features.includes("reactions")) {
-      return { ok: false, needsHubUpdate: true, reason: "This hub needs an update for reactions." };
+
+  const msgHubs = m.hubs && m.hubs.length > 0 ? m.hubs : m.hub ? [m.hub] : [];
+  const byUrl = new Map<string, HubStatus>();
+  for (const h of ctx.hubs) byUrl.set(h.url, h);
+
+  if (ctx.pinnedHub) {
+    const pin = ctx.pinnedHub;
+    if (!msgHubs.includes(pin)) {
+      const label = hubLabel(byUrl.get(pin), pin);
+      return { ok: false, needsHubUpdate: true, reason: `This message isn't on ${label}.` };
     }
-  } else if (ctx.hubs.length > 0 && !ctx.hubs.some((h) => h.features.includes("reactions"))) {
-    return { ok: false, needsHubUpdate: true, reason: "This hub needs an update for reactions." };
+    const ev = evaluateHubForReactions(byUrl.get(pin), pin);
+    return ev.ok ? { ok: true } : { ok: false, needsHubUpdate: true, reason: ev.reason };
   }
-  return { ok: true };
+
+  const candidates = msgHubs.length > 0 ? msgHubs : ctx.hubs.map((h) => h.url);
+  if (candidates.length === 0) return { ok: true };
+
+  let bestFail: HubEval | null = null;
+  for (const url of candidates) {
+    const ev = evaluateHubForReactions(byUrl.get(url), url);
+    if (ev.ok) return { ok: true };
+    if (!bestFail || ev.rank < bestFail.rank) bestFail = ev;
+  }
+  return { ok: false, needsHubUpdate: true, reason: bestFail?.reason };
 }
 
 /** Return `"remove"` if `me` already holds `emoji` on `m`, else `"add"`. */

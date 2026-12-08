@@ -281,6 +281,9 @@ pub struct HubStatus {
     /// Whether the hub translates (Mail hub 2.4.0): off, ok, no_key or
     /// key_refused; None when it doesn't say (no feature, or its door).
     pub translation: Option<String>,
+    /// Persisted `hub.reactions.<url>` flag from the last `/healthz` read,
+    /// allowing offline reaction queueing while connecting/disconnected.
+    pub supports_reactions_cached: bool,
 }
 
 struct HubRuntime {
@@ -975,9 +978,10 @@ impl Engine {
         let mut v: Vec<_> = hubs.values().map(|h| h.status.clone()).collect();
         for h in saved.into_iter().filter(|h| !h.enabled) {
             v.retain(|s| s.url != h.url);
+            let supports_reactions_cached = self.store.hub_supports_reactions(&h.url).unwrap_or(false);
             v.push(HubStatus { url: h.url, name: h.name, state: HubState::Disabled, error: None,
                 retry_at_ms: None, max_attachment_bytes: h.max_attachment_bytes.unwrap_or(crate::hub::LEGACY_MAX_ATTACHMENT_BYTES),
-                features: Vec::new(), version: None, answered_ms: None, waiting_since_ms: None, translation: None, clock_offset_ms: None });
+                features: Vec::new(), version: None, answered_ms: None, waiting_since_ms: None, translation: None, clock_offset_ms: None, supports_reactions_cached });
         }
         v.sort_by(|a, b| a.url.cmp(&b.url));
         v
@@ -1000,12 +1004,17 @@ impl Engine {
                 version: None,
                 answered_ms: None,
                 waiting_since_ms: None,
-                translation: None, clock_offset_ms: self
+                translation: None,
+                clock_offset_ms: self
                     .store
                     .meta(&clock_key(&addr.to_string()))
                     .ok()
                     .flatten()
                     .and_then(|v| v.parse().ok()),
+                supports_reactions_cached: self
+                    .store
+                    .hub_supports_reactions(addr.as_str())
+                    .unwrap_or(false),
             },
             retry_now: Arc::new(Notify::new()),
             kick: Arc::new(Notify::new()),
@@ -1160,8 +1169,9 @@ impl Engine {
         let max = health.max_attachment_bytes();
         self.store
             .hub_ok(url, &health.name, health.max_attachment_bytes, &now())?;
+        let supports_reactions = health.supports(crate::reactions::FEATURE);
         self.store.set_hub_client_kinds(url, health.supports("client_kinds"))?;
-        self.store.set_hub_reactions(url, health.supports(crate::reactions::FEATURE))?;
+        self.store.set_hub_reactions(url, supports_reactions)?;
         self.store.wake_transfer_retries(Some(url))?;
         self.body_changed.notify_one();
         self.set_status_for(url, stop, |s| {
@@ -1173,6 +1183,7 @@ impl Engine {
             s.features = health.features.clone();
             s.version = health.version.clone();
             s.translation = health.translation_state();
+            s.supports_reactions_cached = supports_reactions;
         });
         self.queue_changed.notify_one();
         // Optional image requests run concurrently and are dropped with this

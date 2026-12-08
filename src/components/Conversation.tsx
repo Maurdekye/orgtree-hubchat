@@ -599,9 +599,10 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onLeaveClosed, 
   const lockedClosed = !canMessage(c) && !blocked;
   const leftoverHere = !!threadName && isLeftover(threadName);
   const meAddr = snap.state?.me?.address ?? null;
+  const pinnedHub = route?.pinned ?? null;
   const reactCtx = useMemo(
-    () => ({ hubs, blocked, lockedClosed, leftover: leftoverHere, threadGone, me: meAddr }),
-    [hubs, blocked, lockedClosed, leftoverHere, threadGone, meAddr],
+    () => ({ hubs, pinnedHub, blocked, lockedClosed, leftover: leftoverHere, threadGone, me: meAddr }),
+    [hubs, pinnedHub, blocked, lockedClosed, leftoverHere, threadGone, meAddr],
   );
   const msgRows = useMemo(() => {
     const out: React.ReactNode[] = [];
@@ -778,7 +779,7 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onLeaveClosed, 
 
   if (platform === "android") {
     const selMsg = sel.length === 1 ? byId.get(sel[0]) : undefined;
-    const selReactGate = selMsg ? canReactOn(selMsg, { hubs, local: isLocalId(selMsg.id), blocked, lockedClosed, leftover: leftoverHere, threadGone }) : { ok: false };
+    const selReactGate = selMsg ? canReactOn(selMsg, { hubs, pinnedHub, local: isLocalId(selMsg.id), blocked, lockedClosed, leftover: leftoverHere, threadGone }) : { ok: false };
     return (
       <div className="scr" role="main">
         {sel.length ? (
