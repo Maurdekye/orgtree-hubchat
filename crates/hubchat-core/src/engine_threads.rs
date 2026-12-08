@@ -754,4 +754,365 @@ mod tests {
         assert!(seen[3].1["picture"]["data"].is_null());
         e.shutdown();
     }
+
+    struct BackfillState {
+        version: String,
+        features: Vec<String>,
+        two_page: bool,
+        pending_typing_only: bool,
+        picture: Option<PictureRecord>,
+        sync_reqs: Vec<(Option<String>, u64)>,
+        pic_gets: usize,
+        parked_syncs: usize,
+    }
+
+    async fn start_backfill_hub(
+        peer: &'static str,
+        peer_owner: String,
+        initial: BackfillState,
+    ) -> (String, std::sync::Arc<std::sync::Mutex<BackfillState>>, std::sync::Arc<tokio::sync::Notify>, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let state = std::sync::Arc::new(std::sync::Mutex::new(initial));
+        let notify = std::sync::Arc::new(tokio::sync::Notify::new());
+        let (st_srv, nt_srv) = (state.clone(), notify.clone());
+        let task = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let (st, nt, po) = (st_srv.clone(), nt_srv.clone(), peer_owner.clone());
+                tokio::spawn(async move {
+                    let mut bytes = Vec::new();
+                    let mut buf = [0u8; 8192];
+                    let split = loop {
+                        let n = match sock.read(&mut buf).await {
+                            Ok(n) if n > 0 => n,
+                            _ => return,
+                        };
+                        bytes.extend_from_slice(&buf[..n]);
+                        if let Some(at) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break at + 4;
+                        }
+                    };
+                    let head = String::from_utf8_lossy(&bytes[..split]).to_string();
+                    let len = head
+                        .lines()
+                        .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|n| n.trim().parse::<usize>().unwrap_or(0)))
+                        .unwrap_or(0);
+                    while bytes.len() < split + len {
+                        let n = match sock.read(&mut buf).await {
+                            Ok(n) if n > 0 => n,
+                            _ => return,
+                        };
+                        bytes.extend_from_slice(&buf[..n]);
+                    }
+                    let req_line = head.lines().next().unwrap_or("").to_string();
+                    let req_json: serde_json::Value = if len > 0 {
+                        serde_json::from_slice(&bytes[split..split + len]).unwrap_or(serde_json::Value::Null)
+                    } else {
+                        serde_json::Value::Null
+                    };
+
+                    let body = if req_line.contains("/healthz") {
+                        let s = st.lock().unwrap();
+                        serde_json::json!({
+                            "ok": true, "name": "primordial", "orgs": 1,
+                            "version": s.version, "features": s.features,
+                            "max_attachment_bytes": 1_000_000
+                        })
+                    } else if req_line.contains("/api/register") {
+                        serde_json::json!({ "name": "primordial", "roster": [] })
+                    } else if req_line.contains("/api/roster") {
+                        serde_json::json!({ "roster": [] })
+                    } else if req_line.contains("/api/threads/picture") {
+                        let mut s = st.lock().unwrap();
+                        s.pic_gets += 1;
+                        serde_json::json!({
+                            "id": "t-5", "with": peer, "peer_owner": po,
+                            "thread": "world-creation", "picture": s.picture
+                        })
+                    } else if req_line.contains("/api/sync") {
+                        let asked_threads = req_json.get("threads").and_then(|v| v.as_str()).map(str::to_owned);
+                        let wait = req_json.get("wait").and_then(|v| v.as_u64()).unwrap_or(0);
+                        {
+                            st.lock().unwrap().sync_reqs.push((asked_threads.clone(), wait));
+                        }
+                        let mut counted_park = false;
+                        loop {
+                            let wake = nt.notified();
+                            tokio::pin!(wake);
+                            wake.as_mut().enable();
+                            let answer = {
+                                let mut s = st.lock().unwrap();
+                                if s.pending_typing_only {
+                                    s.pending_typing_only = false;
+                                    Some(serde_json::json!({
+                                        "name": "primordial", "version": s.version,
+                                        "cursor": req_json["cursor"].as_str().unwrap_or("c1"),
+                                        "changes": [], "roster": [], "roster_removed": [],
+                                        "more": false, "typing_only": true,
+                                        "typing": [{ "from": peer }], "typing_seq": 1
+                                    }))
+                                } else {
+                                    let make_world = |s: &BackfillState| {
+                                        let mut row = serde_json::json!({
+                                            "id": "t-5", "with": peer, "peer_owner": po,
+                                            "thread": "world-creation", "state": "open", "rev": 1
+                                        });
+                                        if let Some(pic) = &s.picture {
+                                            row["picture"] = serde_json::to_value(&pic.meta).unwrap();
+                                        }
+                                        row
+                                    };
+                                    let make_intro = || {
+                                        serde_json::json!({
+                                            "id": "t-2", "with": peer, "peer_owner": po,
+                                            "thread": "intro", "state": "open", "rev": 1
+                                        })
+                                    };
+                                    match asked_threads.as_deref() {
+                                        Some("") if s.two_page => Some(serde_json::json!({
+                                            "name": "primordial", "version": s.version,
+                                            "cursor": "c1", "changes": [], "roster": [], "roster_removed": [],
+                                            "more": false,
+                                            "threads": { "cursor": "2", "changes": [make_intro()], "more": true, "reset": false }
+                                        })),
+                                        Some("") | Some("2") => Some(serde_json::json!({
+                                            "name": "primordial", "version": s.version,
+                                            "cursor": "c1", "changes": [], "roster": [], "roster_removed": [],
+                                            "more": false,
+                                            "threads": { "cursor": "5", "changes": [make_world(&s)], "more": false, "reset": false }
+                                        })),
+                                        Some(cur) if wait == 0 => Some(serde_json::json!({
+                                            "name": "primordial", "version": s.version,
+                                            "cursor": "c1", "changes": [], "roster": [], "roster_removed": [],
+                                            "more": false,
+                                            "threads": { "cursor": cur, "changes": [], "more": false, "reset": false }
+                                        })),
+                                        _ => None,
+                                    }
+                                }
+                            };
+                            if let Some(a) = answer {
+                                break a;
+                            }
+                            if !counted_park {
+                                counted_park = true;
+                                st.lock().unwrap().parked_syncs += 1;
+                            }
+                            if tokio::time::timeout(std::time::Duration::from_secs(2), wake).await.is_err() {
+                                let s = st.lock().unwrap();
+                                break serde_json::json!({
+                                    "name": "primordial", "version": s.version,
+                                    "cursor": "c1", "changes": [], "roster": [], "roster_removed": [],
+                                    "more": false
+                                });
+                            }
+                        }
+                    } else {
+                        serde_json::json!({ "ok": true })
+                    };
+                    let data = body.to_string();
+                    let _ = sock
+                        .write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", data.len(), data).as_bytes())
+                        .await;
+                });
+            }
+        });
+        (url, state, notify, task)
+    }
+
+    async fn wait_until(max_ms: u64, mut cond: impl FnMut() -> bool) -> bool {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(max_ms);
+        loop {
+            if cond() {
+                return true;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn thread_pictures_backfill_once_after_client_upgrade_past_cursor() {
+        let peer = "primordial-engine.org.ce07d8";
+        let po = "a".repeat(64);
+        let pic = from_png(next_revision(None).unwrap(), tiny_png(), 1).unwrap();
+        let (url, hub_state, notify, srv) = start_backfill_hub(
+            peer,
+            po.clone(),
+            BackfillState {
+                version: "2.9.0".into(),
+                features: vec!["v2".into(), "sync".into(), "threads".into(), "thread_pictures".into()],
+                two_page: true,
+                pending_typing_only: false,
+                picture: Some(pic.clone()),
+                sync_reqs: Vec::new(),
+                pic_gets: 0,
+                parked_syncs: 0,
+            },
+        )
+        .await;
+
+        // Simulate a Hubchat 1.6.x/1.7.0/1.7.1 store whose threads.cursor already moved past
+        // the seq where world-creation's picture was set, leaving picture_meta = NULL.
+        let store = std::sync::Arc::new(crate::store::Store::open_in_memory().unwrap());
+        let me = crate::Identity::generate("frame-user").unwrap();
+        store.set_meta("identity.address", &me.address()).unwrap();
+        store.add_hub(&url, "primordial").unwrap();
+        let pre_row: crate::hub_threads::HubThread = serde_json::from_value(serde_json::json!({
+            "id": "t-5", "with": peer, "thread": "world-creation", "state": "open", "rev": 1
+        }))
+        .unwrap();
+        store.put_thread(&url, &pre_row).unwrap();
+        store.set_meta(&crate::store::cursor_key(&url), "c1").unwrap();
+        store.set_meta(&threads_cursor_key(&url), "5").unwrap();
+
+        let e = Engine::new(store.clone(), me.clone(), crate::hub::Profile { kind: "person".into(), ..Default::default() }, std::sync::Arc::new(StubHost));
+        e.start().unwrap();
+
+        let backfilled = wait_until(1500, || {
+            e.threads()
+                .unwrap()
+                .into_iter()
+                .find(|t| t.contact == peer && t.thread == "world-creation")
+                .and_then(|t| t.picture)
+                .is_some()
+        })
+        .await;
+        assert!(
+            backfilled,
+            "upgrading client with cursor past picture seq must backfill thread picture metadata once; sync_reqs={:?}",
+            hub_state.lock().unwrap().sync_reqs
+        );
+
+        let sync_reqs_r1 = hub_state.lock().unwrap().sync_reqs.clone();
+        assert!(
+            sync_reqs_r1.iter().any(|(t, _)| t.as_deref() == Some("")),
+            "first 1.7.2 connect must replay threads cursor from empty: {sync_reqs_r1:?}"
+        );
+        assert!(
+            sync_reqs_r1.iter().any(|(t, w)| t.as_deref() == Some("2") && *w == 0),
+            "multi-page thread replay must pass wait=0 when threads news has more=true: {sync_reqs_r1:?}"
+        );
+
+        let world = e.threads().unwrap().into_iter().find(|t| t.contact == peer && t.thread == "world-creation").unwrap();
+        assert_eq!(world.picture, Some(pic.meta.clone()));
+        let fetched = e.thread_picture(peer, "world-creation").await.unwrap();
+        assert_eq!(fetched, Some(pic.clone()));
+        assert_eq!(hub_state.lock().unwrap().pic_gets, 1);
+        assert_eq!(store.meta(&threads_cursor_key(&url)).unwrap().as_deref(), Some("5"));
+
+        notify.notify_waiters();
+        e.shutdown();
+
+        // Second session on the same store must NOT replay threads="" again.
+        {
+            let mut s = hub_state.lock().unwrap();
+            s.sync_reqs.clear();
+            s.parked_syncs = 0;
+        }
+        let e2 = Engine::new(store.clone(), me, crate::hub::Profile { kind: "person".into(), ..Default::default() }, std::sync::Arc::new(StubHost));
+        e2.start().unwrap();
+        assert!(wait_until(1500, || hub_state.lock().unwrap().parked_syncs >= 1).await);
+        let sync_reqs_r2 = hub_state.lock().unwrap().sync_reqs.clone();
+        assert!(
+            !sync_reqs_r2.is_empty() && sync_reqs_r2.iter().all(|(t, _)| t.as_deref() == Some("5")),
+            "second connect must resume saved cursor and never replay threads='': {sync_reqs_r2:?}"
+        );
+
+        notify.notify_waiters();
+        e2.shutdown();
+        srv.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn thread_pictures_backfill_once_when_hub_upgrades_to_thread_pictures() {
+        let peer = "primordial-engine.org.ce07d8";
+        let po = "b".repeat(64);
+        let pic = from_png(next_revision(None).unwrap(), tiny_png(), 1).unwrap();
+        let (url, hub_state, notify, srv) = start_backfill_hub(
+            peer,
+            po.clone(),
+            BackfillState {
+                version: "2.8.0".into(),
+                features: vec!["v2".into(), "sync".into(), "threads".into(), "client_kinds".into()],
+                two_page: false,
+                pending_typing_only: false,
+                picture: None,
+                sync_reqs: Vec::new(),
+                pic_gets: 0,
+                parked_syncs: 0,
+            },
+        )
+        .await;
+
+        let store = std::sync::Arc::new(crate::store::Store::open_in_memory().unwrap());
+        let me = crate::Identity::generate("frame-upgrade").unwrap();
+        store.set_meta("identity.address", &me.address()).unwrap();
+        store.add_hub(&url, "primordial").unwrap();
+        store.set_meta(&crate::store::cursor_key(&url), "c1").unwrap();
+
+        let e = Engine::new(store.clone(), me, crate::hub::Profile { kind: "person".into(), ..Default::default() }, std::sync::Arc::new(StubHost));
+        e.start().unwrap();
+
+        // Wait for initial 2.8.0 sync to save cursor "5" and park.
+        assert!(wait_until(1500, || {
+            store.meta(&threads_cursor_key(&url)).unwrap().as_deref() == Some("5")
+                && hub_state.lock().unwrap().parked_syncs >= 1
+        })
+        .await);
+        assert!(
+            e.threads()
+                .unwrap()
+                .into_iter()
+                .find(|t| t.contact == peer && t.thread == "world-creation")
+                .unwrap()
+                .picture
+                .is_none()
+        );
+
+        // Hub upgrades 2.8.0 -> 2.9.0 with thread_pictures and a picture on world-creation
+        // (at seq 5 <= saved cursor), then emits a typing_only beat carrying version "2.9.0"
+        // so Hubchat reprobes /healthz and restarts the session.
+        {
+            let mut s = hub_state.lock().unwrap();
+            s.sync_reqs.clear();
+            s.parked_syncs = 0;
+            s.version = "2.9.0".into();
+            s.features.push("thread_pictures".into());
+            s.picture = Some(pic.clone());
+            s.pending_typing_only = true;
+        }
+        notify.notify_waiters();
+
+        let backfilled = wait_until(2000, || {
+            e.threads()
+                .unwrap()
+                .into_iter()
+                .find(|t| t.contact == peer && t.thread == "world-creation")
+                .and_then(|t| t.picture)
+                .is_some()
+        })
+        .await;
+        assert!(
+            backfilled,
+            "hub upgrading 2.8.0 -> 2.9.0 with thread_pictures must replay threads once; sync_reqs={:?}",
+            hub_state.lock().unwrap().sync_reqs
+        );
+        let empty_replays = hub_state
+            .lock()
+            .unwrap()
+            .sync_reqs
+            .iter()
+            .filter(|(t, _)| t.as_deref() == Some(""))
+            .count();
+        assert_eq!(empty_replays, 1, "upgrade transition must replay threads='' exactly once");
+        assert_eq!(e.thread_picture(peer, "world-creation").await.unwrap(), Some(pic));
+
+        notify.notify_waiters();
+        e.shutdown();
+        srv.abort();
+    }
 }
