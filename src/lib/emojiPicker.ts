@@ -1,5 +1,5 @@
 // Pure state, search, recents, skin-tone, and clamping helpers for the full emoji picker.
-import { applySkinTone, SKIN_TONES, type EmojiEntry } from "./emojiData";
+import { applySkinTone, SKIN_TONES, type EmojiEntry } from "./emojiData.ts";
 
 export const MAX_RECENT_EMOJIS = 24;
 export const RECENT_STORAGE_KEY = "hubchat.emoji.recent";
