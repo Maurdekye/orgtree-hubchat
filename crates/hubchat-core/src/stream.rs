@@ -154,13 +154,23 @@ impl Carrier {
 
     /// `HubClient::sync`: the request body and the wait, carried by whichever
     /// carrier the state machine picks. Returns what the HTTP route returns.
-    pub(crate) async fn sync(&self, client: &HubClient, me: &Identity, body: Value, wait: u64) -> Result<SyncResult> {
+    pub(crate) async fn sync(&self, client: &HubClient, me: &Identity, mut body: Value, mut wait: u64) -> Result<SyncResult> {
         let mut g = self.inner.lock().await;
+        let start_epoch = g.epoch;
         // a switch to long polling keeps looping here until a request is carried
         let mut handshake_403 = false;
         loop {
             if !g.probed || (!g.listed && g.probed_at.is_some_and(|t| t.elapsed() >= REPROBE)) {
                 self.probe(client, &mut g).await?;
+            }
+            // After a stream drop/reconnect mid-call, ask with wait=0 so the hub
+            // answers immediately and `Engine::sync_session` can re-probe `/healthz`
+            // without parking 55 s on stale pre-upgrade feature flags.
+            if g.epoch != start_epoch && wait > 0 {
+                wait = 0;
+                if let Some(obj) = body.as_object_mut() {
+                    obj.insert("wait".into(), json!(0));
+                }
             }
             if !self.use_stream(&g) {
                 let r: SyncResult = client.post_json(me, "/api/sync", &body, Duration::from_secs(wait + 30)).await?;
