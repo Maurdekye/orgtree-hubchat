@@ -1,0 +1,1 @@
+Draw in Sketch on Linux touchscreens, recover missing thread pictures, and search the full emoji picker offline. Org thread menus now offer Copy mention, and the Send through menu wraps its descriptions.
