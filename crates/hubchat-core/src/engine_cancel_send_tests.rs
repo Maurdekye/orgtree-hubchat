@@ -408,14 +408,26 @@ async fn delivered_receipt_carries_read_receipts_setting_and_webpush_opts_in() {
         })
         .to_string(),
     );
+    let health = crate::hub::Health {
+        ok: true,
+        name: "fake".into(),
+        retention_days: None,
+        max_attachment_bytes: Some(1_000_000),
+        version: Some("2.9.0".into()),
+        features: feats.clone(),
+        orgs: None,
+        now: None,
+        door: None,
+        translation: None,
+    };
     let stop = CancelFlag::default();
     let stop_clone = stop.clone();
     let sync_task = tokio::spawn({
         let e = e.clone();
         let client = client.clone();
         let url = hub.url.clone();
-        let feats = feats.clone();
-        async move { e.sync_session(&client, &url, &stop_clone, &Profile::default(), &feats).await }
+        let health = health.clone();
+        async move { e.sync_session(&client, &url, &stop_clone, &Profile::default(), &health).await }
     });
     tokio::time::sleep(Duration::from_millis(80)).await;
     stop.cancel();
@@ -456,7 +468,8 @@ async fn delivered_receipt_carries_read_receipts_setting_and_webpush_opts_in() {
         let e = e.clone();
         let client = client.clone();
         let url = hub.url.clone();
-        async move { e.sync_session(&client, &url, &stop2_clone, &Profile::default(), &feats).await }
+        let health = health.clone();
+        async move { e.sync_session(&client, &url, &stop2_clone, &Profile::default(), &health).await }
     });
     tokio::time::sleep(Duration::from_millis(80)).await;
     stop2.cancel();
@@ -529,12 +542,24 @@ async fn recipient_sync_deleted_removes_row_drops_unread_drops_held_and_emits_un
         })
         .to_string(),
     );
+    let health = crate::hub::Health {
+        ok: true,
+        name: "fake".into(),
+        retention_days: None,
+        max_attachment_bytes: Some(1_000_000),
+        version: Some("2.9.0".into()),
+        features: feats,
+        orgs: None,
+        now: None,
+        door: None,
+        translation: None,
+    };
     let stop = CancelFlag::default();
     let stop_clone = stop.clone();
     let sync_task = tokio::spawn({
         let e = e.clone();
         let url = hub.url.clone();
-        async move { e.sync_session(&client, &url, &stop_clone, &Profile::default(), &feats).await }
+        async move { e.sync_session(&client, &url, &stop_clone, &Profile::default(), &health).await }
     });
     tokio::time::sleep(Duration::from_millis(80)).await;
     stop.cancel();
