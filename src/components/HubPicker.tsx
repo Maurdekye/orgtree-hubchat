@@ -21,10 +21,13 @@ export const pickerHubs = (r: SendRoute | null) =>
   !r ? [] : r.contact_hubs && r.contact_hubs.length > r.hubs.length ? r.contact_hubs : r.hubs;
 
 /** The hub a chat's messages go through now, as the header names it: the
- *  next hub, else the pinned one (waiting), else Automatic's. None when no
- *  hub lists them and nothing is pinned (the composer says they're on none). */
+ *  next hub, else the pinned one (waiting), else Automatic's, else the first
+ *  hub holding the chat (e.g. a thread whose only hub is disconnected, so the
+ *  header names that hub honestly and keeps the desktop hub picker clickable). */
 export const routeVia = (r: SendRoute | null) =>
-  r && (r.hubs.length || r.pinned || (r.contact_hubs?.length ?? 0) > 0) ? r.next ?? r.pinned ?? r.automatic : null;
+  r && (r.hubs.length || r.pinned || (r.contact_hubs?.length ?? 0) > 0)
+    ? r.next ?? r.pinned ?? r.automatic ?? r.hubs[0]?.url ?? null
+    : null;
 
 /** "via office" or "via office · pinned". */
 export function routeLabel(r: SendRoute | null, hubs: HubStatus[]): string {
@@ -56,6 +59,26 @@ type HubAt = "online" | "busy" | "dnd" | "offline" | "down";
 /** How "<who> is ... here" reads for each state. */
 const AT_WORD: Record<Exclude<HubAt, "down">, string> = { online: "online", busy: "busy", dnd: "on Do not disturb", offline: "offline" };
 
+/** Best connected hub supporting threads that lists this thread's contact but does not yet
+ *  hold the thread (for the Automatic-mode offline banner's one-click "Move to <hub>"). */
+export function pickMoveTarget(route: SendRoute | null, hubs: HubStatus[]): HubStatus | null {
+  if (!route || !route.contact_hubs?.length) return null;
+  const held = new Set(route.hubs.map((h) => h.url));
+  const candidates = route.contact_hubs
+    .filter((c) => !held.has(c.url))
+    .map((c) => ({ c, hub: hubByUrl(hubs, c.url) }))
+    .filter((x): x is { c: NonNullable<SendRoute["contact_hubs"]>[number]; hub: HubStatus } =>
+      !!x.hub && x.hub.state === "connected" && x.hub.features.includes("threads"),
+    );
+  if (!candidates.length) return null;
+  candidates.sort((a, b) => {
+    const score = (c: { online: boolean; busy?: boolean; dnd?: boolean }) =>
+      c.online ? (c.dnd ? 2 : c.busy ? 1 : 0) : 3;
+    return score(a.c) - score(b.c) || a.hub.url.localeCompare(b.hub.url);
+  });
+  return candidates[0].hub;
+}
+
 /** Automatic and each hub, with their state there (shared by both layouts). */
 function Choices({ peer, route, who, onDone }: { peer: string; route: SendRoute; who: string; onDone: () => void }) {
   const hubs = useSnap().state?.hubs || [];
@@ -73,15 +96,31 @@ function Choices({ peer, route, who, onDone }: { peer: string; route: SendRoute;
     <>
       <div className="hubnote">Applies to the main chat and all threads with {who}.</div>
       {row("auto", !route.pinned, "Automatic",
-        route.automatic ? "Now: " + hubName(hubs, route.automatic) : "None of your hubs can reach " + who + " right now.",
+        route.automatic
+          ? "Now: " + hubName(hubs, route.automatic)
+          : isThread && route.hubs.length > 0
+          ? (route.hubs.length > 1 ? "None of this thread's hubs are connected right now." : "This thread's hub isn't connected right now.")
+          : "None of your hubs can reach " + who + " right now.",
         () => pick(null))}
       {list.map(({ url, online, busy, dnd }) => {
         const sel = route.pinned === url;
-        const at: HubAt = hubByUrl(hubs, url)?.state !== "connected" ? "down" : online ? (dnd ? "dnd" : busy ? "busy" : "online") : "offline";
-        const status = hubByUrl(hubs, url)?.state === "disabled" ? "Disabled on this device" : at === "down" ? "Can't reach this hub" : who + " is " + AT_WORD[at] + " here";
+        const hub = hubByUrl(hubs, url);
+        const at: HubAt = hub?.state !== "connected" ? "down" : online ? (dnd ? "dnd" : busy ? "busy" : "online") : "offline";
+        const status = hub?.state === "disabled" ? "Disabled on this device" : at === "down" ? "Can't reach this hub" : who + " is " + AT_WORD[at] + " here";
         const parts: string[] = [];
         if (isThread && sel) parts.push("Following main chat's pin");
-        if (threadUrls && !threadUrls.has(url)) parts.push("Doesn't hold this thread");
+        if (threadUrls && !threadUrls.has(url)) {
+          const noThreads = hub?.state === "connected" && !hub.features.includes("threads");
+          if (sel && route.thread_move?.hub === url) {
+            if (route.thread_move.state === "moving") parts.push("Moving thread here…");
+            else if (route.thread_move.state === "refused") parts.push(route.thread_move.error || "Can't move thread here");
+            else parts.push("Waiting to move thread here");
+          } else if (noThreads) {
+            parts.push("Doesn't support threads");
+          } else {
+            parts.push("Will move open threads here");
+          }
+        }
         parts.push(status);
         return row(url, sel, hubName(hubs, url), parts.join(" · "), () => pick(url), at);
       })}

@@ -166,6 +166,7 @@ impl Engine {
         let (made, existed) = match client.create_thread(&self.me, contact, name, &op).await {
             Ok(t) => (t, false),
             Err(Refused::Exists(t)) => (*t, true),
+            Err(Refused::RateLimited { detail, .. }) => return Err(Error::Hub { status: 429, detail }),
             Err(Refused::Other(e)) => return Err(e),
         };
         self.store.put_thread(&url, &made)?;
@@ -195,8 +196,230 @@ impl Engine {
                 return Err(Error::Invalid(crate::chat::THREAD_REPLACED.into()));
             }
         }
+        // Closed threads are not eagerly moved on pin switch (user 2026-12-08 ruling #2);
+        // explicitly reopening one while pinned to a hub that doesn't hold it lazily moves it there.
+        if open {
+            if let Some(pin) = self.store.send_hub(contact)? {
+                let _ = self.store.queue_single_thread_move(contact, name, &pin)?;
+            }
+        }
         self.host.event(Event::Threads);
         self.status_wake.notify_waiters();
+        Ok(())
+    }
+
+    fn hub_display_name(&self, url: &str) -> String {
+        self.hubs
+            .lock()
+            .unwrap()
+            .get(url)
+            .map(|h| h.status.name.clone())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| url.to_owned())
+    }
+
+    /// Best-effort mirror of the winning cached thread picture (or removal tombstone) onto `url`
+    /// right after moving a thread there. Preserves the exact revision so Mail hub's LWW makes it idempotent.
+    async fn mirror_thread_picture_to_hub(
+        &self,
+        client: &HubClient,
+        url: &str,
+        features: &[String],
+        contact: &str,
+        thread: &str,
+        hub_thread: &crate::hub_threads::HubThread,
+    ) {
+        if !features.iter().any(|f| f == FEATURE_PICTURES) {
+            return;
+        }
+        if self.store.send_hub(contact).ok().flatten().as_deref() != Some(url) {
+            return;
+        }
+        let owner = self.me.address();
+        let record = match self.store.thread_picture(&owner, contact, thread) {
+            Ok(Some(cached)) => {
+                if hub_thread.picture.as_ref().is_some_and(|p| p.revision >= cached.meta.revision) {
+                    return;
+                }
+                cached
+            }
+            Ok(None) => {
+                let Ok(Some(best_meta)) = self.store.thread_picture_meta_all(contact, thread) else {
+                    return;
+                };
+                if best_meta.sha256.is_some() {
+                    return;
+                }
+                if !hub_thread.picture.as_ref().is_some_and(|p| p.sha256.is_some() && p.revision < best_meta.revision) {
+                    return;
+                }
+                PictureRecord::removed(best_meta.revision)
+            }
+            Err(_) => return,
+        };
+        if let Ok(answer) = client.set_thread_picture(&self.me, contact, thread, Some(&hub_thread.id), &record).await {
+            let _ = self.admit_thread_picture(client, &answer);
+        }
+    }
+
+    /// Execute durable pending thread moves targeting `url` (called at the top of `sync_session`
+    /// before `tell_threads`, woken immediately by `set_send_hub` via `status_wake`).
+    pub(super) async fn tell_thread_moves(&self, client: &HubClient, url: &str, features: &[String], roster_ready: bool) -> Result<()> {
+        self.store.clear_moving_thread_moves(url)?;
+        let has_threads = features.iter().any(|f| f == FEATURE);
+        if self.store.requeue_recoverable_thread_moves(url, has_threads)? > 0 {
+            self.host.event(Event::Threads);
+        }
+        let now_ms = super::unix_ms() as i64;
+        let due = self.store.due_thread_moves(url, now_ms)?;
+        if due.is_empty() {
+            return Ok(());
+        }
+        let hub_name = self.hub_display_name(url);
+        for m in due {
+            let key = chat::key(&m.contact, Some(&m.thread));
+            // Pre-flight pin recheck: superseded switches (A -> B -> C or back to Automatic) cancel cleanly.
+            if self.store.send_hub(&m.contact)?.as_deref() != Some(url) {
+                self.store.delete_thread_move(&m.contact, &m.thread, url)?;
+                continue;
+            }
+            // Pre-flight conversation identity check: never revive a dissolved or replaced thread.
+            if self.store.thread_of(&m.contact, &m.thread)?.as_deref() != Some(m.thread_of.as_str()) {
+                self.store.delete_thread_move(&m.contact, &m.thread, url)?;
+                continue;
+            }
+            // Already held on `url` (e.g. learned via sync): adopt id into queued messages and clear move.
+            if let Some(existing) = self.store.thread_hubs(&m.contact, &m.thread)?.into_iter().find(|h| h.hub == url) {
+                if self.store.adopt_existing_thread_move(url, &m.contact, &m.thread, &m.thread_of)?.is_some() {
+                    self.host.event(Event::Threads);
+                    self.host.event(Event::Chat { peer: key.clone() });
+                    self.host.event(Event::ChatFilled { peer: key.clone() });
+                    self.queue_changed.notify_one();
+                    self.status_wake.notify_waiters();
+                    let synthetic = crate::hub_threads::HubThread {
+                        id: existing.id,
+                        with: m.contact.clone(),
+                        peer_owner: existing.peer_owner,
+                        thread: m.thread.clone(),
+                        state: if existing.open { "open".into() } else { "closed".into() },
+                        rev: existing.rev,
+                        created_by: None,
+                        created_at: None,
+                        state_by: None,
+                        state_at: None,
+                        active_at: None,
+                        picture: existing.picture,
+                    };
+                    self.mirror_thread_picture_to_hub(client, url, features, &m.contact, &m.thread, &synthetic).await;
+                }
+                continue;
+            }
+            if !has_threads {
+                let err = format!("{hub_name} doesn't support threads (needs Mail hub 2.7.0+).");
+                self.store.refuse_thread_move(&m.contact, &m.thread, url, "no_threads", &err)?;
+                self.host.event(Event::Threads);
+                self.host.event(Event::Chat { peer: key });
+                continue;
+            }
+            if !self.store.hub_lists_contact(url, &m.contact)? {
+                if !roster_ready {
+                    continue;
+                }
+                let err = format!("{} isn't registered on {hub_name}.", m.contact);
+                self.store.refuse_thread_move(&m.contact, &m.thread, url, "not_listed", &err)?;
+                self.host.event(Event::Threads);
+                self.host.event(Event::Chat { peer: key });
+                continue;
+            }
+            if !self.store.mark_thread_move_moving(&m.contact, &m.thread, url)? {
+                continue;
+            }
+            self.host.event(Event::Chat { peer: key.clone() });
+            let hub_thread = match client.create_thread(&self.me, &m.contact, &m.thread, &m.op).await {
+                Ok(t) => t,
+                Err(Refused::Exists(existing)) => {
+                    let want_open = !self.store.thread_has_pending_close(&m.contact, &m.thread)?;
+                    if !existing.open() && want_open {
+                        if self.store.send_hub(&m.contact)?.as_deref() != Some(url) {
+                            self.store.delete_thread_move(&m.contact, &m.thread, url)?;
+                            continue;
+                        }
+                        match client
+                            .set_thread_state(&self.me, &m.contact, &m.thread, true, Some(existing.rev), Some(&existing.id))
+                            .await
+                        {
+                            Ok(reopened) => reopened,
+                            Err(e) => match e.status() {
+                                Some(400 | 402..=404 | 410 | 422) => {
+                                    let code = if e.status() == Some(403) { "forbidden" } else { "refused" };
+                                    self.store.refuse_thread_move(&m.contact, &m.thread, url, code, &e.to_string())?;
+                                    self.host.event(Event::Threads);
+                                    self.host.event(Event::Chat { peer: key });
+                                    continue;
+                                }
+                                Some(401) => {
+                                    self.store.clear_moving_thread_moves(url)?;
+                                    return Err(e);
+                                }
+                                Some(_) => {
+                                    let delay_ms = (1_000i64 << (m.attempts.min(6) as u32)).min(60_000);
+                                    self.store.defer_thread_move(&m.contact, &m.thread, url, (super::unix_ms() as i64) + delay_ms, Some(&e.to_string()), true)?;
+                                    self.host.event(Event::Chat { peer: key });
+                                    continue;
+                                }
+                                None => {
+                                    self.store.clear_moving_thread_moves(url)?;
+                                    return Err(e);
+                                }
+                            },
+                        }
+                    } else {
+                        *existing
+                    }
+                }
+                Err(Refused::RateLimited { retry_after_secs, detail }) => {
+                    let wait_ms = (retry_after_secs.max(1) as i64) * 1000;
+                    self.store.defer_thread_move(&m.contact, &m.thread, url, (super::unix_ms() as i64) + wait_ms, Some(&detail), false)?;
+                    self.host.event(Event::Chat { peer: key });
+                    break;
+                }
+                Err(Refused::Other(e)) => match e.status() {
+                    Some(401) => {
+                        self.store.clear_moving_thread_moves(url)?;
+                        return Err(e);
+                    }
+                    Some(400 | 403 | 404 | 410 | 422) => {
+                        let code = match e.status() {
+                            Some(403) => "forbidden",
+                            Some(422) => "limit",
+                            _ => "refused",
+                        };
+                        self.store.refuse_thread_move(&m.contact, &m.thread, url, code, &e.to_string())?;
+                        self.host.event(Event::Threads);
+                        self.host.event(Event::Chat { peer: key });
+                        continue;
+                    }
+                    Some(_) => {
+                        let delay_ms = (1_000i64 << (m.attempts.min(6) as u32)).min(60_000);
+                        self.store.defer_thread_move(&m.contact, &m.thread, url, (super::unix_ms() as i64) + delay_ms, Some(&e.to_string()), true)?;
+                        self.host.event(Event::Chat { peer: key });
+                        continue;
+                    }
+                    None => {
+                        self.store.clear_moving_thread_moves(url)?;
+                        return Err(e);
+                    }
+                },
+            };
+            if self.store.complete_thread_move(url, &m.contact, &m.thread, &m.thread_of, &hub_thread)? {
+                self.host.event(Event::Threads);
+                self.host.event(Event::Chat { peer: key.clone() });
+                self.host.event(Event::ChatFilled { peer: key.clone() });
+                self.queue_changed.notify_one();
+                self.status_wake.notify_waiters();
+                self.mirror_thread_picture_to_hub(client, url, features, &m.contact, &m.thread, &hub_thread).await;
+            }
+        }
         Ok(())
     }
 
@@ -220,8 +443,11 @@ impl Engine {
                 if waits.contains(&(o.0.clone(), o.1.clone())) {
                     continue;
                 }
-                // Re-check current contact pin at drain time: never post off-pin thread state.
-                if self.store.send_hub(&o.0)?.as_deref().is_some_and(|p| p != url) {
+                // Re-check current contact pin at drain time:
+                // - Reopen (`open == true`) is strictly pinned (never reopen on an off-pin hub).
+                // - Explicit Close (`open == false`) converges across all connected holding hubs
+                //   (user 2026-12-08 ruling #3).
+                if o.2 && self.store.send_hub(&o.0)?.as_deref().is_some_and(|p| p != url) {
                     waits.insert((o.0, o.1));
                     continue;
                 }
@@ -243,7 +469,7 @@ impl Engine {
     /// the hub failed, or that were not this pass's to ask.
     async fn tell_owed(&self, client: &HubClient, url: &str, able: bool, owed: Vec<(String, String, bool, Option<i64>, String)>, waits: &mut std::collections::HashSet<(String, String)>) -> Result<()> {
         for (contact, thread, open, rev, id) in owed {
-            if self.store.send_hub(&contact)?.as_deref().is_some_and(|p| p != url) {
+            if open && self.store.send_hub(&contact)?.as_deref().is_some_and(|p| p != url) {
                 waits.insert((contact, thread));
                 continue;
             }

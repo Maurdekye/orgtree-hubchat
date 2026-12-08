@@ -69,6 +69,22 @@ pub struct ThreadOn {
     pub picture: Option<PictureMeta>,
 }
 
+/// One durable pending move creating/adopting a thread on a newly pinned hub.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ThreadMove {
+    pub contact: String,
+    pub thread: String,
+    pub target_hub: String,
+    pub thread_of: String,
+    pub op: String,
+    pub priority: i64,
+    pub state: String,
+    pub refusal_code: Option<String>,
+    pub attempts: i64,
+    pub next_try_at: i64,
+    pub last_error: Option<String>,
+}
+
 fn thread_owner_matches(c: &rusqlite::Connection, owner: &str) -> rusqlite::Result<bool> {
     Ok(c.query_row("SELECT value FROM meta WHERE key='identity.address'", [], |r| r.get::<_, String>(0))
         .optional()?
@@ -186,6 +202,7 @@ fn dissolve(tx: &rusqlite::Transaction<'_>, contact: &str, thread: &str) -> rusq
     let key = crate::chat::key(contact, Some(thread));
     // the conversation ends here: a thread made later under the name is another (`Thread.of`)
     tx.execute("DELETE FROM meta WHERE key=?", [of_key(contact, thread)])?;
+    tx.execute("DELETE FROM pending_thread_moves WHERE contact=? AND thread=?", [contact, thread])?;
     purge_thread_pic_data_for_chat(tx, contact, thread)?;
     let unsent: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM messages WHERE peer=?1 AND outgoing=1 AND state IN ('queued','sending','failed'))
@@ -378,7 +395,8 @@ fn put(tx: &rusqlite::Transaction<'_>, hub: &str, t: &HubThread) -> rusqlite::Re
            picture_meta=excluded.picture_meta, stale=0,
            -- what was picked here is done once the hub says the same
            owed=CASE WHEN threads.owed=excluded.open THEN NULL ELSE threads.owed END,
-           owed_rev=CASE WHEN threads.owed=excluded.open THEN NULL ELSE threads.owed_rev END
+           owed_rev=CASE WHEN threads.owed=excluded.open THEN NULL ELSE threads.owed_rev END,
+           owed_at=CASE WHEN threads.owed=excluded.open THEN NULL ELSE threads.owed_at END
          -- a row from before the hub's news started over takes its word whatever its rev
          WHERE excluded.rev >= threads.rev OR threads.stale=1",
         params![hub, t.with, t.thread, t.id, t.open(), t.rev, t.created_by, t.created_at, t.state_by, t.state_at, t.active_at, next_owner, next_pic_json],
@@ -386,9 +404,182 @@ fn put(tx: &rusqlite::Transaction<'_>, hub: &str, t: &HubThread) -> rusqlite::Re
     if updated > 0 && clear_pic_bytes {
         purge_thread_pic_data_for_row(tx, hub, &t.with, &t.thread)?;
     }
+    // If this hub reports a state_at strictly newer than a sibling hub's unconfirmed opposite local pick
+    // (e.g., we closed while sibling was offline, then the peer reopened on this hub at a later time),
+    // clear that stale opposite debt on the sibling so reconnecting doesn't undo the newer remote state.
+    if updated > 0 {
+        if let Some(hub_ms) = t.state_at.as_deref().and_then(history_ms) {
+            let offset_ms: i64 = tx
+                .query_row("SELECT CAST(value AS INTEGER) FROM meta WHERE key=?", [format!("hub.clock_offset_ms.{hub}")], |r| r.get(0))
+                .optional()?
+                .unwrap_or(0);
+            let adj_ms = hub_ms.saturating_sub(offset_ms);
+            let siblings: Vec<(String, bool, Option<String>)> = {
+                let mut st = tx.prepare("SELECT hub, owed, owed_at FROM threads WHERE contact=? AND thread=? AND hub<>? AND owed IS NOT NULL")?;
+                let rows = st.query_map([t.with.as_str(), t.thread.as_str(), hub], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+                rows.collect::<rusqlite::Result<_>>()?
+            };
+            for (sib_hub, sib_owed, sib_owed_at) in siblings {
+                if sib_owed != t.open() && sib_owed_at.as_deref().and_then(history_ms).is_some_and(|oms| adj_ms > oms) {
+                    tx.execute(
+                        "UPDATE threads SET owed=NULL, owed_rev=NULL, owed_at=NULL WHERE hub=? AND contact=? AND thread=?",
+                        params![sib_hub, t.with, t.thread],
+                    )?;
+                }
+            }
+        }
+    }
     // the conversation's own word, made once and kept while any hub holds the thread
     tx.execute("INSERT OR IGNORE INTO meta(key, value) VALUES(?, ?)", params![of_key(&t.with, &t.thread), uuid::Uuid::new_v4().simple().to_string()])?;
     Ok(dissolved)
+}
+
+fn merged_threads_conn(c: &rusqlite::Connection, contact_filter: Option<&str>) -> rusqlite::Result<Vec<Thread>> {
+    let sql = if contact_filter.is_some() {
+        "SELECT contact, thread, hub, open, owed, telling, owed_at, active_now, active_at, created_by, created_at, state_by, state_at,
+                EXISTS(SELECT 1 FROM closed_dms d WHERE d.peer=threads.contact),
+                COALESCE((SELECT value FROM meta WHERE key='threads.of.' || threads.contact || '/' || threads.thread), ''),
+                COALESCE((SELECT CAST(value AS INTEGER) FROM meta WHERE key='hub.clock_offset_ms.' || threads.hub), 0),
+                picture_meta
+         FROM threads WHERE contact=? ORDER BY contact, thread, hub"
+    } else {
+        "SELECT contact, thread, hub, open, owed, telling, owed_at, active_now, active_at, created_by, created_at, state_by, state_at,
+                EXISTS(SELECT 1 FROM closed_dms d WHERE d.peer=threads.contact),
+                COALESCE((SELECT value FROM meta WHERE key='threads.of.' || threads.contact || '/' || threads.thread), ''),
+                COALESCE((SELECT CAST(value AS INTEGER) FROM meta WHERE key='hub.clock_offset_ms.' || threads.hub), 0),
+                picture_meta
+         FROM threads ORDER BY contact, thread, hub"
+    };
+    let mut st = c.prepare(sql)?;
+    let map_row = |r: &rusqlite::Row<'_>| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, bool>(3)?,
+            r.get::<_, Option<bool>>(4)?,
+            r.get::<_, Option<bool>>(5)?,
+            r.get::<_, Option<String>>(6)?,
+            r.get::<_, Option<bool>>(7)?,
+            r.get::<_, Option<String>>(8)?,
+            r.get::<_, Option<String>>(9)?,
+            r.get::<_, Option<String>>(10)?,
+            r.get::<_, Option<String>>(11)?,
+            r.get::<_, Option<String>>(12)?,
+            r.get::<_, bool>(13)?,
+            r.get::<_, String>(14)?,
+            r.get::<_, i64>(15)?,
+            r.get::<_, Option<String>>(16)?,
+        ))
+    };
+    let rows_vec = if let Some(contact) = contact_filter {
+        st.query_map([contact], map_row)?.collect::<rusqlite::Result<Vec<_>>>()?
+    } else {
+        st.query_map([], map_row)?.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let mut out: Vec<Thread> = Vec::new();
+    let mut best_adj: Option<i64> = None;
+    let mut best_state_adj: Option<i64> = None;
+    let mut best_open_at: Option<i64> = None;
+    let mut best_pic: Option<PictureMeta> = None;
+    let adjusted = |at: Option<&str>, offset_ms: i64| -> Option<i64> {
+        at.and_then(history_ms).map(|ms| ms.saturating_sub(offset_ms))
+    };
+    for (contact, thread, hub, raw_open, owed, telling, owed_at, active, active_at, created_by, created_at, state_by, state_at, closed_dm, of, offset_ms, pic_raw) in rows_vec {
+        let active = active.unwrap_or(false);
+        let eff_open = owed.or(telling).unwrap_or(raw_open);
+        let state_adj = adjusted(state_at.as_deref(), offset_ms);
+        let eff_open_at = if owed.is_some() || telling.is_some() {
+            owed_at.as_deref().and_then(history_ms).or(Some(i64::MAX))
+        } else {
+            state_adj
+        };
+        let cand_adj = adjusted(active_at.as_deref(), offset_ms);
+        let cand_pic = parse_pic_meta(pic_raw);
+        match out.last_mut() {
+            Some(t) if t.contact == contact && t.thread == thread => {
+                // Multi-hub open convergence (user 2026-12-08 ruling #3): latest clock-offset-normalized
+                // state timestamp wins; exact timestamp ties preserve open=true.
+                match (eff_open_at, best_open_at) {
+                    (Some(c), Some(b)) if c > b => {
+                        t.open = eff_open;
+                        best_open_at = Some(c);
+                    }
+                    (Some(c), Some(b)) if c == b => {
+                        t.open |= eff_open;
+                    }
+                    (Some(c), None) => {
+                        t.open = eff_open;
+                        best_open_at = Some(c);
+                    }
+                    (None, None) => {
+                        t.open |= eff_open;
+                    }
+                    _ => {}
+                }
+                t.active |= active;
+                let wins = match (cand_adj, best_adj) {
+                    (Some(c), Some(b)) => c > b,
+                    (Some(_), None) => true,
+                    (None, Some(_)) => false,
+                    (None, None) => active_at > t.active_at,
+                };
+                if wins {
+                    t.active_at = active_at;
+                    t.active_hub = Some(hub.clone());
+                    best_adj = cand_adj;
+                }
+                t.hubs.push(hub);
+                let state_wins = match (state_adj, best_state_adj) {
+                    (Some(c), Some(b)) => c > b,
+                    (Some(_), None) => true,
+                    (None, Some(_)) => false,
+                    (None, None) => state_at > t.state_at,
+                };
+                if state_wins {
+                    t.state_at = state_at;
+                    t.state_by = state_by;
+                    best_state_adj = state_adj;
+                }
+                if t.created_at.is_none() || (created_at.is_some() && created_at < t.created_at) {
+                    t.created_at = created_at;
+                    t.created_by = created_by;
+                }
+                if let Some(p) = cand_pic {
+                    if best_pic.as_ref().is_none_or(|b| p.revision > b.revision) {
+                        t.picture = p.sha256.is_some().then(|| p.clone());
+                        best_pic = Some(p);
+                    }
+                }
+            }
+            _ => {
+                let active_hub = active_at.as_ref().map(|_| hub.clone());
+                best_adj = cand_adj;
+                best_state_adj = state_adj;
+                best_open_at = eff_open_at;
+                let picture = cand_pic.as_ref().filter(|p| p.sha256.is_some()).cloned();
+                best_pic = cand_pic;
+                out.push(Thread {
+                    key: crate::chat::key(&contact, Some(&thread)),
+                    contact,
+                    thread,
+                    open: eff_open,
+                    of,
+                    hubs: vec![hub],
+                    active,
+                    active_at,
+                    active_hub,
+                    closed_dm,
+                    created_by,
+                    created_at,
+                    state_by,
+                    state_at,
+                    picture,
+                })
+            }
+        }
+    }
+    Ok(out)
 }
 
 impl Store {
@@ -588,7 +779,8 @@ impl Store {
             tx.execute(
                 "UPDATE threads SET telling=NULL,
                         owed=CASE WHEN owed=?5 OR owed=open THEN NULL ELSE owed END,
-                        owed_rev=CASE WHEN owed=?5 OR owed=open THEN NULL WHEN ?6 THEN rev ELSE owed_rev END
+                        owed_rev=CASE WHEN owed=?5 OR owed=open THEN NULL WHEN ?6 THEN rev ELSE owed_rev END,
+                        owed_at=CASE WHEN owed=?5 OR owed=open THEN NULL ELSE owed_at END
                   WHERE hub=?1 AND contact=?2 AND thread=?3 AND id=?4",
                 params![hub, contact, thread, id, open, applied],
             )?;
@@ -650,105 +842,7 @@ impl Store {
     /// Every thread this device knows, merged over the hubs that hold it:
     /// by contact, then by name.
     pub fn threads(&self) -> Result<Vec<Thread>> {
-        self.with(|c| {
-            let mut st = c.prepare(
-                // what was picked here, else what the hub is being asked right now, else what it last said: a
-                // close on its way reads closed also after a reopen was picked and taken back (HC-18)
-                "SELECT contact, thread, hub, COALESCE(owed, telling, open), active_now, active_at, created_by, created_at, state_by, state_at,
-                        EXISTS(SELECT 1 FROM closed_dms d WHERE d.peer=threads.contact),
-                        COALESCE((SELECT value FROM meta WHERE key='threads.of.' || threads.contact || '/' || threads.thread), ''),
-                        COALESCE((SELECT CAST(value AS INTEGER) FROM meta WHERE key='hub.clock_offset_ms.' || threads.hub), 0),
-                        picture_meta
-                 FROM threads ORDER BY contact, thread, hub",
-            )?;
-            let rows = st.query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, bool>(3)?,
-                    r.get::<_, Option<bool>>(4)?,
-                    r.get::<_, Option<String>>(5)?,
-                    r.get::<_, Option<String>>(6)?,
-                    r.get::<_, Option<String>>(7)?,
-                    r.get::<_, Option<String>>(8)?,
-                    r.get::<_, Option<String>>(9)?,
-                    r.get::<_, bool>(10)?,
-                    r.get::<_, String>(11)?,
-                    r.get::<_, i64>(12)?,
-                    r.get::<_, Option<String>>(13)?,
-                ))
-            })?;
-            let mut out: Vec<Thread> = Vec::new();
-            let mut best_adj: Option<i64> = None;
-            let mut best_pic: Option<PictureMeta> = None;
-            let adjusted = |at: Option<&str>, offset_ms: i64| -> Option<i64> {
-                at.and_then(history_ms).map(|ms| ms.saturating_sub(offset_ms))
-            };
-            for row in rows {
-                let (contact, thread, hub, open, active, active_at, created_by, created_at, state_by, state_at, closed_dm, of, offset_ms, pic_raw) = row?;
-                let active = active.unwrap_or(false);
-                let cand_adj = adjusted(active_at.as_deref(), offset_ms);
-                let cand_pic = parse_pic_meta(pic_raw);
-                match out.last_mut() {
-                    Some(t) if t.contact == contact && t.thread == thread => {
-                        t.open |= open;
-                        t.active |= active;
-                        let wins = match (cand_adj, best_adj) {
-                            (Some(c), Some(b)) => c > b,
-                            (Some(_), None) => true,
-                            (None, Some(_)) => false,
-                            (None, None) => active_at > t.active_at,
-                        };
-                        if wins {
-                            t.active_at = active_at;
-                            t.active_hub = Some(hub.clone());
-                            best_adj = cand_adj;
-                        }
-                        t.hubs.push(hub);
-                        // the latest word on who changed it
-                        if state_at > t.state_at {
-                            t.state_at = state_at;
-                            t.state_by = state_by;
-                        }
-                        if t.created_at.is_none() || (created_at.is_some() && created_at < t.created_at) {
-                            t.created_at = created_at;
-                            t.created_by = created_by;
-                        }
-                        if let Some(p) = cand_pic {
-                            if best_pic.as_ref().is_none_or(|b| p.revision > b.revision) {
-                                t.picture = p.sha256.is_some().then(|| p.clone());
-                                best_pic = Some(p);
-                            }
-                        }
-                    }
-                    _ => {
-                        let active_hub = active_at.as_ref().map(|_| hub.clone());
-                        best_adj = cand_adj;
-                        let picture = cand_pic.as_ref().filter(|p| p.sha256.is_some()).cloned();
-                        best_pic = cand_pic;
-                        out.push(Thread {
-                            key: crate::chat::key(&contact, Some(&thread)),
-                            contact,
-                            thread,
-                            open,
-                            of,
-                            hubs: vec![hub],
-                            active,
-                            active_at,
-                            active_hub,
-                            closed_dm,
-                            created_by,
-                            created_at,
-                            state_by,
-                            state_at,
-                            picture,
-                        })
-                    }
-                }
-            }
-            Ok(out)
-        })
+        self.with(|c| merged_threads_conn(c, None))
     }
 
     /// The hubs that hold thread `thread` with `contact`, each with its own
@@ -906,11 +1000,13 @@ impl Store {
             if of.is_some_and(|o| o != word) {
                 return Ok(Picked::Other);
             }
+            let now = crate::engine::now();
             tx.execute(
                 "UPDATE threads SET owed_rev=CASE WHEN COALESCE(telling, open)=?1 THEN NULL WHEN owed IS NULL THEN rev ELSE owed_rev END,
-                                    owed=CASE WHEN COALESCE(telling, open)=?1 THEN NULL ELSE ?1 END
+                                    owed=CASE WHEN COALESCE(telling, open)=?1 THEN NULL ELSE ?1 END,
+                                    owed_at=CASE WHEN COALESCE(telling, open)=?1 THEN NULL ELSE ?4 END
                   WHERE contact=?2 AND thread=?3",
-                params![open, contact, thread],
+                params![open, contact, thread, now],
             )?;
             tx.commit()?;
             Ok(Picked::Owed)
@@ -920,14 +1016,17 @@ impl Store {
     /// A close (`Some(false)`) or reopen (`Some(true)`) picked here that
     /// `hub` is still to be told, or (None) nothing owed any more.
     pub fn set_thread_owed(&self, hub: &str, contact: &str, thread: &str, open: Option<bool>) -> Result<()> {
+        let now = open.map(|_| crate::engine::now());
         self.with(|c| {
             // the revision this device saw when the choice was made goes with it (review 2026-12-04, finding
             // 3): the hub applies the change only to that revision, so a close picked while away never
             // undoes a reopen that happened since. Picked again before it is told, the first one's stands
             c.execute(
-                "UPDATE threads SET owed=?1, owed_rev=CASE WHEN ?1 IS NULL THEN NULL WHEN owed IS NULL THEN rev ELSE owed_rev END
+                "UPDATE threads SET owed=?1,
+                                    owed_rev=CASE WHEN ?1 IS NULL THEN NULL WHEN owed IS NULL THEN rev ELSE owed_rev END,
+                                    owed_at=CASE WHEN ?1 IS NULL THEN NULL ELSE ?5 END
                   WHERE hub=?2 AND contact=?3 AND thread=?4",
-                params![open, hub, contact, thread],
+                params![open, hub, contact, thread, now],
             )
             .map(|_| ())
         })
@@ -963,6 +1062,397 @@ impl Store {
             rows.collect()
         })
     }
+
+    // --------------------------------------------------------- automatic thread moves on pin switch
+
+    /// Cancel pending thread moves for `contact` (all when `keep_hub` is None, else targeting other hubs).
+    pub fn cancel_thread_moves_for_contact(&self, contact: &str, keep_hub: Option<&str>) -> Result<usize> {
+        self.with(|c| match keep_hub {
+            Some(hub) => c.execute("DELETE FROM pending_thread_moves WHERE contact=? AND target_hub<>?", [contact, hub]),
+            None => c.execute("DELETE FROM pending_thread_moves WHERE contact=?", [contact]),
+        })
+    }
+
+    /// Enqueue durable moves onto `target_hub` for every currently OPEN thread of `contact` that
+    /// `target_hub` does not yet hold, cancelling any moves for `contact` aimed at other hubs.
+    /// Priority: 0 = `active_thread`, 1 = open thread with queued/sending outgoing messages, 2 = other open threads.
+    pub fn queue_thread_moves_for_pin(&self, contact: &str, target_hub: &str, active_thread: Option<&str>) -> Result<usize> {
+        self.with(|c| {
+            let tx = c.transaction()?;
+            tx.execute("DELETE FROM pending_thread_moves WHERE contact=? AND target_hub<>?", [contact, target_hub])?;
+            let threads = merged_threads_conn(&tx, Some(contact))?;
+            let mut queued = 0usize;
+            for t in threads {
+                if !t.open || t.of.is_empty() || t.hubs.iter().any(|h| h == target_hub) {
+                    continue;
+                }
+                let prio: i64 = if active_thread == Some(t.thread.as_str()) {
+                    0
+                } else {
+                    let has_unsent: bool = tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM messages WHERE peer=? AND outgoing=1 AND state IN ('queued','sending'))",
+                        [&t.key],
+                        |r| r.get(0),
+                    )?;
+                    if has_unsent { 1 } else { 2 }
+                };
+                let existing_of: Option<String> = tx
+                    .query_row(
+                        "SELECT thread_of FROM pending_thread_moves WHERE contact=? AND thread=? AND target_hub=?",
+                        [contact, t.thread.as_str(), target_hub],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if existing_of.as_deref() == Some(t.of.as_str()) {
+                    tx.execute(
+                        "UPDATE pending_thread_moves
+                            SET priority=MIN(priority, ?4),
+                                state=CASE WHEN state='refused' THEN 'queued' ELSE state END,
+                                refusal_code=CASE WHEN state='refused' THEN NULL ELSE refusal_code END,
+                                next_try_at=0,
+                                last_error=CASE WHEN state='refused' THEN NULL ELSE last_error END
+                          WHERE contact=?1 AND thread=?2 AND target_hub=?3",
+                        params![contact, t.thread, target_hub, prio],
+                    )?;
+                } else {
+                    let op = uuid::Uuid::new_v4().simple().to_string();
+                    tx.execute(
+                        "INSERT INTO pending_thread_moves(contact, thread, target_hub, thread_of, op, priority, state, refusal_code, attempts, next_try_at, last_error)
+                         VALUES(?1, ?2, ?3, ?4, ?5, ?6, 'queued', NULL, 0, 0, NULL)
+                         ON CONFLICT(contact, thread, target_hub) DO UPDATE SET
+                           thread_of=excluded.thread_of, op=excluded.op, priority=excluded.priority,
+                           state='queued', refusal_code=NULL, attempts=0, next_try_at=0, last_error=NULL",
+                        params![contact, t.thread, target_hub, t.of, op, prio],
+                    )?;
+                }
+                queued += 1;
+            }
+            tx.commit()?;
+            Ok(queued)
+        })
+    }
+
+    /// Lazily enqueue moving a single thread (e.g. a closed thread explicitly reopened while pinned)
+    /// onto `target_hub` when `target_hub` does not yet hold it.
+    pub fn queue_single_thread_move(&self, contact: &str, thread: &str, target_hub: &str) -> Result<bool> {
+        self.with(|c| {
+            let tx = c.transaction()?;
+            let Some(word) = of(&tx, contact, thread)? else {
+                return Ok(false);
+            };
+            let held: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM threads WHERE hub=? AND contact=? AND thread=?)",
+                [target_hub, contact, thread],
+                |r| r.get(0),
+            )?;
+            if held {
+                return Ok(false);
+            }
+            let existing_of: Option<String> = tx
+                .query_row(
+                    "SELECT thread_of FROM pending_thread_moves WHERE contact=? AND thread=? AND target_hub=?",
+                    [contact, thread, target_hub],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if existing_of.as_deref() == Some(word.as_str()) {
+                tx.execute(
+                    "UPDATE pending_thread_moves SET priority=0, state='queued', refusal_code=NULL, next_try_at=0, last_error=NULL
+                      WHERE contact=? AND thread=? AND target_hub=?",
+                    [contact, thread, target_hub],
+                )?;
+            } else {
+                let op = uuid::Uuid::new_v4().simple().to_string();
+                tx.execute(
+                    "INSERT INTO pending_thread_moves(contact, thread, target_hub, thread_of, op, priority, state, refusal_code, attempts, next_try_at, last_error)
+                     VALUES(?1, ?2, ?3, ?4, ?5, 0, 'queued', NULL, 0, 0, NULL)
+                     ON CONFLICT(contact, thread, target_hub) DO UPDATE SET
+                       thread_of=excluded.thread_of, op=excluded.op, priority=0,
+                       state='queued', refusal_code=NULL, attempts=0, next_try_at=0, last_error=NULL",
+                    params![contact, thread, target_hub, word, op],
+                )?;
+            }
+            tx.commit()?;
+            Ok(true)
+        })
+    }
+
+    /// Reset any in-flight `moving` rows for `target_hub` back to `queued` (session start / crash recovery).
+    pub fn clear_moving_thread_moves(&self, target_hub: &str) -> Result<()> {
+        self.with(|c| {
+            c.execute("UPDATE pending_thread_moves SET state='queued' WHERE target_hub=? AND state='moving'", [target_hub])
+                .map(|_| ())
+        })
+    }
+
+    /// Re-queue previously refused moves for `target_hub` whose blocker has cleared
+    /// (`no_threads` once `has_threads` is true, or `not_listed` once the contact appears in `roster`).
+    pub fn requeue_recoverable_thread_moves(&self, target_hub: &str, has_threads: bool) -> Result<usize> {
+        self.with(|c| {
+            let mut n = 0usize;
+            if has_threads {
+                n += c.execute(
+                    "UPDATE pending_thread_moves SET state='queued', refusal_code=NULL, last_error=NULL, next_try_at=0
+                      WHERE target_hub=? AND state='refused' AND refusal_code='no_threads'",
+                    [target_hub],
+                )?;
+            }
+            n += c.execute(
+                "UPDATE pending_thread_moves SET state='queued', refusal_code=NULL, last_error=NULL, next_try_at=0
+                  WHERE target_hub=?1 AND state='refused' AND refusal_code='not_listed'
+                    AND EXISTS(SELECT 1 FROM roster r WHERE r.hub=?1 AND r.address=pending_thread_moves.contact)",
+                [target_hub],
+            )?;
+            Ok(n)
+        })
+    }
+
+    /// Re-queue `not_listed` moves for `target_hub` whose contact is now present in `roster`
+    /// (safe to call inside `admit_roster_batch` without acquiring runtime locks).
+    pub fn requeue_not_listed_thread_moves(&self, target_hub: &str) -> Result<usize> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE pending_thread_moves SET state='queued', refusal_code=NULL, last_error=NULL, next_try_at=0
+                  WHERE target_hub=?1 AND state='refused' AND refusal_code='not_listed'
+                    AND EXISTS(SELECT 1 FROM roster r WHERE r.hub=?1 AND r.address=pending_thread_moves.contact)",
+                [target_hub],
+            )
+        })
+    }
+
+    /// Queued moves due to run now on `target_hub`, ordered by priority (active thread, queued msgs, newest activity).
+    pub fn due_thread_moves(&self, target_hub: &str, now_ms: i64) -> Result<Vec<ThreadMove>> {
+        self.with(|c| {
+            let mut st = c.prepare(
+                "SELECT contact, thread, target_hub, thread_of, op, priority, state, refusal_code, attempts, next_try_at, last_error
+                   FROM pending_thread_moves m
+                  WHERE m.target_hub=?1 AND m.state='queued' AND m.next_try_at<=?2
+                  ORDER BY m.priority ASC,
+                           COALESCE((SELECT MAX(COALESCE(t.active_at, t.created_at)) FROM threads t WHERE t.contact=m.contact AND t.thread=m.thread), '') DESC,
+                           m.contact ASC, m.thread ASC",
+            )?;
+            let rows = st.query_map(params![target_hub, now_ms], |r| {
+                Ok(ThreadMove {
+                    contact: r.get(0)?,
+                    thread: r.get(1)?,
+                    target_hub: r.get(2)?,
+                    thread_of: r.get(3)?,
+                    op: r.get(4)?,
+                    priority: r.get(5)?,
+                    state: r.get(6)?,
+                    refusal_code: r.get(7)?,
+                    attempts: r.get(8)?,
+                    next_try_at: r.get(9)?,
+                    last_error: r.get(10)?,
+                })
+            })?;
+            rows.collect()
+        })
+    }
+
+    /// Earliest future `next_try_at` (unix ms) among queued deferred moves for `target_hub`.
+    pub fn next_thread_move_at(&self, target_hub: &str) -> Result<Option<i64>> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT MIN(next_try_at) FROM pending_thread_moves WHERE target_hub=? AND state='queued' AND next_try_at>0",
+                [target_hub],
+                |r| r.get(0),
+            )
+        })
+    }
+
+    pub fn mark_thread_move_moving(&self, contact: &str, thread: &str, target_hub: &str) -> Result<bool> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE pending_thread_moves SET state='moving' WHERE contact=? AND thread=? AND target_hub=? AND state='queued'",
+                [contact, thread, target_hub],
+            )
+            .map(|n| n == 1)
+        })
+    }
+
+    pub fn defer_thread_move(&self, contact: &str, thread: &str, target_hub: &str, next_try_at: i64, error: Option<&str>, bump_attempts: bool) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE pending_thread_moves
+                    SET state='queued',
+                        attempts=CASE WHEN ?6 THEN attempts + 1 ELSE attempts END,
+                        next_try_at=?4,
+                        last_error=?5
+                  WHERE contact=?1 AND thread=?2 AND target_hub=?3",
+                params![contact, thread, target_hub, next_try_at, error, bump_attempts],
+            )
+            .map(|_| ())
+        })
+    }
+
+    pub fn refuse_thread_move(&self, contact: &str, thread: &str, target_hub: &str, code: &str, error: &str) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE pending_thread_moves SET state='refused', refusal_code=?4, last_error=?5, next_try_at=0
+                  WHERE contact=?1 AND thread=?2 AND target_hub=?3",
+                params![contact, thread, target_hub, code, error],
+            )
+            .map(|_| ())
+        })
+    }
+
+    pub fn delete_thread_move(&self, contact: &str, thread: &str, target_hub: &str) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "DELETE FROM pending_thread_moves WHERE contact=? AND thread=? AND target_hub=?",
+                [contact, thread, target_hub],
+            )
+            .map(|_| ())
+        })
+    }
+
+    pub fn thread_move_for(&self, contact: &str, thread: &str, target_hub: &str) -> Result<Option<ThreadMove>> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT contact, thread, target_hub, thread_of, op, priority, state, refusal_code, attempts, next_try_at, last_error
+                   FROM pending_thread_moves WHERE contact=? AND thread=? AND target_hub=?",
+                [contact, thread, target_hub],
+                |r| {
+                    Ok(ThreadMove {
+                        contact: r.get(0)?,
+                        thread: r.get(1)?,
+                        target_hub: r.get(2)?,
+                        thread_of: r.get(3)?,
+                        op: r.get(4)?,
+                        priority: r.get(5)?,
+                        state: r.get(6)?,
+                        refusal_code: r.get(7)?,
+                        attempts: r.get(8)?,
+                        next_try_at: r.get(9)?,
+                        last_error: r.get(10)?,
+                    })
+                },
+            )
+            .optional()
+        })
+    }
+
+    /// Whether any hub row of `(contact, thread)` currently carries a pending local Close (`owed = 0`).
+    pub fn thread_has_pending_close(&self, contact: &str, thread: &str) -> Result<bool> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM threads WHERE contact=? AND thread=? AND COALESCE(owed, telling)=0)",
+                [contact, thread],
+                |r| r.get(0),
+            )
+        })
+    }
+
+    /// Atomically finish a thread move onto `target_hub`:
+    /// verifies `Thread.of == expected_of`, saves `(target_hub, hub_thread)`, propagates any in-flight
+    /// close (or clears stale off-pin reopen debt), merges `target_hub -> hub_thread.id` into all
+    /// outgoing `queued`/`sending`/`failed` messages of `<contact>/<thread>`, wakes send retries,
+    /// and removes the `pending_thread_moves` row.
+    pub fn complete_thread_move(
+        &self,
+        target_hub: &str,
+        contact: &str,
+        thread: &str,
+        expected_of: &str,
+        hub_thread: &HubThread,
+    ) -> Result<bool> {
+        self.with(|c| {
+            let tx = c.transaction()?;
+            tx.execute(
+                "DELETE FROM pending_thread_moves WHERE contact=? AND thread=? AND target_hub=?",
+                [contact, thread, target_hub],
+            )?;
+            if of(&tx, contact, thread)?.as_deref() != Some(expected_of) {
+                tx.commit()?;
+                return Ok(false);
+            }
+            let pending_close: Option<String> = tx
+                .query_row(
+                    "SELECT owed_at FROM threads WHERE contact=? AND thread=? AND hub<>? AND owed=0 LIMIT 1",
+                    [contact, thread, target_hub],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .flatten();
+            put(&tx, target_hub, hub_thread)?;
+            if let Some(close_at) = pending_close {
+                if hub_thread.open() {
+                    tx.execute(
+                        "UPDATE threads SET owed=0, owed_rev=rev, owed_at=?4 WHERE hub=?1 AND contact=?2 AND thread=?3",
+                        params![target_hub, contact, thread, close_at],
+                    )?;
+                }
+            } else if hub_thread.open() {
+                // Lazy reopen succeeded on the pinned hub: clear any local reopen debt on off-pin siblings
+                // so unpinning later doesn't send a stale reopen to the old hub.
+                tx.execute(
+                    "UPDATE threads SET owed=NULL, owed_rev=NULL, owed_at=NULL WHERE contact=? AND thread=? AND hub<>? AND owed=1",
+                    [contact, thread, target_hub],
+                )?;
+            }
+            expand_thread_ids_tx(&tx, contact, thread, target_hub, &hub_thread.id)?;
+            let key = crate::chat::key(contact, Some(thread));
+            tx.execute(
+                "UPDATE transfer_send_state SET retry_at=0
+                  WHERE message_id IN (SELECT id FROM messages WHERE peer=? AND outgoing=1 AND state IN ('queued','sending'))",
+                [&key],
+            )?;
+            tx.commit()?;
+            Ok(true)
+        })
+    }
+
+    /// When `target_hub` already holds `(contact, thread)` (e.g. learned via sync before our create ran),
+    /// merge its id into unsent outgoing rows and clear the move entry atomically.
+    pub fn adopt_existing_thread_move(&self, target_hub: &str, contact: &str, thread: &str, expected_of: &str) -> Result<Option<String>> {
+        self.with(|c| {
+            let tx = c.transaction()?;
+            tx.execute(
+                "DELETE FROM pending_thread_moves WHERE contact=? AND thread=? AND target_hub=?",
+                [contact, thread, target_hub],
+            )?;
+            if of(&tx, contact, thread)?.as_deref() != Some(expected_of) {
+                tx.commit()?;
+                return Ok(None);
+            }
+            let existing_id: Option<String> = tx
+                .query_row("SELECT id FROM threads WHERE hub=? AND contact=? AND thread=?", [target_hub, contact, thread], |r| r.get(0))
+                .optional()?;
+            if let Some(id) = existing_id.as_deref() {
+                expand_thread_ids_tx(&tx, contact, thread, target_hub, id)?;
+                let key = crate::chat::key(contact, Some(thread));
+                tx.execute(
+                    "UPDATE transfer_send_state SET retry_at=0
+                      WHERE message_id IN (SELECT id FROM messages WHERE peer=? AND outgoing=1 AND state IN ('queued','sending'))",
+                    [&key],
+                )?;
+            }
+            tx.commit()?;
+            Ok(existing_id)
+        })
+    }
+}
+
+fn expand_thread_ids_tx(tx: &rusqlite::Transaction<'_>, contact: &str, thread: &str, target_hub: &str, target_id: &str) -> rusqlite::Result<()> {
+    let key = crate::chat::key(contact, Some(thread));
+    let rows: Vec<(String, Option<String>)> = {
+        let mut st = tx.prepare(
+            "SELECT id, thread_ids FROM messages WHERE peer=? AND outgoing=1 AND state IN ('queued','sending','failed')",
+        )?;
+        let iter = st.query_map([&key], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        iter.collect::<rusqlite::Result<_>>()?
+    };
+    for (msg_id, raw_ids) in rows {
+        let mut map = raw_ids
+            .as_deref()
+            .and_then(|s| serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(s).ok())
+            .unwrap_or_default();
+        map.insert(target_hub.to_owned(), serde_json::Value::String(target_id.to_owned()));
+        let next = serde_json::Value::Object(map).to_string();
+        tx.execute("UPDATE messages SET thread_ids=? WHERE id=?", [&next, &msg_id])?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

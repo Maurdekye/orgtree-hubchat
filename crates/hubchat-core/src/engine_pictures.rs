@@ -26,7 +26,12 @@ impl Engine {
         if let Some(online)=online {self.store.set_online(url,online)?;changed=true;}
         if online.is_some()||busy.is_some() {self.store.set_busy(url,busy.unwrap_or(&[]))?;changed=true;}
         if online.is_some()||dnd.is_some() {self.store.set_dnd(url,dnd.unwrap_or(&[]))?;changed=true;}
+        let woke_moves = if !entries.is_empty() { self.store.requeue_not_listed_thread_moves(url)? > 0 } else { false };
         if changed {self.host.event(Event::Directory);}
+        if woke_moves {
+            self.host.event(Event::Threads);
+            self.status_wake.notify_waiters();
+        }
         Ok(())
         }).ok_or(Error::FilePaused)?
     }

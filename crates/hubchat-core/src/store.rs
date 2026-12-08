@@ -434,6 +434,28 @@ END;
        GROUP BY substr(peer, 1, instr(peer, '/') - 1)
        HAVING COUNT(DISTINCT hub) = 1;
        DELETE FROM chat_hub WHERE instr(peer, '/') > 0;"#,
+    // 32: automatic thread moves on pinned-hub switch + multi-hub Close convergence
+    // (docket threads-switching-a-thread-s-pinned-hub-moves-th, user 2026-12-08):
+    // - `threads.owed_at` timestamps local close/reopen picks so multi-hub open merging
+    //   uses one monotonic clock-offset-normalized timeline across local picks and remote state_at;
+    // - `pending_thread_moves` durably tracks open threads being created/adopted on a newly
+    //   pinned hub (and closed threads lazily reopened there) with persistent idempotency `op`.
+    r#"ALTER TABLE threads ADD COLUMN owed_at TEXT;
+       CREATE TABLE pending_thread_moves (
+         contact      TEXT NOT NULL,
+         thread       TEXT NOT NULL,
+         target_hub   TEXT NOT NULL REFERENCES hubs(url) ON DELETE CASCADE,
+         thread_of    TEXT NOT NULL,
+         op           TEXT NOT NULL,
+         priority     INTEGER NOT NULL DEFAULT 2,
+         state        TEXT NOT NULL DEFAULT 'queued' CHECK (state IN ('queued', 'moving', 'refused')),
+         refusal_code TEXT,
+         attempts     INTEGER NOT NULL DEFAULT 0,
+         next_try_at  INTEGER NOT NULL DEFAULT 0,
+         last_error   TEXT,
+         PRIMARY KEY (contact, thread, target_hub)
+       );
+       CREATE INDEX pending_thread_moves_hub ON pending_thread_moves(target_hub, state, priority, next_try_at);"#,
 ];
 
 pub struct Store {
@@ -1040,11 +1062,27 @@ impl Store {
         })
     }
 
-    /// The hub our newest sent message in this chat went through.
+    /// Whether `hub`'s roster currently lists `address`.
+    pub fn hub_lists_contact(&self, hub: &str, address: &str) -> Result<bool> {
+        self.with(|c| {
+            c.query_row("SELECT EXISTS(SELECT 1 FROM roster WHERE hub=? AND address=?)", [hub, address], |r| r.get(0))
+        })
+    }
+
+    /// Whether `hub` has not stored any roster entries yet.
+    pub fn hub_roster_empty(&self, hub: &str) -> Result<bool> {
+        self.with(|c| {
+            c.query_row("SELECT NOT EXISTS(SELECT 1 FROM roster WHERE hub=?)", [hub], |r| r.get(0))
+        })
+    }
+
+    /// The hub the newest message in this chat (in either direction) went through:
+    /// used as the Automatic tie-breaker so an Automatic client follows a peer that
+    /// switched to another hub and wrote there.
     pub fn last_send_hub(&self, peer: &str) -> Result<Option<String>> {
         self.with(|c| {
             c.query_row(
-                "SELECT hub FROM messages WHERE peer=? AND outgoing=1 AND hub IS NOT NULL
+                "SELECT hub FROM messages WHERE peer=? AND hub IS NOT NULL
                  ORDER BY created_at DESC, id DESC LIMIT 1",
                 [peer],
                 |r| r.get(0),
@@ -3265,7 +3303,7 @@ mod store_shortcuts;
 pub use store_shortcuts::ShortcutContact;
 #[path = "store_threads.rs"]
 mod store_threads;
-pub use store_threads::{Admitted, Picked, SendRef, Thread, ThreadOn};
+pub use store_threads::{Admitted, Picked, SendRef, Thread, ThreadMove, ThreadOn};
 pub(crate) use store_threads::{threads_cursor_key, threads_refile_key};
 #[path = "store_reactions.rs"]
 mod store_reactions;

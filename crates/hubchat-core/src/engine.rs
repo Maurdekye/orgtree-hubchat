@@ -1439,10 +1439,17 @@ impl Engine {
             self.tell_web_push(client, url, features).await?;
             // and the blocks picked here (engine_blocks)
             self.tell_blocks(client, url, features).await?;
+            // move open threads onto this hub when pinned here (engine_threads)
+            let roster_ready = cursor.is_some() || !self.store.hub_roster_empty(url)?;
+            self.tell_thread_moves(client, url, features, roster_ready).await?;
             // and the threads closed or reopened here (engine_threads)
             self.tell_threads(client, url, features).await?;
             // and the reactions queued here (engine_reactions)
             self.tell_reactions(client, url, features).await?;
+            let next_move_wait: Option<Duration> = self
+                .store
+                .next_thread_move_at(url)?
+                .map(|at| Duration::from_millis((at - (unix_ms() as i64)).max(50) as u64));
             let first_page = cursor.is_none();
             self.mark_for(url, stop, |s| s.waiting_since_ms = Some(unix_ms()));
             let asked = unix_ms();
@@ -1468,6 +1475,12 @@ impl Engine {
                 r = sync => r,
                 // asked again once the hub is told
                 _ = &mut status_wake => continue,
+                _ = async {
+                    match next_move_wait {
+                        Some(d) => crate::rt::time::sleep(d).await,
+                        None => std::future::pending::<()>().await,
+                    }
+                } => continue,
             };
             let r = match r {
                 Ok(r) => r,
@@ -2571,20 +2584,50 @@ impl Engine {
         } else {
             Vec::new()
         };
+        let thread_move = if let (Some(thread), Some(pin)) = (crate::chat::thread(peer).filter(|t| !crate::chat::is_gone(t)), r.pinned.as_deref()) {
+            if !hubs.iter().any(|h| h.url == pin) {
+                self.store.thread_move_for(contact, thread, pin)?.map(|mv| {
+                    let state = if mv.state == "refused" {
+                        "refused".to_owned()
+                    } else if self.hubs.lock().unwrap().get(pin).is_some_and(|h| h.status.state == HubState::Connected) {
+                        "moving".to_owned()
+                    } else {
+                        "waiting".to_owned()
+                    };
+                    ThreadMoveStatus { hub: pin.to_owned(), state, error: mv.last_error }
+                })
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         Ok(SendRoute {
             pinned: r.pinned,
             automatic: r.automatic.map(|(u, _, _)| u),
             next: r.next.map(|(u, _, _)| u),
             hubs,
             contact_hubs,
+            thread_move,
         })
     }
 
     /// Pin a contact (its main chat and all its threads) to one of our hubs,
-    /// or back to Automatic with None.
+    /// or back to Automatic with None. Pinning to a hub automatically queues
+    /// moves for all open threads of the contact not yet held on that hub
+    /// (active thread first; closed threads stay untouched until reopened).
     pub fn set_send_hub(&self, peer: &str, hub: Option<&str>) -> Result<()> {
         let contact = crate::chat::contact(peer);
+        let active_thread = crate::chat::thread(peer).filter(|t| !crate::chat::is_gone(t));
         self.store.set_send_hub(contact, hub)?;
+        match hub {
+            Some(target) => {
+                self.store.queue_thread_moves_for_pin(contact, target, active_thread)?;
+            }
+            None => {
+                self.store.cancel_thread_moves_for_contact(contact, None)?;
+            }
+        }
         self.store.wake_contact_send_retries(contact)?;
         let mut notify = std::collections::BTreeSet::new();
         notify.insert(contact.to_owned());
@@ -2594,6 +2637,7 @@ impl Engine {
                 notify.insert(t.key);
             }
         }
+        self.host.event(Event::Threads);
         for key in notify {
             self.host.event(Event::Chat { peer: key.clone() });
             self.host.event(Event::ChatFilled { peer: key });
@@ -3539,6 +3583,17 @@ fn drain_outcome(e: &Error) -> Drain {
     }
 }
 
+/// Status of an automatic thread move onto a newly pinned hub.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct ThreadMoveStatus {
+    pub hub: String,
+    /// `"moving"` (target hub connected, creating/retrying), `"waiting"` (target hub offline/disabled),
+    /// or `"refused"` (terminal hub refusal or missing `threads` / contact).
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 /// A chat's route as the hub picker shows it.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct SendRoute {
@@ -3553,6 +3608,9 @@ pub struct SendRoute {
     /// For a thread, all of our hubs whose directory lists the thread's contact (empty for main chats).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub contact_hubs: Vec<RouteHub>,
+    /// For a thread pinned to a hub that does not yet hold it: state of the automatic move.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_move: Option<ThreadMoveStatus>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]

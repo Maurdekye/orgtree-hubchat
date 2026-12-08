@@ -205,8 +205,8 @@ async function run() {
     const oneRadios = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"].hubopt')];
     const oneHome = oneRadios.find((b) => b.querySelector("b")?.textContent === "Home");
     const oneOffice = oneRadios.find((b) => b.querySelector("b")?.textContent === "Office");
-    pcheck("single-hub thread picker shows inherited pin and notes other hub lacks thread",
-      oneHome?.getAttribute("aria-checked") === "true" && /following main chat/i.test(oneHome?.textContent || "") && /doesn't hold this thread/i.test(oneOffice?.textContent || ""),
+    pcheck("single-hub thread picker shows inherited pin and notes other hub will move open threads",
+      oneHome?.getAttribute("aria-checked") === "true" && /following main chat/i.test(oneHome?.textContent || "") && /will move open threads here/i.test(oneOffice?.textContent || ""),
       { homeText: oneHome?.textContent, officeText: oneOffice?.textContent });
 
     // Close picker cleanly before verifying reaction pin-wait state.

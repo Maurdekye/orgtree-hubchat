@@ -150,6 +150,8 @@ impl Scope<'_> {
 pub enum Refused {
     /// Create: that name already exists with this contact; the hub's copy.
     Exists(Box<HubThread>),
+    /// Create: hit the hub's rate limit (HTTP 429); wait `retry_after_secs` before retrying.
+    RateLimited { retry_after_secs: u64, detail: String },
     /// Anything else.
     Other(Error),
 }
@@ -166,7 +168,7 @@ impl HubClient {
         struct R {
             thread: HubThread,
         }
-        let r: Result<(u16, String)> = self
+        let r: Result<(u16, Option<u64>, String)> = self
             .session_work(async {
                 let wire = crate::diag::Wire::start(self.address().as_str(), "POST", path);
                 let resp = match self.http.post(self.address().join(path)).header("X-Org-Auth", me.auth_header()).json(body).timeout(Duration::from_secs(20)).send().await {
@@ -178,11 +180,16 @@ impl HubClient {
                     }
                 };
                 let status = resp.status().as_u16();
+                let retry_hdr = resp
+                    .headers()
+                    .get("retry-after")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| s.trim().parse::<u64>().ok());
                 wire.status(status);
-                Ok((status, resp.text().await.unwrap_or_default()))
+                Ok((status, retry_hdr, resp.text().await.unwrap_or_default()))
             })
             .await;
-        let (status, text) = r?;
+        let (status, retry_hdr, text) = r?;
         let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
         if (200..300).contains(&status) {
             return serde_json::from_value::<R>(v).map(|r| r.thread).map_err(|e| Refused::Other(Error::NotAHub(e.to_string())));
@@ -194,6 +201,13 @@ impl HubClient {
             }
         }
         let detail = v.get("detail").map(|d| d.as_str().map(str::to_owned).unwrap_or_else(|| d.to_string())).unwrap_or(text);
+        if status == 429 {
+            let retry_after_secs = retry_hdr
+                .or_else(|| v.get("retry_after").and_then(|x| x.as_u64()))
+                .unwrap_or(10)
+                .clamp(1, 300);
+            return Err(Refused::RateLimited { retry_after_secs, detail });
+        }
         Err(Refused::Other(Error::Hub { status, detail }))
     }
 
@@ -222,6 +236,7 @@ impl HubClient {
         match self.thread_post(me, "/api/threads/state", &body).await {
             Ok(t) => Ok(t),
             Err(Refused::Exists(t)) => Ok(*t),
+            Err(Refused::RateLimited { detail, .. }) => Err(Error::Hub { status: 429, detail }),
             Err(Refused::Other(e)) => Err(e),
         }
     }

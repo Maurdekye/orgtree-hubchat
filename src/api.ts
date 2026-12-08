@@ -393,6 +393,13 @@ export interface Contact {
   locked?: "open" | "closed" | null;
 }
 
+/** Status of an automatic thread move onto a newly pinned hub. */
+export interface ThreadMoveStatus {
+  hub: string;
+  state: "moving" | "waiting" | "refused";
+  error?: string | null;
+}
+
 /** Where a chat's messages go (the hub picker, hc_send_route). */
 export interface SendRoute {
   /** The hub this contact (its main chat and all its threads) is pinned to; null = Automatic. */
@@ -406,6 +413,8 @@ export interface SendRoute {
   hubs: { url: string; online: boolean; busy?: boolean; dnd?: boolean }[];
   /** For a thread, all of my hubs whose directory lists the contact (empty/absent for main chats). */
   contact_hubs?: { url: string; online: boolean; busy?: boolean; dnd?: boolean }[];
+  /** For a thread pinned to a hub that does not yet hold it: state of the automatic move. */
+  thread_move?: ThreadMoveStatus | null;
 }
 
 export type Probe =

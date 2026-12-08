@@ -27,7 +27,7 @@ import { BlockBar, LockBar, blockEntry } from "./Block";
 import { canMessage } from "../lib/lockdown";
 import { refreshKey, useRestoredRefreshState, useRefreshState } from "../lib/refresh";
 import { HubHelpLink } from "./HubHelp";
-import { HubChip, routeLabel, routeVia } from "./HubPicker";
+import { HubChip, pickMoveTarget, routeLabel, routeVia } from "./HubPicker";
 import { MessageView } from "./MessageView";
 import { Addr, KindChip, KindGlyph, NoteCard, PeerAvatar, PresText, ThreadMark, pressKeys, useIsWindowsDesktop, useNow, useOs, usePlatform, useSeenTick } from "./ui";
 import { contactOf, isLeftover, shownThread, threadOf } from "../lib/chatkey";
@@ -649,7 +649,26 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onLeaveClosed, 
   const waitingReaction = msgs.some((m) => (m.pending_reactions?.length ?? 0) > 0);
   const reactionNotOnPin = msgs.some((m) => m.pending_reactions?.some((r) => r.not_on_pinned_hub));
   const pinHub = route?.pinned ? hubByUrl(hubs, route.pinned) : undefined;
-  if (waiting && route?.pinned && !route.next) {
+  const moveState = threadName && !leftoverHere && !threadGone && route?.pinned && !route.next ? route.thread_move ?? null : null;
+  const moveTarget = threadName && !leftoverHere && !threadGone && threadInfo?.open && route && !route.pinned && !route.next
+    ? pickMoveTarget(route, hubs)
+    : null;
+  if (moveState && route?.pinned) {
+    const pin = hubName(hubs, route.pinned);
+    const why = moveState.state === "refused"
+      ? <>Can't move this thread to {pin}: {moveState.error || "the hub refused it"}</>
+      : moveState.state === "moving"
+      ? <>Moving this thread to {pin}…{moveState.error ? " (" + moveState.error + ")" : ""}</>
+      : pinHub?.state === "disabled"
+      ? <>Waiting to move this thread to {pin} until you enable it on this device.</>
+      : <>Waiting to move this thread to {pin} until it's back.</>;
+    rows.push(
+      <div className="sysnote" key="pinwait" data-pinwait="1" data-thread-move={moveState.state}>
+        <Icon name={moveState.state === "refused" ? "error_outline" : "schedule"} />
+        {why} <button className="link" onClick={() => api.setSendHub(peer, null).catch((e) => toast(errText(e)))}>Use Automatic</button>
+      </div>,
+    );
+  } else if (waiting && route?.pinned && !route.next) {
     // a pinned hub that can't reach them (or doesn't hold this thread): say why, never switch on our own
     const pin = hubName(hubs, route.pinned);
     const onPin = !threadName || route.hubs.some((h) => h.url === route.pinned);
@@ -672,7 +691,21 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onLeaveClosed, 
       ? <>A queued reaction waits until hub {pin} is back.</>
       : <>A queued reaction waits for hub {pin}.</>;
     rows.push(<div className="sysnote" key="pinwait" data-pinwait="1"><Icon name="schedule" />{why} <button className="link" onClick={() => api.setSendHub(peer, null).catch((e) => toast(errText(e)))}>Use Automatic</button></div>);
-  } else if (waiting && !viaHub(c, hubs)) {
+  } else if (moveTarget) {
+    const downNames = route!.hubs.map((h) => hubName(hubs, h.url));
+    const downLabel = downNames.length > 1
+      ? downNames.slice(0, -1).join(", ") + " and " + downNames[downNames.length - 1]
+      : downNames[0] || "its hub";
+    const why = waiting
+      ? <>Messages in this thread wait: {downLabel} {downNames.length > 1 ? "aren't" : "isn't"} connected.</>
+      : <>This thread's hub ({downLabel}) {downNames.length > 1 ? "aren't" : "isn't"} connected.</>;
+    rows.push(
+      <div className="sysnote" key="moveoffer" data-thread-move-offer={moveTarget.url}>
+        <Icon name="schedule" />{why}{" "}
+        <button className="link" onClick={() => api.setSendHub(peer, moveTarget.url).catch((e) => toast(errText(e)))}>Move to {moveTarget.name}</button>
+      </div>,
+    );
+  } else if (waiting && (!viaHub(c, hubs) || (threadName && route && !route.next))) {
     rows.push(<div className="sysnote" key="wait"><Icon name="schedule" />Waiting for a connection. Queued messages go out on their own.</div>);
   }
 

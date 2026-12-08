@@ -928,15 +928,25 @@ async fn queued_and_retried_outbound_paths_recheck_current_pin_at_drain() {
     assert!(second.seen().iter().any(|(_, p, _)| p == "/api/threads/send"));
     second.clear();
 
-    // 3. Queued thread close/reopen (`tell_threads`): queued while unpinned on both hubs, then pinned to `second`.
+    // 3. Queued thread reopen (`tell_threads`): queued while unpinned on closed hubs, then pinned to `second`.
+    // Reopen stays strictly pinned (never posts to off-pin `first`); explicit Close converges across connected
+    // holding hubs per user 2026-12-08 ruling #3 (covered in engine_thread_move_tests).
+    let closed = |id: &str| -> HubThread {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "with": PAT, "peer_owner": PEER_OWNER, "thread": "design", "state": "closed", "rev": 2,
+            "created_by": PAT, "created_at": "2026-12-07T00:00:00.000Z", "state_by": PAT, "state_at": "2026-12-07T00:05:00.000Z"
+        })).unwrap()
+    };
+    e.store.put_thread(&first.url, &closed("td-1")).unwrap();
+    e.store.put_thread(&second.url, &closed("td-2")).unwrap();
     e.set_send_hub(PAT, None).unwrap();
-    e.set_thread_open(PAT, "design", false).unwrap();
+    e.set_thread_open(PAT, "design", true).unwrap();
     e.set_send_hub(PAT, Some(&second.url)).unwrap();
     let thread_feats = vec!["threads".to_string()];
     e.tell_threads(&client_first, &first.url, &thread_feats).await.unwrap();
-    assert!(first.seen().is_empty(), "tell_threads must not post state change to off-pin hub: {:?}", first.seen());
+    assert!(first.seen().is_empty(), "tell_threads must not post reopen to off-pin hub: {:?}", first.seen());
     e.tell_threads(&client_second, &second.url, &thread_feats).await.unwrap();
-    assert_eq!(second.seen().len(), 1, "pinned hub must receive owed thread state: {:?}", second.seen());
+    assert_eq!(second.seen().len(), 1, "pinned hub must receive owed thread reopen: {:?}", second.seen());
     assert_eq!(second.seen()[0].1, "/api/threads/state");
     second.clear();
 
