@@ -64,12 +64,24 @@ hubchat-take-in-itamar-s-sketch-sketch-on-it-fea; approved "keep Attach").
 - A picture over 40 megapixels is refused before it reaches a canvas; a page is at most 2000 px a side.
 - The export is a PNG of at most 12 MiB (`SEND_MAX`); a larger one is drawn again at 3/4 until it fits, with a note.
   On Android the bytes go to `hc_save_pasted` as one base64 string (`src/api.ts`), never Tauri's JSON number array.
+- **Touch** (user 2026-12-08, the Frame: "i cant draw on a sketch on hubuchat on my frame"): presses, moves and
+  releases go through `src/lib/sketchInput.ts`, pure. Mouse, pen and (on Chromium: Windows, Android) touch come as
+  pointer events; WebKitGTK (Linux) sends a finger only as touch events, then one late mouse-type press and release
+  where it lifted (WebKit r279944). So the sheet also listens to touch events (not passive, default cancelled) on the
+  page and the crop edges; once a touch-type pointer was seen they are ignored (Chromium sends both, pointer first);
+  while a touch is down every pointer event is ignored, and so is a mouse press within 600 ms and 12 px of the last
+  touch. One contact at a time. Pointer capture is asked for, never relied on (a throw is ignored). Pressure and
+  `buttons` are never read.
 - Drawing keeps one points array per stroke (sub-pixel points dropped, tenths kept) on a live canvas above the
   committed page; the page redraws only when it changes.
 
 ## Tests
 
 - `node --test tools/sketch.test.ts`: the rules, crafted PNGs included (CI: build-linux).
+- `node --test tools/sketch-input.test.ts`: which input makes a gesture, from each engine's exact sequences
+  (WebKitGTK touch, Chromium touch, pen, mouse; CI: build-linux). Nothing here runs WebKitGTK itself.
+- `node tools/proof-sketch-touch.mjs [repo]`: touch in the mounted sheet (Session 0 Electron): CDP touch (Chromium's
+  pointers plus touch events) and WebKitGTK's sequence replayed as synthetic touch events plus the late mouse press.
 - `node tools/proof-sketch-textsize.mjs [repo]`: Text size in the mounted sheet (Session 0 Electron, desktop and phone).
 - `node tools/proof-sketch.mjs [repo]`: the mounted sheet in Session 0 Electron (desktop and phone widths, dark and
   light), including a crafted PNG that must open nothing and crash nothing.
