@@ -419,3 +419,59 @@ test("recent reactions store most-recent-first up to 24, deduplicate, and skin t
   assert.ok(pos.x >= 8 && pos.x + 348 <= 1000 - 8, `x out of bounds: ${pos.x}`);
   assert.ok(pos.y >= 40 && pos.y + 408 <= 700 - 8, `y out of bounds: ${pos.y}`);
 });
+
+test("literal emoji search preserves exact canonical value across all saved tones and supports mixed-tone sequences", async () => {
+  const { applySkinTone, getEmojiEntries } = await import("../src/lib/emojiData.ts");
+  const { searchEmojis } = await import("../src/lib/emojiPicker.ts");
+  const entries = getEmojiEntries();
+
+  // Saved-tone mismatch: Medium tone (3) must NOT alter pasted untoned 👍
+  const untonedUnderMedium = searchEmojis("👍", entries, 3);
+  assert.equal(untonedUnderMedium[0]?.emoji, "👍");
+  assert.equal(applySkinTone(untonedUnderMedium[0]!, 3), "👍");
+
+  // Saved-tone mismatch: Default tone (0) and Light tone (1) must find exact pasted 👍🏽
+  for (const savedTone of [0, 1, 2, 3, 4, 5]) {
+    const tonedHit = searchEmojis("👍🏽", entries, savedTone);
+    assert.equal(tonedHit[0]?.emoji, "👍🏽", `expected 👍🏽 under saved tone ${savedTone}`);
+    assert.equal(applySkinTone(tonedHit[0]!, savedTone), "👍🏽", `saved tone ${savedTone} must not alter literal 👍🏽`);
+  }
+
+  // Non-canonical validator-accepted literals canonicalize identically to hubchat-core::reactions::canonical_emoji
+  const canonCases: [string, string][] = [
+    ["❤", "❤️"],
+    ["❤\uFE0E", "❤️"],
+    ["👍\uFE0F", "👍"],
+    ["☝\uFE0F🏽", "☝🏽"],
+    ["1\u20E3", "1\uFE0F\u20E3"],
+    ["#\uFE0E\u20E3", "#\uFE0F\u20E3"],
+    ["👩🏻‍❤‍💋‍👨🏿", "👩🏻‍❤️‍💋‍👨🏿"],
+  ];
+  for (const [raw, expected] of canonCases) {
+    const hit = searchEmojis(raw, entries, 3);
+    assert.equal(hit[0]?.emoji, expected, `canonical literal mismatch for ${JSON.stringify(raw)}`);
+    assert.equal(applySkinTone(hit[0]!, 3), expected);
+  }
+
+  // Mixed-tone Unicode 16.0 sequences are reachable under every saved tone setting
+  const mixedToneCases = ["🫱🏻‍🫲🏿", "👩🏻‍❤️‍💋‍👨🏿", "🧑🏻‍🤝‍🧑🏿", "👩🏻‍🤝‍👨🏿"];
+  for (const seq of mixedToneCases) {
+    for (const savedTone of [0, 1, 2, 3, 4, 5]) {
+      const hit = searchEmojis(seq, entries, savedTone);
+      assert.equal(hit[0]?.emoji, seq, `expected mixed-tone ${seq} under saved tone ${savedTone}`);
+      assert.equal(applySkinTone(hit[0]!, savedTone), seq);
+    }
+  }
+
+  // Invalid inputs rejected by the validator never pass through literal search
+  const overlongCanon = "©\u200D".repeat(8) + "©"; // 42 raw bytes -> 69 canonical bytes (> 64)
+  for (const bad of ["👍😂", "🏽", "🇮", "🇮🇱🇺🇸", "\u200D👍", "👍\u200D", "\u202E👍", "🏴\u{E007F}", overlongCanon]) {
+    const hit = searchEmojis(bad, entries, 0);
+    assert.equal(hit.length, 0, `expected invalid sequence ${JSON.stringify(bad)} to return no literal match`);
+  }
+
+  // Named text search still respects the saved skin tone
+  const named = searchEmojis("thumbs up", entries, 3);
+  assert.equal(named[0]?.emoji, "👍");
+  assert.equal(applySkinTone(named[0]!, 3), "👍🏽");
+});

@@ -349,6 +349,74 @@ await act(async () => {
 await settle(3);
 check("desktop: Escape closes .emoji-picker", !document.querySelector(".emoji-picker"));
 
+// 3a-ii. Literal emoji search: saved-tone mismatch, Enter submits exact literal, and mixed-tone sequence
+const setSearchVal = (inp, val) => {
+  const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
+  setter.call(inp, val);
+  inp.dispatchEvent(new window.Event("input", { bubbles: true }));
+};
+
+// Medium tone (3) is currently persisted from above: pasting untoned 👍 must render 👍 and Enter submits 👍
+await click(document.querySelector('.msg[data-id="m-peer-1"] .msg-actions button[aria-label="React"]'));
+await click(document.querySelector(".react-picker button.react-pick-more"));
+await settle(3);
+const litSearch1 = document.querySelector('.emoji-picker input[type="search"]');
+await act(async () => { setSearchVal(litSearch1, "👍"); });
+await settle(3);
+const litFirst1 = document.querySelector(".emoji-picker button.ep-cell")?.textContent;
+await act(async () => {
+  litSearch1.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+});
+await settle(4);
+check("desktop: with Medium tone saved, literal 👍 renders 👍 and Enter submits exact 👍",
+  litFirst1 === "👍" && reactCalls.at(-1)?.emoji === "👍" && !document.querySelector(".emoji-picker"));
+if (document.querySelector(".emoji-picker")) {
+  await act(async () => { window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+  await settle(2);
+}
+
+// Pasting mixed-tone 🫱🏻‍🫲🏿 under Medium tone (3) renders 🫱🏻‍🫲🏿, Enter submits exact 🫱🏻‍🫲🏿, and records in recents
+await click(document.querySelector('.msg[data-id="m-peer-1"] .msg-actions button[aria-label="React"]'));
+await click(document.querySelector(".react-picker button.react-pick-more"));
+await settle(3);
+const litSearchMixed = document.querySelector('.emoji-picker input[type="search"]');
+await act(async () => { setSearchVal(litSearchMixed, "🫱🏻‍🫲🏿"); });
+await settle(3);
+const litFirstMixed = document.querySelector(".emoji-picker button.ep-cell")?.textContent;
+await act(async () => {
+  litSearchMixed.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+});
+await settle(4);
+check("desktop: pasting mixed-tone 🫱🏻‍🫲🏿 renders 🫱🏻‍🫲🏿 and Enter submits exact 🫱🏻‍🫲🏿",
+  litFirstMixed === "🫱🏻‍🫲🏿" && reactCalls.at(-1)?.emoji === "🫱🏻‍🫲🏿" && !document.querySelector(".emoji-picker"));
+if (document.querySelector(".emoji-picker")) {
+  await act(async () => { window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+  await settle(2);
+}
+
+// Switch saved tone back to Default (0), reopen, confirm 🫱🏻‍🫲🏿 is first in recents, then paste 👍🏽 -> Enter submits 👍🏽
+await click(document.querySelector('.msg[data-id="m-peer-1"] .msg-actions button[aria-label="React"]'));
+await click(document.querySelector(".react-picker button.react-pick-more"));
+await settle(3);
+const mixedInRecents = document.querySelector('.emoji-picker [data-emoji-cat="recent"] button.ep-cell')?.textContent;
+const toneDefaultBtn = document.querySelector('.emoji-picker [role="radiogroup"] button[data-tone="0"]');
+if (toneDefaultBtn) await click(toneDefaultBtn);
+await settle(3);
+const litSearch2 = document.querySelector('.emoji-picker input[type="search"]');
+await act(async () => { setSearchVal(litSearch2, "👍🏽"); });
+await settle(3);
+const litFirst2 = document.querySelector(".emoji-picker button.ep-cell")?.textContent;
+await act(async () => {
+  litSearch2.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+});
+await settle(4);
+check("desktop: with Default tone saved, literal 👍🏽 renders 👍🏽 and Enter submits exact 👍🏽 (and mixed-tone stays in recents)",
+  mixedInRecents === "🫱🏻‍🫲🏿" && litFirst2 === "👍🏽" && reactCalls.at(-1)?.emoji === "👍🏽" && !document.querySelector(".emoji-picker"));
+if (document.querySelector(".emoji-picker")) {
+  await act(async () => { window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+  await settle(2);
+}
+
 // Legacy hub: .ctx-react-more is disabled with hub-update hint
 await render(wrap("desktop", h(Conversation, { peer: DAN, onBack: () => {}, onInfo: () => {} })));
 await settle(6);
