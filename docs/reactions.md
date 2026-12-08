@@ -26,7 +26,13 @@ First-class mutable emoji reactions across Desktop, Android, and Hubchat Web / i
 
 ## UI & UX Symmetry (`src/`)
 
-- **Quick strip:** 7 curated emojis `👍 ❤️ 😂 😮 😢 👀 ✅` (`src/lib/reactions.ts::QUICK_EMOJIS`); any valid single Unicode emoji received on the wire renders faithfully.
+- **Quick strip + `"+"` full picker:** 7 curated emojis `👍 ❤️ 😂 😮 😢 👀 ✅` (`src/lib/reactions.ts::QUICK_EMOJIS`) followed by a `"+"` button in every reaction surface (`.pop.react-picker`, context `.ctx-reacts`, and mobile/narrow-Web `.react-strip`) opening the shared `<EmojiPicker>` (`src/components/EmojiPicker.tsx`, helpers in `src/lib/emojiPicker.ts`); any valid single Unicode emoji received on the wire renders faithfully.
+- **Full searchable emoji picker (Hubchat 1.7.2):**
+  - Search field focused on open, matching English CLDR short names and keywords (plus `:shortcode:` and literal emoji).
+  - **Recently used** section first (most recent first, up to 24, persisted in `localStorage` `hubchat.emoji.recent`; every added reaction counts, including the quick seven).
+  - All 9 official Unicode categories with Material icon tabs, live hover/focus preview, and a 6-swatch Fitzpatrick skin-tone selector (`localStorage` `hubchat.emoji.tone`) applied to all 323 tone-capable emoji.
+  - Keyboard navigation on desktop (`Arrow` keys, `Home`/`End`, `Enter`, `Escape`); touch-friendly bottom sheet (`.sheet.emoji-sheet`, `44×44 px` cells, `16 px` search font, `html[data-keyboard]` inset) on Android and narrow Web.
+  - **Offline emoji dataset (`src/lib/emojiData.ts`):** Bundled offline with zero network fetches or CDN dependencies, generated from **Unicode Emoji 16.0** (`emoji-test.txt`, fully-qualified non-Component entries: 1,906 base emoji, 323 tone-capable) and **Unicode CLDR 46** English annotations (`common/annotations/en.xml`, `common/annotationsDerived/en.xml`), licensed under **Unicode-3.0** (`https://www.unicode.org/license.txt`). Every base entry and skin-tone variant (3,521 canonical emoji) is verified against `hubchat-core::reactions::canonical_emoji` by `bundled_emoji_table_entries_all_pass_validator`.
 - **Desktop:** `[React]` (`add_reaction`) first in `.msg-actions` hover bar opening viewport- and titlebar-clamped `.pop.react-picker` (closes on outside click / `Escape` / scroll / resize / blur — never `onMouseLeave`); `.ctx-reacts` top emoji strip inside `CtxMenu` right-click menu; long-press on wide touch screens opens bubble menu.
 - **Android & narrow Web:** `.react-strip` directly beneath `.appbar.select` when 1 message is selected (`44×44 px` touch targets, safe-area aware); long-press on a reaction pill opens `<ReactionSheet>` attribution sheet.
 - **Pills & Info:** `.reacts` below `.row` and above `.failed-line`, left-aligned on `.msg.in` and right-aligned on `.msg.out`; count hidden at `1`, shown at `≥ 2`; `.mine` highlight; earliest-first deterministic sort (`at ASC, emoji ASC`); hover tooltip + **"Reactions"** section in `MessageInfo`.
