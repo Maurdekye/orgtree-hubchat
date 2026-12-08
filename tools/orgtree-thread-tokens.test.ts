@@ -5,9 +5,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import * as orefMod from "../src/lib/orgtreeRefs.ts";
 import {
   chipHtml, chipMention, chipOpen, chipOpenLabel, chipThread, NO_OREF_CONTEXT, orefAtStart, orefContext, orgMenuEntry, ownThread,
-  parseOref, scanOrefs, THREAD_NOT_HERE, tokenChip,
+  parseOref, scanOrefs, THREAD_NOT_HERE, tokenChip, type LocalOrg,
 } from "../src/lib/orgtreeRefs.ts";
 import { validThread } from "../src/lib/chatkey.ts";
 import { THREAD_NOT_HERE as LINK_NOT_HERE } from "../src/lib/threads.ts";
@@ -144,4 +145,101 @@ test("any other thread reference is Orgtree's chip, as the other kinds are", () 
   // other kinds are untouched by any of it
   assert.equal(chipThread("@item:alpha/fix-login", ctx()), null);
   assert.deepEqual(chipOpen("@item:alpha/fix-login", ctx()), { org: "alpha", token: "@item:alpha/fix-login" });
+});
+
+test("threadMention derives @thread: using local/remote slug on desktop, orgOfAddress fallback elsewhere, and refuses non-org/leftover/invalid", () => {
+  type ThreadMentionArgs = {
+    contact: string; contactKind: string; me: string | null | undefined; thread: string;
+    orgs?: readonly (LocalOrg & { remote_slug?: string })[];
+  };
+  const threadMention = (orefMod as { threadMention?: (o: ThreadMentionArgs) => string | null }).threadMention;
+  assert.equal(typeof threadMention, "function", "orgtreeRefs must export threadMention");
+
+  const localOrgs = [
+    { slug: "gamma", name: "Gamma Lab", address: "old-name.someone.4d5e6f" },
+    { slug: "alpha-tower", name: "Alpha There", address: "alpha.other.aa11bb", remote_slug: "alpha" },
+    { slug: "gamma-tower", name: "Gamma There", address: "old-remote.other.cc22dd", remote_slug: "gamma" },
+  ];
+
+  // Renamed local org on desktop: authoritative local slug (`gamma`), not stale address prefix (`old-name`)
+  const renamed = threadMention!({
+    contact: "old-name.someone.4d5e6f", contactKind: "org", me: ME, thread: "world-creation", orgs: localOrgs,
+  });
+  assert.equal(renamed, "@thread:gamma/pat.3f9c2a/world-creation");
+  assert.deepEqual(parseOref(renamed!), {
+    kind: "thread", org: "gamma", rest: "pat.3f9c2a/world-creation", id: "world-creation", token: renamed!,
+  });
+
+  // Remote org on desktop: authoritative remote.slug (`alpha` / `gamma`), not local alias (`alpha-tower` / `gamma-tower`)
+  const remote = threadMention!({
+    contact: "alpha.other.aa11bb", contactKind: "agent/org", me: ME, thread: "release-notes", orgs: localOrgs,
+  });
+  assert.equal(remote, "@thread:alpha/pat.3f9c2a/release-notes");
+  assert.ok(parseOref(remote!));
+
+  const remoteRenamed = threadMention!({
+    contact: "old-remote.other.cc22dd", contactKind: "org/team", me: ME, thread: "release-notes", orgs: localOrgs,
+  });
+  assert.equal(remoteRenamed, "@thread:gamma/pat.3f9c2a/release-notes");
+  assert.ok(parseOref(remoteRenamed!));
+
+  // Fallback on Android / Web / non-local desktop (empty or non-matching local orgs): orgOfAddress(contact)
+  const fallback = threadMention!({
+    contact: "primordial-engine.ncola_k8bx.ce07d8", contactKind: "org", me: ME, thread: "world-creation", orgs: [],
+  });
+  assert.equal(fallback, "@thread:primordial-engine/pat.3f9c2a/world-creation");
+  assert.deepEqual(parseOref(fallback!), {
+    kind: "thread", org: "primordial-engine", rest: "pat.3f9c2a/world-creation", id: "world-creation", token: fallback!,
+  });
+  assert.equal(
+    threadMention!({ contact: "primordial-engine.ncola_k8bx.ce07d8", contactKind: "agent/org/sub", me: ME, thread: "world-creation" }),
+    "@thread:primordial-engine/pat.3f9c2a/world-creation",
+  );
+
+  // Person-to-person and other non-org contacts get none
+  for (const contactKind of ["person", "person/friend", "agent", "agent/claude", "chat", "system", "custom", ""]) {
+    assert.equal(
+      threadMention!({ contact: "maya.e71f2b", contactKind, me: ME, thread: "weekend-trip", orgs: localOrgs }),
+      null,
+      `non-org kind ${JSON.stringify(contactKind)} must return null`,
+    );
+  }
+
+  // Leftover, invalid thread name, missing me, or unparseable org/address return null (validated by parseOref)
+  assert.equal(threadMention!({ contact: ALPHA, contactKind: "org", me: ME, thread: "world-creation~1", orgs: localOrgs }), null);
+  assert.equal(threadMention!({ contact: ALPHA, contactKind: "org", me: ME, thread: "", orgs: localOrgs }), null);
+  assert.equal(threadMention!({ contact: ALPHA, contactKind: "org", me: ME, thread: "Bad_Name", orgs: localOrgs }), null);
+  assert.equal(threadMention!({ contact: ALPHA, contactKind: "org", me: "", thread: "world-creation", orgs: localOrgs }), null);
+  assert.equal(threadMention!({ contact: ALPHA, contactKind: "org", me: undefined, thread: "world-creation", orgs: localOrgs }), null);
+  assert.equal(threadMention!({ contact: "nodot", contactKind: "org", me: ME, thread: "world-creation", orgs: [] }), null);
+  assert.equal(threadMention!({ contact: "bad_org.someone.123456", contactKind: "org", me: ME, thread: "world-creation", orgs: [] }), null);
+});
+
+test("ownThread accepts the authoritative local or remote slug so renamed and remote orgs round-trip without cross-chat widening", () => {
+  const localOrgs = [
+    { slug: "gamma", name: "Gamma Lab", address: "old-name.someone.4d5e6f" },
+    { slug: "gamma-tower", name: "Gamma There", address: "old-remote.other.cc22dd", remote_slug: "gamma" },
+  ] as (LocalOrg & { remote_slug?: string })[];
+
+  // Renamed local org: mention with local slug (`gamma`) round-trips in Hubchat
+  const renamedCtx = ctx({ peer: "old-name.someone.4d5e6f", peerName: "Gamma Lab", orgs: localOrgs });
+  const renamedTok = "@thread:gamma/pat.3f9c2a/release-notes";
+  assert.deepEqual(ownThread(parseOref(renamedTok)!, renamedCtx), { contact: "old-name.someone.4d5e6f", thread: "release-notes", known: true });
+  assert.deepEqual(chipThread(renamedTok, renamedCtx), { contact: "old-name.someone.4d5e6f", thread: "release-notes", known: true });
+  assert.equal(tokenChip(parseOref(renamedTok)!, renamedCtx).open, true);
+  assert.equal(tokenChip(parseOref(renamedTok)!, renamedCtx).title, "Thread release-notes · Open in Hubchat");
+  assert.equal(chipOpen(renamedTok, renamedCtx), null);
+  // Phone-copied fallback mention (`old-name`) still round-trips on desktop too
+  assert.deepEqual(chipThread("@thread:old-name/pat.3f9c2a/release-notes", renamedCtx), { contact: "old-name.someone.4d5e6f", thread: "release-notes", known: true });
+
+  // Renamed remote org: mention with remote_slug (`gamma`) round-trips in Hubchat
+  const remoteCtx = ctx({ peer: "old-remote.other.cc22dd", peerName: "Gamma There", orgs: localOrgs });
+  assert.deepEqual(ownThread(parseOref(renamedTok)!, remoteCtx), { contact: "old-remote.other.cc22dd", thread: "release-notes", known: true });
+  assert.equal(chipOpen(renamedTok, remoteCtx), null);
+
+  // No cross-chat widening (ruling #2): another org's chat or a person chat does NOT treat it as ownThread
+  const otherOrgCtx = ctx({ peer: ALPHA, peerName: "Alpha Works", orgs: [...orgs, ...localOrgs] });
+  assert.equal(chipThread(renamedTok, otherOrgCtx), null);
+  const personCtx = ctx({ peer: "maya.e71f2b", peerKind: "person", peerName: "Maya", orgs: localOrgs });
+  assert.equal(chipThread(renamedTok, personCtx), null);
 });

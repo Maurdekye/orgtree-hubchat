@@ -617,6 +617,30 @@ mod tests {
     }
 
     #[test]
+    fn parse_reads_remote_slug_and_omits_it_for_local_or_invalid_entries() {
+        let listing = r#"{"v":1,"orgs":[
+            {"slug":"alpha-works","name":"Alpha Works","address":"alpha-works.someone.1a2b3c"},
+            {"slug":"gamma","name":"Gamma Lab","address":"old-name.someone.4d5e6f"},
+            {"slug":"alpha-tower","name":"Alpha There","address":"alpha.other.aa11bb","remote":{"slug":"alpha"}},
+            {"slug":"gamma-tower","name":"Gamma There","address":"old-remote.other.cc22dd","remote":{"slug":"gamma"}},
+            {"slug":"bad-remote","name":"Bad Remote","address":"bad.other.ee33ff","remote":{"slug":"Bad Slug"}}
+        ]}"#;
+        let parsed = parse(listing.as_bytes());
+        assert_eq!(parsed.len(), 5);
+        let json = serde_json::to_value(&parsed).expect("serialize");
+        assert_eq!(json[0]["slug"], "alpha-works");
+        assert!(json[0].get("remote_slug").is_none(), "local org omits remote_slug: {}", json[0]);
+        assert_eq!(json[1]["slug"], "gamma");
+        assert!(json[1].get("remote_slug").is_none(), "renamed local org omits remote_slug: {}", json[1]);
+        assert_eq!(json[2]["slug"], "alpha-tower");
+        assert_eq!(json[2]["remote_slug"], "alpha", "remote org carries its owning engine slug: {}", json[2]);
+        assert_eq!(json[3]["slug"], "gamma-tower");
+        assert_eq!(json[3]["remote_slug"], "gamma", "renamed remote org carries remote.slug: {}", json[3]);
+        assert_eq!(json[4]["slug"], "bad-remote");
+        assert!(json[4].get("remote_slug").is_none(), "invalid remote.slug is ignored: {}", json[4]);
+    }
+
+    #[test]
     fn parse_keeps_only_entries_it_can_open_and_match() {
         let mixed = r#"{"v":1,"orgs":[
             {"slug":"Bad Slug","name":"x","address":"x.someone.111111"},
