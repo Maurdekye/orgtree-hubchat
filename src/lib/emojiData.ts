@@ -81,7 +81,7 @@ export function applySkinTone(entry: Pick<EmojiEntry, "emoji" | "tone">, toneInd
     const rest = cps[1] === "\uFE0F" ? cps.slice(2).join("") : cps.slice(1).join("");
     return cps[0]! + mod + rest;
   }
-  return entry.tone.replaceAll("T", mod);
+  return entry.tone.replace(/T/g, mod);
 }
 
 // Packed TSV: <categoryIndex>\t<emoji>\t<shortName>\t<keywords>[\t<toneSpec>]
