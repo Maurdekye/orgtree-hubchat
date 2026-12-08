@@ -442,6 +442,12 @@ impl HubClient {
     /// How the continuous sync is carried now, for the hub's status.
     pub async fn transport(&self) -> crate::stream::TransportStatus { self.carrier.status().await }
 
+    /// Keep the carrier's cached `/healthz` metadata aligned with `Engine::session`.
+    pub(crate) async fn note_health(&self, health: &Health) { self.carrier.note_health(health).await; }
+
+    /// Monotonic counter incremented when the stream carrier drops or reconnects.
+    pub(crate) async fn carrier_epoch(&self) -> u64 { self.carrier.epoch().await }
+
     /// Copied clients share the originating runtime cancellation generation.
     pub(crate) fn bind_stop(mut self, stop: CancelFlag) -> Self { self.session_stop = stop; self }
     pub(crate) fn detached(mut self) -> Self { self.session_stop = CancelFlag::default(); self }

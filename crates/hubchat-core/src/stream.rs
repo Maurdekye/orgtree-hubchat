@@ -83,6 +83,8 @@ struct Inner {
     unauthorized_once: bool,
     /// the next retry is an ordinary reconnect: wait out the back-off first
     pause_next: bool,
+    /// incremented whenever a live stream drops, falls back, or reconnects
+    epoch: u64,
     status: TransportStatus,
 }
 
@@ -138,6 +140,18 @@ impl Carrier {
         self.inner.lock().await.status.clone()
     }
 
+    /// Monotonic counter incremented when a stream drops, downgrades, or recovers from fallback.
+    pub(crate) async fn epoch(&self) -> u64 {
+        self.inner.lock().await.epoch
+    }
+
+    /// Keep the carrier's cached `/healthz` state aligned with `Engine::session`
+    /// without spending another `/healthz` round-trip.
+    pub(crate) async fn note_health(&self, health: &crate::hub::Health) {
+        let mut g = self.inner.lock().await;
+        self.apply_health(&mut g, health);
+    }
+
     /// `HubClient::sync`: the request body and the wait, carried by whichever
     /// carrier the state machine picks. Returns what the HTTP route returns.
     pub(crate) async fn sync(&self, client: &HubClient, me: &Identity, body: Value, wait: u64) -> Result<SyncResult> {
@@ -164,9 +178,13 @@ impl Carrier {
                         // a 403 with no body is a hub that no longer has the stream: look again
                         handshake_403 = true;
                         g.probed = false;
+                        g.epoch = g.epoch.wrapping_add(1);
                         continue;
                     }
-                    Err(Opening::Downgraded) => self.fall_back(&mut g, "handshake_403", PROBE_MINUTES[0]),
+                    Err(Opening::Downgraded) => {
+                        g.epoch = g.epoch.wrapping_add(1);
+                        self.fall_back(&mut g, "handshake_403", PROBE_MINUTES[0]);
+                    }
                     Err(Opening::Failed(reason, after)) => self.fall_back_for(&mut g, &reason, after),
                 }
                 continue;
@@ -174,6 +192,12 @@ impl Carrier {
             match self.trip(&mut g, &body, wait).await {
                 Trip::Answer(status, answer) => {
                     return if status == 200 {
+                        // a new version in a stream answer: look at /healthz again (spec 9.3)
+                        if answer["version"].as_str().is_some()
+                            && answer["version"].as_str() != g.version.as_deref()
+                        {
+                            g.probed = false;
+                        }
                         serde_json::from_value(answer).map_err(|e| Error::NotAHub(format!("sync answer: {e}")))
                     } else {
                         Err(Error::Hub { status, detail: detail_of(&answer) })
@@ -196,6 +220,11 @@ impl Carrier {
 
     async fn probe(&self, client: &HubClient, g: &mut Inner) -> Result<()> {
         let health = client.healthz().await?;
+        self.apply_health(g, &health);
+        Ok(())
+    }
+
+    fn apply_health(&self, g: &mut Inner, health: &crate::hub::Health) {
         g.probed = true;
         g.probed_at = Some(Instant::now());
         g.listed = health.features.iter().any(|f| f == "stream");
@@ -209,7 +238,6 @@ impl Carrier {
             self.set_transport(g, "long poll", Some("no_feature".into()));
             g.next_attempt = None;
         }
-        Ok(())
     }
 
     fn set_transport(&self, g: &mut Inner, transport: &str, reason: Option<String>) {
@@ -300,11 +328,15 @@ impl Carrier {
             }
             _ => return Err(Opening::Failed("no_welcome".into(), None)),
         }
+        let recovered_from_fallback = g.next_attempt.is_some() || g.status.fallback_reason.is_some();
         g.conn = Some(Conn { ws, opened: Instant::now(), answered: false });
         g.unauthorized_once = false;
         g.probe_step = 0;
         g.next_attempt = None;
         g.status.next_probe_ms = None;
+        if recovered_from_fallback {
+            g.epoch = g.epoch.wrapping_add(1);
+        }
         self.set_transport(g, "stream", None);
         Ok(())
     }
@@ -365,6 +397,9 @@ impl Carrier {
     /// The stream ended (spec 9.3, 9.4): decide what the request does next.
     fn dropped(&self, g: &mut Inner, code: Option<u16>) -> Trip {
         let conn = g.conn.take();
+        if conn.is_some() {
+            g.epoch = g.epoch.wrapping_add(1);
+        }
         match code {
             Some(4401) => match self.unauthorized(g) {
                 Opening::Unauthorized(e) => return Trip::Fail(e),

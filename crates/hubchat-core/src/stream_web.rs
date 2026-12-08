@@ -33,6 +33,12 @@ impl Carrier {
         TransportStatus { transport: "long poll".into(), fallback_reason: Some("browser".into()), ..Default::default() }
     }
 
+    pub(crate) async fn epoch(&self) -> u64 {
+        0
+    }
+
+    pub(crate) async fn note_health(&self, _health: &crate::hub::Health) {}
+
     pub(crate) async fn sync(&self, client: &HubClient, me: &Identity, body: Value, wait: u64) -> Result<SyncResult> {
         client.post_json(me, "/api/sync", &body, Duration::from_secs(wait + 30)).await
     }

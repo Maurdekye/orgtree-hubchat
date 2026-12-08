@@ -298,6 +298,27 @@ struct HubRuntime {
 /// answers at once when it has news, so there is none.
 const PARKED_AFTER_MS: u64 = 5000;
 
+/// How a single connected hub session ended cleanly.
+#[derive(Debug)]
+enum SessionEnd {
+    Stopped,
+    /// The hub's version or `/healthz` capabilities changed mid-session: re-enter
+    /// `session()` immediately with zero `Disconnected` flicker and reset failures.
+    Reprobe(Option<crate::hub::Health>),
+}
+
+fn version_differs(seen: Option<&str>, session: Option<&str>) -> bool {
+    matches!(seen, Some(v) if !v.is_empty() && Some(v) != session)
+}
+
+fn health_changed(prev: &crate::hub::Health, next: &crate::hub::Health) -> bool {
+    prev.features != next.features
+        || prev.version != next.version
+        || prev.name != next.name
+        || prev.max_attachment_bytes != next.max_attachment_bytes
+        || prev.translation_state() != next.translation_state()
+}
+
 pub struct Engine {
     store: Arc<Store>,
     me: Identity,
@@ -1032,9 +1053,11 @@ impl Engine {
     ) {
         let url = client.address().to_string();
         let mut failures = 0usize;
+        let mut prefetched: Option<crate::hub::Health> = None;
         let mut suspended = self.suspended.subscribe();
         while !stop.is_cancelled() {
             if *suspended.borrow_and_update() {
+                prefetched = None;
                 self.mark_for(&url, &stop, |s| s.waiting_since_ms = None);
                 tokio::select! {
                     _ = suspended.changed() => {},
@@ -1042,8 +1065,9 @@ impl Engine {
                 }
                 continue;
             }
+            let initial = prefetched.take();
             let outcome = tokio::select! {
-                r = stop.run(self.session(&client, &url, &stop)) => Some(r),
+                r = stop.run(self.session(&client, &url, &stop, initial)) => Some(r),
                 _ = suspended.changed() => None,
                 // a check: start over now (after a freeze the parked request
                 // may be on a connection that is long gone)
@@ -1051,11 +1075,18 @@ impl Engine {
             };
             let Some(outcome) = outcome else {
                 failures = 0;
+                prefetched = None;
                 self.mark_for(&url, &stop, |s| s.waiting_since_ms = None);
                 continue;
             };
             match outcome {
-                Ok(()) => return, // stopped
+                Ok(SessionEnd::Stopped) => return, // stopped
+                Ok(SessionEnd::Reprobe(next_health)) => {
+                    failures = 0;
+                    prefetched = next_health;
+                    self.mark_for(&url, &stop, |s| s.waiting_since_ms = None);
+                    continue;
+                }
                 Err(e) => {
                     if stop.is_cancelled() {
                         return;
@@ -1089,12 +1120,28 @@ impl Engine {
         }
     }
 
-    /// One connected session: probe, register, then poll until an error.
-    async fn session(&self, client: &HubClient, url: &str, stop: &CancelFlag) -> Result<()> {
-        let asked = unix_ms();
-        let health = client.healthz().await?;
-        self.clock_reading(url, stop, health.now, asked, unix_ms())?;
-        if stop.is_cancelled() { return Ok(()); }
+    /// One connected session: probe, register, then poll until an error or
+    /// mid-session capability change (`SessionEnd::Reprobe`).
+    async fn session(
+        &self,
+        client: &HubClient,
+        url: &str,
+        stop: &CancelFlag,
+        prefetched: Option<crate::hub::Health>,
+    ) -> Result<SessionEnd> {
+        let health = match prefetched {
+            Some(h) => h,
+            None => {
+                let asked = unix_ms();
+                let h = client.healthz().await?;
+                self.clock_reading(url, stop, h.now, asked, unix_ms())?;
+                h
+            }
+        };
+        if stop.is_cancelled() {
+            return Ok(SessionEnd::Stopped);
+        }
+        client.note_health(&health).await;
         // a hub without profile times is read first, so this register never
         // puts an old name back (engine_profile)
         self.read_own_entry(client, url, &health.features).await?;
@@ -1107,7 +1154,9 @@ impl Engine {
         let (name_at, about_at) = self.profile_times();
         client.register_timed(&self.me, &profile, name_at, about_at).await?;
         self.profile_registered(url)?;
-        if stop.is_cancelled() { return Ok(()); }
+        if stop.is_cancelled() {
+            return Ok(SessionEnd::Stopped);
+        }
         let max = health.max_attachment_bytes();
         self.store
             .hub_ok(url, &health.name, health.max_attachment_bytes, &now())?;
@@ -1130,11 +1179,34 @@ impl Engine {
         // session; a slow image hub never holds up mail admission/polling.
         if health.supports("profile_pictures") {
             tokio::select! {
-                result=self.mail_session(client,url,stop,&profile,&health)=>result,
-                _=self.picture_session(client)=>Ok(()),
+                result = self.mail_session(client, url, stop, &profile, &health) => result,
+                _ = self.picture_session(client) => Ok(SessionEnd::Stopped),
             }
         } else {
-            self.mail_session(client,url,stop,&profile,&health).await
+            self.mail_session(client, url, stop, &profile, &health).await
+        }
+    }
+
+    /// Re-read `/healthz` after a version change or stream reconnect, returning
+    /// `Some(fresh)` only when capabilities/version/metadata actually changed.
+    async fn reprobe_health(
+        &self,
+        client: &HubClient,
+        url: &str,
+        stop: &CancelFlag,
+        current: &crate::hub::Health,
+    ) -> Result<Option<crate::hub::Health>> {
+        let asked = unix_ms();
+        let fresh = client.healthz().await?;
+        self.clock_reading(url, stop, fresh.now, asked, unix_ms())?;
+        if stop.is_cancelled() {
+            return Ok(None);
+        }
+        client.note_health(&fresh).await;
+        if health_changed(current, &fresh) {
+            Ok(Some(fresh))
+        } else {
+            Ok(None)
         }
     }
 
@@ -1162,13 +1234,14 @@ impl Engine {
         self.store.delete_meta(&due)
     }
 
-    async fn mail_session(&self, client:&HubClient,url:&str,stop:&CancelFlag,profile:&Profile,health:&crate::hub::Health)->Result<()> {
+    async fn mail_session(&self, client: &HubClient, url: &str, stop: &CancelFlag, profile: &Profile, health: &crate::hub::Health) -> Result<SessionEnd> {
         self.refresh_directory_once(client, url, health).await?;
         if health.supports("sync") {
             return self
-                .sync_session(client, url, stop, profile, &health.features)
+                .sync_session(client, url, stop, profile, health)
                 .await;
         }
+        let mut session_version = health.version.clone();
         let mut registered_again = false;
         while !stop.is_cancelled() {
             self.send_queued_deletes(client, url, &health.features, unix_ms())
@@ -1188,7 +1261,8 @@ impl Engine {
             if stop.is_cancelled() {
                 break;
             }
-            if p.version.is_some() {
+            let ver_changed = version_differs(p.version.as_deref(), session_version.as_deref());
+            if !ver_changed && p.version.is_some() {
                 let v = p.version.clone();
                 self.set_status_for(url, stop, |s| s.version = v);
             }
@@ -1208,6 +1282,14 @@ impl Engine {
             }
             if p.messages.is_empty() {
                 self.answered(url, stop);
+                if ver_changed {
+                    if let Some(fresh) = self.reprobe_health(client, url, stop, health).await? {
+                        return Ok(SessionEnd::Reprobe(Some(fresh)));
+                    }
+                    session_version = p.version.clone();
+                    let v = p.version.clone();
+                    self.set_status_for(url, stop, |s| s.version = v);
+                }
                 continue;
             }
             let t = now();
@@ -1242,8 +1324,16 @@ impl Engine {
                 .collect();
             client.receipts_with_flags(&self.me, &rec).await?;
             self.answered(url, stop);
+            if ver_changed {
+                if let Some(fresh) = self.reprobe_health(client, url, stop, health).await? {
+                    return Ok(SessionEnd::Reprobe(Some(fresh)));
+                }
+                session_version = p.version.clone();
+                let v = p.version.clone();
+                self.set_status_for(url, stop, |s| s.version = v);
+            }
         }
-        Ok(())
+        Ok(SessionEnd::Stopped)
     }
 
     /// A poll or sync answer is fully taken in.
@@ -1263,8 +1353,11 @@ impl Engine {
         url: &str,
         stop: &CancelFlag,
         profile: &Profile,
-        features: &[String],
-    ) -> Result<()> {
+        health: &crate::hub::Health,
+    ) -> Result<SessionEnd> {
+        let features = &health.features;
+        let mut session_version = health.version.clone();
+        let mut carrier_epoch = client.carrier_epoch().await;
         let key = cursor_key(url);
         let start_key = start_key(url);
         // lazy history: a device new to this hub starts from now and pages
@@ -1378,6 +1471,9 @@ impl Engine {
             if stop.is_cancelled() {
                 break;
             }
+            let epoch_now = client.carrier_epoch().await;
+            let reconnected = epoch_now != carrier_epoch;
+            let ver_changed = version_differs(r.version.as_deref(), session_version.as_deref());
             // thread news first (engine_threads): the threads this answer's
             // mail is in are known before it is stored
             if let Some(news) = &r.threads {
@@ -1394,19 +1490,34 @@ impl Engine {
             }
             // nothing but typing heartbeats (the hub answered from memory):
             // tell the window and sync again after PACE, storing nothing;
-            // heartbeats that come meanwhile wait at the hub and come together
+            // check for hub upgrade/reconnect BEFORE sleeping/continuing so a
+            // typing_only answer carrying a new version still triggers reprobe.
             if r.typing_only {
                 if let Some(rows) = &r.typing {
                     self.typing_beats(rows, &std::collections::BTreeSet::new());
                 }
                 typing_seen = r.typing_seq.or(typing_seen);
+                if ver_changed || reconnected {
+                    carrier_epoch = epoch_now;
+                    if let Some(fresh) = self.reprobe_health(client, url, stop, health).await? {
+                        return Ok(SessionEnd::Reprobe(Some(fresh)));
+                    }
+                    if ver_changed {
+                        session_version = r.version.clone();
+                        let v = r.version.clone();
+                        self.set_status_for(url, stop, |s| s.version = v);
+                    }
+                    if stop.is_cancelled() {
+                        break;
+                    }
+                }
                 tokio::select! {
                     _ = crate::rt::time::sleep(engine_typing::PACE) => {}
                     _ = stop.cancelled() => {}
                 }
                 continue;
             }
-            if r.version.is_some() {
+            if !ver_changed && !reconnected && r.version.is_some() {
                 let v = r.version.clone();
                 self.set_status_for(url, stop, |s| s.version = v);
             }
@@ -1593,8 +1704,19 @@ impl Engine {
                 }
                 self.answered(url, stop);
             }
+            if ver_changed || reconnected {
+                carrier_epoch = epoch_now;
+                if let Some(fresh) = self.reprobe_health(client, url, stop, health).await? {
+                    return Ok(SessionEnd::Reprobe(Some(fresh)));
+                }
+                if ver_changed {
+                    session_version = r.version.clone();
+                    let v = r.version.clone();
+                    self.set_status_for(url, stop, |s| s.version = v);
+                }
+            }
         }
-        Ok(())
+        Ok(SessionEnd::Stopped)
     }
 
     /// A hub's `now` against our clock around the request: the offset is
