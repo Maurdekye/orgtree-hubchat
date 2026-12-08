@@ -542,8 +542,8 @@ impl Engine {
         for (contact, thread) in self.store.hub_threads(url)? {
             let key = chat::key(&contact, Some(&thread));
             match self.refetch_from(url, client, &key).await? {
-                Some((_, true)) => {}
-                Some((_, false)) => whole = false,
+                Some((_, _, true)) => {}
+                Some((_, _, false)) => whole = false,
                 None => return Ok(()),
             }
             self.host.event(Event::ChatFilled { peer: contact });

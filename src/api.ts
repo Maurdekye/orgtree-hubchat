@@ -239,7 +239,7 @@ export interface Message {
   peer: string;
   outgoing: boolean;
   hub: string | null;
-  /** Every hub holding this message (`message_hubs`, sorted by URL). Absent on unsent local messages or older fixtures. */
+  /** Every hub currently holding this message (`message_hubs`, sorted by URL). Always present from core (`[]` when no hub holds a retained message); absent only on unsent local placeholders or legacy fixtures. */
   hubs?: string[];
   body: string;
   kind: string | null;

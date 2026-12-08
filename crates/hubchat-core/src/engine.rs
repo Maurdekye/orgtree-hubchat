@@ -97,6 +97,8 @@ pub struct OlderPage {
 struct PageStep {
     /// Messages new to this device.
     added: usize,
+    /// Existing messages that gained a new hub copy in `message_hubs`.
+    holders_changed: bool,
     /// The chat's start on that hub is reached.
     done: bool,
     /// Hub clock, unix ms: the oldest message loaded through that hub.
@@ -728,17 +730,21 @@ impl Engine {
                 let _ = HubClient::new(address).unregister(&self.me).await;
             }
         }
+        let held_peers = self.store.peers_with_messages_on_hub(url)?;
         let touched = self.store.remove_hub(url)?;
         self.host.event(Event::Hub { url: url.into() });
         self.host.event(Event::Directory);
         // its threads went with it: the list of threads, and each chat whose rows moved (a thread no other hub
         // held leaves its mail in the main conversation and what was unsent in a chat of its own), are read
-        // again now, not at the next restart (review 2026-12-04, HC-21)
+        // again now, not at the next restart (review 2026-12-04, HC-21). Any chat whose messages lost this hub
+        // in `message_hubs` also reloads in full so loaded older rows refresh their holdings.
         if !touched.is_empty() {
             self.host.event(Event::Threads);
-            for key in touched {
-                self.host.event(Event::ChatFilled { peer: key });
-            }
+        }
+        let mut filled: std::collections::BTreeSet<String> = touched.into_iter().collect();
+        filled.extend(held_peers);
+        for key in filled {
+            self.host.event(Event::ChatFilled { peer: key });
         }
         // a chat pinned to it is on Automatic now: its waiting messages can go
         self.queue_changed.notify_one();
@@ -1312,7 +1318,8 @@ impl Engine {
                     continue;
                 }
                 // Persist first, then ack: the hub keeps it until we have it.
-                if self.store.insert_incoming(url, m, &t)? {
+                let (inserted, hub_added_to_existing) = self.store.insert_incoming_outcome(url, m, &t)?;
+                if inserted {
                     self.note_setup_reply(&m.from, &m.id, &m.body);
                     // markdown syntax is for the chat; a notification gets plain words
                     let (text, qa) = crate::questions::incoming(&m.body, m.kind.as_deref(), m.reply_to.as_deref(), m.meta.as_ref());
@@ -1321,6 +1328,11 @@ impl Engine {
                         None => crate::text::plain_preview(&m.body, 140),
                     };
                     self.host.event(self.incoming_event(m.from.clone(), m.id.clone(), String::new(), preview, false));
+                }
+                if hub_added_to_existing {
+                    self.host.event(Event::ChatFilled {
+                        peer: m.from.clone(),
+                    });
                 }
                 self.host.event(Event::Chat {
                     peer: m.from.clone(),
@@ -1608,7 +1620,11 @@ impl Engine {
                                 continue;
                             }
                         }
-                        let fresh = self.store.upsert_live_synced_at(url, &me, m, self.offset(url))?;
+                        let outcome = self.store.upsert_live_synced_at_outcome(url, &me, m, self.offset(url))?;
+                        let fresh = outcome.fresh_unread;
+                        if outcome.hub_added_to_existing {
+                            filled_peers.insert(outcome.peer);
+                        }
                         self.body_changed.notify_one();
                         let incoming = m.env.from != me;
                         if !incoming && m.read_at.is_some() {
@@ -1780,9 +1796,13 @@ impl Engine {
         let offset = self.offset(url);
         for c in &list {
             let mut listed = None;
+            let mut holder_filled = None;
             if let Some(m) = &c.last {
                 if !m.env.body.starts_with(crate::link::LINK_MESSAGE_PREFIX) {
-                    self.store.upsert_synced_at(url, &me, m, offset)?;
+                    let outcome = self.store.upsert_synced_at_outcome(url, &me, m, offset)?;
+                    if outcome.hub_added_to_existing {
+                        holder_filled = Some(outcome.peer);
+                    }
                     self.body_changed.notify_one();
                     listed = Some(m.env.id.as_str());
                 }
@@ -1798,6 +1818,9 @@ impl Engine {
                 c.unread - i64::from(listed_unread),
                 listed,
             )?;
+            if let Some(peer) = holder_filled {
+                self.host.event(Event::ChatFilled { peer });
+            }
             self.host.event(Event::Chat { peer: c.with.clone() });
         }
         if threads {
@@ -1965,6 +1988,7 @@ impl Engine {
             return Ok(());
         }
         let mut added = 0;
+        let mut holders_changed = false;
         for _ in 0..FILL_PAGES {
             let mark = self.store.history_mark(url, peer)?.unwrap_or_default();
             // done, or already back to the range the chat shows: no request
@@ -1975,12 +1999,13 @@ impl Engine {
                 break;
             };
             added += step.added;
+            holders_changed |= step.holders_changed;
             let reached = step.oldest_ms.is_some_and(|t| t - self.offset(url) <= target);
             if step.done || reached {
                 break;
             }
         }
-        if added > 0 {
+        if added > 0 || holders_changed {
             self.host.event(Event::ChatFilled { peer: peer.into() });
         }
         Ok(())
@@ -2114,6 +2139,7 @@ impl Engine {
             .map(|(u, h)| (u.clone(), h.client.clone()))
             .collect();
         let mut out = OlderPage::default();
+        let mut holders_changed = false;
         for (url, client) in hubs {
             let Some(start) = self
                 .store
@@ -2139,9 +2165,13 @@ impl Engine {
                 continue;
             };
             out.added += step.added;
+            holders_changed |= step.holders_changed;
             if !step.done {
                 out.more.push(url);
             }
+        }
+        if holders_changed {
+            self.host.event(Event::ChatFilled { peer: peer.into() });
         }
         if out.added > 0 {
             self.host.event(Event::Chat { peer: peer.into() });
@@ -2164,14 +2194,16 @@ impl Engine {
             .map(|(u, h)| (u.clone(), h.client.clone()))
             .collect();
         let mut out = Refetched::default();
+        let mut holders_changed = false;
         for (url, client) in hubs {
             if !self.connected_soon(&url).await {
                 out.unreachable.push(url);
                 continue;
             }
             match self.refetch_from(&url, &client, peer).await {
-                Ok(Some((added, done))) => {
+                Ok(Some((added, changed, done))) => {
                     out.added += added;
+                    holders_changed |= changed;
                     if !done {
                         out.more.push(url);
                     }
@@ -2183,7 +2215,7 @@ impl Engine {
                 }
             }
         }
-        if out.added > 0 {
+        if out.added > 0 || holders_changed {
             self.host.event(Event::ChatFilled { peer: peer.into() });
         }
         self.host.event(Event::Chat { peer: peer.into() });
@@ -2197,11 +2229,11 @@ impl Engine {
         *self.refetch_limits.lock().unwrap() = (pages.max(1), page.max(1));
     }
 
-    /// One hub's part of `refetch_chat`: (new messages, start reached).
+    /// One hub's part of `refetch_chat`: (new messages, holders changed, start reached).
     /// None: the connection failed.
-    async fn refetch_from(&self, url: &str, client: &HubClient, peer: &str) -> Result<Option<(usize, bool)>> {
+    async fn refetch_from(&self, url: &str, client: &HubClient, peer: &str) -> Result<Option<(usize, bool, bool)>> {
         // a thread this hub does not hold: nothing to fetch, and its start is reached
-        let Some(scope) = self.scope_on(url, peer)? else { return Ok(Some((0, true))) };
+        let Some(scope) = self.scope_on(url, peer)? else { return Ok(Some((0, false, true))) };
         let lock = self.paging.lock().unwrap().entry(format!("{url} {peer}")).or_default().clone();
         let _one = lock.lock().await;
         let me = self.me.address();
@@ -2218,7 +2250,7 @@ impl Engine {
             Some(c) => crate::hub_v2::Before::Cursor(c),
             None => crate::hub_v2::Before::Time(unix_ms() as i64 + offset + 86_400_000),
         };
-        let (mut added, mut oldest, mut old_unread) = (0usize, None::<i64>, mark.old_unread);
+        let (mut added, mut holders_changed, mut oldest, mut old_unread) = (0usize, false, None::<i64>, mark.old_unread);
         let mut cursor = None;
         let mut done = false;
         let (pages, per_page) = *self.refetch_limits.lock().unwrap();
@@ -2253,7 +2285,9 @@ impl Engine {
                         old_unread -= 1;
                     }
                 }
-                self.store.upsert_synced_at(url, &me, m, offset)?;
+                if self.store.upsert_synced_at_outcome(url, &me, m, offset)?.hub_added_to_existing {
+                    holders_changed = true;
+                }
                 if with_reactions {
                     self.store.apply_history_reactions(url, &m.env.id, &m.reactions, &me)?;
                 }
@@ -2287,7 +2321,7 @@ impl Engine {
                 },
             )?;
         }
-        Ok(Some((added, done)))
+        Ok(Some((added, holders_changed, done)))
     }
 
     /// The next older page of the chat with `peer` from hub `url`, after
@@ -2300,11 +2334,11 @@ impl Engine {
         let fresh = self.store.history_mark(url, peer)?.unwrap_or_default();
         let mark = if fresh.before != mark.before || fresh.done != mark.done { &fresh } else { mark };
         if mark.done {
-            return Ok(Some(PageStep { added: 0, done: true, oldest_ms: mark.oldest_ms }));
+            return Ok(Some(PageStep { added: 0, holders_changed: false, done: true, oldest_ms: mark.oldest_ms }));
         }
         // a thread this hub does not hold: its start is reached
         let Some(scope) = self.scope_on(url, peer)? else {
-            return Ok(Some(PageStep { added: 0, done: true, oldest_ms: mark.oldest_ms }));
+            return Ok(Some(PageStep { added: 0, holders_changed: false, done: true, oldest_ms: mark.oldest_ms }));
         };
         let me = self.me.address();
         let before = match &mark.before {
@@ -2319,6 +2353,7 @@ impl Engine {
             Err(_) => return Ok(None),
         };
         let mut added = 0;
+        let mut holders_changed = false;
         let mut oldest = mark.oldest_ms;
         let mut old_unread = mark.old_unread;
         let offset = self.offset(url);
@@ -2334,7 +2369,9 @@ impl Engine {
             if self.store.message(&m.env.id)?.is_none() {
                 added += 1;
             }
-            self.store.upsert_synced_at(url, &me, m, offset)?;
+            if self.store.upsert_synced_at_outcome(url, &me, m, offset)?.hub_added_to_existing {
+                holders_changed = true;
+            }
             if with_reactions {
                 self.store.apply_history_reactions(url, &m.env.id, &m.reactions, &me)?;
             }
@@ -2359,7 +2396,7 @@ impl Engine {
                 listed_id: mark.listed_id.clone(),
             },
         )?;
-        Ok(Some(PageStep { added, done, oldest_ms: oldest }))
+        Ok(Some(PageStep { added, holders_changed, done, oldest_ms: oldest }))
     }
 
     /// The hub is connected, or becomes so within a few seconds (right

@@ -130,11 +130,7 @@ pub(super) fn load_for_messages(c: &Connection, msgs: &mut [Message]) -> rusqlit
                 };
                 let pin = pin_by_contact.get(crate::chat::contact(&m.peer));
                 let not_on_pinned_hub = match pin {
-                    Some(p) => {
-                        let on_mh = m.hubs.iter().any(|h| h == p);
-                        let on_msg = m.hub.as_deref() == Some(p.as_str());
-                        !on_mh && !on_msg
-                    }
+                    Some(p) => !m.hubs.iter().any(|h| h == p),
                     None => false,
                 };
                 m.pending_reactions = items
@@ -656,12 +652,11 @@ impl Store {
         })
     }
 
-    /// Whether `hub` currently holds `message_id` (in `message_hubs` or `messages.hub`).
+    /// Whether `hub` currently holds `message_id` (authoritative `message_hubs`).
     pub fn message_held_on_hub(&self, message_id: &str, hub: &str) -> Result<bool> {
         self.with(|c| {
             c.query_row(
-                "SELECT EXISTS(SELECT 1 FROM message_hubs WHERE id=?1 AND hub=?2)
-                     OR EXISTS(SELECT 1 FROM messages WHERE id=?1 AND hub=?2)",
+                "SELECT EXISTS(SELECT 1 FROM message_hubs WHERE id=?1 AND hub=?2)",
                 params![message_id, hub],
                 |r| r.get(0),
             )

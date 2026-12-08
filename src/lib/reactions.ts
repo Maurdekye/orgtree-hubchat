@@ -181,7 +181,8 @@ export function canReactOn(m: Message, ctx: ReactGateContext): ReactGateResult {
   if (ctx.lockedClosed) return { ok: false, reason: "Contact is in lockdown." };
   if (ctx.leftover || ctx.threadGone) return { ok: false, reason: "This thread is no longer on any hub." };
 
-  const msgHubs = m.hubs && m.hubs.length > 0 ? m.hubs : m.hub ? [m.hub] : [];
+  const hasAuthHubs = Array.isArray(m.hubs);
+  const msgHubs = hasAuthHubs ? m.hubs! : m.hub ? [m.hub] : [];
   const byUrl = new Map<string, HubStatus>();
   for (const h of ctx.hubs) byUrl.set(h.url, h);
 
@@ -193,6 +194,10 @@ export function canReactOn(m: Message, ctx: ReactGateContext): ReactGateResult {
     }
     const ev = evaluateHubForReactions(byUrl.get(pin), pin);
     return ev.ok ? { ok: true } : { ok: false, needsHubUpdate: true, reason: ev.reason };
+  }
+
+  if (hasAuthHubs && msgHubs.length === 0) {
+    return { ok: false, needsHubUpdate: true, reason: "This message isn't on any hub." };
   }
 
   const candidates = msgHubs.length > 0 ? msgHubs : ctx.hubs.map((h) => h.url);

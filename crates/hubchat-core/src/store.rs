@@ -487,8 +487,10 @@ pub struct Message {
     pub peer: String,
     pub outgoing: bool,
     pub hub: Option<String>,
-    /// Every hub that holds this message (`message_hubs`, sorted by URL).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// Every hub that currently holds this message (`message_hubs`, sorted by URL).
+    /// Always serialized (including `[]` when no hub holds a retained message) so the
+    /// frontend distinguishes authoritative empty holdings from legacy fixtures without `hubs`.
+    #[serde(default)]
     pub hubs: Vec<String>,
     pub body: String,
     pub kind: Option<String>,
@@ -515,6 +517,16 @@ pub struct Message {
     /// (surfaces visible waiting state, including when the pinned hub does not hold it).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_reactions: Vec<crate::reactions::PendingReactionView>,
+}
+
+/// Result of inserting or updating a synced message (`upsert_*_outcome`).
+pub(crate) struct UpsertOutcome {
+    /// True when this inserted a brand-new unread incoming message.
+    pub(crate) fresh_unread: bool,
+    /// True when an existing message gained a new hub copy in `message_hubs`.
+    pub(crate) hub_added_to_existing: bool,
+    /// The chat key (`messages.peer`) where the message lives after the upsert.
+    pub(crate) peer: String,
 }
 
 /// How far back one hub has loaded one chat (lazy history).
@@ -1139,6 +1151,12 @@ impl Store {
     /// Store an incoming message. Returns false for a duplicate (the hub is
     /// at-least-once: a lost ack redelivers).
     pub fn insert_incoming(&self, hub: &str, env: &Envelope, now: &str) -> Result<bool> {
+        Ok(self.insert_incoming_outcome(hub, env, now)?.0)
+    }
+
+    /// Like `insert_incoming`, also reporting whether an existing message gained a
+    /// new hub copy in `message_hubs` (so callers can emit `Event::ChatFilled`).
+    pub(crate) fn insert_incoming_outcome(&self, hub: &str, env: &Envelope, now: &str) -> Result<(bool, bool)> {
         let (body, qa) = crate::questions::incoming(&env.body, env.kind.as_deref(), env.reply_to.as_deref(), env.meta.as_ref());
         self.with(|c| {
             let tx = c.transaction()?;
@@ -1154,9 +1172,9 @@ impl Store {
                     insert_remote_attachment(&tx, hub, &env.id, i, a)?;
                 }
             }
-            held_by(&tx, &env.id, hub)?;
+            let hub_added = held_by(&tx, &env.id, hub)? > 0;
             tx.commit()?;
-            Ok(n > 0)
+            Ok((n > 0, n == 0 && hub_added))
         })
     }
 
@@ -1423,16 +1441,26 @@ impl Store {
     /// ms): a message sorts by when the hub received it, on our clock, and
     /// one held on several hubs by the earliest of those times.
     pub fn upsert_synced_at(&self, hub: &str, me: &str, m: &SyncedMessage, offset_ms: i64) -> Result<bool> {
-        self.upsert_synced_with_visibility(hub, me, m, offset_ms, false)
+        Ok(self.upsert_synced_with_visibility_outcome(hub, me, m, offset_ms, false)?.fresh_unread)
+    }
+
+    /// Like `upsert_synced_at`, also reporting whether an existing message gained a new hub copy.
+    pub(crate) fn upsert_synced_at_outcome(&self, hub: &str, me: &str, m: &SyncedMessage, offset_ms: i64) -> Result<UpsertOutcome> {
+        self.upsert_synced_with_visibility_outcome(hub, me, m, offset_ms, false)
     }
 
     /// Forward sync admits new incoming mail, including mail already read on
     /// another device. Historical pages and duplicate/receipt updates stay closed.
     pub fn upsert_live_synced_at(&self, hub: &str, me: &str, m: &SyncedMessage, offset_ms: i64) -> Result<bool> {
-        self.upsert_synced_with_visibility(hub, me, m, offset_ms, true)
+        Ok(self.upsert_synced_with_visibility_outcome(hub, me, m, offset_ms, true)?.fresh_unread)
     }
 
-    fn upsert_synced_with_visibility(&self, hub: &str, me: &str, m: &SyncedMessage, offset_ms: i64, live: bool) -> Result<bool> {
+    /// Like `upsert_live_synced_at`, also reporting whether an existing message gained a new hub copy.
+    pub(crate) fn upsert_live_synced_at_outcome(&self, hub: &str, me: &str, m: &SyncedMessage, offset_ms: i64) -> Result<UpsertOutcome> {
+        self.upsert_synced_with_visibility_outcome(hub, me, m, offset_ms, true)
+    }
+
+    fn upsert_synced_with_visibility_outcome(&self, hub: &str, me: &str, m: &SyncedMessage, offset_ms: i64, live: bool) -> Result<UpsertOutcome> {
         let env = &m.env;
         let at = shift_ms(&env.received_at, -offset_ms).unwrap_or_else(|| env.received_at.clone());
         let outgoing = env.from == me;
@@ -1468,7 +1496,11 @@ impl Store {
                 |r| r.get(0),
             )?;
             if deleting {
-                return Ok(false);
+                return Ok(UpsertOutcome {
+                    fresh_unread: false,
+                    hub_added_to_existing: false,
+                    peer: peer.to_owned(),
+                });
             }
             let existing: Option<(String, String, String)> = tx.query_row(
                 "SELECT state, created_at, peer FROM messages WHERE id=?", [&env.id],
@@ -1479,7 +1511,7 @@ impl Store {
                 // mail in a thread brings its contact back too
                 close_dm::reopen(&tx, contact)?;
             }
-            match existing {
+            let final_peer = match existing {
                 None => {
                     tx.execute(
                         "INSERT INTO messages(id, peer, outgoing, hub, body, kind, reply_to, sent_at, received_at,
@@ -1509,6 +1541,7 @@ impl Store {
                     for (i, a) in env.attachments.iter().enumerate() {
                         insert_remote_attachment(&tx, hub, &env.id, i, a)?;
                     }
+                    peer.to_owned()
                 }
                 Some((state, created_at, mut existing_peer)) => {
                     // kept flat by a build before threads, or before this
@@ -1542,8 +1575,9 @@ impl Store {
                             env.id
                         ],
                     )?;
+                    existing_peer
                 }
-            }
+            };
             // its translation, when the hub told one (an answer without it keeps the last)
             if let Some(t) = &translation {
                 tx.execute("UPDATE messages SET translation=? WHERE id=?", params![t, env.id])?;
@@ -1556,7 +1590,7 @@ impl Store {
                 // copies expired. Oversized bodies remain terminal everywhere.
                 tx.execute("UPDATE body_fetches SET done=0,retry_at=0,unavailable=NULL WHERE id=?1 AND unavailable=?3 AND NOT EXISTS(SELECT 1 FROM body_missing WHERE id=?1 AND hub=?2)",params![env.id,hub,body_store::BODY_MISSING])?;
             }
-            held_by(&tx, &env.id, hub)?;
+            let hub_added = held_by(&tx, &env.id, hub)? > 0;
             after_its_parent(&tx, &env.id)?;
             // attachment ids are per hub: ids of a hub that no longer holds
             // the message (it started over, or was removed) become this one's
@@ -1569,7 +1603,22 @@ impl Store {
                 )?;
             }
             tx.commit()?;
-            Ok(fresh && !outgoing && !m.read_by_reader())
+            Ok(UpsertOutcome {
+                fresh_unread: fresh && !outgoing && !m.read_by_reader(),
+                hub_added_to_existing: !fresh && hub_added,
+                peer: final_peer,
+            })
+        })
+    }
+
+    /// Every chat key (`messages.peer`) that has at least one message currently held by `hub`.
+    pub(crate) fn peers_with_messages_on_hub(&self, hub: &str) -> Result<Vec<String>> {
+        self.with(|c| {
+            let mut st = c.prepare(
+                "SELECT DISTINCT m.peer FROM messages m JOIN message_hubs mh ON mh.id = m.id WHERE mh.hub = ?1 ORDER BY m.peer",
+            )?;
+            let rows = st.query_map([hub], |r| r.get(0))?;
+            rows.collect()
         })
     }
 

@@ -131,6 +131,17 @@ impl Engine {
     pub fn react(&self, message_id: &str, emoji: &str, op: &str) -> Result<()> {
         let mut hubs_holding = self.store.message_hubs(message_id)?;
         if hubs_holding.is_empty() {
+            if let Some(m) = self.store.message(message_id)? {
+                if !matches!(m.state.as_str(), "queued" | "sending" | "failed") {
+                    if let Some(pin) = self.store.send_hub(&m.peer)? {
+                        return Err(Error::Invalid(format!(
+                            "This message isn't on {}.",
+                            self.hub_label(&pin)
+                        )));
+                    }
+                    return Err(Error::Invalid("This message isn't on any hub.".into()));
+                }
+            }
             return Err(Error::Invalid(
                 "This message hasn't been sent to a hub yet.".into(),
             ));

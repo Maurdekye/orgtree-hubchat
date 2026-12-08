@@ -1031,11 +1031,11 @@ mod upgrade_reprobe_tests {
         );
 
         let err_auto = e.react("m-sole", "👍", "add").unwrap_err().to_string();
-        assert_eq!(err_auto, "This message isn't on any hub.");
+        assert_eq!(err_auto, "invalid input: This message isn't on any hub.");
 
         s.set_send_hub("bob.222222", Some(&hub_a.url)).unwrap();
         let err_pin = e.react("m-sole", "👍", "add").unwrap_err().to_string();
-        assert_eq!(err_pin, "This message isn't on star-hub.");
+        assert_eq!(err_pin, "invalid input: This message isn't on star-hub.");
         assert!(s.pending_reactions_for_hub(&hub_a.url, i64::MAX).unwrap().is_empty());
         e.shutdown();
     }
