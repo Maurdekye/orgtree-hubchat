@@ -28,7 +28,7 @@ First-class mutable emoji reactions across Desktop, Android, and Hubchat Web / i
 
 - **Quick strip + `"+"` full picker:** 7 curated emojis `👍 ❤️ 😂 😮 😢 👀 ✅` (`src/lib/reactions.ts::QUICK_EMOJIS`) followed by a `"+"` button in every reaction surface (`.pop.react-picker`, context `.ctx-reacts`, and mobile/narrow-Web `.react-strip`) opening the shared `<EmojiPicker>` (`src/components/EmojiPicker.tsx`, helpers in `src/lib/emojiPicker.ts`); any valid single Unicode emoji received on the wire renders faithfully.
 - **Full searchable emoji picker (Hubchat 1.7.2):**
-  - Search field focused on open, matching English CLDR short names and keywords (plus `:shortcode:` and literal emoji).
+  - Search field focused on open, matching English CLDR short names and keywords (plus `:shortcode:` and literal single-emoji paste/input; any single emoji accepted by `canonical_emoji` — including toned and mixed-tone sequences such as `🫱🏻‍🫲🏿` — resolves to its exact canonical form regardless of saved skin tone, never altered by the tone selector).
   - **Recently used** section first (most recent first, up to 24, persisted in `localStorage` `hubchat.emoji.recent`; every added reaction counts, including the quick seven).
   - All 9 official Unicode categories with Material icon tabs, live hover/focus preview, and a 6-swatch Fitzpatrick skin-tone selector (`localStorage` `hubchat.emoji.tone`) applied to all 323 tone-capable emoji.
   - Keyboard navigation on desktop (`Arrow` keys, `Home`/`End`, `Enter`, `Escape`); touch-friendly bottom sheet (`.sheet.emoji-sheet`, `44×44 px` cells, `16 px` search font, `html[data-keyboard]` inset) on Android and narrow Web.
