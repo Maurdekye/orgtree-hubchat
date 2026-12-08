@@ -107,7 +107,7 @@ export function nodeNameAtStart(src: string): string | null {
 // ---------------------------------------------------------------- context
 
 /** An org of this PC's Orgtree (its local-orgs.json). */
-export interface LocalOrg { slug: string; name: string; address: string }
+export interface LocalOrg { slug: string; name: string; address: string; remote_slug?: string }
 
 /** What one message lets its chips do (contract: "What Hubchat does"). */
 export interface OrefContext {
@@ -124,9 +124,16 @@ export interface OrefContext {
   /** Whether the local desktop runs Windows (keeps "PC" on Windows, uses "device" off Windows). */
   windows?: boolean;
   /** `@thread:` references to the reader's own threads with the message's org (`ownThread`): the reader's address,
-   *  the org's hub address, and whether this device knows a thread of that name with it (open or closed). Absent or
-   *  null: the message has no org, so no reference is the reader's own. */
-  mine?: { me: string; org: string; has: (thread: string) => boolean } | null;
+   *  the org's hub address, its authoritative local/remote slug when known on desktop, and whether this device knows
+   *  a thread of that name with it (open or closed). Absent or null: the message has no org, so no reference is the
+   *  reader's own. */
+  mine?: { me: string; org: string; slug?: string | null; has: (thread: string) => boolean } | null;
+}
+
+/** The authoritative org slug a mention carries for a local-orgs.json entry: for a remote org, its slug on its
+ *  owning engine (`remote_slug`, Orgtree `local_orgs.rs`), otherwise its local registry `slug`. */
+export function localOrgMentionSlug(org: Pick<LocalOrg, "slug" | "remote_slug">): string {
+  return org.remote_slug || org.slug;
 }
 
 /** The rules, decided by the user 2026-11-08 m7c183781895c (Q1-Q4):
@@ -158,7 +165,7 @@ export function orefContext(o: {
     orgName: (slug) => o.orgs.find((x) => x.slug === slug)?.name || slug,
     unlisted: o.desktop && o.links && o.orgs.length === 0,
     windows: o.windows,
-    mine: org && o.me && o.threads ? { me: o.me, org: o.peer, has: o.threads } : null,
+    mine: org && o.me && o.threads ? { me: o.me, org: o.peer, slug: local ? localOrgMentionSlug(local) : null, has: o.threads } : null,
   };
 }
 
@@ -168,16 +175,36 @@ export function orefContext(o: {
  *  hub's docs/mailserver-spec.md, "slug"), so its part before the FIRST dot. An address without a dot names none. */
 const orgOfAddress = (address: string): string => { const i = address.indexOf("."); return i > 0 ? address.slice(0, i) : ""; };
 
+/** Derive the canonical `@thread:<org>/<contact address>/<name>` mention for one of our threads with an org contact,
+ *  or null when ineligible (non-org contact, leftover/invalid thread name, missing own address, or unparseable slug).
+ *  On desktop, prefers the authoritative slug from `local-orgs.json` (`remote_slug` if remote, else `slug`), falling
+ *  back to `orgOfAddress(contact)`; validated by `parseOref`. */
+export function threadMention(o: {
+  contact: string;
+  contactKind: string;
+  me: string | null | undefined;
+  thread: string;
+  orgs?: readonly LocalOrg[];
+}): string | null {
+  if (!isOrgKind(o.contactKind) || !o.me || !o.thread) return null;
+  const local = o.orgs?.find((x) => x.address === o.contact);
+  const org = (local ? localOrgMentionSlug(local) : "") || orgOfAddress(o.contact);
+  if (!org) return null;
+  const token = `@thread:${org}/${o.me}/${o.thread}`;
+  return parseOref(token) ? token : null;
+}
+
 /** A thread reference that names the READER'S OWN thread with the message's org (plan Amendment 2): its
  *  `<contact address>` is my address, and the message's org (its sender, or the org I sent it to: the rule above)
- *  is the reference's `<org>` by its hub address. `contact` is that org's address and `thread` the name: the chat
- *  Hubchat opens for it, on every platform, when `known` (this device has that thread, open or closed). Not known:
- *  the chip is muted and says so; nothing is made, reopened, or opened in its place. Null: not the reader's own,
- *  and the reference is Orgtree's like any other. */
+ *  is the reference's `<org>` by its authoritative local/remote slug (when known on desktop) or its hub address.
+ *  `contact` is that org's address and `thread` the name: the chat Hubchat opens for it, on every platform, when
+ *  `known` (this device has that thread, open or closed). Not known: the chip is muted and says so; nothing is made,
+ *  reopened, or opened in its place. Null: not the reader's own, and the reference is Orgtree's like any other. */
 export function ownThread(ref: Oref, ctx: OrefContext): { contact: string; thread: string; known: boolean } | null {
   const mine = ctx.mine;
   if (ref.kind !== "thread" || !mine) return null;
-  if (ref.rest.slice(0, ref.rest.lastIndexOf("/")) !== mine.me || orgOfAddress(mine.org) !== ref.org) return null;
+  if (ref.rest.slice(0, ref.rest.lastIndexOf("/")) !== mine.me) return null;
+  if (orgOfAddress(mine.org) !== ref.org && (!mine.slug || mine.slug !== ref.org)) return null;
   return { contact: mine.org, thread: ref.id, known: mine.has(ref.id) };
 }
 

@@ -31,6 +31,9 @@ import { HubChip, routeLabel, routeVia } from "./HubPicker";
 import { MessageView } from "./MessageView";
 import { Addr, KindChip, KindGlyph, NoteCard, PeerAvatar, PresText, ThreadMark, pressKeys, useIsWindowsDesktop, useNow, useOs, usePlatform, useSeenTick } from "./ui";
 import { contactOf, isLeftover, shownThread, threadOf } from "../lib/chatkey";
+import { chatLink } from "../lib/chatlink";
+import { useLocalOrgtree } from "../lib/localOrgtree";
+import { threadMention } from "../lib/orgtreeRefs";
 import { QUICK_EMOJIS, canReactOn, nextReactionOp } from "../lib/reactions";
 import { recordRecentEmoji, type AnchorRect } from "../lib/emojiPicker";
 import { EmojiPicker } from "./EmojiPicker";
@@ -74,6 +77,7 @@ interface Props {
 export function Conversation({ peer, onBack, onInfo, onOpenAddr, onLeaveClosed, onContactInfo, onContact, infoOn, onMenu, onCloseDm, onForward, showMessage }: Props) {
   const platform = usePlatform();
   const isWin = useIsWindowsDesktop();
+  const localOrgs = useLocalOrgtree(platform === "desktop").orgs;
   const snap = useSnap();
   const hubs = snap.state?.hubs || [];
   // The chat is the contact's main conversation or one of its threads (lib/chatkey.ts, docs/threads.md): `peer` is
@@ -745,18 +749,27 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onLeaveClosed, 
   const jumpBtn = <button className={"jump" + (far ? "" : " hide")} onClick={toBottom} title="Jump to the newest message" aria-label="Jump to the newest message"><Icon name="arrow_down" /></button>;
   const copyAddr = () => copyText("@net:" + contact, "Address copied");
   // desktop right-click on the header's avatar or name (user 2026-11-10): what a click does, Copy mention, Mark read (when unread), Re-fetch, Close DM
+  // Inside a thread: Copy mention (org-contact, non-leftover threads only) right next to Copy link (non-leftover).
   const headMenu = (e: { preventDefault(): void; clientX: number; clientY: number }) => {
     e.preventDefault();
     const unread = getSnap().chats.find((x) => x.peer === peer)?.unread ?? 0;
+    const tMention = threadName && !leftover
+      ? threadMention({ contact, contactKind: kind, me: myAddress, thread: threadName, orgs: localOrgs })
+      : null;
     openMenu(e.clientX, e.clientY, [
       ...(onContact ? [{ label: "Contact info", icon: "info" as const, run: onContact }] : []),
-      { label: "Copy mention", icon: "copy" as const, run: () => void copyText(mentionWireToken(contact), "Mention copied") },
+      ...(threadName
+        ? (leftover ? [] : [
+          ...(tMention ? [{ label: "Copy mention", icon: "copy" as const, run: () => void copyText(tMention, "Mention copied") }] : []),
+          { label: "Copy link", icon: "link" as const, run: () => void copyText(chatLink(contact, threadName), "Link copied") },
+        ])
+        : [{ label: "Copy mention", icon: "copy" as const, run: () => void copyText(mentionWireToken(contact), "Mention copied") }]),
       // "New thread…" with this contact, and for a thread its Close or Reopen (docs/threads.md); Mark read and
       // Re-fetch act on the chat on screen, Close DM on the contact with its threads
       newThreadEntry(contact, c, hubs),
       ...(unread > 0 ? [markReadEntry(peer)] : []),
       // (what is left of a removed thread is on no hub: there is nothing to fetch again)
-      ...(threadName && isLeftover(threadName) ? [] : [{ label: REFETCH_LABEL, icon: "history" as const, run: () => void refetchChat(peer) }]),
+      ...(leftover ? [] : [{ label: REFETCH_LABEL, icon: "history" as const, run: () => void refetchChat(peer) }]),
       ...(threadInfo ? [...threadPictureEntries(threadInfo, hubs), threadOpenEntry(threadInfo)] : []),
       ...(onCloseDm ? [{ label: "Close DM", icon: "close" as const, run: onCloseDm }] : []),
       "sep" as const,

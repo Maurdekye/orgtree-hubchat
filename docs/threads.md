@@ -115,8 +115,8 @@ conversation says that nothing can be sent from here. A message in a thread is s
 ### Inside a thread
 
 The header shows the contact, then the thread's name with the thread mark, and the thread's status. Sending, replying,
-Mark read and Re-fetch act on the thread; the hub picker changes the contact's one pin (covering the main chat and all its threads). The thread row's menu has Open, Mark read (when unread),
-Copy link, Re-fetch older messages and Close thread or Reopen thread.
+Mark read and Re-fetch act on the thread; the hub picker changes the contact's one pin (covering the main chat and all its threads). The thread row's menu (desktop right-click and Android long-press sheet) has Open, Mark read (when unread),
+**Copy mention** (for org-contact, non-leftover threads; copies `@thread:<org>/<own address>/<name>` with toast "Mention copied"), Copy link (non-leftover), Re-fetch older messages and Close thread or Reopen thread. The thread header menu (desktop right-click and Android ⋮ sheet) likewise offers **Copy mention** (org-contact, non-leftover threads only) next to Copy link (non-leftover); person-to-person threads keep Copy link and omit Copy mention.
 
 Contact info is the contact's, from any of its chats. Its Files list holds the files of the main conversation and of
 every thread, oldest first, a thread's file with the thread's name; "Show in chat" opens the message in its own chat.
@@ -149,11 +149,15 @@ A thread may carry an optional picture (Mail hub 2.9.0+, hub feature `thread_pic
 ### Thread references
 
 `@thread:<org>/<contact address>/<name>` in a message is a chip (`src/lib/orgtreeRefs.ts`). When the message's
-contact is an org whose address starts with `<org>.` and `<contact address>` is the reader's own address, the
-reference is the reader's own thread with that org: Hubchat opens it, on every platform. If this device does not have
-that thread the chip is muted and says so; nothing opens in its place. Any other `@thread:` reference is Orgtree's
-chip, like the other kinds. The grammar's cases are in `tools/orgtree-thread-tokens.json`, written here by hand; they
-are to be mirrored in Orgtree's own fixture, and that file then goes.
+contact is an org whose authoritative local/remote slug (from desktop `local-orgs.json`, using `remote.slug` for a
+remote org else `slug`) or hub-address prefix (`<org>.`) matches `<org>`, and `<contact address>` is the reader's own
+address, the reference is the reader's own thread with that org: Hubchat opens it, on every platform (`ownThread`).
+**Copy mention** on an org-contact, non-leftover thread copies this same token (`threadMention`, validated by
+`parseOref`), so renamed and remote local orgs round-trip cleanly on desktop and fall back to `orgOfAddress(contact)`
+on Android, Web, and non-local desktops. If this device does not have that thread the chip is muted and says so;
+nothing opens in its place. Any other `@thread:` reference is Orgtree's chip, like the other kinds. The grammar's cases
+are in `tools/orgtree-thread-tokens.json`, written here by hand; they are to be mirrored in Orgtree's own fixture, and
+that file then goes.
 
 ## How it is built
 

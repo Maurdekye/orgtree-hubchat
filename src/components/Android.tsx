@@ -8,8 +8,9 @@ import { displayName, kindOf } from "../lib/peers";
 import { getSnap, refreshThreads, useSendRoute, useSnap } from "../lib/store";
 import { closeDm, openDm } from "../lib/dm";
 import { useNavigationIntent } from "../lib/navigationIntent";
-import { chatLinkGo } from "../lib/chatlink";
+import { chatLink, chatLinkGo } from "../lib/chatlink";
 import { contactOf, isLeftover, threadOf } from "../lib/chatkey";
+import { threadMention } from "../lib/orgtreeRefs";
 import { findThread, leaveClosedThread, THREAD_NOT_HERE } from "../lib/threads";
 import { chatLinkHere, closeThreadPictureModal, hasChat, newThreadEntry, setThreadOpen, threadPictureEntries, useDraftStart, useThreadDraft } from "../lib/threadui";
 import { useLauncherTheme } from "../lib/shortcutAvatars";
@@ -149,12 +150,18 @@ export function ConvMenu({ peer, onContact, onClose, onCloseDm }: { peer: string
   const route = useSendRoute(peer);
   const unread = snap.chats.find((x) => x.peer === peer)?.unread ?? 0;
   const [hubSheet, setHubSheet] = useState(false);
-  // `peer` is the chat's key (docs/threads.md): Mark read and Re-fetch act on that chat; the hub pin, mention,
+  // `peer` is the chat's key (docs/threads.md): Mark read, Re-fetch and thread copy act on that chat; the hub pin,
   // "New thread…" and Block are its CONTACT's (covering the main chat and all threads); a thread adds Close or Reopen
   const contact = contactOf(peer);
+  const threadName = threadOf(peer);
+  const leftover = !!threadName && isLeftover(threadName);
+  const c = snap.byAddr.get(contact);
   const thread = findThread(snap.threads, peer);
-  const fresh = newThreadEntry(contact, snap.byAddr.get(contact), snap.state?.hubs || []);
-  if (hubSheet && route) return <HubSheet peer={peer} route={route} who={displayName(snap.byAddr.get(contact), contact)} onClose={onClose} />;
+  const fresh = newThreadEntry(contact, c, snap.state?.hubs || []);
+  const tMention = threadName && !leftover
+    ? threadMention({ contact, contactKind: kindOf(c), me: snap.state?.me?.address, thread: threadName })
+    : null;
+  if (hubSheet && route) return <HubSheet peer={peer} route={route} who={displayName(c, contact)} onClose={onClose} />;
   return (
     <>
       <div className="sheet-scrim" onClick={onClose} />
@@ -162,7 +169,16 @@ export function ConvMenu({ peer, onContact, onClose, onCloseDm }: { peer: string
         <div className="grip" />
         <button className="mi" role="menuitem" onClick={onContact}><Icon name="info" />Contact info</button>
         {hasChoice(route) ? <button className="mi" role="menuitem" onClick={() => setHubSheet(true)}><Icon name="dns" />Send through…<span className="s">{routeLabel(route, snap.state?.hubs || []).replace(/^via /, "")}</span></button> : null}
-        <button className="mi" role="menuitem" onClick={() => { onClose(); void copyText(mentionWireToken(contact), "Mention copied"); }}><Icon name="copy" />Copy mention</button>
+        {threadName ? (
+          leftover ? null : (
+            <>
+              {tMention ? <button className="mi" role="menuitem" onClick={() => { onClose(); void copyText(tMention, "Mention copied"); }}><Icon name="copy" />Copy mention</button> : null}
+              <button className="mi" role="menuitem" onClick={() => { onClose(); void copyText(chatLink(contact, threadName), "Link copied"); }}><Icon name="link" />Copy link</button>
+            </>
+          )
+        ) : (
+          <button className="mi" role="menuitem" onClick={() => { onClose(); void copyText(mentionWireToken(contact), "Mention copied"); }}><Icon name="copy" />Copy mention</button>
+        )}
         {/* off, it says why under its name: a phone has no hover for a title (as Contact info does) */}
         <button className="mi" role="menuitem" disabled={fresh.disabled} title={fresh.title} onClick={() => { onClose(); fresh.run(); }}><Icon name="thread" />{fresh.label}{fresh.disabled && fresh.title ? <span className="s mi-why">{fresh.title}</span> : null}</button>
         {thread ? threadPictureEntries(thread, snap.state?.hubs || []).map((entry) => (
@@ -172,7 +188,7 @@ export function ConvMenu({ peer, onContact, onClose, onCloseDm }: { peer: string
         )) : null}
         {thread ? <button className="mi" role="menuitem" onClick={() => { onClose(); void setThreadOpen(thread, !thread.open); }}><Icon name={thread.open ? "check_circle" : "restart"} />{thread.open ? "Close thread" : "Reopen thread"}</button> : null}
         {unread > 0 ? <button className="mi" role="menuitem" onClick={() => { onClose(); void markChatRead(peer); }}><Icon name="done_all" />{MARK_READ_LABEL}</button> : null}
-        {isLeftover(threadOf(peer) ?? "") ? null : <button className="mi" role="menuitem" onClick={() => { onClose(); void refetchChat(peer); }}><Icon name="history" />{REFETCH_LABEL}</button>}
+        {leftover ? null : <button className="mi" role="menuitem" onClick={() => { onClose(); void refetchChat(peer); }}><Icon name="history" />{REFETCH_LABEL}</button>}
         <button className="mi" role="menuitem" onClick={onCloseDm}><Icon name="close" />Close DM</button>
         {(() => { const b = blockEntry(contact, snap.byAddr.get(contact), snap.state?.hubs || []); return <button className={"mi" + (b.bad ? " bad" : "")} role="menuitem" disabled={b.disabled} title={b.title} onClick={() => { onClose(); b.run(); }}><Icon name="block" />{b.label}</button>; })()}
       </div>

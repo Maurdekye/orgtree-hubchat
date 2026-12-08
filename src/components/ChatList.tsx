@@ -16,6 +16,7 @@ import { REFETCH_LABEL, refetchChat } from "../lib/refetch";
 import { THREAD_NAME_MAX, contactOf, shownThread, threadOf } from "../lib/chatkey";
 import { DRAFT_NOTE_SCROLLERS, chatList, draftKey, draftView, isThreadRow, threadStatus, type ChatFilter, type DraftResult, type ListRow, type ThreadDraft } from "../lib/threads";
 import { draftTell, foldThreads, newThreadEntry, submitThreadDraft, threadMenu, useDraftStarts, useFolded, useThreadDraft } from "../lib/threadui";
+import { useLocalOrgtree } from "../lib/localOrgtree";
 import { Addr, KindGlyph, PeerAvatar, ThreadMark, Tick, pressKeys, usePlatform } from "./ui";
 
 export type { ChatFilter };
@@ -166,6 +167,7 @@ export function ChatRows({ rows, selected, onOpen, onInfo, onCloseDm, onShowQues
   const writing = useTypingPeers();
   const hubs = snap.state?.hubs || [];
   const draft = useThreadDraft();
+  const localOrgs = useLocalOrgtree(platform === "desktop").orgs;
   // a phone's long-press (the WebView's contextmenu) may be followed by the click of the lift: it must not open the chat
   const pressedAt = useRef(0);
   return (
@@ -193,7 +195,7 @@ export function ChatRows({ rows, selected, onOpen, onInfo, onCloseDm, onShowQues
           const st = c.thread === undefined ? null : threadStatus(c.thread);
           return (
             <div key={c.peer} data-chat={c.peer} className={"crow thread" + cls + (c.closed ? " closed" : "")} onClick={click} role="button" tabIndex={0}
-              onContextMenu={(e) => { if (platform === "android") pressedAt.current = Date.now(); threadMenu(e, c.peer, c.thread, c.unread, onOpen); }}
+              onContextMenu={(e) => { if (platform === "android") pressedAt.current = Date.now(); threadMenu(e, c.peer, c.thread, c.unread, onOpen, localOrgs); }}
               onKeyDown={pressKeys(() => onOpen(c.peer))}>
               <span className={"crow-tmark" + (c.thread?.picture?.sha256 ? " has-pic" : "")}><ThreadMark t={c.thread} size="row" /></span>
               <div className="crow-main">

@@ -26,6 +26,11 @@ pub struct LocalOrg {
     pub slug: String,
     pub name: String,
     pub address: String,
+    /// For a remote org listed under a local alias (`slug`), its slug on its
+    /// owning engine (`remote.slug` in Orgtree's `local-orgs.json`), which its
+    /// own mentions carry.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_slug: Option<String>,
 }
 
 /// The fields of one Uninstall registry entry that name a program.
@@ -74,7 +79,8 @@ pub fn parse(bytes: &[u8]) -> Vec<LocalOrg> {
             let slug = org["slug"].as_str().filter(|s| valid_slug(s))?;
             let address = org["address"].as_str().filter(|a| !a.is_empty() && a.len() <= 256)?;
             let name = org["name"].as_str().unwrap_or_default();
-            Some(LocalOrg { slug: slug.into(), name: name.into(), address: address.into() })
+            let remote_slug = org["remote"]["slug"].as_str().filter(|s| valid_slug(s)).map(str::to_string);
+            Some(LocalOrg { slug: slug.into(), name: name.into(), address: address.into(), remote_slug })
         })
         .collect()
 }
@@ -549,7 +555,7 @@ mod tests {
         {"slug":"gamma","name":"Gamma Lab","address":"old-name.someone.4d5e6f"}]}"#;
 
     fn org(slug: &str, name: &str, address: &str) -> LocalOrg {
-        LocalOrg { slug: slug.into(), name: name.into(), address: address.into() }
+        LocalOrg { slug: slug.into(), name: name.into(), address: address.into(), remote_slug: None }
     }
 
     #[test]

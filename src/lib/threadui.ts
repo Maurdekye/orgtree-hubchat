@@ -3,13 +3,14 @@
 // entries every place offers. What they decide is in lib/threads.ts, which has no DOM and no store and is tested in
 // Node (tools/threads-*.test.ts); this file keeps the state and makes the calls.
 import { useEffect, useRef, useSyncExternalStore } from "react";
-import { api, type Contact, type HubStatus, type Thread } from "../api";
+import { api, type Contact, type HubStatus, type LocalOrgtreeOrg, type Thread } from "../api";
 import { contactOf, isLeftover, threadOf } from "./chatkey";
 import { chatLink, chatLinkGo, type ChatLinkGo } from "./chatlink";
 import { openMenu, type MenuEntry, type MenuItem } from "./ctxmenu";
 import { markReadEntry } from "./markread";
 import { copyText, errText } from "./native";
-import { displayName, notOnYourHubs, peerHubs } from "./peers";
+import { threadMention } from "./orgtreeRefs";
+import { displayName, kindOf, notOnYourHubs, peerHubs } from "./peers";
 import { REFETCH_LABEL, refetchChat } from "./refetch";
 import { getSnap, refreshThreads, subscribeSnap } from "./store";
 import { draftReduce, FOLD_KEY, newThreadOff, readFolded, setFolded, submitDraft, threadPictureWhyNot, writeFolded, type DraftEvent, type DraftResult, type ThreadDraft } from "./threads";
@@ -196,24 +197,43 @@ export function threadOpenEntry(t: Thread): MenuItem {
   return t.open ? { label: "Close thread", icon: "check_circle", run: () => void setThreadOpen(t, false) }
     : { label: "Reopen thread", icon: "restart", run: () => void setThreadOpen(t, true) };
 }
-/** A thread row's menu: Open, Mark read (when unread), Copy link and Re-fetch (not for what is left of a removed
- *  thread), Set/Change/Remove thread picture, Close or Reopen (not for a thread no hub
- *  holds any more). No Block and no Contact info: those are the contact's. */
-export function threadEntries(key: string, t: Thread | null | undefined, unread: number, onOpen: (key: string) => void): MenuEntry[] {
+/** A thread row's menu: Open, Mark read (when unread), Copy mention (org-contact, non-leftover threads), Copy link
+ *  and Re-fetch (not for what is left of a removed thread), Set/Change/Remove thread picture, Close or Reopen (not
+ *  for a thread no hub holds any more). No Block and no Contact info: those are the contact's. */
+export function threadEntries(
+  key: string,
+  t: Thread | null | undefined,
+  unread: number,
+  onOpen: (key: string) => void,
+  orgs?: readonly LocalOrgtreeOrg[],
+): MenuEntry[] {
   const contact = contactOf(key), name = threadOf(key) ?? "";
-  const hubs = getSnap().state?.hubs || [];
+  const snap = getSnap();
+  const hubs = snap.state?.hubs || [];
+  const c = snap.byAddr.get(contact);
+  const mention = isLeftover(name)
+    ? null
+    : threadMention({ contact, contactKind: kindOf(c), me: snap.state?.me?.address, thread: name, orgs });
   return [
     { label: "Open", icon: "forum", run: () => onOpen(key) },
     ...(unread > 0 ? [markReadEntry(key)] : []),
-    // what is left of a removed thread is on no hub: it has no link to open and no history to fetch again
+    // what is left of a removed thread is on no hub: it has no mention/link to open and no history to fetch again
     ...(isLeftover(name) ? [] : [
+      ...(mention ? [{ label: "Copy mention", icon: "copy", run: () => void copyText(mention, "Mention copied") } as MenuEntry] : []),
       { label: "Copy link", icon: "link", run: () => void copyText(chatLink(contact, name), "Link copied") } as MenuEntry,
       { label: REFETCH_LABEL, icon: "history", run: () => void refetchChat(key) } as MenuEntry,
     ]),
     ...(t ? [...threadPictureEntries(t, hubs), threadOpenEntry(t)] : []),
   ];
 }
-export function threadMenu(e: { preventDefault(): void; clientX: number; clientY: number }, key: string, t: Thread | null | undefined, unread: number, onOpen: (key: string) => void): void {
+export function threadMenu(
+  e: { preventDefault(): void; clientX: number; clientY: number },
+  key: string,
+  t: Thread | null | undefined,
+  unread: number,
+  onOpen: (key: string) => void,
+  orgs?: readonly LocalOrgtreeOrg[],
+): void {
   e.preventDefault();
-  openMenu(e.clientX, e.clientY, threadEntries(key, t, unread, onOpen));
+  openMenu(e.clientX, e.clientY, threadEntries(key, t, unread, onOpen, orgs));
 }
