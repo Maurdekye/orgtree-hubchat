@@ -334,3 +334,88 @@ test("canReactOn + chatwindow: full reload updates older row holders beyond WIND
   assert.equal(canReactOn(reloaded[0], { ...baseCtx, pinnedHub: null }).ok, true);
   assert.equal(canReactOn(reloaded[0], { ...baseCtx, pinnedHub: modernHub.url }).ok, true);
 });
+
+test("offline emoji catalog exposes all 9 Unicode categories, CLDR search, and skin-tone application", async () => {
+  const { EMOJI_CATEGORIES, SKIN_TONES, applySkinTone, getEmojiEntries } = await import("../src/lib/emojiData.ts");
+  const { searchEmojis } = await import("../src/lib/emojiPicker.ts");
+
+  const entries = getEmojiEntries();
+  assert.equal(EMOJI_CATEGORIES.length, 9);
+  assert.equal(SKIN_TONES.length, 6);
+  assert.ok(entries.length >= 1800, `expected >= 1800 base emojis, got ${entries.length}`);
+
+  // Exact short name ranks first
+  const fire = searchEmojis("fire", entries);
+  assert.equal(fire[0]?.emoji, "🔥");
+
+  // Multi-word & shortcode-style search
+  const thumbs = searchEmojis(":thumbs_up:", entries);
+  assert.equal(thumbs[0]?.emoji, "👍");
+
+  // Keyword match (CLDR keyword)
+  const rocket = searchEmojis("space", entries);
+  assert.ok(rocket.some((e) => e.emoji === "🚀"), "expected 🚀 in 'space' keyword results");
+
+  // Literal emoji search
+  const literal = searchEmojis("🎉", entries);
+  assert.equal(literal[0]?.emoji, "🎉");
+
+  // Skin-tone application: single-slot, text-default base (drops FE0F), and 2-slot ZWJ
+  const thumbsEntry = entries.find((e) => e.emoji === "👍")!;
+  assert.equal(applySkinTone(thumbsEntry, 0), "👍");
+  assert.equal(applySkinTone(thumbsEntry, 3), "👍🏽");
+  const pointUp = entries.find((e) => e.emoji === "☝️")!;
+  assert.equal(applySkinTone(pointUp, 3), "☝🏽");
+  const holdHands = entries.find((e) => e.emoji === "🧑‍🤝‍🧑")!;
+  assert.equal(applySkinTone(holdHands, 3), "🧑🏽‍🤝‍🧑🏽");
+  // Non-tone-capable stays unchanged
+  const fireEntry = entries.find((e) => e.emoji === "🔥")!;
+  assert.equal(applySkinTone(fireEntry, 3), "🔥");
+});
+
+test("recent reactions store most-recent-first up to 24, deduplicate, and skin tone persists locally", async () => {
+  const {
+    MAX_RECENT_EMOJIS,
+    loadRecentEmojis,
+    recordRecentEmoji,
+    loadSkinTone,
+    saveSkinTone,
+    clampFullPickerRect,
+  } = await import("../src/lib/emojiPicker.ts");
+
+  const mem = new Map<string, string>();
+  const storage = {
+    getItem: (k: string) => mem.get(k) ?? null,
+    setItem: (k: string, v: string) => { mem.set(k, v); },
+  };
+
+  assert.equal(MAX_RECENT_EMOJIS, 24);
+  assert.deepEqual(loadRecentEmojis(storage), []);
+
+  // Record 26 distinct emojis -> capped at 24, newest first
+  const sample = ["👍", "❤️", "😂", "😮", "😢", "👀", "✅", "🔥", "🚀", "🎉", "🙏", "👏", "🤔", "💯", "✨", "😎", "🥳", "🤝", "💡", "⚡", "🧠", "📌", "🛠️", "🧪", "🌈", "🫶"];
+  for (const em of sample) recordRecentEmoji(em, storage);
+  const recent = loadRecentEmojis(storage);
+  assert.equal(recent.length, 24);
+  assert.equal(recent[0], "🫶");
+  assert.equal(recent[23], "😂"); // 👍 and ❤️ evicted
+
+  // Re-recording an existing emoji moves it to front without duplicates
+  recordRecentEmoji("🔥", storage);
+  const moved = loadRecentEmojis(storage);
+  assert.equal(moved.length, 24);
+  assert.equal(moved[0], "🔥");
+  assert.equal(moved.filter((x) => x === "🔥").length, 1);
+
+  // Skin tone persistence and bounds validation
+  assert.equal(loadSkinTone(storage), 0);
+  saveSkinTone(4, storage);
+  assert.equal(loadSkinTone(storage), 4);
+  saveSkinTone(99, storage);
+  assert.equal(loadSkinTone(storage), 0);
+
+  // Full picker clamping stays below 32px titlebar and inside viewport
+  const pos = clampFullPickerRect({ left: 950, right: 980, top: 40, bottom: 70 }, { width: 348, height: 408 }, { width: 1000, height: 700 });
+  assert.ok(pos.x >= 8 && pos.x + 348 <= 1000 - 8, `x out of bounds: ${pos.x}`);
+  assert.ok(pos.y >= 40 && pos.y + 408 <= 700 - 8, `y out of bounds: ${pos.y}`);
+});
