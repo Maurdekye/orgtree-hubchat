@@ -26,6 +26,7 @@ import { Composer, type ComposerApi } from "./Composer";
 import { BlockBar, LockBar, blockEntry } from "./Block";
 import { canMessage } from "../lib/lockdown";
 import { refreshKey, useRestoredRefreshState, useRefreshState } from "../lib/refresh";
+import { useFollowBottom } from "../lib/usefollowbottom";
 import { HubHelpLink } from "./HubHelp";
 import { HubChip, pickMoveTarget, routeLabel, routeVia } from "./HubPicker";
 import { MessageView } from "./MessageView";
@@ -70,8 +71,10 @@ interface Props {
    *  were sent, so the selection they came from goes. */
   onForward?: (ids: string[], done: () => void) => void;
   /** Contact info requests a scroll/highlight, including an older page. A new
-   *  object permits repeating the same target after reopening the panel. */
-  showMessage?: { id: string } | null;
+   *  object permits repeating the same target after reopening the panel.
+   *  `open`: this is where the chat opens (its waiting question, the message just forwarded into it), not a jump the
+   *  reader asked for: a chat that opens on its last message goes on following (docs/follow-bottom.md). */
+  showMessage?: { id: string; open?: boolean } | null;
 }
 
 export function Conversation({ peer, onBack, onInfo, onOpenAddr, onLeaveClosed, onContactInfo, onContact, infoOn, onMenu, onCloseDm, onForward, showMessage }: Props) {
@@ -121,16 +124,16 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onLeaveClosed, 
   const hlRef = useRef(hl);
   hlRef.current = hl;
   const [extra, setExtra] = useState<Record<string, Message | null>>({});
-  const tl = useRef<HTMLDivElement>(null);
-  const pinned = useRef(true);
-  const lastTop = useRef(0); // the timeline's scrollTop at its last scroll event
-  const jumpHold = useRef(false);
-  // the user's own scrolling gesture (touch, wheel, keys, the scrollbar) and its momentum: while it lasts, a scroll
-  // event is the user's, however small (docket hubchat-mobile-chat-sticks-to-the-bottom-too-har)
-  const touching = useRef(false);
-  const gestureUntil = useRef(0);
-  useRefreshState(refreshId, () => ({count:msgs.length,top:tl.current?.scrollTop ?? 0,pinned:pinned.current}));
-  const [far, setFar] = useState(false);
+  const tl = useRef<HTMLDivElement | null>(null);
+  // The timeline follows its newest message through the follow-bottom module Hubchat shares with Orgtree
+  // (lib/followbottom.ts, docs/follow-bottom.md). The module alone writes the timeline's scrollTop: a jump is
+  // feed.reveal, the first placement feed.open, "to the newest" feed.follow. `afterScroll` is this view's own work
+  // on a scroll event, after the module has dealt with it.
+  const afterScroll = useRef<() => void>(() => {});
+  const feed = useFollowBottom({ identity: peer, rows: ".tl-inner > [id^='m-']", onScroll: () => afterScroll.current() });
+  const feedScroller = feed.scroller;
+  const setTl = useCallback((el: HTMLDivElement | null) => { tl.current = el; feedScroller(el); }, [feedScroller]);
+  useRefreshState(refreshId, () => { const s = feed.snapshot(); return { count: msgs.length, top: s?.top ?? 0, pinned: s?.following ?? true }; });
   const newMark = useRef<{ peer: string; id: string | null } | null>(null);
   const [, setNewMarkCleared] = useState(0);
   useEffect(() => onMarkedRead(peer, () => {
@@ -138,7 +141,7 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onLeaveClosed, 
     setNewMarkCleared((n) => n + 1);
   }), [peer]);
 
-  useEffect(() => { setSel([]); setHl(null); pinned.current = true; }, [peer]);
+  useEffect(() => { setSel([]); setHl(null); }, [peer]);
 
   // Scan setup code: where linking this address with the org stands (a
   // chat-level note, hubchat-opus 11:38Z), read again as messages come
@@ -231,63 +234,41 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onLeaveClosed, 
     const card = cardOf(m); if (card) pick(peer, m.id, label, card.multiple);
   }, [peer]);
 
-  // keep pinned to the newest message while at the bottom
+  // The first placement of the chat, then every change of its rows (docs/follow-bottom.md). It opens where a refresh
+  // left it, else on the "new messages" line, else at the newest; where that leaves the end in view it follows from
+  // the start (a chat that fits used to open with following off, and stayed so once it overflowed).
+  const placed = useRef(false);
+  const known = useRef<Set<string>>(new Set());
+  const { changed: feedChanged, open: feedOpen, restore: feedRestore } = feed;
   useLayoutEffect(() => {
-    const el = tl.current; if (!el || !loaded) return;
-    if (restoreScroll.current) {
+    if (!loaded) { feedChanged(); return; }
+    if (!placed.current) {
+      placed.current = true;
+      known.current = new Set(msgs.map((m) => m.id));
       const saved = restoreScroll.current; restoreScroll.current = undefined;
-      pinned.current = saved.pinned; el.scrollTop = saved.pinned ? el.scrollHeight : saved.top;
-      el.dataset.opened = peer; return;
+      if (saved) { feedRestore({ following: saved.pinned, top: saved.top }); return; }
+      const nm = newMark.current?.id;
+      feedOpen(nm && document.getElementById("m-" + nm) ? { mark: "m-" + nm, offset: 120 } : {});
+      return;
     }
-    const nm = newMark.current?.id && document.getElementById("m-" + newMark.current.id);
-    if (nm && pinned.current === true && el.dataset.opened !== peer) { el.scrollTop = Math.max(0, nm.offsetTop - 120); pinned.current = false; }
-    else if (pinned.current) el.scrollTop = el.scrollHeight;
-    el.dataset.opened = peer;
-  }, [msgs, loaded, peer, replies]);
-  useEffect(() => {
-    const el = tl.current; if (!el || !window.ResizeObserver) return;
-    const ro = new ResizeObserver(() => { if (pinned.current) el.scrollTop = el.scrollHeight; });
-    ro.observe(el); if (el.firstElementChild) ro.observe(el.firstElementChild);
-    return () => ro.disconnect();
-  }, [peer]);
-  // older history a page at a time, as the top comes near (user 23:46Z),
-  // keeping what is on screen where it was
-  // The anchor is the first message in view and how far below the top it
-  // sits: it stays there however the rest of the timeline changes height
-  // meanwhile. (Keeping the distance from the bottom lost a jump's original
-  // when rows below it changed in the same commit, coordinator 2026-11-23.)
-  // It holds until the older page is in (the oldest row changes).
-  // the message a jump just showed: an older page arriving during the jump's smooth scroll keeps it centred
-  // (restoring the anchor stops the smooth scroll midway: a question card was left ~59 px above the top,
-  // docket hubchat-desktop-jumping-to-a-waiting-question-ca)
-  const flashed = useRef<{ el: HTMLElement; until: number } | null>(null);
-  // `done`: the page is in. An anchor whose page brought no row of its own (every row was shown already: a row
-  // sync moved earlier, a hub's clock ahead of ours) goes then, or it would hold every later change of the list
-  // (a send) where the page was asked for (docket hubchat-on-the-frame-sending-a-message-jumps-the).
-  const anchor = useRef<({ id: string; off: number } | { h: number; t: number }) & { first: string | undefined; done?: boolean } | null>(null);
+    // what came in at the tail (the jump control counts it for a reader further up): an older page, an edit, a
+    // receipt or our own message is none
+    const arrived: string[] = [];
+    let fresh = 0;
+    for (let i = msgs.length - 1; i >= 0 && !known.current.has(msgs[i].id); i--) { fresh++; if (!msgs[i].outgoing) arrived.push(msgs[i].id); }
+    if (fresh === msgs.length) arrived.length = 0; // nothing shown before is left: the list was replaced
+    known.current = new Set(msgs.map((m) => m.id));
+    feedChanged({ arrived });
+  }, [msgs, loaded, peer, replies, typingNow, loadingOlder, unreachable.length, setup, sel.length, feedChanged, feedOpen, feedRestore]);
+  // older history a page at a time, as the top comes near (user 23:46Z). What is on screen stays where it is: the
+  // module keeps the reader's row through the page, against where the reader is when the page lands; while the chat
+  // follows there is no row to keep and the newest stays in view (a short chat's older page used to pull it up).
   const olderBusy = useRef(false);
-  const oldest = useRef<string | undefined>(undefined);
-  oldest.current = msgs[0]?.id;
   const older = useCallback(() => {
-    const el = tl.current; if (!el || olderBusy.current) return;
+    if (olderBusy.current) return;
     olderBusy.current = true;
-    const top = el.getBoundingClientRect().top;
-    const inView = [...el.querySelectorAll<HTMLElement>(".tl-inner > [id^='m-']")].find((r) => r.getBoundingClientRect().bottom > top);
-    anchor.current = inView ? { id: inView.id, off: inView.getBoundingClientRect().top - top, first: oldest.current } : { h: el.scrollHeight, t: el.scrollTop, first: oldest.current };
-    void loadOlder().then((p) => { if (!p.length) anchor.current = null; else if (anchor.current) anchor.current.done = true; }).finally(() => { olderBusy.current = false; });
+    void loadOlder().finally(() => { olderBusy.current = false; });
   }, [loadOlder]);
-  useLayoutEffect(() => {
-    const el = tl.current, a = anchor.current;
-    if (!el || !a) return;
-    if (msgs[0]?.id !== a.first) anchor.current = null;
-    else if (a.done) { anchor.current = null; return; }
-    if ("id" in a) {
-      const row = document.getElementById(a.id);
-      if (row) el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top - a.off;
-    } else el.scrollTop = el.scrollHeight - a.h + a.t;
-    const f = flashed.current;
-    if (f && jumpHold.current && f.el.isConnected && performance.now() < f.until) f.el.scrollIntoView({ block: "center", behavior: "auto" });
-  }, [msgs]);
   // a hub whose older messages couldn't be loaded is back: go on from it
   const backOnline = unreachable.some((u) => hubByUrl(hubs, u)?.state === "connected");
   useEffect(() => {
@@ -307,66 +288,38 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onLeaveClosed, 
   // doesn't stay mounted and slow everything after (user 2026-11-23). Not while
   // a selection, a highlighted message or a jump needs older rows.
   const trimNow = () => {
-    if (pinned.current && msgs.length > TRIM_AT && !sel.length && !hl && !jumpTo.current && !loadingOlder && !olderBusy.current) trim(TRIM_KEEP);
+    if (msgs.length > TRIM_AT && !sel.length && !hl && !jumpTo.current && !loadingOlder && !olderBusy.current && feed.canTrim()) trim(TRIM_KEEP);
   };
   const trimRef = useRef(trimNow);
   trimRef.current = trimNow;
   useEffect(() => { trimRef.current(); }, [msgs.length, sel.length, hl, loadingOlder]);
-  const onScroll = () => {
+  afterScroll.current = () => {
     const el = tl.current; if (!el) return;
-    const gap = el.scrollHeight - el.scrollTop - el.clientHeight;
-    // after a jump the view stays where the jump put it until the user moves
-    // it: the smooth scroll's first event comes still at the bottom, and a
-    // resize meanwhile would pull it back down (and trimming could follow)
-    // Only the view moving up unpins it (user 2026-11-27 "it always starts scrolled a little bit up from the
-    // bottom"): a scroll event that didn't move up is the pin's own, arriving after content below grew in the
-    // meantime (pictures, mention marks, a narrower window), so it follows the new bottom instead.
-    const movedUp = el.scrollTop < lastTop.current - 1;
-    const wentUp = el.scrollTop < lastTop.current;
-    const wentDown = el.scrollTop > lastTop.current;
-    lastTop.current = el.scrollTop;
-    if (touching.current || performance.now() < gestureUntil.current) {
-      // The user's gesture (user 2026-11-28 "too sticky to the bottom now"): any step up off the bottom unpins at
-      // once, however small (a slow touch drag moves well under a pixel per event; a 3 px move must not be pulled
-      // back either), and nothing pulls the view back until the user moves down to the bottom again (under 1 px:
-      // a fractional zoom can leave a sub-pixel gap at the true bottom). An event that didn't move changes nothing.
-      // Momentum keeps the gesture going.
-      gestureUntil.current = Math.max(gestureUntil.current, performance.now() + 300);
-      if (wentUp && gap > 0) pinned.current = false;
-      else if (wentDown && gap < 1) pinned.current = true;
-      setFar(gap > 300);
-    } else if (pinned.current && !movedUp && !jumpHold.current) {
-      if (gap > 1) { el.scrollTop = el.scrollHeight; lastTop.current = el.scrollTop; }
-      setFar(false);
-    } else { pinned.current = gap < 80 && !jumpHold.current; setFar(gap > 300); }
     if (el.scrollTop < 400 && more && !loadingOlder) older();
     trimNow();
   };
-  const toBottom = () => { const el = tl.current; if (el) { jumpHold.current = false; el.scrollTop = el.scrollHeight; pinned.current = true; setFar(false); } };
-  const userMoves = () => { jumpHold.current = false; gestureUntil.current = performance.now() + 1000; };
-  const gestureHandlers = {
-    onTouchStart: () => { touching.current = true; userMoves(); },
-    onTouchEnd: () => { touching.current = false; userMoves(); },
-    onTouchCancel: () => { touching.current = false; userMoves(); },
-    onWheel: (e: React.WheelEvent) => { userMoves(); if (e.deltaY < 0 && (tl.current?.scrollTop ?? 0) > 0) pinned.current = false; },
-  };
+  const toBottom = () => feed.follow();
 
-  const flash = (el: HTMLElement, smooth = true) => {
-    jumpHold.current = true;
-    flashed.current = { el, until: performance.now() + 1500 };
-    el.scrollIntoView({ block: "center", behavior: smooth ? "smooth" : "auto" });
+  // A jump to a message. One the reader asked for (a reply's quote, Contact info's "Show in chat") holds the message
+  // where the jump put it, also when it is the last one, until the reader scrolls, sends or presses the jump
+  // control. `opening`: the place the chat opens at (its waiting question, a forwarded message): it follows when
+  // that leaves the end in view.
+  const flash = (id: string, smooth: boolean, opening: boolean) => {
+    const el = document.getElementById("m-" + id); if (!el) return;
+    if (opening) feed.open({ mark: "m-" + id, center: true }); else feed.reveal("m-" + id, { smooth });
     el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash");
     setTimeout(() => el.classList.remove("flash"), 1500);
   };
   // a reply's original further back: older pages until it shows
-  const jumpTo = useRef<string | null>(null);
+  const jumpTo = useRef<{ id: string; opening: boolean } | null>(null);
   const jumpEpoch = useRef(0);
   useEffect(() => () => { jumpEpoch.current++; jumpTo.current = null; }, [peer, showMessage]);
-  const jump = useCallback(async (id: string) => {
+  const flashRef = useRef(flash);
+  flashRef.current = flash;
+  const jumpAt = useCallback(async (id: string, opening: boolean) => {
     const mine = ++jumpEpoch.current;
-    const el = document.getElementById("m-" + id);
-    if (el) { jumpTo.current = null; pinned.current = false; flash(el); return; }
-    jumpTo.current = id;
+    if (document.getElementById("m-" + id)) { jumpTo.current = null; flashRef.current(id, true, opening); return; }
+    jumpTo.current = { id, opening };
     let before: Message | undefined;
     for (let i = 0; i < 400; i++) {
       const p = await loadOlder(before);
@@ -375,16 +328,16 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onLeaveClosed, 
       before = p[0];
     }
   }, [loadOlder]);
+  const jump = useCallback((id: string) => void jumpAt(id, false), [jumpAt]);
   const handledJump = useRef<typeof showMessage>(null);
   useEffect(() => {
     if (!showMessage || handledJump.current === showMessage || !loaded || loadingOlder) return;
     handledJump.current = showMessage;
-    void jump(showMessage.id);
-  }, [showMessage, loaded, loadingOlder, jump]);
+    void jumpAt(showMessage.id, !!showMessage.open);
+  }, [showMessage, loaded, loadingOlder, jumpAt]);
   useLayoutEffect(() => {
-    const id = jumpTo.current; if (!id) return;
-    const el = document.getElementById("m-" + id);
-    if (el) { jumpTo.current = null; pinned.current = false; flash(el, false); }
+    const j = jumpTo.current; if (!j) return;
+    if (document.getElementById("m-" + j.id)) { jumpTo.current = null; flashRef.current(j.id, false, j.opening); }
   }, [msgs]);
   const del = useCallback((m: Message) => {
     api.deleteMessage(m.id).then(() => { reload(); void refreshChats(); setSel([]); }, (e) => toast(errText(e)));
@@ -483,10 +436,13 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onLeaveClosed, 
   // newer, Tab past the newest and Esc go back to the box, R replies. Only
   // bubbles count (msgs): no day lines, "new messages" line or system notes.
   const growFrom = useRef<string | null>(null);
+  const feedStep = feed.step;
   const show = useCallback((id: string) => {
     setHl(id);
-    document.getElementById("m-" + id)?.scrollIntoView({ block: "nearest" });
-  }, []);
+    // into view if it is not, as the reader's own scrolling with the keys: a step up reads there, a step back down
+    // to the newest message follows again; a message already in view changes nothing
+    feedStep("m-" + id);
+  }, [feedStep]);
   const leaveHl = () => { growFrom.current = null; setHl(null); };
   const backToBox = () => { leaveHl(); comp.current?.focus(); };
   // the right-click menu of the highlighted message, from the keyboard (Menu key, Shift+F10)
@@ -767,7 +723,7 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onLeaveClosed, 
   else if (threadInfo?.of && box.current.of !== threadInfo.of) box.current = { peer, of: threadInfo.of, n: box.current.n + 1 };
   noteThreadOf(peer, threadInfo?.of);
   const composer = <Composer key={box.current.n} of={box.current.of} via={route?.pinned ?? route?.next ?? null} ref={comp} peer={peer} c={c} hubs={hubs} msgs={msgs} replies={replies} picked={picked} cardState={cardState} pos={pos} onRemoveReply={(id) => removeReply(peer, id)} onUnpick={(id) => unpick(peer, [id])} onCancelReply={() => setReplies(peer, [])}
-    onSent={(m) => { sentDraftAnswers(peer, m); pinned.current = true; refresh(); }} onUnsendLast={unsendLast} off={off} />;
+    onSent={(m) => { sentDraftAnswers(peer, m); feed.follow(); refresh(); }} onUnsendLast={unsendLast} off={off} />;
   // either side blocks the other (Mail hub 2.6.0): the composer gives way to the bar that says so
   // a block wins; then a lockdown that doesn't list us (Mail hub 2.6.0): they can't be messaged
   const blockBar = c?.blocked || c?.blocked_by ? <BlockBar peer={contact} c={c} /> : !canMessage(c) ? <LockBar peer={contact} c={c} /> : null;
@@ -779,7 +735,10 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onLeaveClosed, 
   const leftover = !!threadName && isLeftover(threadName);
   const leftBar = threadBar(THREAD_LEFT_NOTE);
   const bottom = blockBar ?? (leftover ? leftBar : threadGone ? threadBar(THREAD_GONE_NOTE) : threadInfo && !threadInfo.open ? <>{threadBar(THREAD_CLOSED_NOTE)}{composer}</> : composer);
-  const jumpBtn = <button className={"jump" + (far ? "" : " hide")} onClick={toBottom} title="Jump to the newest message" aria-label="Jump to the newest message"><Icon name="arrow_down" /></button>;
+  // one rule in every feed (docs/follow-bottom.md): it shows while the reader reads and the end is further than the
+  // blank bottom padding or something new is below, and it counts the new messages
+  const newBelow = feed.newBelow > 99 ? "99+" : String(feed.newBelow);
+  const jumpBtn = <button className={"jump" + (feed.showJump ? "" : " hide")} onClick={toBottom} title="Jump to the newest message" aria-label={"Jump to the newest message" + (feed.newBelow ? ", " + newBelow + " new" : "")}><Icon name="arrow_down" />{feed.newBelow ? <span className="badge" data-new-below={feed.newBelow}>{newBelow}</span> : null}</button>;
   const copyAddr = () => copyText("@net:" + contact, "Address copied");
   // desktop right-click on the header's avatar or name (user 2026-11-10): what a click does, Copy mention, Mark read (when unread), Re-fetch, Close DM
   // Inside a thread: Copy mention (org-contact, non-leftover threads only) right next to Copy link (non-leftover).
@@ -921,7 +880,7 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onLeaveClosed, 
         ) : null}
         <FileBackgroundBanner />
         <div className="tl-wrap">
-          <div className="timeline" ref={tl} onScroll={onScroll} {...touch} {...gestureHandlers}><div>{rows}{typingNow ? <TypingRow name={name} /> : null}</div></div>
+          <div className="timeline" ref={setTl} {...touch}><div className="tl-inner" ref={feed.content}>{rows}{typingNow ? <TypingRow name={name} /> : null}</div></div>
           {jumpBtn}
         </div>
         {bottom}
@@ -953,10 +912,10 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onLeaveClosed, 
         {onCloseDm ? <button className="icon-btn" onClick={onCloseDm} title="Close DM (keep history)" aria-label="Close DM"><Icon name="close" /></button> : null}
       </div>
       <div className="tl-wrap">
-        <div className="timeline scroll" ref={tl} onScroll={onScroll} tabIndex={platform === "desktop" ? -1 : undefined} role="region" aria-label={"Messages with " + name}
+        <div className="timeline scroll" ref={setTl} tabIndex={platform === "desktop" ? -1 : undefined} role="region" aria-label={"Messages with " + name}
           onContextMenu={(e) => { if (hlRef.current && e.target === e.currentTarget) { e.preventDefault(); menuOnHl(); } }}
-          onMouseDown={() => { userMoves(); if (hlRef.current) leaveHl(); }} {...gestureHandlers} onKeyDown={userMoves}
-          onBlur={(e) => { if (hlRef.current && document.hasFocus() && !e.currentTarget.contains(e.relatedTarget as Node | null)) leaveHl(); }}><div className="tl-inner">{rows}{typingNow ? <TypingRow name={name} /> : null}</div></div>
+          onMouseDown={() => { if (hlRef.current) leaveHl(); }}
+          onBlur={(e) => { if (hlRef.current && document.hasFocus() && !e.currentTarget.contains(e.relatedTarget as Node | null)) leaveHl(); }}><div className="tl-inner" ref={feed.content}>{rows}{typingNow ? <TypingRow name={name} /> : null}</div></div>
         {jumpBtn}
         {dragging ? <DropZone lim={limitFor(c, hubs, threadName ? threadInfo?.hubs ?? [] : null, route?.pinned ?? route?.next)} /> : null}
       </div>

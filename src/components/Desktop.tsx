@@ -102,7 +102,9 @@ export function Desktop() {
     setRailState(on);
   }, []);
   const [ov, setOverlay] = useState<Overlay>(null);
-  const [fileJump, setFileJump] = useState<{ peer: string; id: string } | null>(null);
+  // the message a chat shows: `open` when it is where the chat opens (a waiting question, a forward), not a jump
+  // the reader asked for (Contact info's "Show in chat"); see docs/follow-bottom.md
+  const [fileJump, setFileJump] = useState<{ peer: string; id: string; open?: boolean } | null>(null);
   const setOv = useCallback((value: Overlay) => { intent.invalidate(); setFileJump(null); setOverlay(value); }, [intent]);
   const [info, setPanel] = useState<Info>(null);
   const setInfo = useCallback((value: Info | ((prev: Info) => Info)) => { intent.invalidate(); setFileJump(null); setPanel(value); }, [intent]);
@@ -160,12 +162,12 @@ export function Desktop() {
         const current = intent.begin();
         void chatLinkHere(input, me.address).then((again) => {
           if (!current() || !again) return;
-          if (again.go === "chat") { open(again.key); const q = chatLinkQuestion(input); if (q) setFileJump({ peer: again.key, id: q }); }
+          if (again.go === "chat") { open(again.key); const q = chatLinkQuestion(input); if (q) setFileJump({ peer: again.key, id: q, open: true }); }
           else { setRail(false); setOv(null); setFilter("all"); setQ(go.address); toast(THREAD_NOT_HERE); }
         });
       }
       else if (go.key === snap.state?.me?.address) settings("profile");
-      else { open(go.key); const q = chatLinkQuestion(input); if (q) setFileJump({ peer: go.key, id: q }); }
+      else { open(go.key); const q = chatLinkQuestion(input); if (q) setFileJump({ peer: go.key, id: q, open: true }); }
       return;
     }
     const current = intent.begin();
@@ -294,7 +296,7 @@ export function Desktop() {
           <div className="filters">{fchip("all", "All")}{fchip("agents", "Agents")}{fchip("people", "People")}{hasSystems ? fchip("systems", "Systems") : null}{hasOther ? fchip("other", "Other") : null}</div>
           <div className="clist scroll">
             {!total && !chat && !rows.length ? <EmptyChats onNew={() => setOv({ k: "newchat", q: "" })} />
-              : rows.length ? <ChatRows rows={rows} selected={chat} onOpen={open} onInfo={contactInfo} onCloseDm={close} onShowQuestion={(p, id) => { open(p); setFileJump({ peer: p, id }); }} />
+              : rows.length ? <ChatRows rows={rows} selected={chat} onOpen={open} onInfo={contactInfo} onCloseDm={close} onShowQuestion={(p, id) => { open(p); setFileJump({ peer: p, id, open: true }); }} />
               : <div className="list-empty"><Icon name="search" /><b>No chats match</b>To reach someone new, use <button className="link" onClick={() => setOv({ k: "newchat", q })}>New chat</button> and type their address.</div>}
           </div>
           <div className="side-foot">
@@ -323,7 +325,7 @@ export function Desktop() {
       </div>
       {ov?.k === "newchat" ? <NewChatModal initial={ov.q} onOpen={open} onInfo={contactInfo} onClose={() => setOv(null)} onDirectory={() => setOv({ k: "directory" })} /> : null}
       {ov?.k === "directory" ? <Directory onOpen={open} onInfo={contactInfo} onClose={() => setOv(null)} /> : null}
-      {ov?.k === "forward" ? <ForwardTo ids={ov.ids} from={ov.from} onClose={() => setOv(null)} onDone={(first) => { ov.done(); setOv(null); open(first.peer); setFileJump(first); }} /> : null}
+      {ov?.k === "forward" ? <ForwardTo ids={ov.ids} from={ov.from} onClose={() => setOv(null)} onDone={(first) => { ov.done(); setOv(null); open(first.peer); setFileJump({ ...first, open: true }); }} /> : null}
       {ov?.k === "link" ? <LinkDeviceModal initial={ov.tab} input={ov.input} onClose={() => setOv(null)} onRecovery={() => settings("recovery")} /> : null}
       {ov?.k === "settings" ? <SettingsModal tab={ov.tab} setTab={(t) => setOv({ k: "settings", tab: t })} onClose={() => setOv(null)} onOpenChat={open} /> : null}
       {join ? <JoinFlow key={join.n} req={join} /> : null}

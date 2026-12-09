@@ -132,6 +132,7 @@
 .comp-meta .count { margin-left: auto; }
 .comp-meta .count.warn { color: var(--warn); } .comp-meta .count.bad { color: var(--bad); font-weight: 600; }
 .jump { position: absolute; right: 14px; bottom: 26px; width: 40px; height: 40px; border-radius: 50%; border: 0; background: var(--panel); color: var(--ink); display: flex; align-items: center; justify-content: center; box-shadow: var(--shadow); z-index: 4; }
+.jump .badge { position: absolute; top: -8px; right: -6px; }
 .chat-start { text-align: center; padding: 26px 14px 8px; color: var(--dim); font-size: 13.5px; }
 .chat-start .av { margin-bottom: 10px; }
 .chat-start b { display: block; color: var(--ink-strong); font-size: 17px; margin-bottom: 4px; }

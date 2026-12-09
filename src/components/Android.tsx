@@ -200,7 +200,9 @@ export function Android() {
   useLauncherTheme();
   const intent = useNavigationIntent();
   const [stack, setStack] = useState<Scr[]>([{ s: "chats" }]);
-  const [fileJump, setFileJump] = useState<{ peer: string; id: string } | null>(null);
+  // the message a chat shows: `open` when it is where the chat opens (a waiting question, a forward), not a jump
+  // the reader asked for (Contact info's "Show in chat"); see docs/follow-bottom.md
+  const [fileJump, setFileJump] = useState<{ peer: string; id: string; open?: boolean } | null>(null);
   const [dir, setDir] = useState<"enter" | "back" | "">("");
   const depth = useRef(1);
   const top = stack[stack.length - 1];
@@ -418,7 +420,7 @@ export function Android() {
   const openChat = useCallback((a: string) => go({ s: "conv", p: a }), [go]);
   // after a forward the chat it went to takes the place of Forward to, at the forward (USER 2026-11-30
   // m532a18ff0027): Back from it goes to the chat it came from, as Back from Forward to did
-  const forwarded = useCallback((first: { peer: string; id: string }) => {
+  const forwarded = useCallback((first: { peer: string; id: string; open?: boolean }) => {
     intent.invalidate();
     closeMenu();
     const st = stackRef.current;
@@ -452,7 +454,7 @@ export function Android() {
 
   let screen;
   switch (top.s) {
-    case "chats": screen = <Chats go={go} close={close} showQuestion={(p, id) => { go({ s: "conv", p }); setFileJump({ peer: p, id }); }} />; break;
+    case "chats": screen = <Chats go={go} close={close} showQuestion={(p, id) => { go({ s: "conv", p }); setFileJump({ peer: p, id, open: true }); }} />; break;
     case "conv": {
       const p = top.p;
       const contact = () => go({ s: "info", p });
@@ -473,7 +475,7 @@ export function Android() {
     }} />; break;
     case "newchat": screen = <NewChatScreen back={back} open={openChat} dir={() => go({ s: "directory" })} />; break;
     // back to the chat either way: sent, or given up
-    case "forward": screen = <ForwardTo ids={top.ids} from={top.p} onClose={back} onDone={forwarded} />; break;
+    case "forward": screen = <ForwardTo ids={top.ids} from={top.p} onClose={back} onDone={(first) => forwarded({ ...first, open: true })} />; break;
     case "directory": return <Shell dir={dir} k="directory"><Directory onOpen={openChat} onBack={back} /></Shell>;
     case "settings": return <Shell dir={dir} k="settings"><SettingsList onOpen={(tab) => go({ s: "set", tab })} onBack={back} /></Shell>;
     case "set": screen = (
