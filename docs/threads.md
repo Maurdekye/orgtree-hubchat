@@ -13,7 +13,7 @@ main conversation, exactly as before threads, and `<address>/<thread>` for a thr
 
 - Whatever is per conversation goes by the **key**: messages, drafts, unread counts, typing, the send queue, the
   `peer` of a command or an event, what `api.uiState` reports as on screen, Mark read, Re-fetch.
-- **Hub pinning is per contact** (user 2026-12-07) and **moves open threads automatically** (user 2026-12-08): pinning or unpinning a hub in the main chat or inside any thread sets the contact's one pin (`chat_hub` keyed by contact address, per-device; store migration 31 drops legacy per-thread pins, promoting a thread pin when the main chat had none only if every pinned thread of that contact agrees on the same hub, otherwise leaving the contact unpinned). Switching the pin to Hub B durably queues moves (`pending_thread_moves`, migration 32) for every currently **open** thread of that contact that Hub B does not yet hold (active thread first, then threads with queued messages; closed threads stay untouched until explicitly reopened). For each move Hubchat creates (or `409`-adopts, reopening if closed) the thread on Hub B with a persistent `op` token, preserves `Thread.of`, atomically extends `messages.thread_ids` on unsent outgoing rows so queued messages and staged attachments drain over Hub B even while the old hub is down, mirrors the cached thread picture with its exact revision, and leaves the old hub untouched (client-merged local history, zero Mail hub protocol change). Outbound thread traffic (creates, sends, attachments, typing, read receipts, reactions, thread reopen, active-thread reporting, thread pictures) routes strictly over the pinned hub with no silent fallback, and queued/retried paths re-check the current pin at drain time (queued reactions whose message is not on the pinned hub stay queued in a visible waiting state). Explicit Close converges across all connected holding hubs, and multi-hub `open` state merges by latest clock-offset-normalized `state_at` (open wins exact ties) so closing a moved thread converges even while the old hub is offline. Unsend (`cancel_send`) is not pin traffic and stays unchanged: it withdraws an already-sent message from the hub(s) it went over and refills the message box, independent of the current pin. In Automatic mode, clients follow the hub of the newest message in either direction, never auto-creating threads on blips; when an open thread's holding hub(s) are disconnected while another connected hub supports threads, the conversation shows a one-click `"Move to <hub>"` banner. Inside a thread, `HubPicker` shows the inherited pin labelled `"Following main chat's pin"`, notes `"Will move open threads here"` (or `"Doesn't support threads"` on <2.7.0 hubs), and explains that it applies to the main chat and all threads.
+- **Hub pinning is per contact** (user 2026-12-07) and **moves open threads automatically** (user 2026-12-08): pinning or unpinning a hub from the main chat or any thread (desktop header `via <hub>` chip; Android `⋮` menu **Send through…**) sets the contact's one pin (`chat_hub` keyed by contact address, per-device; store migration 31 drops legacy per-thread pins, promoting a thread pin when the main chat had none only if every pinned thread of that contact agrees on the same hub, otherwise leaving the contact unpinned). Switching the pin to Hub B durably queues moves (`pending_thread_moves`, migration 32) for every currently **open** thread of that contact that Hub B does not yet hold (active thread first, then threads with queued messages; closed threads stay untouched until explicitly reopened). For each move Hubchat creates (or `409`-adopts, reopening if closed and no local close is pending) the thread on Hub B with a persistent `op` token, preserves `Thread.of`, atomically extends `messages.thread_ids` on unsent outgoing rows (`queued`/`sending`/`failed`) so queued messages and staged attachments drain over Hub B even while the old hub is down, best-effort mirrors the locally cached thread picture (or a newer removal) with its exact revision only when Hub B advertises `thread_pictures` and remains the current pin (skipping uncached pictures and leaving an equal or newer target revision alone), and leaves the old hub untouched without uploading old messages or previously sent attachments to Hub B (client-merged local history, zero Mail hub protocol change). Outbound thread traffic (creates, sends, attachments, typing, read receipts, reactions, thread reopen, active-thread reporting, thread pictures) routes strictly over the pinned hub with no silent fallback, and queued/retried paths re-check the current pin at drain time (queued reactions whose message is not on the pinned hub stay queued in a visible waiting state). While a pinned target hub does not yet hold a thread, the conversation shows moving, waiting (target disconnected or disabled), or refused with the reason, alongside **Use Automatic** to clear the contact pin and cancel pending moves. Explicit Close converges across all connected holding hubs (Hubchat records pending closes locally for offline holding hubs and sends them on reconnect), and multi-hub `open` state merges by latest clock-offset-normalized `state_at` (open wins exact ties, clearing stale sibling close debt when a newer reopen arrives) so closing a moved thread converges even while the old hub is offline; Reopen routes strictly via the current pin. Unsend (`cancel_send`) is not pin traffic and stays unchanged: it withdraws an already-sent message from the hub(s) it went over and refills the message box, independent of the current pin. In Automatic mode, clients follow the hub of the newest message in either direction, never auto-creating threads on blips; when an open thread's holding hub(s) are disconnected while another connected thread-capable hub lists the contact and does not hold the thread yet, the conversation shows a one-click `"Move to <hub>"` banner whose action pins the whole contact to that hub on this device (and on desktop the header chip still names the offline holding hub so the picker stays clickable). Inside a thread, `HubPicker` shows the inherited pin labelled `"Following main chat's pin"`, notes `"Will move open threads here"` (or `"Doesn't support threads"` on connected <2.7.0 hubs), and explains that it applies to the main chat and all threads.
 - Whatever is about the **contact** goes by `contactOf(key)`: name, picture, kind, presence, blocks, lockdown, the
   mention token, Contact info, Block, Close DM.
 
@@ -95,9 +95,52 @@ its chat leaves the screen for the contact's main conversation. (The closed-thre
 still there for a chat that shows a closed thread for a moment: "This thread is closed. Sending a message
 reopens it.") "Close DM" keeps its meaning: it hides the contact with its threads on this device.
 
+When a thread is held on more than one hub:
+
+- **Close** is sent to every connected hub that holds the thread, not only the pinned hub. For any offline holding hub,
+  Hubchat records the pending close locally (`owed`) and sends it when that hub reconnects.
+- **Convergence** merges `open` across hubs by the latest clock-offset-normalized `state_at` (open wins exact ties).
+  If a newer reopen arrives on another hub while Hubchat still holds an older unconfirmed close (`owed`) for an offline
+  hub, `put` clears that stale close debt so reconnecting the offline hub does not re-close the thread.
+- **Reopen** routes strictly via the contact's current hub pin (never reopening on an off-pin hub). If the contact is
+  pinned to a hub that does not yet hold the closed thread, explicitly reopening lazily queues a move onto the pinned
+  hub (creating it there, or adopting an existing copy and reopening it if closed and no local close is pending).
+
 A close or reopen is sent with the revision the thread had when it was picked. If the other side changed the thread
 in the meantime the hub refuses it, the thread keeps the state it has, and the app says so once ("The thread … was
 reopened on the other side in the meantime, so it stays open.").
+
+### Hub pinning and moving threads
+
+When two or more hubs list a contact (or a pin points to a hub outside the contact's current hubs), open the hub picker
+from the main chat or any thread: click the `via <hub>` chip in the desktop conversation header, or open the `⋮` menu
+and tap **Send through…** on Android (`src/components/HubPicker.tsx`).
+
+- **Contact-wide, per-device pin:** choosing a hub (or **Automatic**) changes routing for the main chat and every
+  thread with that contact on this device only. Inside a thread, the pinned hub is labelled `"Following main chat's pin"`.
+  Switching the pin queues moves for every currently **open** thread of that contact not yet held on the target hub
+  (active thread first, then threads with queued messages); closed threads stay untouched until explicitly reopened.
+- **Old hub untouched, queued sends drain:** moving creates or adopts the thread on the target hub (reopening an
+  existing closed copy only if no local close is pending) without needing the old hub to be reachable. The copy on the
+  old hub stays intact, local history stays merged in the same conversation,
+  old messages and previously sent attachments are **not** uploaded to the new hub, and unsent outgoing messages
+  (`queued`, `sending`, or `failed`) plus staged attachments gain the new hub's thread id so queued sends go out on the
+  new pin even while the old hub is down.
+- **Three move states and Use Automatic:** pins never silently fall back to another hub. While a pinned hub does not
+  yet hold an open thread (`src/components/Conversation.tsx`), the thread shows one of three banners — **moving**
+  (`"Moving this thread to <hub>…"`), **waiting** (target hub disconnected or disabled on this device), or **refused**
+  (`"Can't move this thread to <hub>: <reason>"`, e.g. hub older than 2.7.0 without thread support, contact not listed,
+  block/lockdown, or thread limit) — each with a **Use Automatic** button that clears the contact pin and cancels
+  pending moves (`set_send_hub`). In the hub picker, hubs that do not yet hold the thread explicitly distinguish a
+  connected hub without thread support (`"Doesn't support threads"`) from a candidate move target
+  (`"Will move open threads here"`).
+- **Automatic mode outage banner (`Move to <hub>`):** Automatic mode never creates a copy on another hub just because a
+  hub goes down. Only when an open thread is in Automatic mode, has no connected route right now, and at least one
+  connected hub supports `threads`, lists the contact, and does not already hold the thread does the conversation show
+  a `"Move to <hub>"` banner (`pickMoveTarget`). Clicking or tapping it pins the **entire contact** to that hub on this
+  device (main chat plus moving all open threads of that contact not yet on that hub). On desktop, `routeVia` still
+  names an offline holding hub (`via <hub>`) in Automatic mode so the header chip stays clickable and the picker stays
+  accessible.
 
 ### A removed thread
 
@@ -136,6 +179,7 @@ A thread may carry an optional picture (Mail hub 2.9.0+, hub feature `thread_pic
 - Edited from the thread row menu, conversation header `.tname` click / header menu, or Android's `⋮` sheet (`ThreadPictureModal.tsx`). Hubs lacking `thread_pictures` disable the edit action with an explanation.
 - Cached bytes are verified on receipt, bounded to 80 entries, and scoped to `(owner, contact, thread, hub, id, peer_owner)` so identity switches, thread replacement, and peer address turnover never inherit stale images.
 - When a hub is first seen advertising `thread_pictures` (`hub.thread_pictures.<url>`), `Store::set_hub_thread_pictures` atomically clears `threads.cursor.<url>` once so devices upgraded past an earlier picture assignment (and live 2.8.0 -> 2.9.0 hub upgrades) replay thread news to backfill `picture_meta` and `peer_owner`. `useThreadPicture` includes `thread_pictures` capability in its hub effect key so live reprobes retry immediately.
+- After a thread move finishes, mirroring the thread picture (or a newer removal tombstone) to the target hub is best-effort (`mirror_thread_picture_to_hub`): it runs only when the target hub advertises `thread_pictures` and remains the contact's current pin, skips mirroring when the picture bytes are not cached on this device, preserves the exact revision so an equal or newer revision already on the target hub is left alone, and never fails the move on upload error.
 
 ### Links and notifications
 
