@@ -1,12 +1,12 @@
 // Mounted desktop/Android check that opening a chat lands at its bottom while its pictures load
 // (tools/open-bottom-entry.tsx, driven by tools/open-bottom-electron.cjs): the real App on synthetic state; no hub,
 // real data, media or network. Run inside a kernel Job with HUBCHAT_JOB_CONTAINED=1 and a new output folder under
-// C:/orgtree-build (HUBCHAT_RENDERER_OUT). HUBCHAT_PROOF_PHASE=red expects exactly the failures of the source before
+// S:/orgtree/build or C:/orgtree-build (HUBCHAT_RENDERER_OUT). HUBCHAT_PROOF_PHASE=red expects exactly the failures of the source before
 // the fix. A package missing from HUBCHAT_DEPENDENCY_ROOT resolves from HUBCHAT_DOM_DEPENDENCY_ROOT.
 //   node tools/proof-open-bottom.mjs [repo]   (default: the current folder)
 import fs from 'node:fs';import path from 'node:path';import{createRequire}from'node:module';import{spawnSync}from'node:child_process';
 const repo=path.resolve(process.argv[2]||process.cwd()),out=path.resolve(process.env.HUBCHAT_RENDERER_OUT||'');
-if(process.env.HUBCHAT_JOB_CONTAINED!=='1'||!/^C:[\\/]orgtree-build[\\/]/i.test(out))throw Error('Assigned C output and kernel Job required');
+if(process.env.HUBCHAT_JOB_CONTAINED!=='1'||!/^(?:C:[\\/]orgtree-build|S:[\\/]orgtree[\\/]build)[\\/]/i.test(out))throw Error('Assigned build output and kernel Job required');
 if(fs.existsSync(out))throw Error('The output folder must be new: '+out);
 const deps=createRequire(path.join(process.env.HUBCHAT_DEPENDENCY_ROOT,'package.json')),dom=createRequire(path.join(process.env.HUBCHAT_DOM_DEPENDENCY_ROOT,'package.json'));
 fs.mkdirSync(out,{recursive:true});
@@ -16,7 +16,7 @@ for(const platform of ['desktop','android']){
  const names=['tokens.css','base.css','app.css',...(platform==='desktop'?['desktop.css','app-desktop.css']:['mobile.css','app-mobile.css'])];
  fs.writeFileSync(out+'/'+platform+'.css',names.map(n=>fs.readFileSync(repo+'/src/styles/'+n,'utf8')).join('\n'));
  const own=fs.existsSync(out+'/entry.css')?'<link rel="stylesheet" href="entry.css">':'';
- fs.writeFileSync(out+'/'+platform+'.html',`<!doctype html><html class="theme-dark" data-platform="${platform}"><head><link rel="stylesheet" href="${platform}.css">${own}</head><body><div id="root" style="height:100vh"></div><script>window.addEventListener('error',e=>window.openFixtureError=e.message);</script><script src="entry.js"></script></body></html>`);
+ fs.writeFileSync(out+'/'+platform+'.html',`<!doctype html><html class="theme-dark" data-platform="${platform}"><head><meta charset="utf-8"><link rel="stylesheet" href="${platform}.css">${own}</head><body><div id="root" style="height:100vh"></div><script>window.addEventListener('error',e=>window.openFixtureError=e.message);</script><script src="entry.js"></script></body></html>`);
 }
 const env={...process.env};delete env.ELECTRON_RUN_AS_NODE;delete env.NODE_OPTIONS;
 const p=spawnSync(dom('electron'),[repo+'/tools/open-bottom-electron.cjs'],{env,encoding:'utf8',windowsHide:true,timeout:180000,maxBuffer:4e6});

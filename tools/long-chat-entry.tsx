@@ -84,6 +84,7 @@ function install(n: number) {
     sendRoute: async () => ({ pinned: null, automatic: "http://hub.invalid", next: "http://hub.invalid", hubs: ["http://hub.invalid"] }),
     loadOlder: async () => ({ added: 0, more: [], unreachable: [] }),
     localOrgtreeOrgs: async () => [], orgtreeLinks: async () => false, appInstalled: async () => false, vpnActive: async () => false,
+    threads: async () => [],
     devices: async () => [], message: async (id: string) => structuredClone(all.find((m) => m.id === id) ?? null),
     // the store's paging: the newest `limit` before a message, or everything from one on
     chat: async (_p: string, o: { before?: Message | null; from?: Message | null; limit?: number } = {}) => {
@@ -119,16 +120,29 @@ async function run(n: number, back = n) {
   // scrolled back through the history (all of it, or the newest `back` rows): older pages as the top comes near
   const t = performance.now(); let pages = 0; let drift = 0;
   const at = (id: string) => (document.getElementById(id)?.getBoundingClientRect().top ?? NaN) - tl().getBoundingClientRect().top;
+  // Where the watched row is in each frame as it is painted. Rows that change height after a page's own commit
+  // (late text, a picture's box) are put right by the follow-bottom module in that frame's observers, before its
+  // paint; the browser's own scroll anchoring, which did it during layout, is off (docs/follow-bottom.md). A script
+  // that reads the row's place between such a change and that frame's observers finds it out of place (measured in
+  // this chat: 163 px low, then 402 px high, each for less than a frame), so the place is read where a frame's
+  // layout is final: in a size observer of the rows' wrapper made after the module's own, which runs after it.
+  let watch: { id: string; at: number } | null = null;
+  const painted = new ResizeObserver(() => { const w = watch; if (!w) return; const d = Math.abs(at(w.id) - w.at); if (d === d) drift = Math.max(drift, d); });
+  painted.observe(host.querySelector(".tl-inner") as HTMLElement);
   while (rows() < Math.min(n, back) && pages < 2000) {
     const before = rows();
     // the row at the top before the page loads must stay where it is (the page goes in above it)
     let topId = "", topAt = 0;
+    watch = null; // the bench moves the view itself next
     await act(async () => { const el = tl(); el.scrollTop = 0; topId = el.querySelector(".tl-inner > [id^='m-']")?.id ?? ""; topAt = at(topId); el.dispatchEvent(new Event("scroll")); await sleep(0); });
+    watch = pages < 5 && topId ? { id: topId, at: topAt } : null;
     for (let i = 0; i < 100 && rows() === before; i++) await act(async () => { await sleep(5); });
     if (rows() === before) break;
-    if (pages < 5 && topId) drift = Math.max(drift, Math.abs(at(topId) - topAt));
+    // the frames in which the page and what it loads late settle
+    if (watch) { await frame(); await frame(); }
     pages++;
   }
+  watch = null; painted.disconnect();
   r.scrollback = { ms: +(performance.now() - t).toFixed(1), pages, anchor_drift_px: Math.round(drift), rows: rows(), dom_nodes: host.querySelectorAll("*").length };
   // typing in the composer with the whole history loaded (still scrolled back)
   const box = host.querySelector("textarea") as HTMLTextAreaElement;
@@ -146,10 +160,11 @@ async function run(n: number, back = n) {
   }
   const keyMiss = takeMisses();
   r.keystroke = { ...summary(keys.slice(5)), rows_rerendered_per_key: total(keyMiss) / keys.length, by_prop: keyMiss };
-  // back to the newest message
+  // back to the newest message: the reader's own move (the wheel toward the newest, then the view at the end).
+  // Position alone no longer follows again (docs/follow-bottom.md), and only a following chat trims.
   const toNewest = await measure(async () => {
-    await act(async () => { const el = tl(); el.scrollTop = el.scrollHeight; el.dispatchEvent(new Event("scroll")); await sleep(20); });
-    await act(async () => { const el = tl(); el.scrollTop = el.scrollHeight; el.dispatchEvent(new Event("scroll")); await sleep(20); });
+    await act(async () => { const el = tl(); el.dispatchEvent(new WheelEvent("wheel", { deltaY: 4000, bubbles: true })); el.scrollTop = el.scrollHeight; el.dispatchEvent(new Event("scroll")); await sleep(20); });
+    await act(async () => { const el = tl(); el.dispatchEvent(new WheelEvent("wheel", { deltaY: 4000, bubbles: true })); el.scrollTop = el.scrollHeight; el.dispatchEvent(new Event("scroll")); await sleep(20); });
   });
   const tlEl = tl();
   r.return_to_newest = { ...toNewest, rows: rows(), dom_nodes: host.querySelectorAll("*").length, at_bottom: tlEl.scrollHeight - tlEl.scrollTop - tlEl.clientHeight < 80 };

@@ -45,7 +45,7 @@ const css = ['tokens.css', 'base.css', 'app.css', 'desktop.css', 'app-desktop.cs
 fs.writeFileSync(path.join(out, 'styles.css'), css);
 // styles a component imports itself are bundled next to the script
 const own = fs.existsSync(path.join(out, 'long-chat.css')) ? '<link rel="stylesheet" href="long-chat.css">' : '';
-fs.writeFileSync(path.join(out, 'long-chat.html'), `<!doctype html><html class="theme-dark" data-platform="desktop"><head><link rel="stylesheet" href="styles.css">${own}</head>`
+fs.writeFileSync(path.join(out, 'long-chat.html'), `<!doctype html><html class="theme-dark" data-platform="desktop"><head><meta charset="utf-8"><link rel="stylesheet" href="styles.css">${own}</head>`
   + `<body><div id="root" class="app" style="height:100vh;display:flex"></div><script src="long-chat.js"></script></body></html>`);
 const electron = dom('electron');
 const env = { ...process.env }; delete env.ELECTRON_RUN_AS_NODE;

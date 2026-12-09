@@ -87,10 +87,12 @@ async function run() {
     const el = tl()!; el.scrollTop = el.scrollHeight; for (let i = 0; i < 3; i++) await frame();
     return el;
   };
-  // the user's own gesture: touch on Android, the wheel on desktop (synthetic events, no OS input)
-  const gesture = async (el: HTMLElement, moves: () => Promise<void>) => {
+  // the user's own gesture: touch on Android, the wheel on desktop (synthetic events, no OS input). `dir`: the way
+  // the wheel turns, -1 toward older messages, 1 toward newer (a real wheel event always has one; since the
+  // follow-bottom module a move down follows again only as the reader's own move: docs/follow-bottom.md).
+  const gesture = async (el: HTMLElement, moves: () => Promise<void>, dir: -1 | 1 = -1) => {
     if (platform === "android") el.dispatchEvent(new Event("touchstart", { bubbles: true }));
-    else el.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: 0 }));
+    else el.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: dir * 100 }));
     await moves();
     if (platform === "android") el.dispatchEvent(new Event("touchend", { bubbles: true }));
   };
@@ -190,7 +192,7 @@ async function run() {
     "back-to-bottom": async () => {
       const el = await bottom();
       await gesture(el, async () => { for (let i = 0; i < 3; i++) { el.scrollTop -= 100; el.dispatchEvent(new Event("scroll")); await frame(); } });
-      await gesture(el, async () => { el.scrollTop = el.scrollHeight; el.dispatchEvent(new Event("scroll")); await frame(); });
+      await gesture(el, async () => { el.scrollTop = el.scrollHeight; el.dispatchEvent(new Event("scroll")); await frame(); }, 1);
       const last = document.querySelector<HTMLElement>('.msg[data-id="k-last"] .bubble')!;
       const pad = document.createElement("div"); pad.style.height = "240px"; last.appendChild(pad);
       for (let i = 0; i < 6; i++) await frame();
