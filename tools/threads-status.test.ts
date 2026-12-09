@@ -3,6 +3,9 @@
 //   node --test tools/threads-status.test.ts
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import * as threadsMod from "../src/lib/threads.ts";
 import {
   THREAD_CLOSED, THREAD_CLOSED_NOTE, THREAD_GONE_NOTE, THREAD_NOT_HERE,
   chatLabel, findThread, newThreadOff, threadNames, threadStatus,
@@ -60,4 +63,60 @@ test("what is said of a thread that is closed, gone or not here", () => {
   assert.equal(THREAD_CLOSED_NOTE, "This thread is closed. Sending a message reopens it.");
   assert.equal(THREAD_GONE_NOTE, "None of your hubs has this thread any more. Its messages stay on this device, and nothing can be sent in it.");
   assert.equal(THREAD_NOT_HERE, "That thread isn't on this device.");
+});
+
+test("disconnected holding-hub banner pluralizes hub/hubs and isn't/aren't together", () => {
+  const threadMoveOfferText = (threadsMod as Record<string, unknown>).threadMoveOfferText as
+    | ((downNames: readonly string[], waiting: boolean) => string)
+    | undefined;
+  assert.equal(typeof threadMoveOfferText, "function", "src/lib/threads.ts exports threadMoveOfferText");
+
+  // Idle (nothing queued): singular hub + isn't vs plural hubs + aren't
+  assert.equal(
+    threadMoveOfferText(["Primordial"], false),
+    "This thread's hub (Primordial) isn't connected.",
+  );
+  assert.equal(
+    threadMoveOfferText(["Primordial", "Backup"], false),
+    "This thread's hubs (Primordial and Backup) aren't connected.",
+  );
+  assert.equal(
+    threadMoveOfferText(["Primordial", "Backup", "Office"], false),
+    "This thread's hubs (Primordial, Backup and Office) aren't connected.",
+  );
+  assert.equal(
+    threadMoveOfferText([], false),
+    "This thread's hub isn't connected.",
+  );
+
+  // Waiting (queued/sending message)
+  assert.equal(
+    threadMoveOfferText(["Primordial"], true),
+    "Messages in this thread wait: Primordial isn't connected.",
+  );
+  assert.equal(
+    threadMoveOfferText(["Primordial", "Backup"], true),
+    "Messages in this thread wait: Primordial and Backup aren't connected.",
+  );
+  assert.equal(
+    threadMoveOfferText(["Primordial", "Backup", "Office"], true),
+    "Messages in this thread wait: Primordial, Backup and Office aren't connected.",
+  );
+  assert.equal(
+    threadMoveOfferText([], true),
+    "Messages in this thread wait: its hub isn't connected.",
+  );
+});
+
+test("Conversation.tsx uses threadMoveOfferText for the Automatic-mode move-offer banner", () => {
+  const conv = fs.readFileSync(
+    path.resolve(import.meta.dirname, "..", "src", "components", "Conversation.tsx"),
+    "utf8",
+  );
+  assert.doesNotMatch(
+    conv,
+    /This thread's hub \(\{downLabel\}\)/,
+    "Conversation.tsx must not pair singular 'hub' with plural 'aren't'",
+  );
+  assert.match(conv, /threadMoveOfferText\(/);
 });
