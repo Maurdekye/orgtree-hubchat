@@ -385,11 +385,32 @@ async fn the_same_thread_on_two_hubs_is_one_row_and_a_close_goes_to_both() {
     b2.create_thread(&bob, &alex_at, "release-notes", &uid("op")).await.map_err(|_| "create").unwrap();
     until("one row, two hubs", 30, || a.threads().unwrap().first().is_some_and(|t| t.hubs.len() == 2)).await;
     assert_eq!(a.threads().unwrap().len(), 1);
-
-    // closed on one hub only: the row is open while any hub holds it open
-    b1.set_thread_state(&bob, &alex_at, "release-notes", false, None, None).await.unwrap();
-    tokio::time::sleep(Duration::from_secs(3)).await;
     assert_eq!(thread_open(&a, &bob_at, "release-notes"), Some(true));
+
+    // closed on hub one at a strictly newer state_at: newest-state convergence
+    // closes the merged row even while hub two still holds an older open copy
+    // (user 2026-12-08 ruling #3)
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    b1.set_thread_state(&bob, &alex_at, "release-notes", false, None, None).await.unwrap();
+    until("hub one's newer close wins", 30, || thread_open(&a, &bob_at, "release-notes") == Some(false)).await;
+
+    // a newer reopen on hub two overrides hub one's older close: hub two is
+    // still open (so a bare state="open" is a no-op leaving its old state_at),
+    // so transition hub two closed -> open to stamp an observably newer state_at
+    b2.set_thread_state(&bob, &alex_at, "release-notes", false, None, None).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    b2.set_thread_state(&bob, &alex_at, "release-notes", true, None, None).await.unwrap();
+    until("hub two's newer reopen wins", 30, || thread_open(&a, &bob_at, "release-notes") == Some(true)).await;
+
+    // reopen hub one too so both hubs hold the thread open before testing that
+    // a local close goes out to both hubs
+    b1.set_thread_state(&bob, &alex_at, "release-notes", true, None, None).await.unwrap();
+    until("both hubs open in store", 30, || {
+        let hubs = a.store().thread_hubs(&bob_at, "release-notes").unwrap();
+        hubs.len() == 2 && hubs.iter().all(|h| h.open)
+    })
+    .await;
+
     // closing it here goes to every hub that holds it
     a.set_thread_open(&bob_at, "release-notes", false).unwrap();
     assert_eq!(thread_open(&a, &bob_at, "release-notes"), Some(false));

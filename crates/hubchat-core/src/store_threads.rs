@@ -15,8 +15,9 @@ pub struct Thread {
     pub key: String,
     pub contact: String,
     pub thread: String,
-    /// Open on any hub that holds it. A close or reopen picked here counts
-    /// at once, before its hubs have taken it.
+    /// Merged open/closed state across holding hubs by newest
+    /// clock-offset-normalized `state_at` (exact ties stay open). A close or
+    /// reopen picked here counts at once, before its hubs have taken it.
     pub open: bool,
     /// The hubs that hold it, by address.
     pub hubs: Vec<String>,
@@ -1503,6 +1504,63 @@ mod tests {
         // an older word never undoes a newer one
         s.hear_threads(HUB, &[is("1", "release-notes", "open", 1)], false).unwrap();
         assert!(!s.threads().unwrap()[1].open);
+    }
+
+    /// Multi-hub open convergence (user 2026-12-08 ruling #3): with different
+    /// `state_at` values across holding hubs, the newest clock-offset-normalized
+    /// state wins in either direction; only exact normalized ties stay open.
+    #[test]
+    fn two_hubs_with_different_state_at_converge_to_the_newest_state() {
+        let s = store();
+        let at = |id: &str, thread: &str, state: &str, rev: i64, state_at: Option<&str>| {
+            let mut row = t(id, thread, state, rev);
+            row.state_at = state_at.map(str::to_owned);
+            ThreadChange::Is(row)
+        };
+        let row_of = |s: &Store, name: &str| {
+            s.threads().unwrap().into_iter().find(|t| t.thread == name).unwrap()
+        };
+
+        // Both hubs start open; HUB2 created slightly later than HUB.
+        s.hear_threads(HUB, &[at("1", "release-notes", "open", 1, Some("2026-12-08T10:00:00.000Z"))], false).unwrap();
+        s.hear_threads(HUB2, &[at("9", "release-notes", "open", 1, Some("2026-12-08T10:00:01.000Z"))], false).unwrap();
+        let r = row_of(&s, "release-notes");
+        assert_eq!((r.open, r.hubs.len(), r.state_at.as_deref()), (true, 2, Some("2026-12-08T10:00:01.000Z")));
+
+        // Strictly newer close on HUB beats older open on HUB2 (HUB sorts first, HUB2 second).
+        s.hear_threads(HUB, &[at("1", "release-notes", "closed", 2, Some("2026-12-08T10:00:05.000Z"))], false).unwrap();
+        let r = row_of(&s, "release-notes");
+        assert_eq!((r.open, r.state_at.as_deref()), (false, Some("2026-12-08T10:00:05.000Z")));
+
+        // Strictly newer reopen on HUB2 beats older close on HUB.
+        s.hear_threads(HUB2, &[at("9", "release-notes", "open", 2, Some("2026-12-08T10:00:10.000Z"))], false).unwrap();
+        let r = row_of(&s, "release-notes");
+        assert_eq!((r.open, r.state_at.as_deref()), (true, Some("2026-12-08T10:00:10.000Z")));
+
+        // Reverse direction: older open on HUB, strictly newer close on HUB2.
+        s.hear_threads(HUB, &[at("1", "release-notes", "open", 3, Some("2026-12-08T10:00:12.000Z"))], false).unwrap();
+        s.hear_threads(HUB2, &[at("9", "release-notes", "closed", 3, Some("2026-12-08T10:00:15.000Z"))], false).unwrap();
+        let r = row_of(&s, "release-notes");
+        assert_eq!((r.open, r.state_at.as_deref()), (false, Some("2026-12-08T10:00:15.000Z")));
+
+        // Clock-offset normalization: HUB runs +60s fast, so 10:01:30Z normalizes to 10:00:30Z,
+        // losing to HUB2's 10:00:45Z (offset 0) even though HUB's raw timestamp is larger.
+        s.set_meta(&crate::store::clock_key(HUB), "60000").unwrap();
+        s.set_meta(&crate::store::clock_key(HUB2), "0").unwrap();
+        s.hear_threads(HUB, &[at("1", "release-notes", "open", 4, Some("2026-12-08T10:01:30.000Z"))], false).unwrap();
+        s.hear_threads(HUB2, &[at("9", "release-notes", "closed", 4, Some("2026-12-08T10:00:45.000Z"))], false).unwrap();
+        let r = row_of(&s, "release-notes");
+        assert_eq!((r.open, r.state_at.as_deref()), (false, Some("2026-12-08T10:00:45.000Z")));
+
+        // Exact normalized tie (HUB 10:02:00Z - 60s == HUB2 10:01:00Z) preserves open=true.
+        s.hear_threads(HUB, &[at("1", "release-notes", "open", 5, Some("2026-12-08T10:02:00.000Z"))], false).unwrap();
+        s.hear_threads(HUB2, &[at("9", "release-notes", "closed", 5, Some("2026-12-08T10:01:00.000Z"))], false).unwrap();
+        assert!(row_of(&s, "release-notes").open);
+
+        // A timestamped state_at beats a missing (None) state_at.
+        s.hear_threads(HUB, &[at("2", "billing", "open", 1, None)], false).unwrap();
+        s.hear_threads(HUB2, &[at("8", "billing", "closed", 1, Some("2026-12-08T10:00:00.000Z"))], false).unwrap();
+        assert!(!row_of(&s, "billing").open);
     }
 
     #[test]
