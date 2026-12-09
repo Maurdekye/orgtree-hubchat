@@ -33,6 +33,12 @@ theres no lag."
   (`useMessages().trim`); scrolling up loads them as before. Not while
   messages are selected, one is highlighted (Shift+Tab), a jump to a reply is
   under way or an older page is loading.
+  "Back at the newest" means the chat is following again (`feed.canTrim()`).
+- **Where the view goes is docs/follow-bottom.md's since 2026-12-09**: one module, shared with Orgtree, decides when
+  the chat follows its newest message, keeps the reader's row through older pages and late pictures, and holds a
+  jump. The four entries below are the rules of Hubchat 1.3.13 to 1.7.2, kept as history: what they fixed still
+  holds (their proofs still run), but `pinned`, the gesture window, the 80 px rule, `jumpHold` and the older-page
+  anchor they describe are gone.
 
 - A jump to a message (reply quote, Contact info) holds the view where it put
   it until the user moves it (wheel, touch, pointer, key, jump-to-bottom), so
