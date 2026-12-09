@@ -104,6 +104,10 @@ jobs:
       - name: Sketch and rich-message rules tests
         run: node --test tools/sketch.test.ts tools/sketch-input.test.ts tools/rich.test.ts
 
+      # the module Hubchat shares with Orgtree byte for byte: its vectors and its pins (docs/follow-bottom.md)
+      - name: Follow-bottom vectors
+        run: node --test tools/followbottom.test.ts
+
       # createUpdaterArtifacts needs a key at build time. Real keys never
       # enter this job (npm scripts and build.rs run here): it signs with a
       # throwaway key, and release.yml's sign job re-signs real releases.
@@ -341,3 +345,51 @@ jobs:
           trap 'kill "$(cat "$rt/pid")" 2>/dev/null || true' EXIT
           env -u DBUS_SESSION_BUS_ADDRESS -u DISPLAY XDG_RUNTIME_DIR="$rt" HUBCHAT_KEYRING_EXPECT=locked \
             cargo test --locked -p hubchat --lib linux_keyring -- --ignored --nocapture
+
+  # Advisory (user 2026-12-08, decision 5 of the follow-bottom design; docs/follow-bottom.md): the mounted
+  # follow-bottom fixture in a real WebKitGTK web view, the engine of Hubchat on Linux and on the Frame. Frontend
+  # only: no Rust, no Tauri. It cannot send real touches, so it does not replace the check on the device. A failure
+  # here does not fail the workflow; read its log and its result file.
+  follow-bottom-webkitgtk:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+
+      - name: apt WebKitGTK, its Python binding and a virtual display
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends             libwebkit2gtk-4.1-0 gir1.2-webkit2-4.1 gir1.2-gtk-3.0 python3-gi xvfb dbus-x11
+          dpkg-query -W libwebkit2gtk-4.1-0
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: npm ${{ env.NPM_VERSION }}
+        run: npm install -g "npm@$NPM_VERSION"
+
+      - name: npm ci
+        run: npm ci
+
+      - name: Build the fixture's pages
+        run: node tools/follow-bottom-page.mjs "$RUNNER_TEMP/follow-pages"
+
+      - name: The fixture in WebKitGTK
+        run: |
+          export WEBKIT_DISABLE_COMPOSITING_MODE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 NO_AT_BRIDGE=1
+          xvfb-run -a -s "-screen 0 2400x1600x24" dbus-run-session --             python3 tools/follow-bottom-webkitgtk.py "$RUNNER_TEMP/follow-pages" "$RUNNER_TEMP/follow-bottom-webkitgtk.json"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: follow-bottom-webkitgtk
+          path: ${{ runner.temp }}/follow-bottom-webkitgtk.json
+          if-no-files-found: warn
+          retention-days: 14
