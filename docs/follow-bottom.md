@@ -87,13 +87,19 @@ useLayoutEffect(() => { first ? feed.open({ mark }) : feed.changed({ arrived });
 - **The module alone writes the scroller's `scrollTop`.** A jump is `feed.reveal(id)`, the first placement
   `feed.open(...)`, "to the newest" `feed.follow()`, a keyboard step to a row `feed.step(id)`. Never call
   `scrollIntoView` on a row of the timeline or set its `scrollTop`: the module takes a move it did not make for the
-  reader's, and lets go.
+  reader's, and lets go. `feed.reveal(id, { block: "start", offset })` puts the row's top edge `offset` px under the
+  feed's (under an overlay; a negative offset shows a part further down a tall row).
+- `feed.rev()` changes whenever the reader scrolls or acts, in either mode (and with every call that moves the
+  view). "Only if the reader did nothing since" is `feed.follow(rev)` for a send's echo, or `feed.rev() !== then`
+  for anything else a surface wants to drop once the reader has moved.
 - Give it the content wrapper (`feed.content`): its exact height is how the module tells the browser clamping the
   view after content shrank by a fraction of a pixel from the reader moving up. A feed without one keeps the
   whole-number end, and a move that stays past that end is not seen there.
 - Call `feed.changed()` in a layout effect after every commit that can change the rows' heights (the typing row is
   one of them). A `ResizeObserver` on the scroller and on the content wrapper covers what React does not commit
-  (a picture decoding, fonts).
+  (a picture decoding, fonts). The surface's word is enough: at every `changed()` a reader's row is looked at
+  again, also when the feed is no taller or shorter than it was (a row dropped above them for one added below, two
+  rows changing size against each other). Only the surface can say so; no size shows it.
 - The browser's own scroll anchoring is turned off on the scroller (`overflow-anchor: none`); the module keeps the
   reader's row itself, the same on every engine.
   It does so when the surface calls `changed()` and, for what no commit of the surface announces (a picture's box,
@@ -120,9 +126,9 @@ in a row it stands for. A failure on a device becomes a test by turning its log 
 
 ## Tests
 
-- `node --test tools/followbottom.test.ts`: 96 shared vectors, each with fractional and with whole-pixel positions
+- `node --test tools/followbottom.test.ts`: 101 shared vectors, each with fractional and with whole-pixel positions
   (a few only with a fractional layout), and the complete series of writes of each. Never-sticky vectors may write
-  only to keep the reader's row. 42 planted faults in the module were each caught by a named vector (2026-12-09).
+  only to keep the reader's row. 48 planted faults in the module were each caught by a named vector (2026-12-09).
 - `tools/proof-follow-bottom.mjs`: the real App in offscreen Electron (Session 0, muted, no network), desktop
   1280x800 and Android 412x800, at device scale 1, 1.25, 1.5 and 2.625. It ends with real input sent through the
   debugger protocol: the browser's own wheel scrolling, and its own touch scrolling (a drag up, the smallest move a
@@ -178,6 +184,17 @@ advisory job and the same runner in a local container gave the same numbers):
 Not measured: real touches, kinetic scrolling and the overlay scrollbar in WebKitGTK (the device), and Safari, whose
 elastic overscroll moves `scrollTop` past the end. The module decides from what the engine reports, and the vectors
 fix what it decides for given facts; a failure on a device is copied out as a scroll log.
+
+## Spec 3 (2026-12-09)
+
+Three changes that Orgtree's desk transcript needed, none of which changes what Hubchat's conversation does:
+
+- The reader's row is looked at again at every `changed()`, also when no size changed. Before, rows that moved
+  above a reader while the feed stayed exactly as tall were not seen (found in Orgtree's chats panel, whose drawn
+  window drops a row above for each one added below).
+- `reveal` takes `block: "start"` with an `offset`.
+- A move of the reader's while reading (a scrollbar drag) changes `rev()` too. Before, only inputs and the moves
+  that changed the mode did, so a `follow(rev)` deferred from before such a drag would still have acted.
 
 ## What it replaced
 

@@ -23,7 +23,7 @@
 //    difference. A move up from that rest is a move like any other; an overscroll and its way back are none.
 // The core below has no DOM: it sees the feed through a Port. attachFollow() at the end is the DOM side.
 
-export const FOLLOW_SPEC = 2;
+export const FOLLOW_SPEC = 3;
 /** Rounding: scrollHeight and clientHeight are whole numbers over a fractional layout. */
 export const EPS = 2;
 /** A finger that has dragged this far toward older content has scrolled, whatever the view reports. */
@@ -148,7 +148,8 @@ export function createFollow(port: Port, opts: FollowOptions = {}) {
     glide = null;
     if (target) { const b = port.box(target.id); if (b) target.off = b.off; }
   }
-  /** A reader's scroll input or an explicit call: whatever was deferred for an earlier one is void. */
+  /** A reader's scroll input or an explicit call: whatever was deferred for an earlier one is void. (A move of
+   *  the reader's that no input announced, a scrollbar's, counts the same way where it is seen: observe.) */
   function input() { rev++; own = null; orphan = null; stopGlide(); }
   function captureAnchor() { anchor = port.rows(); }
 
@@ -235,7 +236,9 @@ export function createFollow(port: Port, opts: FollowOptions = {}) {
         resting = clamp && exact && g.top > max && g.top <= max + 1 ? g.top : null;
         top = Math.max(0, Math.min(resting ?? max, g.top)); gap = max - top;
       } else {
-        // the reader's move (or one nobody asked for, which counts as the reader's)
+        // the reader's move (or one nobody asked for, which counts as the reader's): what waited for them to do
+        // nothing is void, in either mode
+        rev++;
         if (finger) { finger.scrolled = true; finger.at = t; if (up) { finger.wentUp = true; if (!finger.dir) finger.dir = -1; } else if (!finger.dir) finger.dir = 1; }
         if (press) { press.scrolled = true; press.at = t; if (up) press.wentUp = true; }
         if (engaged && t <= engaged.until) { engaged.until = Math.max(engaged.until, t + EXTEND_MS); if (up) engaged.wentUp = true; }
@@ -244,12 +247,12 @@ export function createFollow(port: Port, opts: FollowOptions = {}) {
         if (glide) { glide = null; if (target) { const b = port.box(target.id); if (b) target.off = b.off; } }
         if (up) {
           latch = false;
-          if (mode === "following") { rev++; toReading(contact ? "moved under contact" : "moved with no input"); }
+          if (mode === "following") toReading(contact ? "moved under contact" : "moved with no input");
           else if (target) { target = null; }
         } else {
           const drive = !!press || middle || (!!finger && finger.dir >= 0) || (!!engaged && t <= engaged.until && engaged.dir >= 0) || latch;
           if (drive && target) target = null;
-          if (mode === "reading" && drive && gap <= (went(t) ? EPS : port.tail())) { rev++; toFollowing("returned"); }
+          if (mode === "reading" && drive && gap <= (went(t) ? EPS : port.tail())) toFollowing("returned");
         }
       }
     }
@@ -507,6 +510,9 @@ export function createFollow(port: Port, opts: FollowOptions = {}) {
         if (typeof a === "number") freshCount += a;
         else for (const id of a) if (!fresh.has(id)) { fresh.add(id); freshCount++; }
       }
+      // The surface says its rows changed. A reader's row may have moved though the feed is no taller or shorter (a
+      // row dropped above them for one added below, two rows changing size against each other): no size shows that.
+      if (mode === "reading") anchorDue = true;
       if (s) settle(s);
       done();
     },
@@ -520,16 +526,20 @@ export function createFollow(port: Port, opts: FollowOptions = {}) {
       if (o) settle(o);
       done();
     },
+    /** Changes whenever the reader scrolls or acts, and with every explicit call that moves the view. */
     rev: () => rev,
     /** The surface moves the view itself next. */
     release() { if (disposed) return; if (!observe("input")) return; input(); latch = false; if (mode === "following") toReading("asked"); done(); },
-    /** A jump the reader asked for. `nearest`: only as far as needed, and a row already in view changes nothing. */
-    reveal(id: string, o: { block?: "center" | "nearest"; smooth?: boolean } = {}): boolean {
+    /** A jump the reader asked for. `nearest`: only as far as needed, and a row already in view changes nothing.
+     *  `start`: the row's top edge `offset` px under the feed's (under an overlay; a negative offset shows a part
+     *  further down a tall row). */
+    reveal(id: string, o: { block?: "center" | "nearest" | "start"; offset?: number; smooth?: boolean } = {}): boolean {
       if (disposed) return false;
       const s = observe("input"); if (!s) return false;
       const b = port.box(id); if (!b) return false;
       let dest = Math.max(0, (s.client - b.h) / 2);
-      if (o.block === "nearest") {
+      if (o.block === "start") dest = o.offset ?? 0;
+      else if (o.block === "nearest") {
         dest = nearest(b, s.client);
         if (Math.abs(dest - b.off) < 0.5) return true;
       }
@@ -708,7 +718,7 @@ export function runVector(v: Vector, variant: "float" | "whole"): VectorResult {
     } else if ("follow" in s) call(() => f.follow(typeof s.follow === "string" ? savedRev[s.follow] : undefined));
     else if ("saveRev" in s) savedRev[s.saveRev] = f.rev();
     else if ("release" in s) call(() => f.release());
-    else if ("reveal" in s) { const c = s.reveal as Record<string, any>; call(() => { if (!f.reveal(c.id, { block: c.block, smooth: c.smooth })) fail(i, "reveal found no row " + c.id); }); }
+    else if ("reveal" in s) { const c = s.reveal as Record<string, any>; call(() => { if (!f.reveal(c.id, { block: c.block, offset: c.offset, smooth: c.smooth })) fail(i, "reveal found no row " + c.id); }); }
     else if ("step" in s) call(() => { if (!f.step(s.step)) fail(i, "step found no row " + s.step); });
     else if ("open" in s) call(() => f.open(s.open === true ? {} : s.open));
     else if ("hold" in s) releases[s.hold] = f.hold(s.hold);
