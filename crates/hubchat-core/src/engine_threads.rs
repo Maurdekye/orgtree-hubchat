@@ -10,8 +10,9 @@
 //! sync (`threads`, the last answer's thread cursor) and tells which threads
 //! are new, closed, reopened or removed; the catalog keeps each hub's word
 //! (`store_threads`) and the window is told (`Event::Threads`). The same
-//! thread with the same contact on two hubs is one row, open while any of
-//! them holds it open. With the presence sets comes which threads the other
+//! thread with the same contact on two hubs is one row whose open/closed
+//! state follows the newest clock-offset-normalized `state_at` (exact ties
+//! stay open). With the presence sets comes which threads the other
 //! side is active in now (`thread_active`), and each thread row carries its
 //! peer's last-active timestamp (`active_at`, Mail hub 2.8.0 `client_kinds`).
 //!
