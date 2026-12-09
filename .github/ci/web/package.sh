@@ -39,8 +39,10 @@ echo "== the static archive"
 static="hubchat-web-$version-static.tar.gz"
 # the same bytes for the same page, whoever packs it and when
 tar --sort=name --mtime='1970-01-01 00:00:00Z' --owner=0 --group=0 --numeric-owner --format=ustar -C "$dist" -cf - . | gzip -n -9 > "$out/$static"
-tar -tzf "$out/$static" | grep -qx './index.html' || fail "$static has no index.html"
-echo "$static: $(wc -c < "$out/$static" | tr -d ' ') B, $(tar -tzf "$out/$static" | grep -vc '/$') files"
+# Read once: `tar -tzf ... | grep -q` can die of SIGPIPE under pipefail when grep exits early.
+tar -tzf "$out/$static" > "$work/static-files.txt"
+grep -qx './index.html' "$work/static-files.txt" || fail "$static has no index.html"
+echo "$static: $(wc -c < "$out/$static" | tr -d ' ') B, $(grep -vc '/$' "$work/static-files.txt") files"
 
 echo "== the program (static, in $RUST_IMAGE)"
 dk run --rm --name "$id" \
