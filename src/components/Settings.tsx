@@ -7,6 +7,7 @@ import { api, type Devices, type HubStatus, type LogInfo, type WebPushHub } from
 import { chatLink, chatLinkTarget } from "../lib/chatlink";
 import { Icon, Logo, type IconName } from "../lib/icons";
 import { bytes } from "../lib/format";
+import { scrollReport } from "../lib/followbottom";
 import { appVersion, autostart, copyText, errText, exitOnClose, openLink, scanQr } from "../lib/native";
 import { routeLink, startJoin } from "../lib/join";
 import { displayName, hubCls, hubStatusText, hubSummary, hubVersion } from "../lib/peers";
@@ -503,6 +504,9 @@ function Developer() {
       <Card>
         <ToggleRow icon="terminal" t1="Verbose logging" t2={verbose ?? undefined} on={info && info.active && !info.pinned ? info.verbose : null} onChange={setVerbose} label="Verbose logging" />
         <Row icon="folder" t1="Open logs folder" t2={info ? (info.files ? info.files + (info.files === 1 ? " file, " : " files, ") + bytes(info.bytes) : "No files yet") + " (up to " + bytes(info.max_bytes) + ", kept " + info.retention_days + " days). Logs stay on this device and are never sent anywhere." + (info.fallback ? " Hubchat could not write to its own folder, so this log is in a temporary folder." : "") : undefined} right={<button className="btn" onClick={() => void openFolder()}><Icon name="folder" />Open</button>} />
+        {/* the follow-bottom module's own record (lib/followbottom.ts `scrollReport`): what a chat that stops
+            following or sticks did, to replay as a test. Kept in memory only, never written or sent. */}
+        <Row icon="history" t1="Copy scroll log" t2="The last 200 scroll steps of the chats you had open: positions, sizes and what moved them, as numbers. Never message text, names or addresses. Copy it right after a chat stops following new messages or won't let you scroll up." right={<button className="btn" data-scroll-log="1" onClick={() => void copyText(JSON.stringify(scrollReport()), "Scroll log copied")}><Icon name="copy" />Copy</button>} />
       </Card>
     </Sec>
   );
