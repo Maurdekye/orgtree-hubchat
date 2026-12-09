@@ -38,7 +38,7 @@ import { threadMention } from "../lib/orgtreeRefs";
 import { QUICK_EMOJIS, canReactOn, nextReactionOp } from "../lib/reactions";
 import { recordRecentEmoji, type AnchorRect } from "../lib/emojiPicker";
 import { EmojiPicker } from "./EmojiPicker";
-import { findThread, threadNames, threadPictureWhyNot, threadStatus, THREAD_CLOSED_NOTE, THREAD_GONE_NOTE, THREAD_LEFT_NOTE } from "../lib/threads";
+import { findThread, threadMoveOfferText, threadNames, threadPictureWhyNot, threadStatus, THREAD_CLOSED_NOTE, THREAD_GONE_NOTE, THREAD_LEFT_NOTE } from "../lib/threads";
 import { newThreadEntry, openThreadPictureModal, setThreadOpen, threadOpenEntry, threadPictureEntries } from "../lib/threadui";
 
 const GROUP_GAP = 5 * 60000;
@@ -649,12 +649,7 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onLeaveClosed, 
     rows.push(<div className="sysnote" key="pinwait" data-pinwait="1"><Icon name="schedule" />{why} <button className="link" onClick={() => api.setSendHub(peer, null).catch((e) => toast(errText(e)))}>Use Automatic</button></div>);
   } else if (moveTarget) {
     const downNames = route!.hubs.map((h) => hubName(hubs, h.url));
-    const downLabel = downNames.length > 1
-      ? downNames.slice(0, -1).join(", ") + " and " + downNames[downNames.length - 1]
-      : downNames[0] || "its hub";
-    const why = waiting
-      ? <>Messages in this thread wait: {downLabel} {downNames.length > 1 ? "aren't" : "isn't"} connected.</>
-      : <>This thread's hub ({downLabel}) {downNames.length > 1 ? "aren't" : "isn't"} connected.</>;
+    const why = threadMoveOfferText(downNames, waiting);
     rows.push(
       <div className="sysnote" key="moveoffer" data-thread-move-offer={moveTarget.url}>
         <Icon name="schedule" />{why}{" "}

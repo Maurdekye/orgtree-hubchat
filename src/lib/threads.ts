@@ -100,6 +100,21 @@ export function threadPictureWhyNot(
     : "None of the hubs holding this thread supports thread pictures yet (needs Mail hub 2.9.0 or later).";
 }
 
+/** Banner sentence in a thread whose holding hub(s) are all disconnected while Automatic mode offers a move.
+ *  `downNames`: display names of the disconnected holding hubs (already resolved via `hubName`). */
+export function threadMoveOfferText(downNames: readonly string[], waiting: boolean): string {
+  const names = downNames.filter(Boolean);
+  const plural = names.length > 1;
+  const list = plural
+    ? names.slice(0, -1).join(", ") + " and " + names[names.length - 1]
+    : names[0] || "";
+  if (waiting) {
+    return `Messages in this thread wait: ${list || "its hub"} ${plural ? "aren't" : "isn't"} connected.`;
+  }
+  if (!list) return "This thread's hub isn't connected.";
+  return `This thread's ${plural ? "hubs" : "hub"} (${list}) ${plural ? "aren't" : "isn't"} connected.`;
+}
+
 /** Effect dependency key for picture fetch hooks: changes whenever any hub's connection
  *  state or support for `feature` changes (for example, a live hub upgrade reprobe that
  *  keeps `state === "connected"`). */
