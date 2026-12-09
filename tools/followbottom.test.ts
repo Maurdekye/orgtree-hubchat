@@ -63,7 +63,7 @@ test("the scroll log holds numbers and fixed words only, and at most 200 lines",
 const PINS: Record<string, string> = {
   "../src/lib/followbottom.ts": "512933d6192122ad122a92be6d23c3521d4229e03b19f48d17d4c3fa7c3821e3",
   "../src/lib/usefollowbottom.ts": "c4a12101fecbbf9960801cfe483105c2be03398f68c3efefb6ae8b563286fa57",
-  "./followbottom.vectors.json": "12cc666b99c9de18e120cc2ec4b04619b272daa78d1bf819f71385dd52e7117a",
+  "./followbottom.vectors.json": "abb8eb0f4cd9983ac5abf9162d6a9565a678bde25cf04ed012d96272947722d2",
 };
 for (const [path, want] of Object.entries(PINS)) {
   test("shared with Orgtree, byte for byte: " + path, () => {

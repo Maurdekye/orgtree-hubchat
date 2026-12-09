@@ -1,5 +1,5 @@
 {
- "spec": 2,
+ "spec": 3,
  "about": "Shared vectors of followbottom.ts: the same file in Hubchat and Orgtree. Each runs with fractional and with whole-pixel positions unless `only` says otherwise. `writes` is the complete series of scroll writes, as [why, resulting top].",
  "vectors": [
   {
@@ -1304,6 +1304,75 @@
     {"deliver":"content","expect":{"mode":"reading","top":564,"jump":true}}
    ],
    "writes": []
+  },
+  {
+   "name": "never sticky: a row above the reader grows by what a row below them shrinks, so the feed is no taller or shorter: the reader's row is put back at the surface's word",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"wheel":-120},
+    {"scroll":{"to":324}},
+    {"wait":3000},
+    {"expect":{"off":["r6",-18]}},
+    {"layout":{"grow":[["r2",40],["r20",-40]]},"expect":{"off":["r6",-18],"top":364,"mode":"reading"}}
+   ],
+   "writes": [["row",364]]
+  },
+  {
+   "name": "never sticky: a row is dropped above the reader for each one that arrives below, and the feed stays exactly as tall: the reader's row does not move",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"wheel":-120},
+    {"scroll":{"to":324}},
+    {"wait":3000},
+    {"layout":{"remove":["r1"],"add":[["n1",60]]},"expect":{"off":["r6",-18],"top":264,"mode":"reading","new":1,"jump":true}},
+    {"layout":{"remove":["r2"],"add":[["n2",60]]},"expect":{"off":["r6",-18],"top":204,"new":2}}
+   ],
+   "writes": [["row",264],["row",204]]
+  },
+  {
+   "name": "never sticky: a jump that puts its row a given distance under the top edge holds it there through an arrival and an older page",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"reveal":{"id":"r10","block":"start","offset":40},"expect":{"mode":"reading","target":"r10","jump":true,"off":["r10",40],"top":506}},
+    {"layout":{"add":[["n1",60]]},"expect":{"off":["r10",40],"top":506,"mode":"reading"}},
+    {"layout":{"add":[["o10",60],["o9",60],["o8",60],["o7",60],["o6",60],["o5",60],["o4",60],["o3",60],["o2",60],["o1",60]],"at":"start"}},
+    {"expect":{"off":["r10",40],"top":1106,"target":"r10"}}
+   ],
+   "writes": [["reveal",506],["row",1106]]
+  },
+  {
+   "name": "never sticky: a jump that has no room above for the distance it wants gets it when an older page lands; a negative distance shows a part further down the row",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"reveal":{"id":"r1","block":"start","offset":100},"expect":{"mode":"reading","target":"r1","top":0,"off":["r1",6]}},
+    {"layout":{"add":[["o10",60],["o9",60],["o8",60],["o7",60],["o6",60],["o5",60],["o4",60],["o3",60],["o2",60],["o1",60]],"at":"start"}},
+    {"expect":{"off":["r1",100],"top":506,"target":"r1"}},
+    {"layout":{"add":[["n1",60]]},"expect":{"off":["r1",100],"writes":2}},
+    {"reveal":{"id":"r10","block":"start","offset":-20},"expect":{"target":"r10","off":["r10",-20],"mode":"reading"}}
+   ],
+   "writes": [["reveal",0],["row",506],["reveal",1166]]
+  },
+  {
+   "name": "never sticky: the reader moved the view while reading, with the scrollbar: what waited for them to do nothing does not happen. The feed's own writes are not the reader's doing",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"wheel":-120},
+    {"scroll":{"to":324}},
+    {"wait":3000},
+    {"saveRev":"then"},
+    {"press":0},
+    {"scroll":{"by":50}},
+    {"unpress":1},
+    {"wait":400},
+    {"follow":"then","expect":{"mode":"reading","top":374,"writes":0}},
+    {"saveRev":"now"},
+    {"layout":{"add":[["o10",60],["o9",60],["o8",60],["o7",60],["o6",60],["o5",60],["o4",60],["o3",60],["o2",60],["o1",60]],"at":"start"}},
+    {"deliver":"scroll"},
+    {"layout":{"add":[["n1",60]]},"expect":{"mode":"reading","top":974}},
+    {"wait":3000},
+    {"follow":"now","expect":{"mode":"following","top":"end"}}
+   ],
+   "writes": [["row",974],["pin",1284]]
   }
  ]
 }
