@@ -24,13 +24,21 @@ export function AttImage({ a, m, fallback }: { a: Attachment; m: Message; fallba
   const prog = useTransfer(a.local_id);
   const v = attView(a, m, prog && (a.state === "uploading" || a.state === "downloading") ? prog : undefined);
   const { url, failed } = usePreview(m, a);
+  // The placeholder keeps its box until the picture itself has loaded. Taking it away as soon as the address was
+  // known left the bubble 0 px high until the decode (150 px, then 0, then the picture): a chat at its end lost its
+  // place on the way (docs/follow-bottom.md).
+  const [loadedUrl, setLoadedUrl] = useState<string | null>(null);
+  const img = useRef<HTMLImageElement>(null);
+  useEffect(() => { const i = img.current; if (i && url && i.complete && i.naturalWidth > 0) setLoadedUrl(url); }, [url]);
   if (failed) return <>{fallback}</>;
   const moving = v.st === "busy" || v.st === "bad";
+  const shown = !!url && loadedUrl === url;
   return (
-    <div className={"att-img" + (moving ? " xfer" : "") + (url ? "" : " wait")} data-att={a.local_id} role="button" tabIndex={0} title={a.name} aria-label={"Image " + a.name}
+    <div className={"att-img" + (moving ? " xfer" : "") + (shown ? "" : " wait")} data-att={a.local_id} role="button" tabIndex={0} title={a.name} aria-label={"Image " + a.name}
       onKeyDown={pressKeys(() => { if (url) openImage(m, a); })}
       onClick={(e) => { e.stopPropagation(); if (url) openImage(m, a); }}>
-      {url ? <img src={url} alt={a.name} draggable={false} /> : <span className="att-ph"><Icon name="image" /></span>}
+      {url ? <img ref={img} src={url} alt={a.name} draggable={false} style={shown ? undefined : { display: "none" }} onLoad={() => setLoadedUrl(url)} onError={() => setLoadedUrl(url)} /> : null}
+      {shown ? null : <span className="att-ph"><Icon name="image" /></span>}
       {moving ? (
         <span className={"att-ovl " + v.st}>
           <span className="att-s">{v.sub}</span>
