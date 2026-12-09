@@ -61,7 +61,7 @@ test("the scroll log holds numbers and fixed words only, and at most 200 lines",
 // The same bytes in both repositories (line endings aside). A change here is a change there: update the three
 // values together with Orgtree's copy (apps/desktop/renderer/src/lib and its tests).
 const PINS: Record<string, string> = {
-  "../src/lib/followbottom.ts": "8db2fcf48de41e1ddcc9cd0e3b115f8560d599123b36cd3e07c5cad31164b6cb",
+  "../src/lib/followbottom.ts": "f852f7c6a748b70c49f249214e8695d6b4e0374c6b40e01990047659e06a2970",
   "../src/lib/usefollowbottom.ts": "3a80a94724aa5f378251bc94c6e9452e874e283c92e0ebbc0b76876f43f855c6",
   "./followbottom.vectors.json": "367364ef82620cdbb0c2cb28840ca0cbe7da9b66cf4a5cb5baab11f97a400cbf",
 };

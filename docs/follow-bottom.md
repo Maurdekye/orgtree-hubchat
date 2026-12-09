@@ -46,6 +46,16 @@ the end, so an elastic overscroll and its way back are no moves. One case is lef
 own return to the end, before anything was written, the rest is not known, and a finger's first pixel up from it
 is not seen; the second is.
 
+**The engine's own end.** The thread that scrolls for a finger or a wheel rounds the end by itself. Where the feed's
+box is a fraction of a pixel tall, that end is up to 1 px short of the whole-number end a write reaches (Chromium,
+measured at scale 1). A reader at the end who pushes on toward newer content is taken there: the view moves up 1 px
+under their finger or their wheel, by nobody's wish. That is no move up of the reader's, and only that: the view was
+at the end, it rose by no more than 1 px, and the scrolling in force points toward newer content (a finger that has
+dragged 8 px that way and is still moving that way, or a wheel, a key or a lifted finger's momentum within its
+second, with no mouse button down). Under a finger that rests, has turned back or has travelled less, under a
+press, with no input, or by 2 px, the first pixel up releases as everywhere else. A finger that has turned toward
+newer content also no longer counts against the browser's clamp for a move up it made earlier in the same touch.
+
 **A finger or a pressed button holds every write**, so nothing moves under a thumb. A tap, also one whose finger
 drifts a few pixels without scrolling anything, leaves following on; what waited is written 300 ms after the finger
 lifts (at once after a clean tap). A contact whose end never arrives (a lost touch end) is given up after 10 s into
@@ -126,14 +136,14 @@ in a row it stands for. A failure on a device becomes a test by turning its log 
 
 ## Tests
 
-- `node --test tools/followbottom.test.ts`: 101 shared vectors, each with fractional and with whole-pixel positions
+- `node --test tools/followbottom.test.ts`: 117 shared vectors, each with fractional and with whole-pixel positions
   (a few only with a fractional layout), and the complete series of writes of each. Never-sticky vectors may write
-  only to keep the reader's row. 48 planted faults in the module were each caught by a named vector (2026-12-09).
+  only to keep the reader's row. 58 planted faults in the module were each caught by a named vector (2026-12-09).
 - `tools/proof-follow-bottom.mjs`: the real App in offscreen Electron (Session 0, muted, no network), desktop
   1280x800 and Android 412x800, at device scale 1, 1.25, 1.5 and 2.625. It ends with real input sent through the
   debugger protocol: the browser's own wheel scrolling, and its own touch scrolling (a drag up, the smallest move a
-  finger can make, drags back down, a drifting tap, a clean tap). `HUBCHAT_PROOF_PHASE=red` expects exactly the
-  failures of the source before the module.
+  finger can make, drags back down, a drifting tap, a clean tap, a push on toward newer messages at the very end).
+  `HUBCHAT_PROOF_PHASE=red` expects exactly the failures of the source before the module.
 - `tools/follow-bottom-webkitgtk.py`: the same fixture in a real WebKitGTK web view, desktop and Android layout at
   page zoom 1, 1.25 and 1.5 (the advisory job `follow-bottom-webkitgtk` of `.github/workflows/build-linux.yml`; it
   runs anywhere with `xvfb-run`, GTK 3 and WebKit2 4.1, on pages built by `tools/follow-bottom-page.mjs`).
@@ -195,6 +205,20 @@ Three changes that Orgtree's desk transcript needed, none of which changes what 
 - `reveal` takes `block: "start"` with an `offset`.
 - A move of the reader's while reading (a scrollbar drag) changes `rev()` too. Before, only inputs and the moves
   that changed the mode did, so a `follow(rev)` deferred from before such a drag would still have acted.
+
+And one fault that every feed had, found by Orgtree's mounted proof (real Chromium 152, real touch through the
+debugger protocol, scale 1): **the engine's own end**, above. Orgtree's chats panel sits in a centred window, so its
+feed's box was 596.3125 px tall at y 117.6875. A write put the view at 3235 (`scrollHeight - clientHeight`); a
+finger dragging on toward newer messages there, or one wheel notch, left it at 3234. Spec 2 read that as the
+reader's move up: following stopped 1 px from the end, the jump control stayed hidden (nothing new, and inside the
+blank padding), and the next message was not followed. The wheel got away with it: the engine had moved the view
+before the wheel event was seen, so the same event stopped following and started it again (a push at the end). A
+finger did not. Pressing the scrollbar's thumb on down moved nothing. In a feed whose box is a whole number of
+pixels tall (Orgtree's desk transcript, helper transcript and files feed in the same run) the view did not move.
+The source before the module followed again by position, so it never showed this.
+
+`tools/proof-follow-bottom.mjs` now pushes on at the end with a real finger at every scale and with one real wheel
+notch at scale 1 ("pushing on toward newer messages at the very end leaves the chat following").
 
 ## What it replaced
 

@@ -121,7 +121,22 @@ app.whenReady().then(async () => {
           const followed = await read();
           return { kind, ran: true, start, moved, held, back, followed, movedUp: moved.top < start.top - 0.2, stayed: Math.abs(held.top - moved.top) <= 0.5, returned: back.gap <= 1, follows: followed.gap <= 2 };
         };
-        if (full) await report(await upDown("wheel", () => wheel(-120), () => wheel(240)).catch((e) => ({ kind: "wheel", ran: false, error: String(e && e.message || e) })));
+        // Pushing on toward newer messages at the very end, where nothing can move. After an arrival the feed's own
+        // write has put the view at its whole-number end; the thread that scrolls for a finger or a wheel may have an
+        // end of its own, up to 1 px short of it, and take the view there (measured in Orgtree's chats panel).
+        const push = async (how) => {
+          await prepare(); await arrive(); await sleep(300);
+          const start = await read();
+          await how();
+          const after = await read();
+          await arrive(); await sleep(300);
+          const arrived = await read();
+          return { push: { start, after, arrived }, pushBy: Math.round((start.top - after.top) * 1000) / 1000, pushFollows: arrived.gap <= 2 };
+        };
+        if (full) await report(await (async () => {
+          const r = await upDown("wheel", () => wheel(-120), () => wheel(240));
+          return Object.assign(r, await push(() => wheel(240)));
+        })().catch((e) => ({ kind: "wheel", ran: false, error: String(e && e.message || e) })));
         await report(await (async () => {
           // a drag of 40 px toward older messages, arrivals, then drags back to the end
           const r = await upDown("touch", () => drag(at.x, at.y, 40, 4), () => drag(at.x, at.y, -160, 8));
@@ -146,7 +161,7 @@ app.whenReady().then(async () => {
           await arrive(); await sleep(300);
           const c2 = await read();
           Object.assign(r, { drift: { start: w0, after: w1, arrived: w2 }, driftScrolled: w1.top < w0.top - 0.01, driftFollows: w2.gap <= 2, tap: c2, tapFollows: c2.gap <= 2 });
-          return r;
+          return Object.assign(r, await push(() => drag(at.x, at.y, -80, 8)));
         })().catch((e) => ({ kind: "touch", ran: false, error: String(e && e.message || e) })));
         try { dbg.detach(); } catch { /* already gone */ }
       }

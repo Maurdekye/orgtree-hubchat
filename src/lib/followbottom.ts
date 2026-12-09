@@ -20,7 +20,9 @@
 //    sends or presses the jump control.
 //  - The end is where the view rests, not where its whole-number sizes put it: at a fractional scale or zoom an
 //    engine rounds the position and the two sizes each on its own, and the view rests up to 1 px past their
-//    difference. A move up from that rest is a move like any other; an overscroll and its way back are none.
+//    difference. A move up from that rest is a move like any other; an overscroll and its way back are none. The
+//    thread that scrolls for a finger or a wheel has an end of its own, up to 1 px short: being taken there while
+//    pushing on toward newer content at the end is no move up either.
 // The core below has no DOM: it sees the feed through a Port. attachFollow() at the end is the DOM side.
 
 export const FOLLOW_SPEC = 3;
@@ -223,15 +225,24 @@ export function createFollow(port: Port, opts: FollowOptions = {}) {
       const shrunk = Math.max(0, lastMax - max, lastContent - content, view - lastView);
       const shrank = lastMax - max > 0.5 || lastContent - content > 0.05 || view - lastView > 0.05;
       const contact = !!finger || !!press || t < liftUntil || upWindow(t);
-      const activeUp = !!(finger && (finger.wentUp || finger.sense < 0)) || !!(press && press.wentUp) || (!!engaged && t <= engaged.until && (engaged.wentUp || engaged.dir < 0));
+      // a finger that has turned and drags toward newer content is not moving the view up, whatever it did before
+      const fingerToNewer = !!finger && finger.sense > 0 && finger.dir > 0;
+      const activeUp = !!(finger && !fingerToNewer && (finger.wentUp || finger.sense < 0)) || !!(press && press.wentUp) || (!!engaged && t <= engaged.until && (engaged.wentUp || engaged.dir < 0));
       // the browser clamping after content shrank: the view is at the end and fell by no more than the content did
       const clamp = up && !activeUp && shrank && gap <= EPS && fell <= shrunk + EPS;
       // a rebound: the return from an overscroll, which may take several looks, ending at the end
       const rebound = up && !contact && !middle && !activeUp && t - overAt <= INTENT_MS && gap <= EPS;
       const zoom = dpr !== lastDpr && !activeUp;
-      layout = clamp || rebound || zoom;
+      // The engine's own end. The thread that scrolls for a finger or a wheel rounds the end by itself, and where the
+      // feed's box is a fraction of a pixel tall that end is up to 1 px short of the whole-number one a write reaches
+      // (Chromium, measured). A reader at the end who pushes on toward newer content is taken there: up, and by
+      // nobody's wish. Only that: the view was at the end, it rose by no more than 1 px, and the scrolling in force
+      // points toward newer content (a finger dragging that way, or a wheel, key or lifted finger that still owns it).
+      const pushing = finger ? fingerToNewer : !press && !middle && !!engaged && t <= engaged.until && engaged.dir > 0;
+      const short = up && pushing && lastTop >= lastMax - 0.001 && fell <= 1.001;
+      layout = clamp || rebound || zoom || short;
       if (layout) {
-        note(clamp ? "clamp" : rebound ? "rebound" : "zoom");
+        note(clamp ? "clamp" : rebound ? "rebound" : zoom ? "zoom" : "short");
         // after a clamp the view is where the engine put it, at the new end; after the others the rest is not known
         resting = clamp && exact && g.top > max && g.top <= max + 1 ? g.top : null;
         top = Math.max(0, Math.min(resting ?? max, g.top)); gap = max - top;

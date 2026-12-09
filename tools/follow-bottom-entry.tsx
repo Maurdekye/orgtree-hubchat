@@ -536,11 +536,12 @@ async function run() {
   steps["real-prepare"] = async () => { await fresh("Kim", kimLast()); return r2(gap()); };
   steps["real-arrive"] = async () => arrive(KIM, "While the real wheel has the view: " + line.repeat(4));
   const report = (json: string) => {
-    const r = JSON.parse(json) as { kind: string; ran: boolean; movedUp?: boolean; stayed?: boolean; returned?: boolean; follows?: boolean; tinyMoved?: boolean; tinyStayed?: boolean; tinyBy?: number; driftScrolled?: boolean; driftFollows?: boolean; tapFollows?: boolean };
+    const r = JSON.parse(json) as { kind: string; ran: boolean; movedUp?: boolean; stayed?: boolean; returned?: boolean; follows?: boolean; tinyMoved?: boolean; tinyStayed?: boolean; tinyBy?: number; driftScrolled?: boolean; driftFollows?: boolean; tapFollows?: boolean; pushFollows?: boolean };
     const by = r.kind === "touch" ? "a real finger (the browser's own touch scrolling)" : "a real wheel (the browser's own scrolling)";
     if (!r.ran) { check(by + ": ran", false, r); return; }
     check(by + ": a move up moves the view up, and it stays there through arrivals", r.movedUp && r.stayed, r);
     check(by + ": back down to the end, the next message is followed", r.returned && r.follows, r);
+    check(by + ": pushing on toward newer messages at the very end leaves the chat following", r.pushFollows, r);
     if (r.kind !== "touch") return;
     check(by + ": the smallest move up the engine reports (a few pixels at most) stays there through arrivals", r.tinyMoved && r.tinyStayed && (r.tinyBy ?? 99) <= 6, r);
     check(by + ": a tap that drifts 5 px and scrolls nothing leaves the chat following", !r.driftScrolled && r.driftFollows, r);
