@@ -137,10 +137,17 @@ and tap **Send through…** on Android (`src/components/HubPicker.tsx`).
 - **Automatic mode outage banner (`Move to <hub>`):** Automatic mode never creates a copy on another hub just because a
   hub goes down. Only when an open thread is in Automatic mode, has no connected route right now, and at least one
   connected hub supports `threads`, lists the contact, and does not already hold the thread does the conversation show
-  a `"Move to <hub>"` banner (`pickMoveTarget`). Clicking or tapping it pins the **entire contact** to that hub on this
-  device (main chat plus moving all open threads of that contact not yet on that hub). On desktop, `routeVia` still
-  names an offline holding hub (`via <hub>`) in Automatic mode so the header chip stays clickable and the picker stays
-  accessible.
+  the move-offer banner (`pickMoveTarget`, `threadMoveOfferText` in `src/lib/threads.ts`) alongside a **Move to `<hub>`**
+  action. The banner lists the disconnected holding hub(s) with matching singular/plural wording:
+  `"This thread's hub (A) isn't connected."` for one hub and `"This thread's hubs (A and B) aren't connected."` for
+  several (joining three or more as `"A, B and C"`, or `"This thread's hub isn't connected."` if no hub name is
+  available); while outgoing messages are queued or sending in the thread, it instead reads
+  `"Messages in this thread wait: A isn't connected."` for one hub and
+  `"Messages in this thread wait: A and B aren't connected."` for several (or
+  `"Messages in this thread wait: its hub isn't connected."` if unnamed). Clicking or tapping **Move to `<hub>`** pins
+  the **entire contact** to that hub on this device (main chat plus moving all open threads of that contact not yet on
+  that hub). On desktop, `routeVia` still names an offline holding hub (`via <hub>`) in Automatic mode so the header
+  chip stays clickable and the picker stays accessible.
 
 ### A removed thread
 
@@ -224,7 +231,8 @@ Pure logic, run with Node (`node --test <file>`):
   a new thread of a contact with no messages, what is left of a removed thread, Forward to's thread rows.
 - `tools/threads-draft.test.ts`: the draft row: Enter, the checkmark, Escape, a click elsewhere, the window in the
   background, a name that is taken, refusals, and when the rule of a name shows.
-- `tools/threads-status.test.ts`: the status wording, in the header and in the list.
+- `tools/threads-status.test.ts`: the status wording, in the header and in the list, and the disconnected-hub
+  move-offer banner wording (`threadMoveOfferText`).
 - `tools/chatlink-threads.test.ts`: links and the Hubchat Web address.
 - `tools/orgtree-thread-tokens.test.ts`: the `@thread:` grammar and the own-thread decision.
 - `tools/forward.test.ts`: a forwarded message's header in a thread.
