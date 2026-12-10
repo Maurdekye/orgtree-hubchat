@@ -1,0 +1,1 @@
+Read older messages without losing your place, and use the jump button to see how many new messages are below and resume following. The thread move banner now handles one or several disconnected hubs.
