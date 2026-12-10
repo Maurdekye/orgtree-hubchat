@@ -5,7 +5,7 @@
 :root[data-menu-theme="dark"] { color-scheme:dark; --menu-bg:#292929; --menu-fg:#e8eaed; --menu-disabled:#93969a; --menu-hover:#414141; --menu-separator:#4b4d50; --menu-tick:#bdc1c6; }
 :root[data-menu-theme="recent"] { color-scheme:dark; }
 * { box-sizing:border-box; }
-html, body { margin:0; padding:0; background:transparent; overflow:hidden; user-select:none; font:12px "Segoe UI",sans-serif; }
+html, body { margin:0; padding:0; background:transparent; overflow:hidden; user-select:none; font:12px "Twemoji Country Flags","Segoe UI",sans-serif; }
 .tray-pane { position:absolute; padding:8px 0; color:var(--menu-fg); background:var(--menu-bg); border-radius:12px; box-shadow:0 4px 16px #0004,0 1px 3px #0002; overflow:auto; scrollbar-width:thin; }
 .tray-pane > button { appearance:none; display:grid; grid-template-columns:36px minmax(0,1fr) 28px; align-items:center; width:100%; height:28px; padding:0 8px 0 12px; margin:0; border:0; border-radius:0; background:transparent; color:inherit; font:inherit; text-align:left; cursor:default; outline:none; }
 .tray-pane > button.selected[aria-disabled="false"] { background:var(--menu-hover); }
@@ -20,7 +20,7 @@ html, body { margin:0; padding:0; background:transparent; overflow:hidden; user-
 
 /* Orgtree main/traylist.ts: dark list, 28px rows, 5px pane padding,
    6px row rounding, 16px numbered badge and 1.6s working glyph. */
-.recent-pane { position:absolute; padding:5px; border:1px solid #333; border-radius:10px; overflow:auto; scrollbar-width:thin; background:#181818; color:#dedede; box-shadow:0 4px 16px #0005; font:13px "Segoe UI",system-ui,sans-serif; }
+.recent-pane { position:absolute; padding:5px; border:1px solid #333; border-radius:10px; overflow:auto; scrollbar-width:thin; background:#181818; color:#dedede; box-shadow:0 4px 16px #0005; font:13px "Twemoji Country Flags","Segoe UI",system-ui,sans-serif; }
 .recent-row { appearance:none; width:100%; height:28px; border:0; border-radius:6px; padding:0 5px; display:grid; grid-template-columns:28px 20px minmax(0,1fr); align-items:center; gap:5px; color:inherit; background:transparent; font:inherit; cursor:default; text-align:left; }
 .recent-row:hover, .recent-row.selected { background:#d9775726; color:#fff; outline:none; }
 .recent-row.unread { background:#d9775724; color:#fff; font-weight:600; }

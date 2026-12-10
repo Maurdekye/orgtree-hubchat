@@ -3,6 +3,7 @@
 // Recently used first (up to 24), all 9 Unicode categories, live preview, and persistent skin tone.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createPortal } from "react-dom";
+import "../styles/flagfont.css";
 import {
   applySkinTone,
   describeEmoji,

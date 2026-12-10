@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { installMenu, type MenuSnapshot } from "./traymenu-view";
 import { installRecent, type RecentSnapshot } from "./trayrecent-view";
+import "./styles/flagfont.css";
 import "./styles/traymenu.css";
 
 let kind = "", surface: ReturnType<typeof installMenu> | ReturnType<typeof installRecent> | undefined;

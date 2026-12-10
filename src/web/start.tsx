@@ -3,6 +3,7 @@
 // says what is happening, and when it cannot come, why.
 import type { ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import "../styles/flagfont.css";
 import "../styles/tokens.css";
 import "../styles/base.css";
 import "../styles/app.css";

@@ -114,9 +114,10 @@
   --rx-blue: var(--sky); --rx-purple: var(--purple); --rx-gray: var(--dim);
 }
 :root {
-  --font: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
-  --font-display: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
-  --mono: "Cascadia Mono", Consolas, "Courier New", monospace;
+  --emoji: "Twemoji Country Flags", "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
+  --font: "Twemoji Country Flags", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-display: "Twemoji Country Flags", "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  --mono: "Twemoji Country Flags", "Cascadia Mono", Consolas, "Courier New", monospace;
   --r-xs: 4px; --r-sm: 6px; --r-md: 10px; --r-lg: 14px; --r-xl: 18px;
   --bubble-r: 12px;
 }

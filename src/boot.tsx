@@ -2,6 +2,7 @@
 // (`npm run dev`), or Hubchat Web's core (src/web/start.tsx installs it first).
 import React from "react";
 import ReactDOM from "react-dom/client";
+import "./styles/flagfont.css";
 import "./styles/tokens.css";
 import "./styles/base.css";
 import "./styles/app.css";

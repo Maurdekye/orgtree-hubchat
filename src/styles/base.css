@@ -317,7 +317,7 @@ input:focus-visible, textarea:focus-visible { outline: none; }
 .react-badge:hover:not(:disabled) { background: var(--panel-2); }
 .react-badge.mine { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); }
 .react-badge:disabled { cursor: default; opacity: .78; }
-.react-badge .react-em { font-size: 14px; line-height: 1; }
+.react-badge .react-em { font-family: var(--emoji); font-size: 14px; line-height: 1; }
 .react-badge .react-n { font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .react-badge.pending { border-style: dashed; opacity: .88; }
 .react-badge.pending.removing { text-decoration: line-through; opacity: .72; }
@@ -325,7 +325,7 @@ input:focus-visible, textarea:focus-visible { outline: none; }
 .react-badge .react-pend .ic { width: 12px; height: 12px; }
 
 .pop.react-picker { position: fixed; display: flex; align-items: center; gap: 2px; padding: 4px; border-radius: 12px; background: var(--panel); border: 1px solid var(--line); box-shadow: var(--shadow-lg); min-width: 0; z-index: 95; }
-.react-pick, .ctx-react, .react-pick-more, .ctx-react-more { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border: 0; border-radius: 8px; background: transparent; font-size: 18px; line-height: 1; cursor: pointer; color: var(--dim); }
+.react-pick, .ctx-react, .react-pick-more, .ctx-react-more { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border: 0; border-radius: 8px; background: transparent; font-family: var(--emoji); font-size: 18px; line-height: 1; cursor: pointer; color: var(--dim); }
 .react-pick:hover:not(:disabled), .ctx-react:hover:not(:disabled), .react-pick-more:hover:not(:disabled), .ctx-react-more:hover:not(:disabled) { background: var(--panel-2); color: var(--ink-strong); transform: scale(1.12); }
 .react-pick.mine, .ctx-react.mine { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
 .react-pick:disabled, .ctx-react:disabled, .react-pick-more:disabled, .ctx-react-more:disabled { opacity: .45; cursor: default; transform: none; }
@@ -367,7 +367,7 @@ input:focus-visible, textarea:focus-visible { outline: none; }
 .ep-sec-h { position: sticky; top: 0; z-index: 1; background: var(--panel); padding: 4px 4px 3px; font-size: 11px; font-weight: 600; color: var(--dim); text-transform: uppercase; letter-spacing: .04em; }
 .ep-grid { display: grid; grid-template-columns: repeat(8, 1fr); gap: 2px; }
 .sheet.emoji-sheet .ep-grid { grid-template-columns: repeat(auto-fill, minmax(44px, 1fr)); gap: 2px; }
-.ep-cell { display: inline-flex; align-items: center; justify-content: center; height: 36px; border: 1px solid transparent; border-radius: 8px; background: transparent; font-size: 20px; line-height: 1; cursor: pointer; padding: 0; }
+.ep-cell { display: inline-flex; align-items: center; justify-content: center; height: 36px; border: 1px solid transparent; border-radius: 8px; background: transparent; font-family: var(--emoji); font-size: 20px; line-height: 1; cursor: pointer; padding: 0; }
 .ep-cell:hover, .ep-cell:focus-visible, .ep-cell.top-hit { background: var(--panel-2); outline: none; }
 .ep-cell:focus-visible { border-color: var(--accent); }
 .ep-cell.mine { background: var(--accent-soft); border-color: var(--accent); }
@@ -376,7 +376,7 @@ input:focus-visible, textarea:focus-visible { outline: none; }
 .ep-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border-top: 1px solid var(--line-soft); background: var(--panel); flex: none; min-height: 36px; }
 .sheet.emoji-sheet .ep-foot { padding: 8px 14px 2px; min-height: 44px; }
 .ep-prev { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; }
-.ep-prev-em { font-size: 18px; line-height: 1; flex: none; }
+.ep-prev-em { font-family: var(--emoji); font-size: 18px; line-height: 1; flex: none; }
 .ep-prev-name { font-size: 12px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ep-prev-name.dim { color: var(--dim); }
 .ep-tones { display: inline-flex; align-items: center; gap: 4px; flex: none; }
@@ -389,7 +389,7 @@ input:focus-visible, textarea:focus-visible { outline: none; }
 
 .react-info-list { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
 .react-info-row { display: flex; align-items: center; gap: 10px; padding: 4px 0; }
-.react-info-em { font-size: 18px; line-height: 1; width: 24px; text-align: center; flex: none; }
+.react-info-em { font-family: var(--emoji); font-size: 18px; line-height: 1; width: 24px; text-align: center; flex: none; }
 .react-info-who { flex: 1; min-width: 0; }
 .react-info-name { font-size: 13.5px; font-weight: 600; color: var(--ink-strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .react-info-addr { font-size: 11.5px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
