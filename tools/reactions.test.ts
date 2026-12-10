@@ -2,6 +2,9 @@
 //   node --test tools/reactions.test.ts
 import test from "node:test";
 import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import type { Contact, HubStatus, Message } from "../src/api";
 
 const load = () => import("../src/lib/reactions.ts");
@@ -474,4 +477,80 @@ test("literal emoji search preserves exact canonical value across all saved tone
   const named = searchEmojis("thumbs up", entries, 3);
   assert.equal(named[0]?.emoji, "👍");
   assert.equal(applySkinTone(named[0]!, 3), "👍🏽");
+});
+
+test("offline Twemoji Country Flags font is bundled, unicode-range scoped, and first in emoji/text font stacks", () => {
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const woffPath = path.join(repoRoot, "src", "assets", "TwemojiCountryFlags.woff2");
+  assert.equal(existsSync(woffPath), true, "bundled offline src/assets/TwemojiCountryFlags.woff2 must exist");
+  const raw = readFileSync(woffPath);
+  assert.equal(raw.subarray(0, 4).toString("ascii"), "wOF2", "TwemojiCountryFlags.woff2 must be a valid WOFF2 binary");
+  assert.ok(raw.length >= 10_000 && raw.length <= 300_000, `unexpected WOFF2 byte size: ${raw.length}`);
+
+  const flagCssPath = path.join(repoRoot, "src", "styles", "flagfont.css");
+  assert.equal(existsSync(flagCssPath), true, "src/styles/flagfont.css must declare the local @font-face");
+  const flagCss = readFileSync(flagCssPath, "utf8");
+  assert.match(flagCss, /@font-face\s*\{/, "flagfont.css must contain @font-face");
+  assert.match(flagCss, /font-family\s*:\s*['"]Twemoji Country Flags['"]/, "font-family must be Twemoji Country Flags");
+  assert.match(
+    flagCss,
+    /url\(\s*['"]\.\.\/assets\/TwemojiCountryFlags\.woff2['"]\s*\)\s*format\(\s*['"]woff2['"]\s*\)/,
+    "flagfont.css must load local WOFF2 asset",
+  );
+  assert.doesNotMatch(flagCss, /https?:\/\//i, "flagfont.css must never fetch fonts over the network");
+  assert.match(flagCss, /font-display\s*:\s*swap\b/, "flagfont.css must set font-display: swap");
+  const rangeMatch = flagCss.match(/unicode-range\s*:\s*([^;]+);/);
+  assert.ok(rangeMatch, "flagfont.css must restrict coverage via unicode-range");
+  const range = rangeMatch[1]!;
+  assert.match(range, /U\+1F1E6-1F1FF/i, "unicode-range must cover regional indicators U+1F1E6-1F1FF");
+  assert.match(range, /U\+1F3F4/i, "unicode-range must cover U+1F3F4 for subdivision flags");
+  assert.match(range, /U\+E007F/i, "unicode-range must cover cancel tag U+E007F for subdivision flags");
+  assert.doesNotMatch(range, /U\+0020\b/i, "unicode-range must never include ASCII space U+0020");
+
+  // Every app & web entry (and EmojiPicker for mounted fixtures) imports flagfont.css
+  for (const rel of ["src/boot.tsx", "src/web/start.tsx", "src/traymenu.ts", "src/components/EmojiPicker.tsx"]) {
+    const src = readFileSync(path.join(repoRoot, rel), "utf8");
+    assert.match(src, /styles\/flagfont\.css/, `${rel} must import flagfont.css`);
+  }
+
+  // Tokens + mobile override + traymenu put Twemoji Country Flags first
+  const tokensCss = readFileSync(path.join(repoRoot, "src", "styles", "tokens.css"), "utf8");
+  const emojiVar = tokensCss.match(/--emoji\s*:\s*([^;]+);/);
+  assert.ok(emojiVar, "tokens.css must define --emoji font stack token");
+  assert.match(emojiVar[1]!.trim(), /^['"]Twemoji Country Flags['"]\s*,/, "--emoji must place Twemoji Country Flags first");
+  assert.match(emojiVar[1]!, /Apple Color Emoji/, "--emoji must keep Apple Color Emoji fallback");
+  assert.match(emojiVar[1]!, /Segoe UI Emoji/, "--emoji must keep Segoe UI Emoji fallback");
+  assert.match(emojiVar[1]!, /Noto Color Emoji/, "--emoji must keep Noto Color Emoji fallback");
+
+  for (const token of ["--font", "--font-display", "--mono"]) {
+    const m = tokensCss.match(new RegExp(`${token}\\s*:\\s*([^;]+);`));
+    assert.ok(m, `tokens.css must define ${token}`);
+    assert.match(m[1]!.trim(), /^['"]Twemoji Country Flags['"]\s*,/, `tokens.css ${token} must place Twemoji Country Flags first`);
+  }
+
+  const mobileCss = readFileSync(path.join(repoRoot, "src", "styles", "mobile.css"), "utf8");
+  for (const token of ["--font", "--font-display"]) {
+    const m = mobileCss.match(new RegExp(`${token}\\s*:\\s*([^;]+);`));
+    assert.ok(m, `mobile.css must keep Twemoji Country Flags first in ${token}`);
+    assert.match(m[1]!.trim(), /^['"]Twemoji Country Flags['"]\s*,/, `mobile.css ${token} must place Twemoji Country Flags first`);
+  }
+
+  const trayCss = readFileSync(path.join(repoRoot, "src", "styles", "traymenu.css"), "utf8");
+  assert.match(trayCss, /html,\s*body\s*\{[^}]*['"]Twemoji Country Flags['"]/, "traymenu.css html, body must include Twemoji Country Flags");
+  assert.match(trayCss, /\.recent-pane\s*\{[^}]*['"]Twemoji Country Flags['"]/, "traymenu.css .recent-pane must include Twemoji Country Flags");
+
+  // Every dedicated emoji surface applies var(--emoji)
+  const baseCss = readFileSync(path.join(repoRoot, "src", "styles", "base.css"), "utf8");
+  const hasEmojiStack = (css: string, selector: string) => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const re = new RegExp(`${escaped}[^{]*\\{[^}]*font-family\\s*:\\s*var\\(--emoji\\)`, "s");
+    return re.test(css);
+  };
+  for (const sel of [".react-badge .react-em", ".react-pick", ".ep-cell", ".ep-prev-em", ".react-info-em"]) {
+    assert.equal(hasEmojiStack(baseCss, sel), true, `base.css must set font-family: var(--emoji) on ${sel}`);
+  }
+  assert.equal(hasEmojiStack(mobileCss, ".react-strip-btn"), true, "mobile.css must set font-family: var(--emoji) on .react-strip-btn");
+
+  const webStatic = readFileSync(path.join(repoRoot, "tools", "web-static.mjs"), "utf8");
+  assert.match(webStatic, /['"]\.woff2['"]\s*:\s*['"]font\/woff2['"]/, "tools/web-static.mjs must serve .woff2 with font/woff2");
 });

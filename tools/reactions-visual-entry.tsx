@@ -85,6 +85,7 @@ const msgs: Message[] = [
 ];
 
 let notify: NotifySettings = { enabled: true, preview: true, sound: false, reactions: false };
+let emitEvent: ((ev: import("../src/api").HcEvent) => void) | null = null;
 
 const fakeState = (): State => ({
   me: { address: ME, username: "me", org_name: "", blurb: "", status: "available", status_at: null, has_picture: false, picture_at: null },
@@ -118,7 +119,12 @@ Object.assign(api, {
   picture: async () => null,
   blocked: async () => [],
   ownLockdown: async () => [],
-  onEvent: async () => () => {},
+  onEvent: async (cb) => {
+    emitEvent = cb;
+    return () => {
+      emitEvent = null;
+    };
+  },
   react: async () => {},
   setNotifications: async (n: NotifySettings) => {
     notify = { ...notify, ...n };
@@ -182,6 +188,7 @@ declare global {
     reactionsVisualError?: string;
     reactionsVisual?: {
       setScene: (s: Scene) => void;
+      addFlagMessage: () => Promise<void>;
     };
   }
 }
@@ -190,9 +197,26 @@ declare global {
   try {
     await store.startStore();
     createRoot(document.getElementById("root")!).render(<FixtureApp />);
-    window.reactionsVisual = {
-      setScene: (s: Scene) => setSceneGlobal?.(s),
-    };
+  window.reactionsVisual = {
+    setScene: (s: Scene) => setSceneGlobal?.(s),
+    addFlagMessage: async () => {
+      if (!msgs.some((m) => m.id === "m-flags-1")) {
+        msgs.push(
+          mkMsg("m-flags-1", MAYA, "Flags check: 🇧🇸 🇺🇸 🇨🇶 🏴󠁧󠁢󠁥󠁮󠁧󠁿 · pirate: 🏴‍☠️ 👍", {
+            outgoing: false,
+            sent_at: "2026-12-06T12:06:00Z",
+            received_at: "2026-12-06T12:06:00Z",
+            created_at: "2026-12-06T12:06:00Z",
+            reactions: [
+              { emoji: "🇧🇸", by: MAYA, at: "2026-12-06T12:06:10Z" },
+            ],
+          }),
+        );
+        emitEvent?.({ type: "chat_filled", peer: MAYA });
+        await store.refreshAll();
+      }
+    },
+  };
     await new Promise((r) => setTimeout(r, 150));
     window.reactionsVisualReady = true;
   } catch (e) {

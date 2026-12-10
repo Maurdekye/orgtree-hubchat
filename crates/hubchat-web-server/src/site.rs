@@ -184,6 +184,7 @@ mod tests {
     static TEST_FILES: &[File] = &[
         File { path: "/assets/app-1a2b3c.js", raw: b"console.log('a long enough script')", br: Some(b"BR-JS"), gz: Some(b"GZ-JS"), tag: "00000000000000aa" },
         File { path: "/assets/core-9f8e7d.wasm", raw: b"\0asm-raw", br: Some(b"BR-WASM"), gz: None, tag: "00000000000000bb" },
+        File { path: "/assets/flags-123456.woff2", raw: b"wOF2-raw", br: None, gz: None, tag: "00000000000000bc" },
         File { path: "/icons/icon-192.png", raw: b"PNG", br: None, gz: None, tag: "00000000000000cc" },
         File { path: "/index.html", raw: b"<!doctype html><title>Hubchat</title>", br: Some(b"BR-HTML"), gz: Some(b"GZ-HTML"), tag: "00000000000000dd" },
         File { path: "/manifest.webmanifest", raw: b"{}", br: None, gz: None, tag: "00000000000000ee" },
@@ -231,6 +232,7 @@ mod tests {
         for (path, kind, cache) in [
             ("/assets/app-1a2b3c.js", "text/javascript; charset=utf-8", "public, max-age=31536000, immutable"),
             ("/assets/core-9f8e7d.wasm", "application/wasm", "public, max-age=31536000, immutable"),
+            ("/assets/flags-123456.woff2", "font/woff2", "public, max-age=31536000, immutable"),
             ("/icons/icon-192.png", "image/png", "no-cache"),
             ("/manifest.webmanifest", "application/manifest+json", "no-cache"),
             ("/sw.js", "text/javascript; charset=utf-8", "no-cache"),
