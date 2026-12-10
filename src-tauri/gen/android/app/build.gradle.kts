@@ -41,8 +41,8 @@ android {
         minSdk = 24
         targetSdk = 37
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1007006").toInt()
-        versionName = tauriProperties.getProperty("tauri.android.versionName", "1.7.2")
+        versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1007007").toInt()
+        versionName = tauriProperties.getProperty("tauri.android.versionName", "1.7.3")
     }
     signingConfigs {
         if (releaseSigning.getProperty("storeFile") != null) {

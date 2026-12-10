@@ -1,0 +1,1 @@
+Switch a contact's pinned hub to carry open threads and queued sends onto the new hub. See move progress or refusal, and keep a thread's closed state in sync across hubs.
