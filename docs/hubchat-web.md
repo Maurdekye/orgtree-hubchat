@@ -24,6 +24,26 @@ yet is listed under [Not there yet](#not-there-yet).
 - Adding hubs, the chat list, text messages both ways with Markdown,
   replies, receipts, typing, presence, drafts, deleting, the directory,
   Settings.
+- Following new messages: Hubchat Web uses the same shared timeline rules as
+  the desktop and Android apps (`src/lib/followbottom.ts`). A conversation is
+  either **following** (keeping the newest message in view as messages arrive
+  or the layout changes, while holding a finger or mouse button down pauses
+  follow writes) or **reading** (entered immediately on any scroll up,
+  keeping the message you are looking at in place while older history or late
+  pictures load, and holding a deliberate jump to a reply quote or **Show in
+  chat** until you scroll, send or press the jump button). Following resumes
+  only through your own action — scrolling back down to the end (into the
+  blank bottom padding, or to the very end if the same gesture went up first;
+  or pushing toward newer messages at the very end), pressing **End** in the
+  timeline (or stepping back down to the newest message with Tab in desktop
+  layout), sending a message, opening a chat whose starting place leaves the
+  end in view, or pressing the round jump-to-newest button — never from
+  position alone, content shrinking, a resize or a timer. While reading a
+  scrollable chat, that round down-arrow button appears whenever the end is
+  past the bottom padding, a jump is held or new incoming messages arrive
+  below, and its badge counts those new incoming messages (up to 99+) until
+  you resume following (a chat that fits its view never shows it). See
+  [docs/follow-bottom.md](follow-bottom.md) for the full rules.
 - Files and pictures: the paperclip opens the browser's file chooser, and a
   pasted picture attaches too. Pictures show in the chat. A received file
   downloads into the browser's own storage; **Open** then hands it to the
