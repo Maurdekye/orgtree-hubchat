@@ -101,6 +101,7 @@ multi-reply that names it among others included, oldest first
 and time; a click shows that reply in the chat, scrolled to and flashed, the
 same jump a reply's own quote makes. Desktop keeps the info panel open beside
 the chat; Android goes back to the conversation. The list reads the chat from
-the message on and again on every chat change, so a new reply or one taken
+the message on, page by page back from the newest (`chatFrom`: one `hc_chat`
+page is capped, 50 by default), and again on every chat change, so a new reply or one taken
 back shows at once; with no replies the section is absent. Proofs:
-`tools/replies-to.test.ts`, `tools/proof-info-replies.mjs` (Session 0).
+`tools/replies-to.test.ts`, `tools/chat-from.test.ts`, `tools/proof-info-replies.mjs` (Session 0).
