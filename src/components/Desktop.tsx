@@ -63,7 +63,8 @@ function NewChatModal({ initial, onOpen, onInfo, onClose, onDirectory }: { initi
   );
 }
 
-function InfoPanel({ id, peer, onClose }: { id: string; peer: string; onClose: () => void }) {
+/** `onShowReply`: one of its replies, shown in the chat beside it (the panel stays open). */
+function InfoPanel({ id, peer, onClose, onShowReply }: { id: string; peer: string; onClose: () => void; onShowReply: (id: string) => void }) {
   const m = useMessage(id, peer);
   const noop = useCallback(() => {}, []);
   return (
@@ -72,7 +73,7 @@ function InfoPanel({ id, peer, onClose }: { id: string; peer: string; onClose: (
       <div className="info-body scroll">
         {m ? <>
           <div className="mi-preview"><MessageView m={m} first peerName="" peerKind="person" quoted={undefined} hover={false} mentionOpen={false} onReply={noop} onInfo={noop} onDelete={noop} onJump={noop} onOpenAddr={noop} /></div>
-          <MessageInfoBody m={m} />
+          <MessageInfoBody m={m} onShowReply={onShowReply} />
         </> : <div className="list-empty">This message is no longer on this device.</div>}
       </div>
     </aside>
@@ -321,7 +322,7 @@ export function Desktop() {
         {/* Contact info is the CONTACT's, also from one of its threads; its Files are the main conversation's and its
             threads', and "Show in chat" opens the message in its own chat (docs/threads.md) */}
         {chat && info?.k === "contact" ? <ContactInfo peer={contactOf(chat)} onClose={() => setInfo(null)} onShowMessage={(id, key) => { setInfo(null); if (key !== chat) open(key); setFileJump({peer:key,id}); }} /> : null}
-        {chat && info?.k === "msg" && info.peer === chat ? <InfoPanel id={info.id} peer={info.peer} onClose={() => setInfo(null)} /> : null}
+        {chat && info?.k === "msg" && info.peer === chat ? <InfoPanel id={info.id} peer={info.peer} onClose={() => setInfo(null)} onShowReply={(id) => setFileJump({ peer: info.peer, id })} /> : null}
       </div>
       {ov?.k === "newchat" ? <NewChatModal initial={ov.q} onOpen={open} onInfo={contactInfo} onClose={() => setOv(null)} onDirectory={() => setOv({ k: "directory" })} /> : null}
       {ov?.k === "directory" ? <Directory onOpen={open} onInfo={contactInfo} onClose={() => setOv(null)} /> : null}

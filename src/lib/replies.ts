@@ -17,7 +17,7 @@ export function foldAt(n: number): number {
 }
 
 /** The messages in `msgs` that reply to message `id`, a multi-reply among them, in the order given (the chat's,
- *  oldest first). RED STAND-IN: none (the Info tab lists no replies yet). */
-export function repliesTo<T extends Pick<Message, "id" | "reply_to" | "replies">>(_id: string, _msgs: readonly T[]): T[] {
-  return [];
+ *  oldest first): what a message's Info tab lists under Replies. */
+export function repliesTo<T extends Pick<Message, "id" | "reply_to" | "replies">>(id: string, msgs: readonly T[]): T[] {
+  return msgs.filter((m) => m.id !== id && replyIds(m).includes(id));
 }

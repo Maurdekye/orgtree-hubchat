@@ -1,15 +1,16 @@
 // Message info: the receipt ladder with times (outgoing) or what arrived when.
-import type { Message } from "../api";
+import { api, type Message } from "../api";
 import { Icon } from "../lib/icons";
 import { dayLabel, ms, timeSec } from "../lib/format";
-import { displayName, hubName, isAgent, isOrg } from "../lib/peers";
+import { displayName, hubName, isAgent, isOrg, kindBase, kindInfo, kindOf, preview } from "../lib/peers";
 import { forwardHead } from "../lib/forward";
 import { contactOf } from "../lib/chatkey";
-import { useSnap } from "../lib/store";
-import { usePlatform } from "./ui";
-import type { ReactNode } from "react";
+import { onChatChange, useSnap } from "../lib/store";
+import { pressKeys, usePlatform } from "./ui";
+import { useEffect, useState, type ReactNode } from "react";
 import { languageInEnglish, translatedText, untranslatedReason } from "../lib/translation";
 import { reactionAttributionRows } from "../lib/reactions";
+import { repliesTo } from "../lib/replies";
 
 /** Active reactions on this message: emoji, who reacted, and when. */
 function ReactionsInfo({ m, H, when }: { m: Message; H: (p: { t: string }) => ReactNode; when: (s: string | null) => string | null }) {
@@ -31,6 +32,52 @@ function ReactionsInfo({ m, H, when }: { m: Message; H: (p: { t: string }) => Re
             <span className="react-info-at">{when(r.at) || "—"}</span>
           </div>
         ))}
+      </div>
+    </div>
+  );
+}
+
+/** Every message in the chat that replies to `m` (a multi-reply among them), oldest first; read again whenever the
+ *  chat changes, so a reply that arrives or is taken back shows at once. Replies come after it, so the chat is read
+ *  from `m` on. */
+function useReplies(m: Message): Message[] {
+  const [found, setFound] = useState<{ id: string; list: Message[] }>({ id: "", list: [] });
+  const [tick, setTick] = useState(0);
+  useEffect(() => onChatChange(m.peer, () => setTick((t) => t + 1)), [m.peer]);
+  useEffect(() => {
+    let live = true;
+    api.chat(m.peer, { from: m }).then((r) => { if (live) setFound({ id: m.id, list: repliesTo(m.id, r) }); }, (e) => console.warn("hc_chat", e));
+    return () => { live = false; };
+    // m changes identity on every read of it: its id and chat are what matter
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [m.id, m.peer, tick]);
+  return found.id === m.id ? found.list : [];
+}
+
+/** The messages that reply to this one, each a reply quote (the same look and jump as a reply's own quote, user
+ *  2026-12-11): a click shows that reply in its chat, highlighted. Nothing when nobody replied. */
+function RepliesInfo({ m, H, when, onShow }: { m: Message; H: (p: { t: string }) => ReactNode; when: (s: string | null) => string | null; onShow?: (id: string) => void }) {
+  const snap = useSnap();
+  const platform = usePlatform();
+  const replies = useReplies(m);
+  if (!replies.length) return null;
+  const c = snap.byAddr.get(contactOf(m.peer));
+  const kind = kindOf(c);
+  const name = displayName(c, contactOf(m.peer));
+  return (
+    <div data-replies-info="1">
+      <H t="Replies" />
+      <div className={"reply-info-list" + (platform === "android" ? " pad" : "")}>
+        {replies.map((r) => {
+          const kc = r.outgoing ? "k-me" : kindBase(kind) === "person" ? "" : kindInfo(kind).cls;
+          const show = () => onShow?.(r.id);
+          return (
+            <div className={"quote " + kc} key={r.id} onClick={show} title="Show this reply" role="button" tabIndex={0} onKeyDown={pressKeys(show)}>
+              <span className="q-who">{r.outgoing ? "You" : name}<span className="q-at">{when(r.created_at) ?? ""}</span></span>
+              <span className="q-txt" dir="auto">{preview(r).slice(0, 140)}</span>
+            </div>
+          );
+        })}
       </div>
     </div>
   );
@@ -77,7 +124,7 @@ function Forwarded({ m, H }: { m: Message; H: (p: { t: string }) => ReactNode })
 }
 
 /** `onShowReply`: show a reply to this message in its chat (the Replies list's links). */
-export function MessageInfoBody({ m }: { m: Message; onShowReply?: (id: string) => void }) {
+export function MessageInfoBody({ m, onShowReply }: { m: Message; onShowReply?: (id: string) => void }) {
   const snap = useSnap();
   const platform = usePlatform();
   const hubs = snap.state?.hubs || [];
@@ -100,6 +147,7 @@ export function MessageInfoBody({ m }: { m: Message; onShowReply?: (id: string) 
         {kv("Hub", hub || "—")}
         <Forwarded m={m} H={H} />
         {m.translation ? <Translation m={m} kv={kv} H={H} /> : null}
+        <RepliesInfo m={m} H={H} when={when} onShow={onShowReply} />
         <ReactionsInfo m={m} H={H} when={when} />
       </div>
     );
@@ -134,6 +182,7 @@ export function MessageInfoBody({ m }: { m: Message; onShowReply?: (id: string) 
         Ticks: <Icon name="schedule" style={{ display: "inline", width: 13, height: 13, verticalAlign: -2 }} /> waiting · <Icon name="check" style={{ display: "inline", width: 14, height: 14, verticalAlign: -3 }} /> sent · <Icon name="done_all" style={{ display: "inline", width: 14, height: 14, verticalAlign: -3 }} /> delivered · <span style={{ color: "var(--ok)" }}><Icon name="done_all" style={{ display: "inline", width: 14, height: 14, verticalAlign: -3 }} /> read</span>. Delivered covers both “fetched” and “delivered”.
       </div>
       <Forwarded m={m} H={H} />
+      <RepliesInfo m={m} H={H} when={when} onShow={onShowReply} />
       <ReactionsInfo m={m} H={H} when={when} />
     </div>
   );

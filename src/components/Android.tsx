@@ -124,7 +124,8 @@ function NewChatScreen({ back, open, dir }: { back: () => void; open: (a: string
   );
 }
 
-function MsgInfoScreen({ id, peer, back }: { id: string; peer: string; back: () => void }) {
+/** `onShowReply`: one of its replies, shown in its chat. */
+function MsgInfoScreen({ id, peer, back, onShowReply }: { id: string; peer: string; back: () => void; onShowReply: (id: string) => void }) {
   const m = useMessage(id, peer);
   const snap = useSnap();
   // the message's `peer` is its chat's key: who it is with is the key's contact (lib/chatkey.ts)
@@ -137,7 +138,7 @@ function MsgInfoScreen({ id, peer, back }: { id: string; peer: string; back: () 
       <div className="scr-body">
         {m ? <>
           <div style={{ padding: "14px 12px 4px" }}><MessageView m={m} first peerName={displayName(c, contact)} peerKind={kindOf(c)} quoted={undefined} hover={false} mentionOpen={false} onReply={noop} onInfo={noop} onDelete={noop} onJump={noop} onOpenAddr={noop} /></div>
-          <MessageInfoBody m={m} />
+          <MessageInfoBody m={m} onShowReply={onShowReply} />
         </> : <div className="empty">This message is no longer on this device.</div>}
       </div>
     </>
@@ -465,7 +466,12 @@ export function Android() {
         </Shell>
       );
     }
-    case "msginfo": screen = <MsgInfoScreen id={top.id} peer={top.p} back={back} />; break;
+    // a reply's link: back to the conversation under this screen when that is its chat (it always is: Message info
+    // opens from it), where the reply is shown and highlighted, else that chat takes this screen's place
+    case "msginfo": screen = <MsgInfoScreen id={top.id} peer={top.p} back={back} onShowReply={(id) => {
+      const under = stack[stack.length - 2];
+      if (under?.s === "conv" && under.p === top.p) { back(); setFileJump({ peer: top.p, id }); } else forwarded({ peer: top.p, id });
+    }} />; break;
     // Contact info is the CONTACT's, also from one of its threads. "Show in chat" opens a file's message in its own
     // chat (docs/threads.md): back to the conversation under this screen when that is the one, else that chat takes
     // this screen's place, as the chat a forward went to does
