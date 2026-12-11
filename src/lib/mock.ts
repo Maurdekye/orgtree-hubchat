@@ -33,7 +33,7 @@ import type { Api, LogInfo, SetupLink, SetupState, Attachment, ChatSummary, Draf
 import { toast } from "./toast";
 import { contactOf as chatContact, threadOf } from "./chatkey";
 import { cardStates } from "./questions";
-import { replyIds } from "./replies";
+import { repliesTo, replyIds } from "./replies";
 import { photoName } from "./photo";
 
 const params = new URLSearchParams(location.search);
@@ -1061,6 +1061,11 @@ export const mockApi: Api = {
   draftAnswers: async (peer) => savedAnswers()[peer] ?? null,
   // as the core finds them (store_questions.rs): each card in this chat and
   // the first answer from its other side in hub order, page or no page
+  // as the core finds them (store_questions.rs replies_to): by the link, in chat order
+  replies: async (peer, id) => {
+    const lt = (a: Message, b: Message) => a.created_at < b.created_at || (a.created_at === b.created_at && a.id < b.id);
+    return clone(repliesTo(id, msgs.filter((m) => m.peer === peer)).sort((a, b) => (lt(a, b) ? -1 : lt(b, a) ? 1 : 0)));
+  },
   cardAnswers: async (peer, ids) => {
     if (cardsHeld.mode === "fail") throw new Error("mock: cardAnswers failing on purpose");
     if (cardsHeld.mode === "hold") await new Promise<void>((go) => cardsHeld.waiting.push(go));

@@ -598,6 +598,7 @@ pub fn run() {
             commands::hc_draft_answers,
             commands::hc_set_draft_answers,
             commands::hc_card_answers,
+            commands::hc_replies,
             link::hc_link_approve,
             link::hc_key_qr,
             link::hc_restore_qr,

@@ -11,6 +11,7 @@ import { MessageInfoBody } from "../src/components/MessageInfo";
 import { PlatformCtx } from "../src/components/ui";
 import { useMessage } from "../src/lib/visibility";
 import * as store from "../src/lib/store";
+import { repliesTo } from "../src/lib/replies";
 
 type Check = { name: string; ok: boolean; detail?: unknown };
 declare global {
@@ -28,15 +29,17 @@ const msg = (id: string, outgoing: boolean, body: string, reply: Partial<Message
     state: outgoing ? "read" : "received", fetched_at: null, delivered_at: at(i), read_at: at(i), error: null, seen: true, attachments: [], ...reply } as unknown as Message;
 };
 
-// the original near the top; two replies (one a multi-reply that names it second); then enough chat that the
-// replies are out of sight when the chat opens at its newest message
-const ORIGINAL = msg("orig", false, "Can you check the river widths on the new plan?");
+// two replies to the original near the top: a multi-reply that names it second and is kept just after its FIRST
+// message, so it sits BEFORE the original in the chat (bounce m16dc241a3ff3: the store orders a multi-reply after
+// its first message only), and a plain reply after it; then enough chat that both are out of sight when the chat
+// opens at its newest message
 const OTHER = msg("other", false, "And the bridge spans too.");
-const R1 = msg("r1", true, "Checked: the river is 28 m wide everywhere.", { reply_to: "orig" });
 const R2 = msg("r2", true, "Both look right to me now.", { reply_to: "other", replies: ["other", "orig"] });
+const ORIGINAL = msg("orig", false, "Can you check the river widths on the new plan?");
+const R1 = msg("r1", true, "Checked: the river is 28 m wide everywhere.", { reply_to: "orig" });
 // 60: the first reply lies more than one 50-message page back from the newest (bounce m3dbb5dd605ed)
 const FILLER = Array.from({ length: 60 }, (_, i) => msg("f" + i, i % 2 === 0, "Unrelated line " + (i + 1) + " about the city layout."));
-let MESSAGES: Message[] = [ORIGINAL, OTHER, R1, R2, ...FILLER];
+let MESSAGES: Message[] = [OTHER, R2, ORIGINAL, R1, ...FILLER];
 const HUBS = [{ url: HUB, name: "office", state: "connected", error: null, retry_at_ms: null, max_attachment_bytes: 10_000_000,
   features: ["threads", "typing", "reactions", "cancel_send"], version: "2.9.0" }] as unknown as HubStatus[];
 
@@ -60,6 +63,8 @@ async function run() {
       const start = o.from ? Math.max(0, MESSAGES.findIndex((x) => x.id === o.from!.id)) : 0;
       return MESSAGES.slice(Math.max(start, end - (o.limit ?? 50)), end);
     },
+    // the core's replies_to: by the link (reply_to or a multi-reply's list), in chat order
+    replies: async (_p: string, id: string) => repliesTo(id, MESSAGES),
     message: async (id: string) => MESSAGES.find((x) => x.id === id) ?? null,
     send: async () => {},
   });
@@ -99,8 +104,9 @@ async function run() {
   const texts = () => links().map((l) => l.textContent || "");
   check("the Info tab has a Replies section", !!document.querySelector("[data-harness-info] [data-replies-info]"), { html: document.querySelector("[data-harness-info]")?.textContent?.slice(0, 300) });
   check("the first reply lies more than one 50-message page back", MESSAGES.length - MESSAGES.findIndex((x) => x.id === "r1") > 50, MESSAGES.length);
-  check("it links both replies, the multi-reply among them, oldest first",
-    texts().length === 2 && /river is 28 m/.test(texts()[0]) && /Both look right/.test(texts()[1]), texts());
+  check("the multi-reply sits before the message it answers second", MESSAGES.findIndex((x) => x.id === "r2") < MESSAGES.findIndex((x) => x.id === "orig"), null);
+  check("it links both replies, the multi-reply among them, in chat order",
+    texts().length === 2 && /Both look right/.test(texts()[0]) && /river is 28 m/.test(texts()[1]), texts());
   const inView = (id: string) => {
     const el = document.getElementById("m-" + id);
     const feed = el?.closest(".msgs, .scroll, .feed") as HTMLElement | null;
@@ -109,10 +115,10 @@ async function run() {
     return r.bottom > v.top && r.top < v.bottom;
   };
   check("before the click, the first reply is out of sight", !inView("r1"), null);
-  links()[0]?.click();
+  links().find((l) => /river is 28 m/.test(l.textContent || ""))?.click();
   await settle(500);
   const r1 = document.getElementById("m-r1");
-  check("clicking the first link brings that reply into view and flashes it", !!r1 && inView("r1") && r1.classList.contains("flash"), { cls: r1?.className, inView: inView("r1") });
+  check("clicking the plain reply's link brings that reply into view and flashes it", !!r1 && inView("r1") && r1.classList.contains("flash"), { cls: r1?.className, inView: inView("r1") });
 
   window.infoRepliesAfter = async () => {
     const post: Check[] = [];
@@ -124,7 +130,7 @@ async function run() {
     // a reply taken back (unsent): it leaves the list
     MESSAGES = MESSAGES.filter((x) => x.id !== "r1");
     changed(); await settle(300);
-    pcheck("a reply taken back leaves the list", texts().length === 2 && !texts().some((t) => /river is 28 m/.test(t)), texts());
+    pcheck("a reply taken back leaves the list", texts().length === 2 && !texts().some((t) => /river is 28 m/.test(t)) && /Both look right/.test(texts()[0]), texts());
     // a message nobody replied to: no Replies section at all
     setInfoOuter?.("f3"); await settle(300);
     pcheck("a message with no replies shows no Replies section", !!document.querySelector("[data-harness-info] .info-sec, [data-harness-info] .kv") && !document.querySelector("[data-harness-info] [data-replies-info]"), null);

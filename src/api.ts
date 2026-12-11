@@ -747,6 +747,9 @@ export const makeApi = ({ invoke, listen, mediaUrl }: Transport) => ({
   /** Which of `ids` are question cards in this chat, each with the first
    *  answer to it, however far back (what settles them). */
   cardAnswers: (peer: string, ids: string[]) => invoke<Message[]>("hc_card_answers", { peer, ids }),
+  /** Every message in this chat that replies to message `id` (a multi-reply among them), oldest first, found by
+   *  the stored link however far back or out of time order (Message info's Replies). */
+  replies: (peer: string, id: string) => invoke<Message[]>("hc_replies", { peer, id }),
   retry: (id: string) => invoke<void>("hc_retry", { id }),
   removeAttachment: (messageId: string, localId: string) => invoke<void>("hc_remove_attachment", { messageId, localId }),
   cancelTransfer: (localId: string) => invoke<void>("hc_cancel_transfer", { localId }),

@@ -790,6 +790,7 @@ impl Shell {
             }
             "hc_draft_answers" => out(self.store.draft_answers(&arg::<String>(args, "peer")?).map_err(s)?),
             "hc_set_draft_answers" => unit(self.store.set_draft_answers_of(&arg::<String>(args, "peer")?, &arg(args, "answers")?, arg::<Option<String>>(args, "of")?.as_deref())),
+            "hc_replies" => out(self.store.replies_to(&arg::<String>(args, "peer")?, &arg::<String>(args, "id")?).map_err(s)?),
             "hc_card_answers" => out(self.store.card_answers(&arg::<String>(args, "peer")?, &arg::<Vec<String>>(args, "ids")?).map_err(s)?),
             "hc_forward_check" => out(self.engine()?.forward_check(&arg::<Vec<String>>(args, "ids")?).map_err(s)?),
             "hc_forward" => unit(

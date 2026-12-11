@@ -67,6 +67,15 @@ impl Store {
         Ok(msgs)
     }
 
+    /// Every message in chat `peer` that replies to message `id`: by its
+    /// reply_to, or as one of a multi-reply's messages (reply_links), in chat
+    /// order (time, then id). By the stored link, not by time: a multi-reply
+    /// is only kept after its first message, so it may sit before another one
+    /// it answers (Message info's Replies, user 2026-12-11). RED STAND-IN: none.
+    pub fn replies_to(&self, _peer: &str, _id: &str) -> Result<Vec<Message>> {
+        Ok(Vec::new())
+    }
+
     pub fn set_draft_answers(&self, peer: &str, d: &DraftAnswers) -> Result<()> {
         self.set_draft_answers_of(peer, d, None)
     }
@@ -187,6 +196,36 @@ mod tests {
         assert_eq!(ids(&s.card_answers(PAT, &["q1".into()]).unwrap()), ["q1", "late"]);
         let links: i64 = s.with(|c| c.query_row("SELECT COUNT(*) FROM reply_links", [], |r| r.get(0))).unwrap();
         assert_eq!(links, 0);
+    }
+
+    #[test]
+    fn every_reply_to_a_message_is_found_by_its_link_not_its_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::open(&dir.path().join("s.sqlite3")).unwrap();
+        s.add_hub(HUB, "t0").unwrap();
+        synced(&s, "first", false, "2026-10-12T10:00:00.000Z", serde_json::json!({ "body": "first" }));
+        synced(&s, "target", false, "2026-10-12T10:00:10.000Z", serde_json::json!({ "body": "target" }));
+        // a multi-reply kept 1 ms after its first message: 10 s before the other one it answers
+        let multi = serde_json::json!({ "reply_to": "first", "meta": { "replies": ["first", "target"] } });
+        synced(&s, "multi", true, "2026-10-12T10:00:00.001Z", multi);
+        synced(&s, "plain", true, "2026-10-12T10:00:20.000Z", serde_json::json!({ "reply_to": "target", "body": "plain" }));
+        for i in 0..300 {
+            let at = format!("2026-10-12T{:02}:{:02}:00.000Z", 11 + i / 60, i % 60);
+            synced(&s, &format!("chat-{i:03}"), i % 2 == 0, &at, serde_json::json!({ "body": "chat" }));
+        }
+        // a reply in another chat and a message that names itself never count
+        let s2 = |id: &str| serde_json::json!({ "id": id, "from": "kim.19ac02", "to": ME, "body": "", "received_at": "2026-10-12T10:00:30.000Z", "reply_to": "target" });
+        s.upsert_synced(HUB, ME, &serde_json::from_value::<SyncedMessage>(s2("elsewhere")).unwrap()).unwrap();
+        assert!(s.message("multi").unwrap().unwrap().created_at < s.message("target").unwrap().unwrap().created_at);
+        assert_eq!(ids(&s.replies_to(PAT, "target").unwrap()), ["multi", "plain"]);
+        assert_eq!(ids(&s.replies_to(PAT, "first").unwrap()), ["multi"]);
+        assert!(s.replies_to(PAT, "chat-001").unwrap().is_empty());
+        assert!(s.replies_to("kim.19ac02", "first").unwrap().is_empty());
+        // an unsent reply counts; a reply taken back (deleted) leaves with its links
+        unsent(&s, "draft-reply", "target", "2026-10-12T16:00:00.000Z");
+        assert_eq!(ids(&s.replies_to(PAT, "target").unwrap()), ["multi", "plain", "draft-reply"]);
+        s.delete_message("multi").unwrap();
+        assert_eq!(ids(&s.replies_to(PAT, "target").unwrap()), ["plain", "draft-reply"]);
     }
 
     #[test]

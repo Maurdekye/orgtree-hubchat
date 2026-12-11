@@ -1016,6 +1016,13 @@ pub fn hc_card_answers(peer: String, ids: Vec<String>) -> R<Vec<Message>> {
     core::get()?.store.card_answers(&peer, &ids).map_err(s)
 }
 
+/// Every message in a chat that replies to message `id` (a multi-reply
+/// among them), in chat order, by the stored link: Message info's Replies.
+#[tauri::command]
+pub fn hc_replies(peer: String, id: String) -> R<Vec<Message>> {
+    core::get()?.store.replies_to(&peer, &id).map_err(s)
+}
+
 #[derive(Serialize)]
 pub struct FileInfo {
     name: String,
