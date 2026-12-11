@@ -1,0 +1,1 @@
+See every reply to a message in its Info tab and jump straight to it. Flag emoji now display on Windows, including in Hubchat Web.
