@@ -71,9 +71,14 @@ impl Store {
     /// reply_to, or as one of a multi-reply's messages (reply_links), in chat
     /// order (time, then id). By the stored link, not by time: a multi-reply
     /// is only kept after its first message, so it may sit before another one
-    /// it answers (Message info's Replies, user 2026-12-11). RED STAND-IN: none.
-    pub fn replies_to(&self, _peer: &str, _id: &str) -> Result<Vec<Message>> {
-        Ok(Vec::new())
+    /// it answers (Message info's Replies, user 2026-12-11).
+    pub fn replies_to(&self, peer: &str, id: &str) -> Result<Vec<Message>> {
+        self.messages_where(
+            "m.peer=?1 AND m.id<>?2
+               AND m.id IN (SELECT id FROM messages WHERE reply_to=?2 UNION SELECT message_id FROM reply_links WHERE target=?2)
+             ORDER BY m.created_at, m.id",
+            params![peer, id],
+        )
     }
 
     pub fn set_draft_answers(&self, peer: &str, d: &DraftAnswers) -> Result<()> {

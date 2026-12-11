@@ -10,7 +10,6 @@ import { pressKeys, usePlatform } from "./ui";
 import { useEffect, useState, type ReactNode } from "react";
 import { languageInEnglish, translatedText, untranslatedReason } from "../lib/translation";
 import { reactionAttributionRows } from "../lib/reactions";
-import { chatFrom, repliesTo } from "../lib/replies";
 
 /** Active reactions on this message: emoji, who reacted, and when. */
 function ReactionsInfo({ m, H, when }: { m: Message; H: (p: { t: string }) => ReactNode; when: (s: string | null) => string | null }) {
@@ -38,15 +37,15 @@ function ReactionsInfo({ m, H, when }: { m: Message; H: (p: { t: string }) => Re
 }
 
 /** Every message in the chat that replies to `m` (a multi-reply among them), oldest first; read again whenever the
- *  chat changes, so a reply that arrives or is taken back shows at once. Replies come after it, so the chat is read
- *  from `m` on, every page of it (a page is capped: one read missed older replies). */
+ *  chat changes, so a reply that arrives or is taken back shows at once. The core finds them by the stored link
+ *  (hc_replies), not by time: a multi-reply is kept after its first message only, so it may sit before `m`. */
 function useReplies(m: Message): Message[] {
   const [found, setFound] = useState<{ id: string; list: Message[] }>({ id: "", list: [] });
   const [tick, setTick] = useState(0);
   useEffect(() => onChatChange(m.peer, () => setTick((t) => t + 1)), [m.peer]);
   useEffect(() => {
     let live = true;
-    chatFrom(m, (o) => api.chat(m.peer, o)).then((r) => { if (live) setFound({ id: m.id, list: repliesTo(m.id, r) }); }, (e) => console.warn("hc_chat", e));
+    api.replies(m.peer, m.id).then((r) => { if (live) setFound({ id: m.id, list: r }); }, (e) => console.warn("hc_chat", e));
     return () => { live = false; };
     // m changes identity on every read of it: its id and chat are what matter
     // eslint-disable-next-line react-hooks/exhaustive-deps

@@ -96,12 +96,16 @@ User 2026-12-11: "in the info tab of hubchat for a message, if a message is
 replied to, show links to all the messages replying to it". Message info has a
 Replies section (after Received/Delivery and Forwarded or Translation, before
 Reactions) listing every message in the chat that replies to this one, a
-multi-reply that names it among others included, oldest first
-(`repliesTo` in `src/lib/replies.ts`). Each is a reply quote with its author
-and time; a click shows that reply in the chat, scrolled to and flashed, the
-same jump a reply's own quote makes. Desktop keeps the info panel open beside
-the chat; Android goes back to the conversation. The list reads the chat from
-the message on, page by page back from the newest (`chatFrom`: one `hc_chat`
-page is capped, 50 by default), and again on every chat change, so a new reply or one taken
-back shows at once; with no replies the section is absent. Proofs:
-`tools/replies-to.test.ts`, `tools/chat-from.test.ts`, `tools/proof-info-replies.mjs` (Session 0).
+multi-reply that names it among others included, in chat order. Each is a
+reply quote with its author and time; a click shows that reply in the chat,
+scrolled to and flashed, the same jump a reply's own quote makes. Desktop
+keeps the info panel open beside the chat; Android goes back to the
+conversation. The core finds them by the stored link (`Store::replies_to`,
+`hc_replies`: `reply_to` or the multi-reply's `reply_links`), not by time or
+page: a multi-reply is kept just after its first message only, so it can sit
+before another message it answers. They are read again on every chat change,
+so a new reply or one taken back shows at once; with no replies the section
+is absent. Proofs: the store test
+`every_reply_to_a_message_is_found_by_its_link_not_its_time`,
+`tools/replies-to.test.ts` (the mock's rule), `tools/proof-info-replies.mjs`
+(Session 0).

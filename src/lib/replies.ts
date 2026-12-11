@@ -22,22 +22,3 @@ export function repliesTo<T extends Pick<Message, "id" | "reply_to" | "replies">
   return msgs.filter((m) => m.id !== id && replyIds(m).includes(id));
 }
 
-/** One page of a chat as `api.chat` reads it: oldest first, the newest `limit` messages before `before` and none
- *  older than `from`. */
-export type ChatPage<T> = (o: { before?: T | null; from: T; limit: number }) => Promise<T[]>;
-
-/** The whole chat from message `from` on, oldest first, read a page of `size` at a time from the newest back (a
- *  page is capped, so one read misses whatever lies further back). Pages chain on the oldest message read so far,
- *  by time then id as the core pages, so none is skipped or read twice; a short page, or one that reaches `from`,
- *  is the last. */
-export async function chatFrom<T extends { id: string }>(from: T, page: ChatPage<T>, size = 200): Promise<T[]> {
-  const out: T[][] = [];
-  let before: T | null = null;
-  for (;;) {
-    const p = await page({ before, from, limit: size });
-    out.unshift(p);
-    if (p.length < size || !p.length || p[0].id === from.id) break;
-    before = p[0];
-  }
-  return out.flat();
-}
