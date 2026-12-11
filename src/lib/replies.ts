@@ -21,3 +21,13 @@ export function foldAt(n: number): number {
 export function repliesTo<T extends Pick<Message, "id" | "reply_to" | "replies">>(id: string, msgs: readonly T[]): T[] {
   return msgs.filter((m) => m.id !== id && replyIds(m).includes(id));
 }
+
+/** One page of a chat as `api.chat` reads it: oldest first, the newest `limit` messages before `before` and none
+ *  older than `from`. */
+export type ChatPage<T> = (o: { before?: T | null; from: T; limit: number }) => Promise<T[]>;
+
+/** The whole chat from message `from` on, oldest first, read a page of `size` at a time from the newest back (a
+ *  page is capped, so one read misses whatever lies further back). RED STAND-IN: one page. */
+export async function chatFrom<T extends { id: string }>(from: T, page: ChatPage<T>, size = 200): Promise<T[]> {
+  return page({ from, limit: size });
+}

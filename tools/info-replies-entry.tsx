@@ -34,7 +34,8 @@ const ORIGINAL = msg("orig", false, "Can you check the river widths on the new p
 const OTHER = msg("other", false, "And the bridge spans too.");
 const R1 = msg("r1", true, "Checked: the river is 28 m wide everywhere.", { reply_to: "orig" });
 const R2 = msg("r2", true, "Both look right to me now.", { reply_to: "other", replies: ["other", "orig"] });
-const FILLER = Array.from({ length: 40 }, (_, i) => msg("f" + i, i % 2 === 0, "Unrelated line " + (i + 1) + " about the city layout."));
+// 60: the first reply lies more than one 50-message page back from the newest (bounce m3dbb5dd605ed)
+const FILLER = Array.from({ length: 60 }, (_, i) => msg("f" + i, i % 2 === 0, "Unrelated line " + (i + 1) + " about the city layout."));
 let MESSAGES: Message[] = [ORIGINAL, OTHER, R1, R2, ...FILLER];
 const HUBS = [{ url: HUB, name: "office", state: "connected", error: null, retry_at_ms: null, max_attachment_bytes: 10_000_000,
   features: ["threads", "typing", "reactions", "cancel_send"], version: "2.9.0" }] as unknown as HubStatus[];
@@ -53,11 +54,11 @@ async function run() {
     threads: async () => [], cardAnswers: async () => [],
     sendRoute: async () => ({ pinned: null, automatic: HUB, next: HUB, hubs: [{ url: HUB, online: true }], contact_hubs: [] }),
     loadOlder: async () => ({ added: 0, more: [], unreachable: [] }),
-    // the core's pages: the newest `limit` before `before`, or everything from `from` on
+    // the core's pages (Store::chat): the newest `limit` (default 50) before `before`, none older than `from`
     chat: async (_p: string, o: { before?: Message | null; from?: Message | null; limit?: number } = {}) => {
-      if (o.from) { const i = MESSAGES.findIndex((x) => x.id === o.from!.id); return i < 0 ? [] : MESSAGES.slice(i); }
       const end = o.before ? MESSAGES.findIndex((x) => x.id === o.before!.id) : MESSAGES.length;
-      return MESSAGES.slice(Math.max(0, end - (o.limit ?? 30)), end);
+      const start = o.from ? Math.max(0, MESSAGES.findIndex((x) => x.id === o.from!.id)) : 0;
+      return MESSAGES.slice(Math.max(start, end - (o.limit ?? 50)), end);
     },
     message: async (id: string) => MESSAGES.find((x) => x.id === id) ?? null,
     send: async () => {},
@@ -97,6 +98,7 @@ async function run() {
   const links = () => [...document.querySelectorAll<HTMLElement>('[data-harness-info] [data-replies-info] .quote[role="button"]')];
   const texts = () => links().map((l) => l.textContent || "");
   check("the Info tab has a Replies section", !!document.querySelector("[data-harness-info] [data-replies-info]"), { html: document.querySelector("[data-harness-info]")?.textContent?.slice(0, 300) });
+  check("the first reply lies more than one 50-message page back", MESSAGES.length - MESSAGES.findIndex((x) => x.id === "r1") > 50, MESSAGES.length);
   check("it links both replies, the multi-reply among them, oldest first",
     texts().length === 2 && /river is 28 m/.test(texts()[0]) && /Both look right/.test(texts()[1]), texts());
   const inView = (id: string) => {
