@@ -15,3 +15,9 @@ export function replyIds(m: Pick<Message, "reply_to" | "replies">): string[] {
 export function foldAt(n: number): number {
   return n > 3 ? 2 : n;
 }
+
+/** The messages in `msgs` that reply to message `id`, a multi-reply among them, in the order given (the chat's,
+ *  oldest first). RED STAND-IN: none (the Info tab lists no replies yet). */
+export function repliesTo<T extends Pick<Message, "id" | "reply_to" | "replies">>(_id: string, _msgs: readonly T[]): T[] {
+  return [];
+}

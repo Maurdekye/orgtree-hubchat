@@ -76,7 +76,8 @@ function Forwarded({ m, H }: { m: Message; H: (p: { t: string }) => ReactNode })
   );
 }
 
-export function MessageInfoBody({ m }: { m: Message }) {
+/** `onShowReply`: show a reply to this message in its chat (the Replies list's links). */
+export function MessageInfoBody({ m }: { m: Message; onShowReply?: (id: string) => void }) {
   const snap = useSnap();
   const platform = usePlatform();
   const hubs = snap.state?.hubs || [];
