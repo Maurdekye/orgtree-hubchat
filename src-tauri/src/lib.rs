@@ -1,6 +1,8 @@
 #[cfg(target_os = "android")]
 mod android;
 #[cfg(any(target_os = "android", test))]
+mod android_media;
+#[cfg(any(target_os = "android", test))]
 mod android_shortcuts;
 #[cfg(any(target_os = "android", test))]
 mod photo_capture;

@@ -142,6 +142,8 @@ class MainActivity : TauriActivity() {
     super.onWebViewCreate(webView)
     // a video's fullscreen (VideoFullscreen.kt), once wry has set its own chrome client right after this callback
     webView.post { FullscreenChromeClient.install(this, webView) }
+    // inline video/audio in-process stream (MediaWebViewClient.kt), once wry has set its own webview client
+    webView.post { MediaWebViewClient.install(webView) }
     onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
       override fun handleOnBackPressed() {
         webView.evaluateJavascript("!!(window.__hcBack && window.__hcBack())") { handled ->

@@ -22,4 +22,6 @@
 # Called from Rust over JNI by name: keep every member as written.
 -keep class dev.orgtree.hubchat.ConnectionService { *; }
 -keep class dev.orgtree.hubchat.ConnectionService$Companion { *; }
+-keep class dev.orgtree.hubchat.MediaWebViewClient { *; }
+-keep class dev.orgtree.hubchat.MediaWebViewClient$Companion { *; }
 -keep class dev.orgtree.hubchat.SecretBox { *; }

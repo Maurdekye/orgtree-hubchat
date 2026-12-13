@@ -166,6 +166,14 @@ fn content_range(header: &str) -> Option<(Option<Span>, Option<u64>)> {
     Some((span, total))
 }
 
+/// Metadata for an inline-playable attachment (`Engine::media_meta`): its MIME
+/// type and exact byte size, resolved without network I/O.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MediaMeta {
+    pub content_type: &'static str,
+    pub total: u64,
+}
+
 /// One answer to a player (`Engine::media_range`).
 #[derive(Debug, PartialEq, Eq)]
 pub enum MediaAnswer {

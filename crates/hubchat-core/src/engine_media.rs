@@ -1,17 +1,15 @@
 //! Inline video and audio (Hubchat 1.2.7, media.rs): a player's byte ranges of
 //! an attachment, from this device's copy or the hub, nothing saved.
 use super::*;
-use crate::media::{media_type, span, MediaAnswer, Ranged, Span, MEDIA_CHUNK_BYTES, MEDIA_MAX_BYTES};
+use crate::media::{media_type, span, MediaAnswer, MediaMeta, Ranged, Span, MEDIA_CHUNK_BYTES, MEDIA_MAX_BYTES};
 use std::io::{Read, Seek, SeekFrom};
 
 impl Engine {
-    /// A player's `range` of an attachment that plays inline (`media_type`, at
-    /// most MEDIA_MAX_BYTES), a bounded piece at a time. The sources are an image
-    /// preview's, in its order, without its saved copy: the original this device
-    /// sent, then a finished download, then the hub. Nothing is saved and the
-    /// attachment's download is left alone; a hub that no longer has the file
-    /// marks it expired, as for a preview.
-    pub async fn media_range(&self, message_id: &str, local_id: &str, range: Option<&str>) -> Result<MediaAnswer> {
+    /// Metadata for an inline-playable attachment (`content_type` and exact
+    /// byte length), resolved locally (disk stat or SQLite envelope size) with
+    /// zero hub network I/O. Used by Android's in-process hcmedia stream to
+    /// answer `shouldInterceptRequest` immediately before lazy chunk reads.
+    pub async fn media_meta(&self, message_id: &str, local_id: &str) -> Result<MediaMeta> {
         let m = self
             .store
             .message(message_id)?
@@ -28,8 +26,75 @@ impl Engine {
         let sent = if m.outgoing { a.source.clone() } else { None };
         for source in sent.into_iter().chain(a.local_path.clone()) {
             let host = self.host.clone();
+            let meta = crate::rt::task::spawn_blocking(move || read_local_meta(&*host, &source, content_type)).await;
+            if let Ok(Some(meta)) = meta {
+                return Ok(meta);
+            }
+        }
+        if a.state == "expired" {
+            return Err(Error::Hub { status: 410, detail: "no longer on the hub".into() });
+        }
+        let (Some(_hub_id), Some(hub)) = (a.hub_id.clone(), a.hub.clone().or_else(|| m.hub.clone())) else {
+            return Err(Error::Invalid("not on a hub".into()));
+        };
+        if !self.hubs.lock().unwrap().contains_key(&hub) {
+            return Err(Error::Invalid(format!("hub {hub} was removed")));
+        }
+        if a.bytes == 0 {
+            return Err(Error::Invalid("empty attachment".into()));
+        }
+        if *self.suspended.borrow() || self.stopped.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
+        Ok(MediaMeta { content_type, total: a.bytes })
+    }
+
+    /// A player's `range` of an attachment that plays inline (`media_type`, at
+    /// most MEDIA_MAX_BYTES), a bounded piece at a time. The sources are an image
+    /// preview's, in its order, without its saved copy: the original this device
+    /// sent, then a finished download, then the hub. Nothing is saved and the
+    /// attachment's download is left alone; a hub that no longer has the file
+    /// marks it expired, as for a preview.
+    pub async fn media_range(&self, message_id: &str, local_id: &str, range: Option<&str>) -> Result<MediaAnswer> {
+        self.media_range_with_cancel(message_id, local_id, range, None).await
+    }
+
+    /// Same as `media_range`, plus an optional per-stream `CancelFlag` that
+    /// aborts an in-flight hub read when the player closes or seeks away.
+    pub async fn media_range_with_cancel(
+        &self,
+        message_id: &str,
+        local_id: &str,
+        range: Option<&str>,
+        cancel: Option<&CancelFlag>,
+    ) -> Result<MediaAnswer> {
+        if cancel.is_some_and(CancelFlag::is_cancelled) {
+            return Err(Error::Cancelled);
+        }
+        let m = self
+            .store
+            .message(message_id)?
+            .ok_or_else(|| Error::Invalid("no such message".into()))?;
+        let a = m
+            .attachments
+            .iter()
+            .find(|a| a.local_id == local_id)
+            .ok_or_else(|| Error::Invalid("no such attachment".into()))?;
+        let content_type = media_type(&a.name).ok_or_else(|| Error::Invalid("not played inline".into()))?;
+        if a.bytes > MEDIA_MAX_BYTES {
+            return Err(Error::Invalid("too big to play inline".into()));
+        }
+        let sent = if m.outgoing { a.source.clone() } else { None };
+        for source in sent.into_iter().chain(a.local_path.clone()) {
+            if cancel.is_some_and(CancelFlag::is_cancelled) {
+                return Err(Error::Cancelled);
+            }
+            let host = self.host.clone();
             let range = range.map(str::to_owned);
             let read = crate::rt::task::spawn_blocking(move || read_local(&*host, &source, range.as_deref(), content_type)).await;
+            if cancel.is_some_and(CancelFlag::is_cancelled) {
+                return Err(Error::Cancelled);
+            }
             if let Ok(Some(answer)) = read {
                 return Ok(answer);
             }
@@ -51,12 +116,21 @@ impl Engine {
             return Ok(MediaAnswer::Unsatisfiable { total: Some(a.bytes) });
         };
         let mut suspended = self.suspended.subscribe();
-        if *suspended.borrow_and_update() || self.stopped.load(std::sync::atomic::Ordering::Relaxed) {
+        if *suspended.borrow_and_update()
+            || self.stopped.load(std::sync::atomic::Ordering::Relaxed)
+            || cancel.is_some_and(CancelFlag::is_cancelled)
+        {
             return Err(Error::Cancelled);
         }
         let got = tokio::select! {
             biased;
             _ = suspended.changed() => Err(Error::Cancelled),
+            _ = async {
+                match cancel {
+                    Some(c) => c.cancelled().await,
+                    None => std::future::pending::<()>().await,
+                }
+            } => Err(Error::Cancelled),
             result = stop.run(client.get_range(&self.me, &hub_id, want, a.bytes)) => result,
         };
         match got {
@@ -72,6 +146,18 @@ impl Engine {
             }
         }
     }
+}
+
+/// Metadata of this device's copy of a playable file (same readability/seek
+/// guard as `read_local`): None when it can't be read or seeked here.
+fn read_local_meta(host: &dyn Host, source: &str, content_type: &'static str) -> Option<MediaMeta> {
+    let mut f = host.open_source(source).ok()?;
+    let total = f.metadata().ok()?.len();
+    if total == 0 || total > MEDIA_MAX_BYTES {
+        return None;
+    }
+    f.seek(SeekFrom::Start(0)).ok()?;
+    Some(MediaMeta { content_type, total })
 }
 
 /// `range` of this device's copy of a playable file, at most a piece of it, or
