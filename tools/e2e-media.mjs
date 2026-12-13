@@ -155,12 +155,19 @@ try {
   check('and the attachment is still not downloaded (no file, no download)', a1.state === 'remote' && !a1.local_path && !a1.download, J({ state: a1.state, local_path: a1.local_path, download: a1.download }));
   await shot('e2e-1-first-frame.png');
 
-  // 2. a click plays it
+  // 2. a click plays it, and continuous playback crosses the >1 MiB chunk boundary without freezing
   const c = v1.rect;
   await b.press(c.x + c.width / 2, c.y + c.height / 2);
   const plays = await until(async () => { const v = await video(); return !!v && !v.paused && v.t > 0.5; }, 8000);
   check('a click on it plays it', plays, J(await video()));
   await shot('e2e-2-playing.png');
+  const crossedMib = await until(async () => {
+    const v = await video();
+    const afterMib = fetched.slice(before).some((r) => r.status === 206 && Number((r.range || '').match(/^bytes=(\d+)-/)?.[1]) >= 1048576);
+    return !!v && !v.paused && !v.err && v.t >= 4.5 && afterMib;
+  }, 15000);
+  check('continuous playback crosses past the 1 MiB chunk boundary with no freeze or error', crossedMib,
+    J({ video: await video(), requests: fetched.slice(before).map((r) => [r.range, r.status, r.bytes]) }));
 
   // 3. fullscreen: what its own button does, the element's request with a user gesture (the button's place in the
   // control row changes with the player's width, so it isn't clicked by position)

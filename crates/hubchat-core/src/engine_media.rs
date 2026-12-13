@@ -273,4 +273,85 @@ mod tests {
         let again = e.media_range("message", &lid, Some("bytes=0-")).await;
         assert!(matches!(again, Err(Error::Hub { status: 410, .. })), "{again:?}");
     }
+
+    #[tokio::test]
+    async fn media_meta_resolves_local_remote_expired_suspended_and_invalid_without_hub_io() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open_in_memory().unwrap());
+
+        // Local sent original
+        let sent_path = dir.path().join("sent.webm");
+        std::fs::write(&sent_path, b"0123456789").unwrap();
+        let sent_lid = outgoing(&store, &sent_path.to_string_lossy(), "sent.webm", 10);
+
+        // Remote (NOWHERE hub: must NOT connect!)
+        let remote_lid = incoming(&store, NOWHERE, "remote-msg", "clip.mp4", 3 * MIB);
+
+        // Finished download (reads actual saved size)
+        let dl_lid = incoming(&store, NOWHERE, "dl-msg", "song.mp3", 999);
+        let saved = dir.path().join("song.mp3");
+        std::fs::write(&saved, b"abcdef").unwrap();
+        store.set_attachment(&dl_lid, "done", None, Some(&saved.to_string_lossy()), None).unwrap();
+
+        // Expired remote
+        let exp_lid = incoming(&store, NOWHERE, "exp-msg", "old.mp4", 1024);
+        store.set_attachment(&exp_lid, "expired", None, None, Some("expired")).unwrap();
+
+        // Unsupported and too big
+        let txt_lid = incoming(&store, NOWHERE, "txt-msg", "notes.txt", 10);
+        let big_lid = incoming(&store, NOWHERE, "big-msg", "huge.mp4", MEDIA_MAX_BYTES + 1);
+
+        let e = fixture(store, dir.path(), NOWHERE);
+        assert_eq!(e.media_meta("message", &sent_lid).await.unwrap(), MediaMeta { content_type: "video/webm", total: 10 });
+        assert_eq!(e.media_meta("remote-msg", &remote_lid).await.unwrap(), MediaMeta { content_type: "video/mp4", total: 3 * MIB });
+        assert_eq!(e.media_meta("dl-msg", &dl_lid).await.unwrap(), MediaMeta { content_type: "audio/mpeg", total: 6 });
+        assert!(matches!(e.media_meta("exp-msg", &exp_lid).await, Err(Error::Hub { status: 410, .. })));
+        assert!(matches!(e.media_meta("txt-msg", &txt_lid).await, Err(Error::Invalid(_))));
+        assert!(matches!(e.media_meta("big-msg", &big_lid).await, Err(Error::Invalid(_))));
+        assert!(matches!(e.media_meta("missing", "x").await, Err(Error::Invalid(_))));
+
+        // Suspended engine refuses remote meta with Cancelled (503)
+        e.set_suspended(true);
+        assert!(matches!(e.media_meta("remote-msg", &remote_lid).await, Err(Error::Cancelled)));
+    }
+
+    #[tokio::test]
+    async fn media_range_with_cancel_aborts_precancelled_and_stalled_hub_fetches() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let lid = incoming(&store, &url, "message", "clip.mp4", 3 * MIB);
+        let e = fixture(store, dir.path(), &url);
+
+        // Pre-cancelled never even touches the hub
+        let pre = CancelFlag::default();
+        pre.cancel();
+        let got = e.media_range_with_cancel("message", &lid, Some("bytes=0-1023"), Some(&pre)).await;
+        assert!(matches!(got, Err(Error::Cancelled)), "{got:?}");
+
+        // Stalled hub connection is aborted promptly when cancel fires mid-flight
+        let accepted = Arc::new(Notify::new());
+        let accepted_server = accepted.clone();
+        let server = tokio::spawn(async move {
+            let (_socket, _) = listener.accept().await.unwrap();
+            accepted_server.notify_one();
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        });
+
+        let cancel = CancelFlag::default();
+        let cancel_trigger = cancel.clone();
+        let trigger = tokio::spawn(async move {
+            accepted.notified().await;
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            cancel_trigger.cancel();
+        });
+
+        let started = std::time::Instant::now();
+        let res = e.media_range_with_cancel("message", &lid, Some("bytes=0-1048575"), Some(&cancel)).await;
+        assert!(matches!(res, Err(Error::Cancelled)), "{res:?}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(3), "cancel took {:?}", started.elapsed());
+        trigger.await.unwrap();
+        server.abort();
+    }
 }
