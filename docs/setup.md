@@ -79,6 +79,7 @@ Without Tailscale, your phone can reach your computer only while both are on the
 1. On your computer, in Orgtree, open **App settings › Mail hub**. Under **Public access**, turn on **Also serve a relay-only door on port 7371**, then click **Save hosting settings**. Leave **Hosting › Listen on** at **This computer only**.
 2. If your firewall asks, allow port 7371 (on Windows, leave **Private networks** ticked and click **Allow access**).
 3. In Hubchat, add your computer's name and port 7371, for example `home-pc:7371`, or its Wi-Fi address, for example `192.168.1.20:7371`.
+4. On Android 17 and later, allow **Nearby devices** when Hubchat asks so it can reach hubs on your local Wi-Fi network. If you turned it off earlier, enable it under **Settings › Apps › Hubchat › Permissions › Nearby devices** and return to Hubchat.
 
 Anyone on your Wi-Fi can reach the door. They can sign up and message your organizations, but they can't read anyone else's mail.
 
@@ -136,6 +137,7 @@ Don't scan Orgtree's setup code with a second phone: it would make a second iden
 - **The computer is asleep or off.** Your phone can't reach a sleeping computer. Your messages wait on the phone and go out when the computer is back. In your computer's power settings (on Windows: **Settings › System › Power**), let it stay awake while it's plugged in.
 - **Tailscale's key expired.** Tailscale signs each device out after 180 days by default, and the phone then loses the computer without warning. In Tailscale's admin console, open **Machines**, then your computer's **…** menu, and choose **Disable key expiry**.
 - **Android's one-VPN limit.** Another VPN app (a work VPN, an ad blocker) switches Tailscale off. For Tailscale to come back by itself after a restart, turn on **Always-on VPN** for it in Android Settings › VPN.
+- **Local Wi-Fi hubs on Android 17+.** Android 17 blocks local network traffic (`192.168.x`, `10.x`, `172.16.x`, `.local`, or hostnames resolving to a LAN address) until **Nearby devices** is allowed for Hubchat. Hubchat prompts when you check a local hub, or shows **Local network access is off** on a disconnected LAN hub: allow it or open **Settings › Apps › Hubchat › Permissions › Nearby devices** and return to Hubchat to reconnect automatically. Tailscale hubs (`100.64.x`, `*.ts.net`) are unaffected.
 - **Orgtree isn't running.** The hub runs only while Orgtree runs on the hosting computer.
 
 ## 8. Desktop keyboard shortcuts

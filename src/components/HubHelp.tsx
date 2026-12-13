@@ -57,7 +57,7 @@ export function HubHelpBody() {
         <li>In Hubchat, add the hub by the computer's Tailscale name and the door's port, for example <M>home-pc:7371</M> (or its <M>100.x.y.z</M> address).</li>
         <li>On an Android phone, keep Tailscale on: in Android's Settings › VPN, tap the gear beside Tailscale and turn on <b>Always-on VPN</b>, and set Tailscale's battery use to <b>Unrestricted</b>.</li>
       </ol>
-      <p>If a device can't connect, check that the hub computer's firewall lets the port in (on Windows, allow the hub if Windows asks).</p>
+      <p>If a device can't connect, check that the hub computer's firewall lets the port in (on Windows, allow the hub if Windows asks). On Android 17 and later, hubs on your local Wi-Fi network also need the <b>Nearby devices</b> permission (<b>Settings › Apps › Hubchat › Permissions › Nearby devices</b>); Tailscale hubs do not.</p>
       <h5>The open internet: only the relay-only door</h5>
       <p>Without Tailscale, open only the relay-only door to the internet, never the main port 7370. Anyone who reaches the door can register an address and send mail, but can read only their own.</p>
       <p>Put a tunnel or reverse proxy that gives you an <M>https://</M> address in front of it, and add that address in Hubchat. A plain port forward sends every message and secret unencrypted.</p>
