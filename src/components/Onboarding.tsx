@@ -15,6 +15,7 @@ import { Icon, Logo, type IconName } from "../lib/icons";
 import { baseName, errText, pickKeyFile, scanQr, serverName, suggestedHubs } from "../lib/native";
 import { getSnap, refreshAll, refreshState, setOnboarding, useSnap } from "../lib/store";
 import { splitAddr } from "../lib/peers";
+import { classifyCredentialInput, parseHubInviteLink } from "../lib/secureHubs";
 import { toast } from "../lib/toast";
 import { allowLocalNetwork, isLocalNetworkBlockedState, isVpnActive, openLocalNetworkSettings, refreshLocalNetworkPermission, resolveLocalNetworkPermission, useOnResume, type LocalNetworkBlockedState } from "../lib/localNetwork";
 import { HubAdder, type Suggested } from "./HubAdder";
@@ -48,7 +49,7 @@ const FLOW: Record<Flow, Step[]> = {
 const VIA: Record<Flow, string> = { new: "", words: "Your words", link: "Linking", qr: "The QR code", file: "Your key file", join: "Linking", type: "Linking" };
 
 /** The other device's code, and the hub to join it through (verified: this device reached it). */
-interface Join { code: string; hub: string | null; hubs?: string[]; hubName?: string | null; ok?: { url: string; name: string } }
+interface Join { code: string; hub: string | null; hubs?: string[]; hubName?: string | null; ok?: { url: string; name: string; token?: string | null; invite?: string | null }; needsToken?: { url: string; name: string } }
 
 interface Action { label: ReactNode; onClick: () => void; primary?: boolean; disabled?: boolean }
 
@@ -295,7 +296,7 @@ function ReviewStep({ ev, flow, busy, err, onConfirm, onCancel }: { ev: Arrived;
  *  or typed) this device joins that code instead and shows no code of its
  *  own; `other` then offers a new scan (or a new typed code) when it fails
  *  or runs out. */
-function LinkWait({ hub, hubName, name, code, aliases, other, confirmReplace, onRefused, onDone, onCancel, step, flow }: { hub: string; hubName: string; name: string; code?: string; aliases?: string[]; other?: Action; confirmReplace?: (run: () => void) => void; onRefused?: (msg: string) => boolean; onDone: (address: string) => void; onCancel: () => void; step: Step; flow: Flow }) {
+function LinkWait({ hub, hubName, name, code, aliases, token, invite, other, confirmReplace, onRefused, onDone, onCancel, step, flow }: { hub: string; hubName: string; name: string; code?: string; aliases?: string[]; token?: string | null; invite?: string | null; other?: Action; confirmReplace?: (run: () => void) => void; onRefused?: (msg: string) => boolean; onDone: (address: string) => void; onCancel: () => void; step: Step; flow: Flow }) {
   const platform = usePlatform();
   const [st, setSt] = useState<Wait>({ k: "starting" });
   const [attempt, setAttempt] = useState(0);
@@ -334,11 +335,11 @@ function LinkWait({ hub, hubName, name, code, aliases, other, confirmReplace, on
     if (startedFor.current === attempt) return;
     startedFor.current = attempt;
     setSt({ k: "starting" });
-    api.linkStart(hub, name, code ?? null, aliases ?? null).then(
+    api.linkStart(hub, name, code ?? null, aliases ?? null, token ?? null, invite ?? null).then(
       (s) => setSt({ k: "waiting", s, until: Date.now() + 600e3 }),
       (e) => setSt({ k: "failed", msg: errText(e) }),
     );
-  }, [attempt, hub, name, code]);
+  }, [attempt, hub, name, code, token, invite]);
 
   const cancel = () => {
     const was = phase.current;
@@ -489,13 +490,15 @@ export function Onboarding({ start, home, onMismatchRefused }: { start?: "method
   // retain the File or its name in state, storage, diagnostics or an API call.
   const recoveryRead = useRef(0);
   useEffect(() => () => { recoveryRead.current++; }, []);
-  const [linkHub, setLinkHub] = useState<{ url: string; name: string } | null>(null);
+  const [linkHub, setLinkHub] = useState<{ url: string; name: string; token?: string | null; invite?: string | null } | null>(null);
   // what the other device shows when it asks to approve: this device's own name
   const devName = snap.state?.device_name || defaultDeviceName(platform, web, os);
   const [keyFile, setKeyFile] = useState<string | null>(null);
   const [pass, setPass] = useState("");
   const [join, setJoin] = useState<Join | null>(null);
   const [joinProbe, setJoinProbe] = useState<Probe | null>(null);
+  const [joinTok, setJoinTok] = useState("");
+  const [joinTokErr, setJoinTokErr] = useState<string | null>(null);
   const [joinLn, setJoinLn] = useState<LocalNetworkBlockedState | null>(null);
   const [joinAttempt, setJoinAttempt] = useState(0);
   const joinPromptRef = useRef(true);
@@ -572,7 +575,7 @@ export function Onboarding({ start, home, onMismatchRefused }: { start?: "method
   });
   // the name step checks that this device reaches the code's hub; if not, ask for an address that works
   useEffect(() => {
-    if (step !== "joinname" || !join || joinLn) return;
+    if (step !== "joinname" || !join || joinLn || join.needsToken) return;
     if (join.ok) { go("join"); return; }
     if (!join.hub) { go("joinhub"); return; }
     let live = true;
@@ -581,6 +584,14 @@ export function Onboarding({ start, home, onMismatchRefused }: { start?: "method
     const candidates = join.hubs && join.hubs.length > 0 ? join.hubs : [join.hub];
     const runProbe = () =>
       (join.hubs && join.hubs.length > 0 ? api.probeLinkHubs(join.hubs, join.hubName ?? null) : api.probeHub(join.hub!));
+    const applyConnected = (p: Extract<Probe, { result: "connected" }>) => {
+      if (p.secure && !p.token?.valid) {
+        setJoinTok(""); setJoinTokErr(null);
+        setJoin((j) => (j ? { ...j, needsToken: { url: p.url, name: p.name } } : j));
+      } else {
+        setJoin((j) => (j ? { ...j, ok: { url: p.url, name: p.name }, needsToken: undefined } : j));
+      }
+    };
     void (async () => {
       if (platform === "android" && !web) {
         const flags = await Promise.all(candidates.map((c) => api.isLocalNetworkTarget(c).catch(() => false)));
@@ -602,7 +613,7 @@ export function Onboarding({ start, home, onMismatchRefused }: { start?: "method
         const p = await runProbe();
         if (!live) return;
         if (p.result === "connected") {
-          setJoin((j) => (j ? { ...j, ok: { url: p.url, name: p.name } } : j));
+          applyConnected(p);
           return;
         }
         if (anyLocal && (!allLocal || vpn)) {
@@ -615,7 +626,7 @@ export function Onboarding({ start, home, onMismatchRefused }: { start?: "method
               const p2 = await runProbe();
               if (!live) return;
               if (p2.result === "connected") {
-                setJoin((j) => (j ? { ...j, ok: { url: p2.url, name: p2.name } } : j));
+                applyConnected(p2);
                 return;
               }
               setJoinProbe(p2);
@@ -633,7 +644,7 @@ export function Onboarding({ start, home, onMismatchRefused }: { start?: "method
       // the link may name its hub several ways (a PC's localhost hub: its Tailscale name and addresses)
       const p = await runProbe();
       if (!live) return;
-      if (p.result === "connected") setJoin((j) => (j ? { ...j, ok: { url: p.url, name: p.name } } : j));
+      if (p.result === "connected") applyConnected(p);
       else { setJoinProbe(p); go("joinhub"); }
     })().catch((e) => {
       if (live) { setJoinProbe({ result: "invalid", error: errText(e) }); go("joinhub"); }
@@ -860,13 +871,13 @@ export function Onboarding({ start, home, onMismatchRefused }: { start?: "method
       <Frame step={step} flow={flow} back={() => go("method")} wide actions={[]}>
         <h2>Which hub does your other device use?</h2>
         <p className="lead">Linking travels through a hub, so this {device} needs to reach one that your other device uses. Nothing is added yet: the hubs you use come with your identity.</p>
-        <HubAdder existing={[]} autoFocus onPick={(url, n) => { setLinkHub({ url, name: n }); go("linkcode"); }} />
+        <HubAdder existing={[]} autoFocus onPick={(url, n, cred) => { setLinkHub({ url, name: n, token: cred?.token ?? null, invite: cred?.invite ?? null }); go("linkcode"); }} />
       </Frame>
     );
   }
 
   if (step === "linkcode" && linkHub) {
-    return <><LinkWait step={step} flow={flow} hub={linkHub.url} hubName={linkHub.name} name={devName.trim()} confirmReplace={confirmReplace} onRefused={handleMismatchRefusal} onDone={(a) => void arrived(a)} onCancel={() => go("method")} />{replaceDialog}</>;
+    return <><LinkWait step={step} flow={flow} hub={linkHub.url} hubName={linkHub.name} name={devName.trim()} token={linkHub.token} invite={linkHub.invite} confirmReplace={confirmReplace} onRefused={handleMismatchRefusal} onDone={(a) => void arrived(a)} onCancel={() => go("method")} />{replaceDialog}</>;
   }
 
   if (step === "typecode") {
@@ -904,7 +915,7 @@ export function Onboarding({ start, home, onMismatchRefused }: { start?: "method
             <div className="hublist-ob" style={{ margin: 0 }}><div className="hl"><Icon name="check_circle" /><span><b>{linkHub.name}</b> <span className="mono">{linkHub.url}</span></span>
               <button className="link" style={{ marginLeft: "auto" }} onClick={() => setLinkHub(null)}>Change</button></div></div>
           </div>
-        ) : <HubAdder existing={[]} onPick={(url, n) => setLinkHub({ url, name: n })} />}
+        ) : <HubAdder existing={[]} onPick={(url, n, cred) => setLinkHub({ url, name: n, token: cred?.token ?? null, invite: cred?.invite ?? null })} />}
       </Frame>
     );
   }
@@ -922,6 +933,57 @@ export function Onboarding({ start, home, onMismatchRefused }: { start?: "method
         else setJoinLn(next);
       }, () => {});
     };
+    if (join.needsToken) {
+      const target = join.needsToken;
+      const raw = joinTok.trim();
+      const kind = classifyCredentialInput(raw);
+      const submitTok = () => {
+        if (kind === "empty") return;
+        setJoin({
+          ...join,
+          needsToken: undefined,
+          ok: {
+            url: target.url,
+            name: target.name,
+            token: kind === "token" ? raw : null,
+            invite: kind === "invite" ? raw : null,
+          },
+        });
+      };
+      return (
+        <Frame step={step} flow={flow} back={() => { setJoin({ ...join, needsToken: undefined }); go(flow === "type" ? "typecode" : "method"); }}
+          actions={[
+            { label: "Continue", primary: true, disabled: kind === "empty", onClick: submitTok },
+            { label: "Use another address", onClick: () => { setJoin({ ...join, needsToken: undefined }); go("joinhub"); } },
+          ]}>
+          <h2>Access token required</h2>
+          <p className="lead"><b>{target.name}</b> (<span className="mono">{target.url}</span>) is a secure hub. Enter an access token or invite code to link through it.</p>
+          <div className="field">
+            <label htmlFor="ob-join-tok">Access token or invite code</label>
+            <label className="input">
+              <Icon name="key" />
+              <input id="ob-join-tok" type="password" data-streamer-field="1" value={joinTok} autoFocus
+                placeholder="mht1_… token, mhi1_… invite, or hubchat://hub link"
+                autoComplete="off" spellCheck={false} autoCapitalize="off"
+                onChange={(e) => {
+                  const inv = parseHubInviteLink(e.target.value);
+                  if (inv) {
+                    setJoinTok(inv.invite);
+                    setJoinTokErr(inv.url.toLowerCase() !== target.url.toLowerCase()
+                      ? `That invite link is for ${inv.url}, not ${target.url}.` : null);
+                  } else {
+                    setJoinTok(e.target.value);
+                    setJoinTokErr(null);
+                  }
+                }}
+                onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); submitTok(); } }} />
+            </label>
+            <div className="help">Used only for linking until you confirm. Nothing is saved if you cancel.</div>
+            {joinTokErr ? <div className="help bad">{joinTokErr}</div> : null}
+          </div>
+        </Frame>
+      );
+    }
     return (
       <Frame step={step} flow={flow} back={() => { setJoinLn(null); go(flow === "type" ? "typecode" : "method"); }} actions={[]}>
         <h2>Linking this {device}</h2>
@@ -952,7 +1014,7 @@ export function Onboarding({ start, home, onMismatchRefused }: { start?: "method
           ? <p className="lead">The code goes through <span className="mono">{join.hub}</span>, but this {device} can't reach that address{why ? <> ({why})</> : null}.</p>
           : <p className="lead">Enter the hub {otherDev} uses.</p>}
         {join.hub ? <NoteCard icon="dns">Your other device reached the hub at this address; enter the address this {device} can use (for example its Tailscale name).</NoteCard> : null}
-        <HubAdder key={join.hub ?? ""} existing={[]} initial={join.hub ?? ""} autoFocus onPick={(url, n) => { setJoin({ ...join, hub: url, ok: { url, name: n } }); go("joinname"); }} />
+        <HubAdder key={join.hub ?? ""} existing={[]} initial={join.hub ?? ""} autoFocus onPick={(url, n, cred) => { setJoin({ ...join, hub: url, needsToken: undefined, ok: { url, name: n, token: cred?.token ?? null, invite: cred?.invite ?? null } }); go("joinname"); }} />
       </Frame>
     );
   }
@@ -961,7 +1023,7 @@ export function Onboarding({ start, home, onMismatchRefused }: { start?: "method
     const other: Action | undefined = flow === "type"
       ? { label: "Type a new code", onClick: () => { setCode(""); go("typecode"); } }
       : platform === "android" ? { label: <><Icon name="camera" />Scan again</>, onClick: () => { go("scan"); void scanLink(); } } : undefined;
-    return <><LinkWait step={step} flow={flow} hub={join.ok.url} hubName={join.ok.name} name={devName.trim()} code={join.code} aliases={join.hubs} other={other} confirmReplace={confirmReplace} onRefused={handleMismatchRefusal} onDone={(a) => void arrived(a)} onCancel={() => go("method")} />{replaceDialog}</>;
+    return <><LinkWait step={step} flow={flow} hub={join.ok.url} hubName={join.ok.name} name={devName.trim()} code={join.code} aliases={join.hubs} token={join.ok.token} invite={join.ok.invite} other={other} confirmReplace={confirmReplace} onRefused={handleMismatchRefusal} onDone={(a) => void arrived(a)} onCancel={() => go("method")} />{replaceDialog}</>;
   }
 
   if (step === "scan") {

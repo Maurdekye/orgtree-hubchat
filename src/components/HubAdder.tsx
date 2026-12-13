@@ -10,6 +10,7 @@ import { Icon } from "../lib/icons";
 import { bytes } from "../lib/format";
 import { copyText, errText } from "../lib/native";
 import { hubVersion } from "../lib/peers";
+import { classifyCredentialInput, parseHubInviteLink, tokenRequiredStatusText } from "../lib/secureHubs";
 import { refreshState } from "../lib/store";
 import { allowLocalNetwork, isLocalNetworkBlockedState, isVpnActive, openLocalNetworkSettings, refreshLocalNetworkPermission, resolveLocalNetworkPermission, useOnResume, type LocalNetworkBlockedState } from "../lib/localNetwork";
 import { HubHelp } from "./HubHelp";
@@ -29,15 +30,24 @@ type Phase =
  *  (null: being checked). */
 export interface Suggested { address: string; p: Probe | null }
 
+/** Ephemeral credential collected when picking a hub for linking (not persisted until Confirm). */
+export interface HubCredential { token?: string; invite?: string }
+
 /** `initial`: an address to start from (a scanned link's hub this device couldn't reach).
  *  `found`: hubs already checked, each offered as the card its check gives, until the user types an
  *  address; `onRecheck`: check one of them again. */
-export function HubAdder({ onAdded, onPick, existing, autoFocus, onCancel, initial, found, onRecheck }: { found?: Suggested[]; onRecheck?: (address: string) => void; onAdded?: (url: string, name: string) => void; onPick?: (url: string, name: string) => void; existing: string[]; autoFocus?: boolean; onCancel?: () => void; initial?: string }) {
+export function HubAdder({ onAdded, onPick, existing, autoFocus, onCancel, initial, found, onRecheck }: { found?: Suggested[]; onRecheck?: (address: string) => void; onAdded?: (url: string, name: string) => void; onPick?: (url: string, name: string, cred?: HubCredential) => void; existing: string[]; autoFocus?: boolean; onCancel?: () => void; initial?: string }) {
   const platform = usePlatform();
   // Hubchat Web: a page may only call https (spec R2.2)
   const web = useWeb();
   const [value, setValue] = useState(initial ?? "");
   const [ph, setPh] = useState<Phase>({ k: "idle" });
+  const [cred, setCred] = useState("");
+  const [credUrl, setCredUrl] = useState("");
+  const [stageOpen, setStageOpen] = useState(false);
+  const [testingTok, setTestingTok] = useState(false);
+  const [credErr, setCredErr] = useState<string | null>(null);
+  const [inviteFilled, setInviteFilled] = useState(false);
   const [help, setHelp] = useState(false);
   const [helpAsk, setHelpAsk] = useState(0);
   const helpRef = useRef<HTMLDivElement>(null);
@@ -122,17 +132,70 @@ export function HubAdder({ onAdded, onPick, existing, autoFocus, onCancel, initi
     }, () => {});
   });
   /** `found`: the address the check reached (a bare host's port, user 23:46Z). */
-  const add = async (name: string, found?: string) => {
+  const add = async (name: string, found?: string, withoutToken = false) => {
     const input = found || value.trim();
+    const prev = ph;
+    const rawCred = withoutToken ? "" : cred.trim();
+    const kind = classifyCredentialInput(rawCred);
+    setCredErr(null);
     setPh({ k: "adding" });
     try {
+      if (kind === "invite") {
+        await api.redeemHubInvite(input, rawCred, true);
+      } else if (kind === "token") {
+        await api.setHubToken(input, rawCred);
+      }
       const url = await api.addHub(input);
       await refreshState();
-      setValue(""); setPh({ k: "idle" });
+      setValue(""); setCred(""); setCredUrl(""); setStageOpen(false); setInviteFilled(false); setPh({ k: "idle" });
       onAdded?.(url, name);
-    } catch (e) { setPh({ k: "error", msg: errText(e) }); }
+    } catch (e) {
+      if (prev.k === "result" && rawCred) {
+        setPh(prev);
+        setCredErr(errText(e));
+      } else {
+        setPh({ k: "error", msg: errText(e) });
+      }
+    }
+  };
+  const testToken = async (url: string) => {
+    const raw = cred.trim();
+    if (classifyCredentialInput(raw) !== "token") return;
+    setTestingTok(true); setCredErr(null);
+    try {
+      const probed = await api.probeHubWithToken(url, raw);
+      if (probed.result === "connected") {
+        setPh({ k: "result", p: probed });
+      } else {
+        setCredErr(probed.error);
+      }
+    } catch (e) { setCredErr(errText(e)); }
+    finally { setTestingTok(false); }
+  };
+  const onCredChange = (raw: string, targetUrl: string) => {
+    const inv = parseHubInviteLink(raw);
+    if (inv) {
+      setCred(inv.invite);
+      setCredUrl(targetUrl);
+      setCredErr(inv.url.toLowerCase() !== targetUrl.toLowerCase()
+        ? `That invite link is for ${inv.url}, not ${targetUrl}.` : null);
+      return;
+    }
+    setCred(raw);
+    setCredUrl(targetUrl);
+    setCredErr(null);
+  };
+  const pickHub = (p: Extract<Probe, { result: "connected" }>) => {
+    const raw = (!credUrl || credUrl === p.url) ? cred.trim() : "";
+    const kind = classifyCredentialInput(raw);
+    if (p.secure && !p.token?.valid && kind === "empty") {
+      setCredErr("Enter an access token or invite code for this secure hub.");
+      return;
+    }
+    onPick?.(p.url, p.name, kind === "invite" ? { invite: raw } : kind === "token" ? { token: raw } : undefined);
   };
 
+  const busy = ph.k === "checking" || ph.k === "adding";
   let card = null;
   if (ph.k === "checking") card = <div className="probe-card busy"><span className="spin" /><div>Reaching <span className="mono">{ph.input}</span>…</div></div>;
   if (ph.k === "local-network") {
@@ -154,12 +217,54 @@ export function HubAdder({ onAdded, onPick, existing, autoFocus, onCancel, initi
     const dupe = p.result !== "invalid" && existing.includes(p.url);
     if (dupe) card = <div key={key} className="probe-card bad"><Icon name="error" /><div><b>Already added</b>You already use <span className="mono">{p.url}</span>.</div></div>;
     else if (p.result === "connected") {
+      const sameTarget = !credUrl || credUrl === p.url;
+      const activeCred = sameTarget ? cred : "";
+      const credKind = classifyCredentialInput(activeCred);
+      const showCred = !!p.secure || (stageOpen && sameTarget) || activeCred.trim().length > 0;
+      const needsCred = !!p.secure && !p.token?.valid && credKind === "empty";
       card = (
         <div className="probe-card ok" key={key}><Icon name="check_circle" />
-          <div><b>{p.discovered ? <>Found {p.name} {foundWhere(p.url)}</> : <>Connected to {p.name}</>}</b><span className="mono">{p.url}</span> · hub version {hubVersion(p)} · files up to {bytes(p.max_attachment_bytes)} per message
+          <div style={{ flex: 1, minWidth: 0 }}><b>{p.discovered ? <>Found {p.name} {foundWhere(p.url)}</> : <>Connected to {p.name}</>}</b><span className="mono">{p.url}</span> · hub version {hubVersion(p)} · files up to {bytes(p.max_attachment_bytes)} per message{p.secure ? " · Secure hub" : ""}
+            {p.token ? (
+              p.token.valid
+                ? <div className="help" style={{ marginTop: 4 }}>Access token valid{p.token.kind ? ` (${p.token.kind})` : ""}{p.token.label ? ` · ${p.token.label}` : ""}.</div>
+                : <div className="help bad" style={{ marginTop: 4 }}>{tokenRequiredStatusText(p.token.code, "Access token rejected")}</div>
+            ) : null}
+            {showCred ? (
+              <div style={{ marginTop: 8 }}>
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                  <label className="input" style={{ flex: 1, minWidth: 180 }}>
+                    <Icon name="key" />
+                    <input type="password" data-streamer-field="1" value={activeCred}
+                      aria-label="Access token or invite code"
+                      placeholder="Access token (mht1_…) or invite (mhi1_…)"
+                      autoComplete="off" spellCheck={false} autoCapitalize="off"
+                      onChange={(e) => onCredChange(e.target.value, p.url)} />
+                  </label>
+                  {credKind === "token"
+                    ? <button type="button" className="btn" disabled={testingTok || busy} onClick={() => void testToken(p.url)}>{testingTok ? "Testing…" : "Test token"}</button>
+                    : null}
+                </div>
+                <div className="help" style={{ marginTop: 4 }}>
+                  {credKind === "invite"
+                    ? (onPick ? "Invite code will be redeemed for linking only until you confirm." : "Invite code will be redeemed for this device's own access token.")
+                    : p.secure
+                      ? (onPick ? "Used only for linking until you confirm." : "Paste an access token or invite code (or a hubchat://hub invite link).")
+                      : "Optional: pre-stage a token or invite before this hub turns on secure mode."}
+                </div>
+                {credErr ? <div className="help bad" style={{ marginTop: 4 }}>{credErr}</div> : null}
+              </div>
+            ) : (
+              <div style={{ marginTop: 4 }}>
+                <button type="button" className="link" onClick={() => { setStageOpen(true); setCredUrl(p.url); }}>Pre-stage access token or invite (optional)</button>
+              </div>
+            )}
             <div className="acts">{onPick
-              ? <button className="btn primary" onClick={() => onPick(p.url, p.name)}><Icon name="check" />Use {p.name}</button>
-              : <button className="btn primary" onClick={() => add(p.name, p.url)}><Icon name="add" />Add {p.name}</button>}</div>
+              ? <button className="btn primary" disabled={testingTok || needsCred} onClick={() => pickHub(p)}><Icon name="check" />Use {p.name}</button>
+              : <>
+                  <button className="btn primary" disabled={testingTok || needsCred} onClick={() => void add(p.name, p.url)}><Icon name="add" />{credKind === "invite" ? `Redeem & add ${p.name}` : `Add ${p.name}`}</button>
+                  {needsCred ? <button className="btn ghost" disabled={testingTok} onClick={() => void add(p.name, p.url, true)}>Add without token</button> : null}
+                </>}</div>
           </div>
         </div>
       );
@@ -195,7 +300,6 @@ export function HubAdder({ onAdded, onPick, existing, autoFocus, onCancel, initi
     ? resultCard(f.p, () => onRecheck?.(f.address), "s:" + f.address)
     : <div className="probe-card busy" key={"s:" + f.address}><span className="spin" /><div>Reaching <span className="mono">{f.address}</span>…</div></div>);
 
-  const busy = ph.k === "checking" || ph.k === "adding";
   const checkBtn = <button className={"btn" + (platform === "android" ? " block" : "")} onClick={check} disabled={!value.trim() || busy}><Icon name="link" />Check</button>;
   return (
     <>
@@ -204,13 +308,29 @@ export function HubAdder({ onAdded, onPick, existing, autoFocus, onCancel, initi
         <div style={{ display: "flex", gap: 8 }}>
           <label className="input" style={{ flex: 1 }}>
             <Icon name="dns" />
-            <input id="hub-in" value={value} autoFocus={autoFocus} placeholder="hub.office.lan or 10.0.0.5:7371" autoComplete="off" spellCheck={false} autoCapitalize="off" inputMode="url"
-              onChange={(e) => { setValue(e.target.value); if (ph.k !== "checking" && ph.k !== "adding") setPh({ k: "idle" }); }}
+            <input id="hub-in" value={value} autoFocus={autoFocus} placeholder="hub.office.lan, 10.0.0.5:7371, or hubchat://hub invite link" autoComplete="off" spellCheck={false} autoCapitalize="off" inputMode="url"
+              onChange={(e) => {
+                const raw = e.target.value;
+                const inv = parseHubInviteLink(raw);
+                if (inv) {
+                  setValue(inv.url);
+                  setCred(inv.invite);
+                  setCredUrl(inv.url);
+                  setStageOpen(true);
+                  setInviteFilled(true);
+                  setCredErr(null);
+                } else {
+                  setValue(raw);
+                  setInviteFilled(false);
+                }
+                if (ph.k !== "checking" && ph.k !== "adding") setPh({ k: "idle" });
+              }}
               onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void check(); } }} />
           </label>
           {platform === "desktop" ? checkBtn : null}
           {platform === "desktop" && onCancel ? <button className="btn ghost" onClick={onCancel}>Cancel</button> : null}
         </div>
+        {inviteFilled ? <div className="help">Invite code filled from hub invite link — press Check to continue.</div> : null}
         {web
           ? <div className="help">Hubchat Web reaches a hub only over HTTPS: enter its <span className="mono">https://</span> address.</div>
           : <div className="help">No <span className="mono">http://</span>? Hubchat adds it. No port? Hubchat tries the hub's usual ports.</div>}

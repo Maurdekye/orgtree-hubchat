@@ -772,6 +772,43 @@ export const mockApi: Api = {
     if (/example|google|github/.test(url)) return { result: "not_a_hub", url, error: "GET /healthz answered 404 Not Found" };
     return { result: "connected", url, name: hubLabel(url), max_attachment_bytes: GB, features: ["v2"], version: "1.4.0" };
   },
+  probeHubWithToken: async (input, token): Promise<Probe> => {
+    const p = await mockApi.probeHub(input);
+    if (p.result === "connected" && token && token.trim()) {
+      return { ...p, token: { valid: true, kind: "member" } };
+    }
+    return p;
+  },
+  setHubToken: async (url, token) => {
+    const hub = st.hubs.find((h) => h.url === url);
+    if (hub) {
+      hub.has_token = !!token.trim();
+      hub.token_hint = token.trim().length > 4 ? "••••" + token.trim().slice(-4) : "••••";
+      hub.token_error = null;
+      if (hub.state === "token_required") reconnect(hub);
+      hubEv(url);
+    }
+  },
+  clearHubToken: async (url) => {
+    const hub = st.hubs.find((h) => h.url === url);
+    if (hub) {
+      hub.has_token = false;
+      hub.token_hint = null;
+      hubEv(url);
+    }
+  },
+  redeemHubInvite: async (url, _invite, save = true) => ({
+    url: normHub(url) || url,
+    id: "tok-mock",
+    kind: "member",
+    label: st.device_name,
+    token_hint: "••••mock",
+    saved: save,
+  }),
+  parseHubInvite: async (input) => {
+    const u = new URL(input.trim());
+    return { url: u.searchParams.get("url") || "", invite: u.searchParams.get("invite") || "", name: u.searchParams.get("name") };
+  },
   probeLinkHubs: async (hubs, name): Promise<Probe> => {
     let first: Probe | null = null;
     for (const h of hubs) {

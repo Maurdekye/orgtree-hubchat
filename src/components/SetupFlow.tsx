@@ -253,7 +253,13 @@ export function SetupFlow({ req }: { req: SetupReq }) {
           onRetry={retryFromLocalNetwork}
         />
       );
-      else card = bad(<>Couldn't join {pc}'s hub.</>, " Try again.", sm("Try again", () => void join(), true));
+      else {
+        const tokenIssue = !!(st.why && /invite|access token|hub_token|expired|already used|403/i.test(st.why));
+        card = tokenIssue
+          ? bad(<>Couldn't join {pc}'s secure hub.</>, ` This setup code's invite may have expired or already been used. Show a new setup code on ${hostWord} and try again.`,
+            <>{android ? sm("Scan again", () => { endSetup(); void scanSetup(); }, true) : null}{sm("Try again", () => void join(), !android)}</>)
+          : bad(<>Couldn't join {pc}'s hub.</>, " Try again.", sm("Try again", () => void join(), true));
+      }
     }
     body = <>{link ? <p className="lead">Connecting to {pc}'s hub.</p> : null}{card}</>;
   }

@@ -232,7 +232,7 @@ export async function openCore(takeOver = false): Promise<Core | null> {
     if (cmd === "hc_key_file_import") return importKeyFile((args ?? {}) as Record<string, unknown>) as Promise<T>;
     if (cmd === "hc_key_file_export") return exportKeyFile((args ?? {}) as Record<string, unknown>) as Promise<T>;
     const answer = call<T>(cmd, args);
-    if (cmd === "hc_probe_hub") return (answer as Promise<Probe>).then(explain) as Promise<T>;
+    if (cmd === "hc_probe_hub" || cmd === "hc_probe_hub_with_token") return (answer as Promise<Probe>).then(explain) as Promise<T>;
     if (cmd === "hc_recovery_words") {
       void answer.then(() => call<RecoveryFile>("hc_recovery_file")).then((f) => { recoveryFile = f; }, () => { /* Download asks again */ });
     } else if (cmd === "hc_create_identity" || cmd === "hc_restore_words" || cmd === "hc_link_confirm" || cmd === "hc_restore_qr") {

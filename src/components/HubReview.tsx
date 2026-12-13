@@ -16,7 +16,7 @@ type Check =
   | { k: "empty" }
   | { k: "checking" }
   /** `found`: a bare host answered on a port it didn't name (user 23:46Z). */
-  | { k: "ok"; name: string; found?: string }
+  | { k: "ok"; name: string; found?: string; secure?: boolean }
   | { k: "bad"; error: string }
   /** Not an address at all: it can't be saved. */
   | { k: "invalid"; error: string };
@@ -63,14 +63,14 @@ function loopback(a: string): boolean {
 const wanted = (value: string, c: Check) => c.k === "ok" || (c.k === "bad" && !loopback(value));
 
 function fromProbe(p: Probe): Check {
-  if (p.result === "connected") return { k: "ok", name: p.name, found: p.discovered ? p.url : undefined };
+  if (p.result === "connected") return { k: "ok", name: p.name, found: p.discovered ? p.url : undefined, secure: !!p.secure };
   if (p.result === "invalid") return { k: "invalid", error: p.error };
   return { k: "bad", error: p.result === "not_a_hub" ? "not a hub: " + p.error : p.error };
 }
 
 function fromHub(h: HubRow, key: number): Row {
   const check: Check = !h.address.trim() ? { k: "empty" }
-    : h.reachable ? { k: "ok", name: h.name || short(h.address) }
+    : h.reachable ? { k: "ok", name: h.name || short(h.address), secure: !!h.secure }
     : { k: "bad", error: h.error || "no answer" };
   return { key, theirs: h.theirs, value: short(h.address), candidates: h.candidates, on: wanted(h.address, check), touched: false, check, added: false };
 }
@@ -229,7 +229,7 @@ function HubLine({ r, rev, disabled }: { r: Row; rev: HubReviewState; disabled?:
   const tries = c.k === "bad" || c.k === "invalid" ? r.candidates.filter((x) => x.trim() && !same(x, r.value)) : [];
   let status: ReactNode;
   if (c.k === "checking") status = <span className="hr-s busy"><span className="spin" />Checking…</span>;
-  else if (c.k === "ok") status = <span className="hr-s ok"><Icon name="check_circle" />{c.found ? <span>Found <b>{c.name}</b> {foundWhere(c.found)}</span> : <b>{c.name}</b>}</span>;
+  else if (c.k === "ok") status = <span className="hr-s ok"><Icon name="check_circle" />{c.found ? <span>Found <b>{c.name}</b> {foundWhere(c.found)}</span> : <b>{c.name}</b>}{c.secure ? <span className="dim"> · Secure hub (enter access token in Settings › Hubs if needed)</span> : null}</span>;
   else if (c.k === "empty") status = <span className="hr-s">Type the address this {device} should use</span>;
   else {
     status = (

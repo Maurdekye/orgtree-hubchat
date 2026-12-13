@@ -10,6 +10,7 @@ import type { IconName } from "./icons";
 import { translatedText } from "./translation";
 import { lastSeenWords, withSeen } from "./lastseen";
 import { forwardPreview } from "./forward";
+import { tokenRequiredStatusText } from "./secureHubs";
 import {
   isAgentKind, isCustomKindRaw, isOrgKind, isSystemKindRaw, kindBaseOf, kindCategoryOf, kindInfo, kindOfRaw, parseKind,
   type Kind, type KindBase, type KindCategory, type KindInfo, type ParsedKind,
@@ -188,6 +189,7 @@ export function hubSummary(hubs: HubStatus[]): HubSummary {
   if (!n) return { state: "none", text: "No hubs" };
   if (c === n) return { state: "ok", text: n === 1 ? "Connected to " + hubs[0].name : n + " hubs connected" };
   if (c === 0 && hubs.every((h) => h.state === "connecting")) return { state: "busy", text: "Connecting…" };
+  if (c === 0 && hubs.every((h) => h.state === "token_required")) return { state: "down", text: "Access token needed" };
   if (c === 0) return { state: "down", text: "No hub reachable" };
   return { state: "partial", text: c + " of " + n + " hubs connected" };
 }
@@ -197,6 +199,7 @@ export function hubStatusText(h: HubStatus, now: number): string {
   if (h.state === "disabled") return "Disabled on this device";
   if (h.state === "connected") return "Connected";
   if (h.state === "connecting") return "Connecting…";
+  if (h.state === "token_required") return tokenRequiredStatusText(h.token_error, h.error);
   if (h.state === "refused") return "Refused" + (h.error ? ": " + h.error : "");
   const s = h.retry_at_ms ? Math.max(0, Math.ceil((h.retry_at_ms - now) / 1000)) : 0;
   return "Can't reach this hub" + (h.retry_at_ms ? " · retrying in " + s + " s" : "");
@@ -205,7 +208,7 @@ export function hubStatusText(h: HubStatus, now: number): string {
 /** A hub's reported version, or "unknown". */
 export const hubVersion = (h: { version?: string | null }): string => (h.version && h.version.trim() ? h.version.trim() : "unknown");
 
-export const hubCls = (h: HubStatus) => (h.state === "disconnected" ? "unreachable" : h.state);
+export const hubCls = (h: HubStatus) => (h.state === "disconnected" ? "unreachable" : h.state === "token_required" ? "refused" : h.state);
 
 /** Attachment card state, following the prototype's attState. */
 export interface AttView { st: "busy" | "bad" | "got" | "remote" | "local" | "expired"; ic: IconName; sub: string; bar?: number; cancel?: boolean; retry?: "send" | "download"; download?: boolean; open?: boolean }

@@ -6,11 +6,12 @@
 // or keep this identity). Nothing is saved before Switch. Desktop: a modal;
 // Android: a full screen.
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { api, type LinkEvent, type LinkStart } from "../api";
+import { api, type LinkEvent, type LinkStart, type Probe } from "../api";
 import { Icon } from "../lib/icons";
 import { endJoin, type JoinReq } from "../lib/join";
 import { errText } from "../lib/native";
 import { copyWords, downloadWords } from "../lib/recovery";
+import { classifyCredentialInput, parseHubInviteLink } from "../lib/secureHubs";
 import { getSnap, reloadAfterSwitch, useSnap } from "../lib/store";
 import { toast } from "../lib/toast";
 import { allowLocalNetwork, isLocalNetworkBlockedState, isVpnActive, openLocalNetworkSettings, refreshLocalNetworkPermission, resolveLocalNetworkPermission, useOnResume, type LocalNetworkBlockedState } from "../lib/localNetwork";
@@ -20,12 +21,13 @@ import { LocalNetworkCard } from "./LocalNetworkCard";
 import { Acts, Lead } from "./LinkDevice";
 import { Addr, Modal, ModalHead, NoteCard, defaultDeviceName, useDeviceWord, useNow, useOs, usePlatform, useWeb } from "./ui";
 
-type Hub = { url: string; name: string };
+type Hub = { url: string; name: string; token?: string | null; invite?: string | null };
 type Arrived = Extract<LinkEvent, { state: "review" }>;
 type St =
   | { k: "probe"; hub: string; all?: string[]; prompt?: boolean }
   | { k: "local-network"; hub: string; all?: string[]; state: LocalNetworkBlockedState }
   | { k: "hub"; hub: string | null; why: string | null }
+  | { k: "token"; hub: Hub; err?: string | null }
   | { k: "starting"; hub: Hub }
   | { k: "waiting"; hub: Hub; s: LinkStart; until: number }
   | { k: "failed"; hub: Hub | null; msg: string }
@@ -116,6 +118,7 @@ export function JoinFlow({ req }: { req: JoinReq }) {
   const os = useOs();
   const self = useDeviceWord();
   const [st, setSt] = useState<St>(() => (req.hub ? { k: "probe", hub: req.hub, all: req.hubs } : { k: "hub", hub: null, why: null }));
+  const [tokInput, setTokInput] = useState("");
   const [attempt, setAttempt] = useState(0);
   const now = useNow(st.k === "waiting");
   const stRef = useRef(st);
@@ -161,6 +164,10 @@ export function JoinFlow({ req }: { req: JoinReq }) {
     // the link may name its hub several ways (a PC's localhost hub: its Tailscale name and addresses)
     const runProbe = () =>
       (st.all && st.all.length > 0 ? api.probeLinkHubs(st.all, req.hubName) : api.probeHub(st.hub));
+    const afterProbe = (p: Extract<Probe, { result: "connected" }>): St =>
+      p.secure && !p.token?.valid
+        ? { k: "token", hub: { url: p.url, name: p.name } }
+        : { k: "starting", hub: { url: p.url, name: p.name } };
     void (async () => {
       if (platform === "android" && !web) {
         const flags = await Promise.all(candidates.map((c) => api.isLocalNetworkTarget(c).catch(() => false)));
@@ -182,7 +189,7 @@ export function JoinFlow({ req }: { req: JoinReq }) {
         const p = await runProbe();
         if (!live) return;
         if (p.result === "connected") {
-          setSt({ k: "starting", hub: { url: p.url, name: p.name } });
+          setSt(afterProbe(p));
           return;
         }
         // Mixed candidates (e.g. Tailscale + LAN) where non-LAN failed, or all-LAN
@@ -197,7 +204,7 @@ export function JoinFlow({ req }: { req: JoinReq }) {
               const p2 = await runProbe();
               if (!live) return;
               if (p2.result === "connected") {
-                setSt({ k: "starting", hub: { url: p2.url, name: p2.name } });
+                setSt(afterProbe(p2));
                 return;
               }
               setSt({ k: "hub", hub: st.hub, why: p2.error });
@@ -212,7 +219,7 @@ export function JoinFlow({ req }: { req: JoinReq }) {
       }
       const p = await runProbe();
       if (!live) return;
-      if (p.result === "connected") setSt({ k: "starting", hub: { url: p.url, name: p.name } });
+      if (p.result === "connected") setSt(afterProbe(p));
       else setSt({ k: "hub", hub: st.hub, why: p.error });
     })().catch((e) => {
       if (live) setSt({ k: "hub", hub: st.hub, why: errText(e) });
@@ -232,7 +239,7 @@ export function JoinFlow({ req }: { req: JoinReq }) {
   const startedFor = useRef("");
   useEffect(() => {
     if (st.k !== "starting") return;
-    const key = attempt + "|" + st.hub.url;
+    const key = attempt + "|" + st.hub.url + "|" + (st.hub.token ?? "") + "|" + (st.hub.invite ?? "");
     if (startedFor.current === key) return;
     startedFor.current = key;
     const hub = st.hub;
@@ -240,7 +247,7 @@ export function JoinFlow({ req }: { req: JoinReq }) {
     void (async () => {
       const name = getSnap().state?.device_name || defaultDeviceName(platform, web, os);
       try {
-        const s = await api.linkStart(hub.url, name, req.code, req.hubs);
+        const s = await api.linkStart(hub.url, name, req.code, req.hubs, hub.token ?? null, hub.invite ?? null);
         setSt((c) => (c.k === "starting" ? { k: "waiting", hub, s, until: Date.now() + 600e3 } : c));
       } catch (e) { setSt({ k: "failed", hub, msg: errText(e) }); }
     })();
@@ -307,6 +314,54 @@ export function JoinFlow({ req }: { req: JoinReq }) {
       </Shell>
     );
   }
+  if (st.k === "token") {
+    const raw = tokInput.trim();
+    const kind = classifyCredentialInput(raw);
+    const submit = () => {
+      if (kind === "empty") return;
+      const hub: Hub = {
+        url: st.hub.url,
+        name: st.hub.name,
+        token: kind === "token" ? raw : null,
+        invite: kind === "invite" ? raw : null,
+      };
+      setSt({ k: "starting", hub });
+    };
+    return (
+      <Shell title={title} onClose={close}>
+        <Lead><b>{st.hub.name}</b> (<span className="mono">{st.hub.url}</span>) is a secure hub. Enter an access token or invite code to link through it.</Lead>
+        <div className="field">
+          <label htmlFor="join-tok-in">Access token or invite code</label>
+          <label className="input">
+            <Icon name="key" />
+            <input id="join-tok-in" type="password" data-streamer-field="1" value={tokInput} autoFocus
+              placeholder="mht1_… token, mhi1_… invite, or hubchat://hub link"
+              autoComplete="off" spellCheck={false} autoCapitalize="off"
+              onChange={(e) => {
+                const inv = parseHubInviteLink(e.target.value);
+                if (inv) {
+                  setTokInput(inv.invite);
+                  setSt((s) => (s.k === "token" ? {
+                    ...s,
+                    err: inv.url.toLowerCase() !== s.hub.url.toLowerCase() ? `That invite link is for ${inv.url}, not ${s.hub.url}.` : null,
+                  } : s));
+                } else {
+                  setTokInput(e.target.value);
+                  setSt((s) => (s.k === "token" ? { ...s, err: null } : s));
+                }
+              }}
+              onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); submit(); } }} />
+          </label>
+          <div className="help">Used only for linking until you confirm. Nothing is saved if you cancel.</div>
+          {st.err ? <div className="help bad">{st.err}</div> : null}
+        </div>
+        <Acts>
+          <button className={"btn ghost" + blk} onClick={() => setSt({ k: "hub", hub: st.hub.url, why: null })}>Use another address</button>
+          <button className={"btn primary" + blk} disabled={kind === "empty"} onClick={submit}>Continue</button>
+        </Acts>
+      </Shell>
+    );
+  }
   if (st.k === "hub") {
     const mine = snap.state?.hubs || [];
     return (
@@ -320,7 +375,7 @@ export function JoinFlow({ req }: { req: JoinReq }) {
             {mine.map((h) => <button key={h.url} className="btn" title={h.url} onClick={() => setSt({ k: "probe", hub: h.url })}><Icon name="dns" />{h.name}</button>)}
           </div>
         ) : null}
-        <HubAdder key={st.hub ?? ""} existing={[]} initial={st.hub ?? ""} autoFocus={platform === "desktop"} onPick={(url, name) => setSt({ k: "starting", hub: { url, name } })} />
+        <HubAdder key={st.hub ?? ""} existing={[]} initial={st.hub ?? ""} autoFocus={platform === "desktop"} onPick={(url, name, cred) => setSt({ k: "starting", hub: { url, name, token: cred?.token ?? null, invite: cred?.invite ?? null } })} />
         {platform === "desktop" ? <Acts><button className="btn ghost" onClick={close}>Cancel</button></Acts> : null}
       </Shell>
     );
@@ -348,6 +403,7 @@ export function JoinFlow({ req }: { req: JoinReq }) {
       : <div className="probe-card bad"><Icon name="error" /><div><b>Linking didn't work</b>{st.msg}</div></div>;
     acts = <>
       <button className={"btn ghost" + blk} onClick={close}>Close</button>
+      {st.k === "failed" && hub ? <button className={"btn" + blk} onClick={() => { setTokInput(""); setSt({ k: "token", hub: { url: hub.url, name: hub.name } }); }}><Icon name="key" />Enter token</button> : null}
       {st.k === "failed" && hub ? <button className={"btn primary" + blk} onClick={() => again(hub)}><Icon name="refresh" />Try again</button> : null}
     </>;
   }

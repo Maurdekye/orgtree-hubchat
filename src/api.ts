@@ -20,7 +20,30 @@ export interface Transport {
 /** A hub and this browser's notifications: `needs_update` is a hub without Web Push, `refused` one that said no. */
 export interface WebPushHub { url: string; name: string; state: "registered" | "needs_update" | "refused" | "waiting" }
 
-export type HubState = "connecting" | "connected" | "refused" | "disconnected" | "disabled";
+export type HubState = "connecting" | "connected" | "refused" | "token_required" | "disconnected" | "disabled";
+
+export interface HubTokenProbe {
+  valid: boolean;
+  id?: string | null;
+  kind?: string | null;
+  label?: string | null;
+  code?: string | null;
+}
+
+export interface RedeemHubInviteResult {
+  url: string;
+  id: string;
+  kind: string;
+  label: string;
+  token_hint?: string | null;
+  saved: boolean;
+}
+
+export interface HubInviteLink {
+  url: string;
+  invite: string;
+  name: string | null;
+}
 
 export interface HubStatus {
   url: string;
@@ -39,6 +62,14 @@ export interface HubStatus {
   translation?: string | null;
   /** Persisted `hub.reactions.<url>` flag from the last `/healthz` read (allows offline queueing while connecting/disconnected). */
   supports_reactions_cached?: boolean;
+  /** Mail hub 2.10.0 (`secure_hubs`): whether this hub currently requires an access token. */
+  secure?: boolean;
+  /** Whether this device holds a saved token for this hub. */
+  has_token?: boolean;
+  /** Non-secret suffix hint (`••••xxxx`) when a token is configured. */
+  token_hint?: string | null;
+  /** Structured `hub_token_*` error code while in `token_required`. */
+  token_error?: string | null;
 }
 
 /** What one step back through a chat's hub history did (lazy history). */
@@ -169,6 +200,8 @@ export interface State {
   key_restored: boolean;
   /** Linux only: where this session keeps the identity key ("keyring" or "file"). */
   key_storage?: KeyStorage | null;
+  /** Set when the per-hub token store could not be opened/decoded at startup. */
+  tokens_unreadable?: string | null;
 }
 
 /** Android 17 (API 37+): runtime state of ACCESS_LOCAL_NETWORK ("not_needed" elsewhere). */
@@ -422,7 +455,7 @@ export interface SendRoute {
 
 export type Probe =
   /** `discovered`: a bare host, found on one of the hub's known ports (or https). */
-  | { result: "connected"; url: string; name: string; max_attachment_bytes: number; features: string[]; version?: string | null; discovered?: boolean }
+  | { result: "connected"; url: string; name: string; max_attachment_bytes: number; features: string[]; version?: string | null; discovered?: boolean; secure?: boolean; hub_id?: string | null; token?: HubTokenProbe | null }
   | { result: "unreachable"; url: string; error: string }
   | { result: "not_a_hub"; url: string; error: string }
   /** Hubchat Web only: something answers at `url`, but does not let this page (`origin`) call it. A hub
@@ -606,6 +639,8 @@ export interface HubRow {
   /** Why `address` didn't answer (null when reachable). */
   error: string | null;
   reachable: boolean;
+  /** Mail hub 2.10.0 (`secure_hubs`): whether this hub requires an access token. */
+  secure?: boolean;
 }
 
 /** Progress of a link started with hc_link_start (Tauri event "hc-link"). */
@@ -647,6 +682,8 @@ export interface SetupLink {
   code: string;
   net: "tailscale" | "wifi";
   hubname: string;
+  /** Mail hub 2.10.0 (`setup` v2): true when the link carries a one-time hub invite. */
+  has_invite?: boolean;
 }
 export type SetupError = { kind: "not_setup" } | { kind: "needs_newer"; v: string } | { kind: "invalid"; param: string };
 export interface ParsedSetup { link: SetupLink | null; error: SetupError | null }
@@ -712,10 +749,16 @@ export const makeApi = ({ invoke, listen, mediaUrl }: Transport) => ({
   setDeviceName: (name: string) => invoke<string>("hc_set_device_name", { name }),
 
   probeHub: (input: string) => invoke<Probe>("hc_probe_hub", { input }),
+  /** Probe a hub while attaching a candidate access token without saving it. */
+  probeHubWithToken: (input: string, token: string | null) => invoke<Probe>("hc_probe_hub_with_token", { input, token }),
   /** A link's hub under each address it names: the likeliest that answers as `name`. */
   probeLinkHubs: (hubs: string[], name: string | null) => invoke<Probe>("hc_probe_link_hubs", { hubs, name }),
   addHub: (input: string) => invoke<string>("hc_add_hub", { input }),
   setHubEnabled: (url: string, enabled: boolean) => invoke<void>("hc_set_hub_enabled", { url, enabled }),
+  setHubToken: (url: string, token: string) => invoke<void>("hc_set_hub_token", { url, token }),
+  clearHubToken: (url: string) => invoke<void>("hc_clear_hub_token", { url }),
+  redeemHubInvite: (url: string, invite: string, save = true) => invoke<RedeemHubInviteResult>("hc_redeem_hub_invite", { url, invite, save }),
+  parseHubInvite: (input: string) => invoke<HubInviteLink>("hc_parse_hub_invite", { input }),
   removeHub: (url: string, unregister: boolean) => invoke<void>("hc_remove_hub", { url, unregister }),
   retryNow: () => invoke<void>("hc_retry_now"),
 
@@ -833,7 +876,8 @@ export const makeApi = ({ invoke, listen, mediaUrl }: Transport) => ({
    *  (hc_link_offer) instead of making its own; either way "hc-link" events follow,
    *  ending in "review" (or "same": a signed-in device that already is that identity).
    *  `aliases`: the other addresses the link named for `hub` (not kept as extra hubs). */
-  linkStart: (hub: string, deviceName: string, code?: string | null, aliases?: string[] | null) => invoke<LinkStart>("hc_link_start", { hub, deviceName, code: code ?? null, aliases: aliases ?? null }),
+  linkStart: (hub: string, deviceName: string, code?: string | null, aliases?: string[] | null, token?: string | null, invite?: string | null) =>
+    invoke<LinkStart>("hc_link_start", { hub, deviceName, code: code ?? null, aliases: aliases ?? null, token: token ?? null, invite: invite ?? null }),
   /** Signed-in device: a one-time code (and QR) for a new device to scan or type. */
   linkOffer: (hub?: string | null) => invoke<LinkStart>("hc_link_offer", { hub: hub ?? null }),
   parseLink: (input: string) => invoke<ParsedLink>("hc_parse_link", { input }),

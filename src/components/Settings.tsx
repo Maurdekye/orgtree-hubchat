@@ -3,7 +3,7 @@
 // Desktop: one modal with a nav column. Android: a list and a screen each.
 import { ownLockdownText } from "../lib/lockdown";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { api, type Devices, type HubStatus, type LogInfo, type WebPushHub } from "../api";
+import { api, type Devices, type HubStatus, type LogInfo, type Probe, type WebPushHub } from "../api";
 import { chatLink, chatLinkTarget } from "../lib/chatlink";
 import { Icon, Logo, type IconName } from "../lib/icons";
 import { bytes } from "../lib/format";
@@ -11,6 +11,7 @@ import { scrollReport } from "../lib/followbottom";
 import { appVersion, autostart, copyText, errText, exitOnClose, openLink, scanQr } from "../lib/native";
 import { routeLink, startJoin } from "../lib/join";
 import { displayName, hubCls, hubStatusText, hubSummary, hubVersion } from "../lib/peers";
+import { classifyCredentialInput, parseHubInviteLink, tokenRequiredStatusText } from "../lib/secureHubs";
 import { blockNeedsUpdate, canBlock, unblock } from "./Block";
 import { refreshAll, refreshDirectory, refreshState, useSnap } from "../lib/store";
 import { signOutText, unreachedText } from "../lib/signOut";
@@ -30,7 +31,7 @@ import { TransfersPanel } from "./Transfers";
 import { pickStatus } from "./StatusPicker";
 import { scanSetup } from "../lib/setup";
 import { allowLocalNetwork, openLocalNetworkSettings, useLocalNetworkHubBlocked } from "../lib/localNetwork";
-import { Addr, Avatar, Confirm, NoteCard, QR, Switch, pressKeys, useDeviceWord, useDialogFocus, useIsWindowsDesktop, useNow, usePlatform, useWeb } from "./ui";
+import { Addr, Avatar, Confirm, Modal, ModalHead, NoteCard, QR, Switch, pressKeys, useDeviceWord, useDialogFocus, useIsWindowsDesktop, useNow, usePlatform, useWeb } from "./ui";
 
 export type SetTab = "profile" | "hubs" | "devices" | "transfers" | "notifications" | "recovery" | "privacy" | "appearance" | "general" | "developer" | "help" | "changelog" | "about";
 /** Every section (Android titles its screens from this too; General and Developer are desktop only). */
@@ -160,9 +161,157 @@ function Profile({ draft, onDraft }: { draft?: ProfileDraft | null; onDraft?: (d
   );
 }
 
-function HubRow({ h, now, onRemove }: { h: HubStatus; now: number; onRemove: () => void }) {
+function HubTokenModal({ h, onClose }: { h: HubStatus; onClose: () => void }) {
   const platform = usePlatform();
-  const bad = h.state === "disconnected" || h.state === "refused";
+  const [val, setVal] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const [probe, setProbe] = useState<Probe | null>(null);
+
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => { if (e.key === "Escape" && !busy) { e.preventDefault(); onClose(); } };
+    window.addEventListener("keydown", k);
+    return () => window.removeEventListener("keydown", k);
+  }, [busy, onClose]);
+
+  const trimmed = val.trim();
+  const kind = classifyCredentialInput(trimmed);
+
+  const onInput = (raw: string) => {
+    setProbe(null);
+    const inv = parseHubInviteLink(raw);
+    if (inv) {
+      setVal(inv.invite);
+      setErr(inv.url.toLowerCase() !== h.url.toLowerCase()
+        ? `That invite link is for ${inv.url}, not ${h.url}.` : null);
+      return;
+    }
+    setVal(raw);
+    setErr(null);
+  };
+
+  const test = async () => {
+    if (kind !== "token" || testing || busy) return;
+    setTesting(true); setErr(null); setProbe(null);
+    try {
+      setProbe(await api.probeHubWithToken(h.url, trimmed));
+    } catch (e) { setErr(errText(e)); }
+    finally { setTesting(false); }
+  };
+
+  const save = async () => {
+    if (kind === "empty" || busy) return;
+    setBusy(true); setErr(null);
+    try {
+      if (kind === "invite") {
+        await api.redeemHubInvite(h.url, trimmed, true);
+      } else {
+        await api.setHubToken(h.url, trimmed);
+      }
+      await refreshState();
+      await refreshDirectory();
+      toast(kind === "invite" ? "Invite redeemed and access token saved" : "Access token saved");
+      onClose();
+    } catch (e) { setErr(errText(e)); }
+    finally { setBusy(false); }
+  };
+
+  const clear = async () => {
+    if (busy) return;
+    setBusy(true); setErr(null);
+    try {
+      await api.clearHubToken(h.url);
+      await refreshState();
+      await refreshDirectory();
+      toast("Access token removed");
+      onClose();
+    } catch (e) { setErr(errText(e)); }
+    finally { setBusy(false); }
+  };
+
+  const body = (
+    <>
+      <p style={{ marginTop: 0 }}>
+        <b>{h.name}</b> <span className="mono">{h.url}</span>
+        {h.secure ? " · Secure hub" : " · Open hub (you can pre-stage a token before secure mode is turned on)"}
+      </p>
+      {h.has_token ? <div className="help" style={{ marginBottom: 8 }}>Current saved token: <span className="mono">{h.token_hint || "saved"}</span></div> : null}
+      <div className="field">
+        <label htmlFor="hub-tok-in">Access token or invite code</label>
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+          <label className="input" style={{ flex: 1, minWidth: 180 }}>
+            <Icon name="key" />
+            <input id="hub-tok-in" type="password" data-streamer-field="1" value={val} autoFocus
+              placeholder="mht1_… token, mhi1_… invite, or hubchat://hub link"
+              autoComplete="off" spellCheck={false} autoCapitalize="off" disabled={busy}
+              onChange={(e) => onInput(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter" && kind !== "empty" && !busy) void save(); }} />
+          </label>
+          {kind === "token" ? <button type="button" className="btn" disabled={testing || busy} onClick={() => void test()}>{testing ? "Testing…" : "Test"}</button> : null}
+        </div>
+        <div className="help">
+          {kind === "invite"
+            ? "This invite code will be redeemed for this device's own access token."
+            : "Stored in this device's encrypted secret store, never in chat history."}
+        </div>
+      </div>
+      {probe ? (
+        probe.result === "connected" ? (
+          <div className={"probe-card " + (probe.token && !probe.token.valid ? "bad" : "ok")} style={{ marginBottom: 8 }}>
+            <Icon name={probe.token && !probe.token.valid ? "error" : "check_circle"} />
+            <div>
+              <b>Reachable: {probe.name}</b>
+              <div>Security: {probe.secure ? "Secure hub (token required)" : "Open hub"}</div>
+              <div>Token: {probe.token
+                ? (probe.token.valid
+                  ? `Valid${probe.token.kind ? ` (${probe.token.kind})` : ""}${probe.token.label ? ` · ${probe.token.label}` : ""}`
+                  : tokenRequiredStatusText(probe.token.code, "Token rejected"))
+                : "Hub did not report token validation (older hub version)"}</div>
+            </div>
+          </div>
+        ) : (
+          <div className="probe-card bad" style={{ marginBottom: 8 }}><Icon name="error" /><div><b>Couldn't reach hub</b>{probe.error}</div></div>
+        )
+      ) : null}
+      {err ? <div className="help bad" style={{ marginBottom: 8 }}>{err}</div> : null}
+    </>
+  );
+
+  const actions = (
+    <>
+      {h.has_token ? <button type="button" className="btn ghost danger" disabled={busy} onClick={() => void clear()}>Remove token</button> : null}
+      <button type="button" className="btn ghost" disabled={busy} onClick={onClose}>Cancel</button>
+      <button type="button" className="btn primary" disabled={kind === "empty" || busy} onClick={() => void save()}>
+        {busy ? "Saving…" : kind === "invite" ? "Redeem & save" : "Save"}
+      </button>
+    </>
+  );
+
+  if (platform === "android") {
+    return (
+      <>
+        <div className="sheet-scrim" onClick={() => { if (!busy) onClose(); }} />
+        <div className="dialog" role="dialog" aria-modal="true" aria-labelledby="hubtok-title">
+          <h4 id="hubtok-title">Access token</h4>
+          {body}
+          <div className="acts">{actions}</div>
+        </div>
+      </>
+    );
+  }
+  return (
+    <Modal onClose={() => { if (!busy) onClose(); }} className="confirm">
+      <ModalHead title="Access token" onClose={() => { if (!busy) onClose(); }} />
+      <div className="modal-b">{body}</div>
+      <div className="modal-f">{actions}</div>
+    </Modal>
+  );
+}
+
+function HubRow({ h, now, onToken, onRemove }: { h: HubStatus; now: number; onToken: () => void; onRemove: () => void }) {
+  const platform = usePlatform();
+  const bad = h.state === "disconnected" || h.state === "refused" || h.state === "token_required";
   const lnBlocked = useLocalNetworkHubBlocked(h);
   const [busy, setBusy] = useState(false);
   const toggle = async (enabled: boolean) => {
@@ -177,10 +326,11 @@ function HubRow({ h, now, onRemove }: { h: HubStatus; now: number; onRemove: () 
       t2={<>
         <span className="mono">{h.url}</span><br />
         <span className={"hubst " + hubCls(h)}><span className="dot" />{hubStatusText(h, now)}</span>
-        <span className="dim" style={{ fontSize: 12 }}> · hub version {hubVersion(h)} · files up to {bytes(h.max_attachment_bytes)} per message</span>
+        <span className="dim" style={{ fontSize: 12 }}> · hub version {hubVersion(h)} · files up to {bytes(h.max_attachment_bytes)} per message{h.secure ? " · Secure" : ""}{h.has_token ? ` · Token ${h.token_hint || "saved"}` : ""}</span>
       </>}
       right={<div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap", justifyContent: "flex-end" }}>
         <Switch on={h.state !== "disabled"} disabled={busy} onChange={(v) => void toggle(v)} label={"Enable hub " + h.name} />
+        <button className={h.state === "token_required" ? "btn primary" : "btn"} onClick={onToken}><Icon name="key" />{h.state === "token_required" ? "Set token" : "Token"}</button>
         {platform === "android" && lnBlocked
           ? (lnBlocked === "can_ask"
             ? <button className="btn" onClick={() => void allowLocalNetwork()}>Allow</button>
@@ -197,6 +347,7 @@ function Hubs() {
   const hubs = snap.state!.hubs;
   const now = useNow(hubs.some((h) => h.state === "disconnected"));
   const [adding, setAdding] = useState(false);
+  const [tokHub, setTokHub] = useState<HubStatus | null>(null);
   const [rm, setRm] = useState<HubStatus | null>(null);
   const [unreg, setUnreg] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -210,10 +361,15 @@ function Hubs() {
   const only = rm ? snap.chats.map((c) => snap.byAddr.get(c.peer)).filter((c) => c && c.hubs.length === 1 && c.hubs[0] === rm.url) : [];
   return (
     <>
+      {snap.state?.tokens_unreadable ? (
+        <NoteCard icon="warning" warn style={platform === "desktop" ? { marginTop: 6 } : undefined}>
+          <b>Access token store unavailable.</b> Hubchat couldn't open its saved hub tokens ({snap.state.tokens_unreadable}). Re-enter access tokens for any secure hubs below.
+        </NoteCard>
+      ) : null}
       <NoteCard icon="privacy" style={platform === "desktop" ? { marginTop: 6 } : undefined}><b>Hubs see messages in plain text.</b> The hub's operator can read messages that pass through it; everyone on a hub is listed in its directory. Only add hubs run by people you trust.</NoteCard>
       <Sec title="Your hubs">
         <Card>
-          {hubs.map((h) => platform === "android" ? <div className="card" key={h.url}><HubRow h={h} now={now} onRemove={() => setRm(h)} /></div> : <HubRow key={h.url} h={h} now={now} onRemove={() => setRm(h)} />)}
+          {hubs.map((h) => platform === "android" ? <div className="card" key={h.url}><HubRow h={h} now={now} onToken={() => setTokHub(h)} onRemove={() => setRm(h)} /></div> : <HubRow key={h.url} h={h} now={now} onToken={() => setTokHub(h)} onRemove={() => setRm(h)} />)}
           {!hubs.length ? <Row t1="No hubs" t2={<>Add a hub to send and receive messages.{adding ? null : <> <HubHelpLink label="Don't have a mail hub?" /></>}</>} /> : null}
           {adding
             ? <div className={platform === "android" ? "" : "addhub"} style={platform === "android" ? { paddingTop: 12 } : undefined}><HubAdder existing={hubs.map((h) => h.url)} autoFocus onAdded={(_u, n) => { setAdding(false); toast("Added hub " + n); }} onCancel={() => setAdding(false)} /></div>
@@ -225,6 +381,7 @@ function Hubs() {
       <Sec title="How sending picks a hub">
         <div className={"help" + (platform === "android" ? " pad" : "")}>When someone is on more than one of your hubs, Hubchat sends through an enabled, connected hub that lists them. Disabled hubs keep their settings and history on this device. Messages pinned to one wait until you enable it. Their address is the same everywhere.</div>
       </Sec>
+      {tokHub ? <HubTokenModal h={tokHub} onClose={() => setTokHub(null)} /> : null}
       {rm ? (
         <Confirm title={"Remove hub " + rm.name + "?"} okLabel="Remove hub" danger busy={busy} onOk={remove} onCancel={() => setRm(null)}>
           <p>You'll stop sending and receiving through <b>{rm.name}</b>.</p>
