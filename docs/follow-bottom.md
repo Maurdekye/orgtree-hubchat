@@ -124,6 +124,18 @@ Two fixes outside the module came with it: a picture's placeholder keeps its 150
 loaded (`AttImage.tsx`; it used to collapse to 0 px in between), and the places a chat opens at (a waiting question,
 a forward, a chat link) are open placements, not jumps (`showMessage.open` in `Desktop.tsx` and `Android.tsx`).
 
+### Keyboard and touch (revision 4, 2026-12-13)
+
+Android sizes the WebView for the keyboard. A visual viewport resize can arrive before layout, so the adapter
+checks the feed's own dimensions on the next frame, at most once per frame. It leaves the insets to the host.
+The window and size observers still work independently. Detaching the feed cancels its pending viewport check.
+
+A resize or arrival under a finger may still need a scroll when the finger lifts. The next frame checks for
+movement first, even if no final scroll event arrives. A new touch starts its own direction history. A reversal
+within one drag still needs to reach the very end. Once it does, lifting toward the newest message lets the
+browser clamp the view as the keyboard closes. The last position of a fling is read at `scrollend` before
+clearing its direction. None of these checks widens the thresholds for releasing or resuming following.
+
 ## The scroll log
 
 Settings › Developer › **Copy scroll log** copies the last 200 lines of what every feed saw and decided
@@ -136,9 +148,13 @@ in a row it stands for. A failure on a device becomes a test by turning its log 
 
 ## Tests
 
-- `node --test tools/followbottom.test.ts`: 117 shared vectors, each with fractional and with whole-pixel positions
+- `node --test tools/followbottom.test.ts`: 127 shared vectors, each with fractional and with whole-pixel positions
   (a few only with a fractional layout), and the complete series of writes of each. Never-sticky vectors may write
   only to keep the reader's row. 58 planted faults in the module were each caught by a named vector (2026-12-09).
+- `node --test tools/followbottom-android.test.ts` simulates viewport events arriving before layout, including
+  keyboard opening, closing, media growth, a one-device-pixel move away and detaching the timeline.
+- The mounted `android-keyboard` step shrinks the phone layout by 200 CSS pixels to model a keyboard opening.
+  It checks a quick return swipe and a finger holding the view through the resize. A real IME still needs a device.
 - `tools/proof-follow-bottom.mjs`: the real App in offscreen Electron (Session 0, muted, no network), desktop
   1280x800 and Android 412x800, at device scale 1, 1.25, 1.5 and 2.625. It ends with real input sent through the
   debugger protocol: the browser's own wheel scrolling, and its own touch scrolling (a drag up, the smallest move a
