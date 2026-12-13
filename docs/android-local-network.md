@@ -24,9 +24,13 @@ and `*.ts.net`) is exempt.
     resolving to a Tailscale IP) and loopback (`localhost`, `127/8`, `::1`, `0.0.0.0`, `::`).
   - Never logs raw hostnames, URLs, or IP addresses.
 - **VPN + LAN coexistence:**
-  - Rust probe fast-fail (`commands.rs` `local_network_blocked_for`) only short-circuits when
-    `local_network_permission().is_blocked()` AND `vpn_active() != Some(true)`, preserving
-    custom WireGuard/corporate VPNs routing RFC 1918 space over `TRANSPORT_VPN`.
+  - Rust probe fast-fail (`commands.rs` `local_network_blocked_for`) and the Android interactive
+    flows (`HubAdder`, `SetupFlow`, `JoinFlow`, `Onboarding`) only short-circuit before probing
+    when `local_network_permission` is blocked AND `vpnActive() !== true`, preserving custom
+    WireGuard/corporate VPNs and subnet routers reaching RFC 1918 space over `TRANSPORT_VPN`.
+    When a VPN is active and the probe fails while permission is blocked (e.g. Tailscale is on
+    but the target is on Wi-Fi LAN), the flow prompts (if `can_ask`) or shows the denial card
+    and keeps `Try again` probing while the VPN remains active.
   - Saved-hub notices (`HubBanner` `data-why="local-network"` and `Settings > Hubs` `HubRow`)
     only appear for `disconnected` LAN hubs, so connected VPN hubs never show a banner while a
     disconnected LAN hub on a phone with Tailscale active still shows the local-network strip.
