@@ -18,6 +18,7 @@ import { installKeyboardImages } from "../lib/keyboardImages";
 import { startTake, useActive, useForeground, useLastChat, useMessage, usePendingLink, useReadTracking } from "../lib/visibility";
 import { FileBackgroundBanner, HubBanner, NotifyBanner, RecoveryBanner, UpdateBanner } from "./Banners";
 import { startTailnetWatch } from "../lib/tailnet";
+import { startLocalNetworkWatch } from "../lib/localNetwork";
 import { startUpdateChecks } from "../lib/updates";
 import { isSetupLink, startSetup, useSetupChat } from "../lib/setup";
 import { ChatRows, EmptyChats, useFilteredChats, type ChatFilter } from "./ChatList";
@@ -212,6 +213,7 @@ export function Android() {
   useReadTracking(top.s === "conv" ? top.p : null, fg);
   useEffect(() => { startUpdateChecks("android"); }, []);
   useEffect(() => { startTailnetWatch(); }, []);
+  useEffect(() => { startLocalNetworkWatch(); }, []);
   // pictures from the keyboard go into the message box
   useEffect(() => { installKeyboardImages(); }, []);
 

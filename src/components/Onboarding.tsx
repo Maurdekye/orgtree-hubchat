@@ -16,6 +16,7 @@ import { baseName, errText, pickKeyFile, scanQr, serverName, suggestedHubs } fro
 import { getSnap, refreshAll, refreshState, setOnboarding, useSnap } from "../lib/store";
 import { splitAddr } from "../lib/peers";
 import { toast } from "../lib/toast";
+import { isLocalNetworkBlockedState } from "../lib/localNetwork";
 import { HubAdder, type Suggested } from "./HubAdder";
 import { HubReview, useHubReview } from "./HubReview";
 import { chatLinkTarget } from "../lib/chatlink";
@@ -570,14 +571,38 @@ export function Onboarding({ start, home, onMismatchRefused }: { start?: "method
     if (join.ok) { go("join"); return; }
     if (!join.hub) { go("joinhub"); return; }
     let live = true;
-    // the link may name its hub several ways (a PC's localhost hub: its Tailscale name and addresses)
-    (join.hubs && join.hubs.length > 0 ? api.probeLinkHubs(join.hubs, join.hubName ?? null) : api.probeHub(join.hub)).then((p) => {
+    const candidates = join.hubs && join.hubs.length > 0 ? join.hubs : [join.hub];
+    const runProbe = () =>
+      (join.hubs && join.hubs.length > 0 ? api.probeLinkHubs(join.hubs, join.hubName ?? null) : api.probeHub(join.hub!));
+    void (async () => {
+      if (platform === "android" && !web) {
+        const flags = await Promise.all(candidates.map((c) => api.isLocalNetworkTarget(c).catch(() => false)));
+        if (!live) return;
+        const allLocal = flags.length > 0 && flags.every(Boolean);
+        if (allLocal) {
+          let perm = await api.localNetworkPermission().catch(() => "not_needed" as const);
+          if (!live) return;
+          if (perm === "can_ask") {
+            perm = await api.requestLocalNetworkPermission().catch(() => perm);
+            if (!live) return;
+          }
+          if (isLocalNetworkBlockedState(perm)) {
+            setJoinProbe({ result: "unreachable", url: join.hub!, error: "local network access is off" });
+            go("joinhub");
+            return;
+          }
+        }
+      }
+      // the link may name its hub several ways (a PC's localhost hub: its Tailscale name and addresses)
+      const p = await runProbe();
       if (!live) return;
       if (p.result === "connected") setJoin((j) => (j ? { ...j, ok: { url: p.url, name: p.name } } : j));
       else { setJoinProbe(p); go("joinhub"); }
-    }, (e) => { if (live) { setJoinProbe({ result: "invalid", error: errText(e) }); go("joinhub"); } });
+    })().catch((e) => {
+      if (live) { setJoinProbe({ result: "invalid", error: errText(e) }); go("joinhub"); }
+    });
     return () => { live = false; };
-  }, [step, join]);
+  }, [step, join, platform, web]);
 
   /** Scan the other device's link QR (a key QR restores straight away, as before). */
   const scanLink = async () => {

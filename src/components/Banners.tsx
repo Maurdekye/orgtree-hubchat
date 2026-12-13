@@ -9,6 +9,7 @@ import { Icon } from "../lib/icons";
 import { errText } from "../lib/native";
 import { refreshState, useSnap } from "../lib/store";
 import { openTailscale, useTailscaleOff } from "../lib/tailnet";
+import { allowLocalNetwork, openLocalNetworkSettings, useLocalNetworkBlocked } from "../lib/localNetwork";
 import { toast } from "../lib/toast";
 import { ALLOW_TEXT, allowInstalls, installUpdate, useCheckState, useInstallStep, useUpdate, type Available } from "../lib/updates";
 import { HubHelpLink } from "./HubHelp";
@@ -29,6 +30,7 @@ export function HubBanner() {
   const p = useHubProblem();
   const platform = usePlatform();
   const tsOff = useTailscaleOff();
+  const lnBlocked = useLocalNetworkBlocked();
   if (!p) return null;
   const retry = () => api.retryNow().catch(() => {});
   // the likely cause, and what fixes it (user 2026-10-10 06:44Z: Tailscale
@@ -39,6 +41,21 @@ export function HubBanner() {
       <div className="strip warn" role="region" aria-label="Hub notice" data-why="tailscale"><Icon name="warning" />
         <span><b>Tailscale seems to be off.</b> Your hub is only reachable through it.</span>
         <button className="link nowrap" onClick={() => void openTailscale()}>Open Tailscale</button>
+      </div>
+    );
+  }
+  if (platform === "android" && lnBlocked && !p.refused) {
+    const canAsk = lnBlocked.state === "can_ask";
+    return (
+      <div className="strip warn" role="region" aria-label="Hub notice" data-why="local-network"><Icon name="warning" />
+        <span>
+          {canAsk
+            ? <><b>Allow local network access</b> to reach {lnBlocked.hub.name}.</>
+            : <><b>Local network access is off.</b> Turn on Nearby devices for Hubchat.</>}
+        </span>
+        {canAsk
+          ? <button className="link nowrap" onClick={() => void allowLocalNetwork()}>Allow</button>
+          : <button className="link nowrap" onClick={() => void openLocalNetworkSettings()}>Open settings</button>}
       </div>
     );
   }

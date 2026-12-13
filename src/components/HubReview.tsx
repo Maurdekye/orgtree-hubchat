@@ -8,7 +8,9 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api, type HubRow, type Probe } from "../api";
 import { Icon } from "../lib/icons";
 import { errText } from "../lib/native";
-import { NoteCard, useDeviceWord } from "./ui";
+import { allowLocalNetwork, isLocalNetworkBlockedState, openLocalNetworkSettings, useOnResume, type LocalNetworkBlockedState } from "../lib/localNetwork";
+import { LocalNetworkCard } from "./LocalNetworkCard";
+import { NoteCard, useDeviceWord, usePlatform, useWeb } from "./ui";
 
 type Check =
   | { k: "empty" }
@@ -144,9 +146,75 @@ export type HubReviewState = ReturnType<typeof useHubReview>;
 /** The rows, "Add a hub", and a note when no hub is ticked. `head`: a title over the rows. */
 export function HubReview({ rev, disabled, head }: { rev: HubReviewState; disabled?: boolean; head?: ReactNode }) {
   const device = useDeviceWord();
+  const platform = usePlatform();
+  const web = useWeb();
+  const android = platform === "android" && !web;
+  const [lnState, setLnState] = useState<LocalNetworkBlockedState | null>(null);
+  const badRows = rev.rows.filter((r) => r.check.k === "bad" && r.value.trim());
+  const badKey = badRows.map((r) => r.value.trim()).join("\n");
+
+  useEffect(() => {
+    if (!android || !badKey) {
+      setLnState(null);
+      return;
+    }
+    let live = true;
+    const vals = badKey.split("\n").filter(Boolean);
+    void (async () => {
+      const perm = await api.localNetworkPermission().catch(() => "not_needed" as const);
+      if (!live) return;
+      if (!isLocalNetworkBlockedState(perm)) {
+        setLnState(null);
+        return;
+      }
+      const flags = await Promise.all(vals.map((v) => api.isLocalNetworkTarget(v).catch(() => false)));
+      if (!live) return;
+      setLnState(flags.some(Boolean) ? perm : null);
+    })();
+    return () => { live = false; };
+  }, [android, badKey]);
+
+  const recheckBad = () => {
+    for (const r of rev.rows) {
+      if (r.check.k === "bad" && r.value.trim()) rev.recheck(r.key, r.value);
+    }
+  };
+  const onAllow = async () => {
+    const next = await allowLocalNetwork();
+    if (!isLocalNetworkBlockedState(next)) {
+      setLnState(null);
+      recheckBad();
+    } else {
+      setLnState(next);
+    }
+  };
+  const onRetry = async () => {
+    const p = await api.localNetworkPermission().catch(() => "not_needed" as const);
+    if (!isLocalNetworkBlockedState(p)) setLnState(null);
+    else setLnState(p);
+    recheckBad();
+  };
+  useOnResume(android && lnState !== null, () => {
+    void api.localNetworkPermission().then((p) => {
+      if (!isLocalNetworkBlockedState(p)) {
+        setLnState(null);
+        recheckBad();
+      }
+    }, () => {});
+  });
+
   return (
     <div className="hubrev">
       {head ? <div className="hr-h">{head}</div> : null}
+      {lnState ? (
+        <LocalNetworkCard
+          state={lnState}
+          onAllow={() => void onAllow()}
+          onOpenSettings={() => void openLocalNetworkSettings()}
+          onRetry={() => void onRetry()}
+          busy={disabled}
+        />
+      ) : null}
       {rev.rows.map((r) => <HubLine key={r.key} r={r} rev={rev} disabled={disabled} />)}
       <button className="btn ghost hr-add" onClick={rev.add} disabled={disabled}><Icon name="add" />Add a hub</button>
       {rev.none ? <NoteCard icon="warning" warn>No hub: this {device} won't connect until you add one in Settings › Hubs.</NoteCard> : null}

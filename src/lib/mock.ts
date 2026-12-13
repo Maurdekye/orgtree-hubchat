@@ -1246,13 +1246,20 @@ export const mockApi: Api = {
   setVerboseLogging: async (on) => { mockVerbose = on; return mockLog(); },
   openLogsFolder: async () => { toast("[Opens the logs folder]"); },
   appInstalled: async () => (st.platform === "android" ? setupFail !== "no-ts" : null),
-  openApp: async (what) => { toast("[Opens " + (what === "get_tailscale" ? "Tailscale in Google Play" : what === "open_tailscale" ? "the Tailscale app" : what === "connection_notification" ? "Android's settings for Hubchat's Background connection notifications" : "Android's Wi-Fi settings") + "]"); return true; },
+  openApp: async (what) => { toast("[Opens " + (what === "get_tailscale" ? "Tailscale in Google Play" : what === "open_tailscale" ? "the Tailscale app" : what === "connection_notification" ? "Android's settings for Hubchat's Background connection notifications" : what === "app_settings" ? "Android's app settings for Hubchat" : "Android's Wi-Fi settings") + "]"); return true; },
   localOrgtreeOrgs: async () => (st.platform === "android" || params.get("orgtree") === "none" ? []
     : [{ slug: "orgtree", name: "Orgtree", address: "orgtree.alex.7c41d2" }]),
   openOrgtreeOrg: async (slug) => { toast("[Opens " + slug + " in Orgtree]"); },
   orgtreeLinks: async () => st.platform !== "android" && params.get("orgtree") !== "none",
   openOrgtreeLink: async (org, token) => { toast("[Opens " + (token ?? org) + " in Orgtree]"); },
   vpnActive: async () => (st.platform !== "android" ? null : (window as unknown as { __hcVpn?: boolean }).__hcVpn ?? params.get("vpn") !== "off"),
+  localNetworkPermission: async () => (st.platform !== "android" ? "not_needed" : ((window as unknown as { __hcLocalNetPerm?: "not_needed" | "granted" | "can_ask" | "denied_permanently" }).__hcLocalNetPerm ?? "not_needed")),
+  requestLocalNetworkPermission: async () => (st.platform !== "android" ? "not_needed" : ((window as unknown as { __hcLocalNetPerm?: "not_needed" | "granted" | "can_ask" | "denied_permanently" }).__hcLocalNetPerm ?? "not_needed")),
+  isLocalNetworkTarget: async (input) => {
+    const s = input.toLowerCase();
+    if (/100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|\.ts\.net\b|fd7a:115c:a1e0:/i.test(s)) return false;
+    return /(^|\/\/)(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.)|\.local(:|\/|$)/i.test(s);
+  },
   setupStart: async (input, name) => {
     const l = parseSetupLink(input).link;
     if (!l) throw "not a setup code";

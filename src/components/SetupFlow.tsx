@@ -11,11 +11,13 @@ import { errText } from "../lib/native";
 import { endSetup, openAfterSetup, scanSetup, updateHubchat, openOther, wantLinkInstead, type SetupReq } from "../lib/setup";
 import { getSnap, refreshAll, refreshState, setOnboarding } from "../lib/store";
 import { useUpdate } from "../lib/updates";
+import { isLocalNetworkBlockedState, openLocalNetworkSettings, useOnResume } from "../lib/localNetwork";
+import { LocalNetworkCard } from "./LocalNetworkCard";
 import { Addr, Avatar, Modal, ModalHead, useDeviceWord, useIsWindowsDesktop, usePlatform } from "./ui";
 import { idFromName } from "./Onboarding";
 import "../styles/setup.css";
 
-type Fail = "update" | "damaged" | "no-ts" | "unreach" | "unreach-wifi" | "join";
+type Fail = "update" | "damaged" | "no-ts" | "unreach" | "unreach-wifi" | "local-network" | "local-network-off" | "join";
 type St = { k: "check" } | { k: "ok" } | { k: "fail"; f: Fail; why?: string } | { k: "name" } | { k: "add" } | { k: "joining" };
 
 /** Tailscale's Android package (the manifest names it in <queries>). */
@@ -49,6 +51,20 @@ export function SetupFlow({ req }: { req: SetupReq }) {
       if (android && l.net === "tailscale") {
         const has = await api.appInstalled(TAILSCALE).catch(() => null);
         if (has === false) return fail("no-ts");
+      }
+      if (android && l.net !== "tailscale") {
+        const isLan = l.net === "wifi" || await api.isLocalNetworkTarget(l.hub).catch(() => false);
+        if (!live) return;
+        if (isLan) {
+          let perm = await api.localNetworkPermission().catch(() => "not_needed" as const);
+          if (!live) return;
+          if (perm === "can_ask") {
+            perm = await api.requestLocalNetworkPermission().catch(() => perm);
+            if (!live) return;
+          }
+          if (perm === "can_ask") return fail("local-network");
+          if (perm === "denied_permanently") return fail("local-network-off");
+        }
       }
       const r = await api.setupCheck(l.hub, l.hubname).catch((e) => ({ reachable: false, error: errText(e) }));
       if (!r.reachable) return fail(l.net === "wifi" ? "unreach-wifi" : "unreach", r.error ?? undefined);
@@ -119,6 +135,14 @@ export function SetupFlow({ req }: { req: SetupReq }) {
   const pc = link?.pc ?? "";
   const blk = android ? " block" : "";
   const retry = () => setAttempt((a) => a + 1);
+  useOnResume(
+    android && st.k === "fail" && (st.f === "local-network" || st.f === "local-network-off"),
+    () => {
+      void api.localNetworkPermission().then((p) => {
+        if (!isLocalNetworkBlockedState(p)) retry();
+      }, () => {});
+    },
+  );
   const acts = (b: ReactNode) => <div className="acts">{b}</div>;
   const sm = (label: ReactNode, onClick: () => void, primary?: boolean) => (
     <button className={"btn" + (primary ? " primary" : "")} onClick={onClick}>{label}</button>
@@ -182,6 +206,14 @@ export function SetupFlow({ req }: { req: SetupReq }) {
       );
       else if (st.f === "unreach-wifi") card = bad(<>Can't reach {pc}.</>, `Is ${thisDevice} on the same Wi-Fi as ${hostWord}?`,
         <>{android ? sm("Open Wi-Fi settings", () => void openOther("wifi_settings"), true) : null}{sm("Try again", retry, !android)}</>);
+      else if (st.f === "local-network" || st.f === "local-network-off") card = (
+        <LocalNetworkCard
+          state={st.f === "local-network" ? "can_ask" : "denied_permanently"}
+          onAllow={retry}
+          onOpenSettings={() => void openLocalNetworkSettings()}
+          onRetry={retry}
+        />
+      );
       else card = bad(<>Couldn't join {pc}'s hub.</>, " Try again.", sm("Try again", () => void join(), true));
     }
     body = <>{link ? <p className="lead">Connecting to {pc}'s hub.</p> : null}{card}</>;

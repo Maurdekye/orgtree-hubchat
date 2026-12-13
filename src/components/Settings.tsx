@@ -29,6 +29,7 @@ import { GuideBody } from "./Guide";
 import { TransfersPanel } from "./Transfers";
 import { pickStatus } from "./StatusPicker";
 import { scanSetup } from "../lib/setup";
+import { allowLocalNetwork, openLocalNetworkSettings, useLocalNetworkHubBlocked } from "../lib/localNetwork";
 import { Addr, Avatar, Confirm, NoteCard, QR, Switch, pressKeys, useDeviceWord, useDialogFocus, useIsWindowsDesktop, useNow, usePlatform, useWeb } from "./ui";
 
 export type SetTab = "profile" | "hubs" | "devices" | "transfers" | "notifications" | "recovery" | "privacy" | "appearance" | "general" | "developer" | "help" | "changelog" | "about";
@@ -162,6 +163,7 @@ function Profile({ draft, onDraft }: { draft?: ProfileDraft | null; onDraft?: (d
 function HubRow({ h, now, onRemove }: { h: HubStatus; now: number; onRemove: () => void }) {
   const platform = usePlatform();
   const bad = h.state === "disconnected" || h.state === "refused";
+  const lnBlocked = useLocalNetworkHubBlocked(h);
   const [busy, setBusy] = useState(false);
   const toggle = async (enabled: boolean) => {
     if (busy) return;
@@ -179,7 +181,11 @@ function HubRow({ h, now, onRemove }: { h: HubStatus; now: number; onRemove: () 
       </>}
       right={<div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap", justifyContent: "flex-end" }}>
         <Switch on={h.state !== "disabled"} disabled={busy} onChange={(v) => void toggle(v)} label={"Enable hub " + h.name} />
-        {bad ? <button className="btn" onClick={() => api.retryNow().catch(() => {})}><Icon name="refresh" />{platform === "android" ? "Retry" : "Retry now"}</button> : null}
+        {platform === "android" && lnBlocked
+          ? (lnBlocked === "can_ask"
+            ? <button className="btn" onClick={() => void allowLocalNetwork()}>Allow</button>
+            : <button className="btn" onClick={() => void openLocalNetworkSettings()}>Open settings</button>)
+          : bad ? <button className="btn" onClick={() => api.retryNow().catch(() => {})}><Icon name="refresh" />{platform === "android" ? "Retry" : "Retry now"}</button> : null}
         <button className="icon-btn" title="Remove hub" aria-label={"Remove hub " + h.name} onClick={onRemove}><Icon name="delete" /></button>
       </div>} />
   );

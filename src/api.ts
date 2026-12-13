@@ -171,6 +171,9 @@ export interface State {
   key_storage?: KeyStorage | null;
 }
 
+/** Android 17 (API 37+): runtime state of ACCESS_LOCAL_NETWORK ("not_needed" elsewhere). */
+export type LocalNetworkPermission = "not_needed" | "granted" | "can_ask" | "denied_permanently";
+
 /** Why the lost-key screen shows (user 2026-10-10: Windows lost every saved sign-in). */
 export interface KeyLost {
   /** Whose data is on this device, when Hubchat noted it. */
@@ -845,8 +848,8 @@ export const makeApi = ({ invoke, listen, mediaUrl }: Transport) => ({
   setupCheck: (hub: string, hubname: string) => invoke<SetupReach>("hc_setup_check", { hub, hubname }),
   /** Android: whether a package is installed; null where it can't be told. */
   appInstalled: (pkg: string) => invoke<boolean | null>("hc_app_installed", { package: pkg }),
-  /** Android: open "get_tailscale" (its store page), "open_tailscale" or "wifi_settings". */
-  openApp: (what: "get_tailscale" | "open_tailscale" | "wifi_settings" | "connection_notification") => invoke<boolean>("hc_open_app", { what }),
+  /** Android: open "get_tailscale" (its store page), "open_tailscale", "wifi_settings", "connection_notification", or "app_settings". */
+  openApp: (what: "get_tailscale" | "open_tailscale" | "wifi_settings" | "connection_notification" | "app_settings") => invoke<boolean>("hc_open_app", { what }),
   /** Windows: the orgs the Orgtree install on this PC hosts (its local-orgs.json, when an
    *  Orgtree is registered); Contact info's "Orgtree org" badge opens them. Elsewhere none. */
   localOrgtreeOrgs: () => invoke<LocalOrgtreeOrg[]>("hc_local_orgtree_orgs"),
@@ -859,6 +862,12 @@ export const makeApi = ({ invoke, listen, mediaUrl }: Transport) => ({
   openOrgtreeLink: (org: string, token: string | null) => invoke<void>("hc_open_orgtree_link", { org, token }),
   /** Android: whether this device's traffic goes through a VPN now; null where it can't be told. */
   vpnActive: () => invoke<boolean | null>("hc_vpn_active"),
+  /** Android 17 (API 37+): runtime state of ACCESS_LOCAL_NETWORK ("not_needed" elsewhere). */
+  localNetworkPermission: () => invoke<LocalNetworkPermission>("hc_local_network_permission"),
+  /** Android 17 (API 37+): request ACCESS_LOCAL_NETWORK in context (never at cold start). */
+  requestLocalNetworkPermission: () => invoke<LocalNetworkPermission>("hc_request_local_network_permission"),
+  /** Whether `input` targets a LAN address (excluding Tailscale and loopback). */
+  isLocalNetworkTarget: (input: string) => invoke<boolean>("hc_is_local_network_target", { input }),
   /** Join the setup link's hub and send its org the code; returns the chat to open. */
   setupStart: (input: string, name: string) => invoke<string>("hc_setup_start", { input, name }),
   setupStatus: (org: string) => invoke<SetupState | null>("hc_setup_status", { org }),

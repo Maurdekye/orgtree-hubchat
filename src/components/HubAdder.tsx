@@ -11,11 +11,19 @@ import { bytes } from "../lib/format";
 import { copyText, errText } from "../lib/native";
 import { hubVersion } from "../lib/peers";
 import { refreshState } from "../lib/store";
+import { checkLocalNetworkFor, isLocalNetworkBlockedState, openLocalNetworkSettings, useOnResume, type LocalNetworkBlockedState } from "../lib/localNetwork";
 import { HubHelp } from "./HubHelp";
 import { foundWhere } from "./HubReview";
+import { LocalNetworkCard } from "./LocalNetworkCard";
 import { NoteCard, usePlatform, useWeb } from "./ui";
 
-type Phase = { k: "idle" } | { k: "checking"; input: string } | { k: "result"; p: Probe } | { k: "adding" } | { k: "error"; msg: string };
+type Phase =
+  | { k: "idle" }
+  | { k: "checking"; input: string }
+  | { k: "local-network"; input: string; state: LocalNetworkBlockedState }
+  | { k: "result"; p: Probe }
+  | { k: "adding" }
+  | { k: "error"; msg: string };
 
 /** A hub suggested to the person (Hubchat Web, spec R6.2a): its address and what its check found
  *  (null: being checked). */
@@ -37,11 +45,48 @@ export function HubAdder({ onAdded, onPick, existing, autoFocus, onCancel, initi
   useEffect(() => { if (helpAsk) helpRef.current?.scrollIntoView({ block: "start", behavior: "smooth" }); }, [helpAsk]);
   const showHelp = () => { setHelp(true); setHelpAsk((n) => n + 1); };
 
-  const check = async () => {
+  const runCheck = async (opts?: { prompt?: boolean; skipLocalCheck?: boolean }) => {
     const input = value.trim(); if (!input) return;
     setPh({ k: "checking", input });
-    try { setPh({ k: "result", p: await api.probeHub(input) }); } catch (e) { setPh({ k: "error", msg: errText(e) }); }
+    try {
+      if (platform === "android" && !web && !opts?.skipLocalCheck) {
+        const ln = await checkLocalNetworkFor(input, opts?.prompt ?? true);
+        if (ln !== "ok") {
+          setPh({ k: "local-network", input, state: ln });
+          return;
+        }
+      }
+      setPh({ k: "result", p: await api.probeHub(input) });
+    } catch (e) { setPh({ k: "error", msg: errText(e) }); }
   };
+  const check = () => void runCheck({ prompt: true });
+  const retryFromLocalNetwork = async (input: string, state: LocalNetworkBlockedState) => {
+    const p = await api.localNetworkPermission().catch(() => "not_needed" as const);
+    if (!isLocalNetworkBlockedState(p)) {
+      await runCheck({ skipLocalCheck: true });
+      return;
+    }
+    // WireGuard / corporate VPN escape hatch: Android 17 exempts TRANSPORT_VPN traffic.
+    const vpn = await api.vpnActive().catch(() => null);
+    if (vpn === true) {
+      setPh({ k: "checking", input });
+      try {
+        const res = await api.probeHub(input);
+        if (res.result === "connected") {
+          setPh({ k: "result", p: res });
+          return;
+        }
+      } catch { /* fall back to local-network card */ }
+      setPh({ k: "local-network", input, state: p });
+      return;
+    }
+    setPh({ k: "local-network", input, state: p || state });
+  };
+  useOnResume(platform === "android" && !web && ph.k === "local-network", () => {
+    void api.localNetworkPermission().then((p) => {
+      if (!isLocalNetworkBlockedState(p)) void runCheck({ skipLocalCheck: true });
+    }, () => {});
+  });
   /** `found`: the address the check reached (a bare host's port, user 23:46Z). */
   const add = async (name: string, found?: string) => {
     const input = found || value.trim();
@@ -56,6 +101,17 @@ export function HubAdder({ onAdded, onPick, existing, autoFocus, onCancel, initi
 
   let card = null;
   if (ph.k === "checking") card = <div className="probe-card busy"><span className="spin" /><div>Reaching <span className="mono">{ph.input}</span>…</div></div>;
+  if (ph.k === "local-network") {
+    card = (
+      <LocalNetworkCard
+        state={ph.state}
+        onAllow={() => void runCheck({ prompt: true })}
+        onOpenSettings={() => void openLocalNetworkSettings()}
+        onRetry={() => void retryFromLocalNetwork(ph.input, ph.state)}
+        extra={onPick ? null : <button className="btn ghost" onClick={() => add(ph.input.replace(/^https?:\/\//, ""), ph.input)}>Add anyway and keep trying</button>}
+      />
+    );
+  }
   if (ph.k === "adding") card = <div className="probe-card busy"><span className="spin" /><div>Adding the hub…</div></div>;
   if (ph.k === "error") card = <div className="probe-card bad"><Icon name="error" /><div><b>Couldn't add that hub</b>{ph.msg}</div></div>;
   /** What a check found, as a card. `retry`: check that address again. */
