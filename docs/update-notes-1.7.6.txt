@@ -1,0 +1,1 @@
+Android 17 can reach local hubs with Nearby devices permission. This update fixes Android chat scrolling, video playback and fullscreen, the attachment menu, and sketch attachment. Attachment details also lay out correctly in narrow views.
