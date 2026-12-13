@@ -245,6 +245,33 @@ async function run() {
       check("a picture's placeholder keeps its height until the picture has loaded, and the chat stays at its end", waiting >= 140 && least >= 140 && shown >= 200 && gap() <= 2, { waiting, least, shown, gap: r2(gap()) });
       return { waiting, least, shown };
     },
+    // MainActivity pads the WebView when the keyboard opens. Shrink the real phone layout by that amount
+    // here so its flex children and ResizeObserver run, without depending on the host's software keyboard.
+    "android-keyboard": async () => {
+      const el = await fresh("Kim", kimLast());
+      const screen = el.closest<HTMLElement>(".screen")!;
+      const before = el.clientHeight, bottom = screen.style.bottom;
+      const keyboard = async (open: boolean) => { screen.style.bottom = open ? "200px" : bottom; await frames(4); };
+      try {
+        await go(max() - 120);
+        await go(max() - 10);
+        const returned = r2(gap());
+        await keyboard(true);
+        const opened = r2(gap()), less = before - el.clientHeight;
+        await keyboard(false);
+        const closed = r2(gap());
+        check("a new swipe back into the padding, then keyboard open and close, keeps the newest message",
+          Math.abs(returned - 10) <= 2 && Math.abs(less - 200) <= 2 && opened <= 2 && closed <= 2 && el.dataset.follow === "following",
+          { returned, less, opened, closed, mode: el.dataset.follow });
+        touch("touchstart", 300); touch("touchmove", 280);
+        await keyboard(true);
+        const held = r2(gap());
+        touch("touchend", 280); await frames(4);
+        const lifted = r2(gap());
+        check("keyboard opening under a push at the end waits for lift and then catches up", held >= 198 && lifted <= 2, { held, lifted });
+        return { returned, less, opened, closed, held, lifted };
+      } finally { await keyboard(false); }
+    },
     "typing-ends-under-a-tap": async () => {
       await fresh("Kim", kimLast());
       emit?.({ type: "typing", peer: KIM });
@@ -531,7 +558,7 @@ async function run() {
   };
   const order = ["return-short", "open-unread-short", "open-on-question", "send-after-jump", "placeholder", "typing-ends-under-a-tap", "touch-on-a-row-that-goes", "older-while-following", "fits-up",
     "wheel-notch", "tiny-touch", "past-the-end", "slow-drag", "wobble", ...(platform === "desktop" ? ["scrollbar", "lost-release"] : []), "no-input-up", "nudge-while-typing", "jump-in-the-last-screen", ...(platform === "desktop" ? ["keyboard-steps"] : []), "picture-above-a-reader", "older-page-while-reading", "idle-writes",
-    ...(platform === "desktop" ? ["scroll-log"] : [])];
+    ...(platform === "desktop" ? ["scroll-log"] : ["android-keyboard"])];
   // the driver's own part: it moves the view with the browser's real wheel scrolling between these
   steps["real-prepare"] = async () => { await fresh("Kim", kimLast()); return r2(gap()); };
   steps["real-arrive"] = async () => arrive(KIM, "While the real wheel has the view: " + line.repeat(4));
