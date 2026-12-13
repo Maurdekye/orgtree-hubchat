@@ -368,12 +368,15 @@ function createEnv(options = {}) {
     probeHub: [],
     probeLinkHubs: [],
     setupCheck: [],
+    linkStart: [],
     openApp: [],
     retryNow: 0,
     addHub: [],
   };
 
   let perm = options.perm ?? "not_needed";
+  let vpn = options.vpnActive !== undefined ? options.vpnActive : false;
+  const pendingLinkCbs = new Set();
   const requestImpl = options.onRequest ?? (async () => perm);
   const localMap = options.localTargets ?? ((input) => {
     const s = String(input || "").toLowerCase();
@@ -441,8 +444,21 @@ function createEnv(options = {}) {
       calls.openApp.push(what);
       return options.openAppResult ?? true;
     },
-    vpnActive: async () => (options.vpnActive !== undefined ? options.vpnActive : false),
+    vpnActive: async () => vpn,
     appInstalled: async () => options.appInstalled ?? true,
+    parseLink: async (input) => {
+      if (options.parseLink) return options.parseLink(input);
+      const u = new URL(input);
+      const hub = u.searchParams.get("hub");
+      const hubs = u.searchParams.getAll("h");
+      return {
+        code: u.searchParams.get("code") || "AAAA-BBBB-CCCC-DDDD",
+        hub,
+        hubs: hubs.length ? hubs : hub ? [hub] : [],
+        hub_name: u.searchParams.get("hubname") || "Home",
+        role: u.searchParams.get("role") || "give",
+      };
+    },
     parseSetup: async (input) => {
       if (options.parseSetup) return options.parseSetup(input);
       const u = new URL(input);
@@ -469,7 +485,10 @@ function createEnv(options = {}) {
     checkId: async () => ({ ok: true, error: null, max_len: 24 }),
     createIdentity: async () => "alex.111111",
     onLink: async () => () => {},
-    linkStart: async (hub) => ({ code: "AAAA-BBBB-CCCC-DDDD", qr: "", hub }),
+    linkStart: async (hub, name, code, hubs) => {
+      calls.linkStart.push({ hub, name, code, hubs });
+      return { code: code || "AAAA-BBBB-CCCC-DDDD", qr: "", hub };
+    },
     linkCancel: async () => {},
     linkDiscard: async () => {},
     linkConfirm: async () => "alex.111111",
@@ -508,6 +527,10 @@ function createEnv(options = {}) {
       copyText: async () => {},
       openLink: async () => {},
       scanQr: async () => null,
+      baseName: (s) => String(s || ""),
+      pickKeyFile: async () => null,
+      serverName: async () => "",
+      suggestedHubs: async () => ({ listed: false, addresses: [] }),
     },
     "./native": {
       errText: (e) => (e instanceof Error ? e.message : String(e)),
@@ -522,12 +545,36 @@ function createEnv(options = {}) {
       hubCls: (h) => h.state,
       hubStatusText: (h) => h.state,
       hubSummary: () => ({ text: "" }),
+      splitAddr: (a) => [String(a || ""), ""],
     },
     "../lib/lockdown": { ownLockdownText: () => "" },
     "../lib/chatlink": { chatLink: (a) => a, chatLinkTarget: () => null },
     "../lib/followbottom": { scrollReport: () => "" },
     "./Block": { blockNeedsUpdate: () => false, canBlock: () => false, unblock: async () => {} },
-    "../lib/signOut": { signOutText: () => "", unreachedText: () => "" },
+    "../lib/signOut": {
+      signOutText: () => "",
+      stoppedText: () => ({ title: "", body: "", busy: "", retry: "" }),
+      unreachedText: () => "",
+    },
+    "../lib/recoveryFile": {
+      RECOVERY_FILE_ERROR: "Invalid recovery file",
+      RECOVERY_FILE_LIMIT: 65536,
+      recoveryFileWords: (s) => s,
+    },
+    "../lib/visibility": {
+      usePendingLink: (cb) => {
+        const ref = React.useRef(cb);
+        ref.current = cb;
+        React.useEffect(() => {
+          const fn = (input) => ref.current(input);
+          pendingLinkCbs.add(fn);
+          return () => { pendingLinkCbs.delete(fn); };
+        }, []);
+      },
+    },
+    "../lib/mismatchFlow": { FINISH_IDENTITY_NOTICE: "", isMismatchRefusal: () => false },
+    "../assets/desktop-footer-qr.png": "",
+    "../assets/desktop-footer-qr.json": { x: 0, y: 0, w: 10, h: 10 },
     "../lib/theme": { setThemePref: () => {}, useThemePref: () => "system" },
     "../lib/enterKey": { setEnterKey: () => {}, useEnterKey: () => "send" },
     "../lib/translation": { LANGUAGES: [], languageName: (s) => s, translationCaption: () => ({ disabled: false, text: "" }) },
@@ -613,6 +660,9 @@ function createEnv(options = {}) {
         await api.openApp(w);
       },
       wantLinkInstead: () => {},
+      isSetupLink: () => false,
+      startSetup: () => {},
+      useLinkInstead: () => {},
     },
     "./Onboarding": { idFromName: (s) => s.toLowerCase() || "me" },
     "../lib/join": { endJoin: () => {}, routeLink: async () => ({ k: "join", p: {} }), startJoin: () => {} },
@@ -699,6 +749,12 @@ function createEnv(options = {}) {
     win,
     setPerm(next) {
       perm = next;
+    },
+    setVpnActive(next) {
+      vpn = next;
+    },
+    deliverPendingLink(input) {
+      for (const fn of [...pendingLinkCbs]) fn(input);
     },
     setSnap,
     resumeViaVisibility() {
@@ -1139,7 +1195,299 @@ test("Settings > Hubs shows Allow / Open settings on disconnected LAN hub rows o
 });
 
 // ---------------------------------------------------------------------------
-// 5. Help & Setup docs contract
+// 5. Active VPN preservation across JoinFlow, SetupFlow, HubAdder, Onboarding
+// ---------------------------------------------------------------------------
+
+test("JoinFlow preserves VPN probes for RFC1918 hubs under denied permission and blocks without VPN", async () => {
+  const lanReq = {
+    n: 10,
+    code: "AAAA-BBBB-CCCC-DDDD",
+    hub: "http://192.168.1.200:7371",
+    hubs: ["http://192.168.1.200:7371"],
+    hubName: "Home",
+  };
+
+  // (a) Active VPN + permanent LAN denial + reachable RFC1918 hub -> probes once, starts link, no permission card
+  {
+    const env = createEnv({ perm: "denied_permanently", vpnActive: true });
+    const { JoinFlow } = env.load("src/components/JoinLink.tsx");
+    const m = await env.mount(() => env.React.createElement(JoinFlow, { req: lanReq }));
+    assert.equal(env.calls.probeLinkHubs.length, 1, "active VPN probes reachable RFC1918 hub");
+    assert.equal(env.calls.linkStart.length, 1, "JoinFlow advances to linkStart over active VPN");
+    assert.equal(env.calls.requestLocalNetworkPermission, 0, "no permission prompt when VPN succeeds");
+    assert.doesNotMatch(textOf(m.tree), /Local network access is off/);
+    m.unmount();
+  }
+
+  // (b) Active VPN + can_ask + reachable RFC1918 hub -> probes once without prompting
+  {
+    const env = createEnv({ perm: "can_ask", vpnActive: true });
+    const { JoinFlow } = env.load("src/components/JoinLink.tsx");
+    const m = await env.mount(() => env.React.createElement(JoinFlow, { req: lanReq }));
+    assert.equal(env.calls.probeLinkHubs.length, 1);
+    assert.equal(env.calls.requestLocalNetworkPermission, 0, "no needless prompt when VPN probe connects");
+    assert.equal(env.calls.linkStart.length, 1);
+    m.unmount();
+  }
+
+  // (c) Active VPN + permanent denial + initially unreachable RFC1918 hub -> shows card after probe; Try again re-probes when VPN connects
+  {
+    let reachable = false;
+    const env = createEnv({
+      perm: "denied_permanently",
+      vpnActive: true,
+      probeLinkHubs: async (hubs, name) =>
+        reachable
+          ? { result: "connected", url: hubs[0], name: name || "Home", max_attachment_bytes: 1024, features: ["v2"], version: "2.9.0" }
+          : { result: "unreachable", url: hubs[0], error: "hub unreachable" },
+    });
+    const { JoinFlow } = env.load("src/components/JoinLink.tsx");
+    const m = await env.mount(() => env.React.createElement(JoinFlow, { req: lanReq }));
+    assert.equal(env.calls.probeLinkHubs.length, 1, "probes once while VPN is active");
+    assert.match(textOf(m.tree), /Local network access is off/);
+
+    reachable = true;
+    findButton(m.tree, "Try again").props.onClick();
+    await m.flush();
+    assert.equal(env.calls.probeLinkHubs.length, 2, "Try again re-probes while VPN is active");
+    assert.equal(env.calls.linkStart.length, 1, "advances to linkStart once VPN route answers");
+    m.unmount();
+  }
+
+  // (d) Control: no VPN + permanent denial -> 0 probes initially and after Try again; grant + resume probes once
+  {
+    const env = createEnv({ perm: "denied_permanently", vpnActive: false });
+    const { JoinFlow } = env.load("src/components/JoinLink.tsx");
+    const m = await env.mount(() => env.React.createElement(JoinFlow, { req: lanReq }));
+    assert.equal(env.calls.probeLinkHubs.length, 0, "no VPN + permanent denial skips probe");
+    assert.match(textOf(m.tree), /Local network access is off/);
+
+    findButton(m.tree, "Try again").props.onClick();
+    await m.flush();
+    assert.equal(env.calls.probeLinkHubs.length, 0, "Try again without VPN still skips probe");
+
+    env.setPerm("granted");
+    env.resumeViaNative();
+    await m.flush();
+    assert.equal(env.calls.probeLinkHubs.length, 1, "grant + resume probes once");
+    assert.equal(env.calls.linkStart.length, 1);
+    m.unmount();
+  }
+});
+
+test("SetupFlow preserves VPN probes for RFC1918 hubs under denied permission and blocks without VPN", async () => {
+  const wifiUrl =
+    "hubchat://setup?v=1&hub=" +
+    encodeURIComponent("http://192.168.1.200:7371") +
+    "&org=org.1&orgname=MyOrg&pc=home-pc&code=ABCD-EFGH&net=wifi&hubname=home-pc";
+
+  // (a) Active VPN + permanent LAN denial + reachable RFC1918 hub -> calls setupCheck once, no permission card
+  {
+    const env = createEnv({ perm: "denied_permanently", vpnActive: true });
+    const { SetupFlow } = env.load("src/components/SetupFlow.tsx");
+    const m = await env.mount(() => env.React.createElement(SetupFlow, { req: { n: 20, input: wifiUrl } }));
+    assert.equal(env.calls.setupCheck.length, 1, "active VPN runs setupCheck on RFC1918 hub");
+    assert.equal(env.calls.requestLocalNetworkPermission, 0);
+    assert.doesNotMatch(textOf(m.tree), /Local network access is off/);
+    assert.match(textOf(m.tree), /Found home-pc/);
+    m.unmount();
+  }
+
+  // (b) Active VPN + can_ask + reachable RFC1918 hub -> setupCheck once without prompting
+  {
+    const env = createEnv({ perm: "can_ask", vpnActive: true });
+    const { SetupFlow } = env.load("src/components/SetupFlow.tsx");
+    const m = await env.mount(() => env.React.createElement(SetupFlow, { req: { n: 21, input: wifiUrl } }));
+    assert.equal(env.calls.setupCheck.length, 1);
+    assert.equal(env.calls.requestLocalNetworkPermission, 0, "no needless prompt when VPN setupCheck succeeds");
+    assert.match(textOf(m.tree), /Found home-pc/);
+    m.unmount();
+  }
+
+  // (c) Active VPN + permanent denial + initially unreachable -> card shown; Try again probes and succeeds when VPN answers
+  {
+    let reachable = false;
+    const env = createEnv({
+      perm: "denied_permanently",
+      vpnActive: true,
+      setupCheck: async (_hub, hubname) =>
+        reachable ? { reachable: true, name: hubname, error: null } : { reachable: false, name: null, error: "hub unreachable" },
+    });
+    const { SetupFlow } = env.load("src/components/SetupFlow.tsx");
+    const m = await env.mount(() => env.React.createElement(SetupFlow, { req: { n: 22, input: wifiUrl } }));
+    assert.equal(env.calls.setupCheck.length, 1);
+    assert.match(textOf(m.tree), /Local network access is off/);
+
+    reachable = true;
+    findButton(m.tree, "Try again").props.onClick();
+    await m.flush();
+    assert.equal(env.calls.setupCheck.length, 2, "Try again re-runs setupCheck while VPN is active");
+    assert.match(textOf(m.tree), /Found home-pc/);
+    m.unmount();
+  }
+
+  // (d) Control: no VPN + permanent denial -> 0 setupCheck initially and after Try again; grant + resume succeeds
+  {
+    const env = createEnv({ perm: "denied_permanently", vpnActive: false });
+    const { SetupFlow } = env.load("src/components/SetupFlow.tsx");
+    const m = await env.mount(() => env.React.createElement(SetupFlow, { req: { n: 23, input: wifiUrl } }));
+    assert.equal(env.calls.setupCheck.length, 0);
+    assert.match(textOf(m.tree), /Local network access is off/);
+
+    findButton(m.tree, "Try again").props.onClick();
+    await m.flush();
+    assert.equal(env.calls.setupCheck.length, 0, "Try again without VPN skips setupCheck");
+
+    env.setPerm("granted");
+    env.resumeViaNative();
+    await m.flush();
+    assert.equal(env.calls.setupCheck.length, 1);
+    assert.match(textOf(m.tree), /Found home-pc/);
+    m.unmount();
+  }
+});
+
+test("HubAdder preserves VPN probes for RFC1918 hubs under denied permission and prompts after failed VPN probe", async () => {
+  // (a) Active VPN + permanent denial + reachable RFC1918 -> Check probes once and connects directly
+  {
+    const env = createEnv({ perm: "denied_permanently", vpnActive: true });
+    const { HubAdder } = env.load("src/components/HubAdder.tsx");
+    const m = await env.mount(() =>
+      env.React.createElement(HubAdder, { existing: [], initial: "http://192.168.1.200:7378" }),
+    );
+    findButton(m.tree, "Check").props.onClick();
+    await m.flush();
+    assert.deepEqual(env.calls.probeHub, ["http://192.168.1.200:7378"], "Check probes directly over active VPN");
+    assert.equal(env.calls.requestLocalNetworkPermission, 0);
+    assert.match(textOf(m.tree), /Connected to Home Hub/);
+    m.unmount();
+  }
+
+  // (b) Active VPN (e.g. Tailscale) + can_ask + Wi-Fi LAN hub unreachable over VPN -> probes once, prompts, re-probes on grant
+  {
+    let granted = false;
+    const env = createEnv({
+      perm: "can_ask",
+      vpnActive: true,
+      onRequest: async () => {
+        granted = true;
+        return "granted";
+      },
+      probeHub: async (input) =>
+        granted
+          ? { result: "connected", url: input, name: "Home LAN", max_attachment_bytes: 1024, features: ["v2"], version: "2.9.0" }
+          : { result: "unreachable", url: input, error: "hub unreachable" },
+    });
+    const { HubAdder } = env.load("src/components/HubAdder.tsx");
+    const m = await env.mount(() =>
+      env.React.createElement(HubAdder, { existing: [], initial: "http://192.168.1.200:7378" }),
+    );
+    findButton(m.tree, "Check").props.onClick();
+    await m.flush();
+    assert.equal(env.calls.requestLocalNetworkPermission, 1, "prompts after failed VPN probe");
+    assert.equal(env.calls.probeHub.length, 2, "probes once over VPN, then re-probes after grant");
+    assert.match(textOf(m.tree), /Connected to Home LAN/);
+    m.unmount();
+  }
+
+  // (c) No VPN + permanent denial -> 0 probes; turning VPN on and clicking Try again probes and connects
+  {
+    const env = createEnv({ perm: "denied_permanently", vpnActive: false });
+    const { HubAdder } = env.load("src/components/HubAdder.tsx");
+    const m = await env.mount(() =>
+      env.React.createElement(HubAdder, { existing: [], initial: "http://192.168.1.200:7378" }),
+    );
+    findButton(m.tree, "Check").props.onClick();
+    await m.flush();
+    assert.equal(env.calls.probeHub.length, 0);
+    assert.match(textOf(m.tree), /Local network access is off/);
+
+    findButton(m.tree, "Try again").props.onClick();
+    await m.flush();
+    assert.equal(env.calls.probeHub.length, 0, "Try again without VPN does not probe");
+
+    env.setVpnActive(true);
+    findButton(m.tree, "Try again").props.onClick();
+    await m.flush();
+    assert.equal(env.calls.probeHub.length, 1, "Try again with VPN active probes once");
+    assert.match(textOf(m.tree), /Connected to Home Hub/);
+    m.unmount();
+  }
+});
+
+test("Onboarding join link preserves VPN probes for RFC1918 hubs under denied permission and shows card without VPN", async () => {
+  const linkUrl =
+    "hubchat://link?code=AAAA-BBBB-CCCC-DDDD&hub=" +
+    encodeURIComponent("http://192.168.1.200:7371") +
+    "&role=give";
+
+  // (a) Active VPN + permanent denial + reachable RFC1918 -> probes once and enters LinkWait (linkStart)
+  {
+    const env = createEnv({ perm: "denied_permanently", vpnActive: true });
+    env.setSnap({ ready: true, state: { ...createBaseState("android"), me: null }, chats: [], byAddr: new Map() });
+    const { Onboarding } = env.load("src/components/Onboarding.tsx");
+    const m = await env.mount(() => env.React.createElement(Onboarding, null));
+    env.deliverPendingLink(linkUrl);
+    await m.flush();
+    assert.equal(env.calls.probeLinkHubs.length, 1, "Onboarding probes RFC1918 link hub over active VPN");
+    assert.equal(env.calls.linkStart.length, 1, "Onboarding advances to LinkWait over active VPN");
+    assert.doesNotMatch(textOf(m.tree), /Local network access is off/);
+    m.unmount();
+  }
+
+  // (b) No VPN + permanent denial -> 0 probes initially and on Try again; shows card; grant + resume probes once
+  {
+    const env = createEnv({ perm: "denied_permanently", vpnActive: false });
+    env.setSnap({ ready: true, state: { ...createBaseState("android"), me: null }, chats: [], byAddr: new Map() });
+    const { Onboarding } = env.load("src/components/Onboarding.tsx");
+    const m = await env.mount(() => env.React.createElement(Onboarding, null));
+    env.deliverPendingLink(linkUrl);
+    await m.flush();
+    assert.equal(env.calls.probeLinkHubs.length, 0, "no VPN + permanent denial skips probe in Onboarding");
+    assert.match(textOf(m.tree), /Local network access is off/);
+
+    findButton(m.tree, "Try again").props.onClick();
+    await m.flush();
+    assert.equal(env.calls.probeLinkHubs.length, 0, "Try again without VPN skips probe in Onboarding");
+
+    env.setPerm("granted");
+    env.resumeViaNative();
+    await m.flush();
+    assert.equal(env.calls.probeLinkHubs.length, 1, "grant + resume probes once in Onboarding");
+    assert.equal(env.calls.linkStart.length, 1);
+    m.unmount();
+  }
+
+  // (c) Active VPN + permanent denial + initially unreachable -> probes once, shows card; Try again succeeds when VPN answers
+  {
+    let reachable = false;
+    const env = createEnv({
+      perm: "denied_permanently",
+      vpnActive: true,
+      probeLinkHubs: async (hubs, name) =>
+        reachable
+          ? { result: "connected", url: hubs[0], name: name || "Home", max_attachment_bytes: 1024, features: ["v2"], version: "2.9.0" }
+          : { result: "unreachable", url: hubs[0], error: "hub unreachable" },
+    });
+    env.setSnap({ ready: true, state: { ...createBaseState("android"), me: null }, chats: [], byAddr: new Map() });
+    const { Onboarding } = env.load("src/components/Onboarding.tsx");
+    const m = await env.mount(() => env.React.createElement(Onboarding, null));
+    env.deliverPendingLink(linkUrl);
+    await m.flush();
+    assert.equal(env.calls.probeLinkHubs.length, 1);
+    assert.match(textOf(m.tree), /Local network access is off/);
+
+    reachable = true;
+    findButton(m.tree, "Try again").props.onClick();
+    await m.flush();
+    assert.equal(env.calls.probeLinkHubs.length, 2, "Try again re-probes over active VPN in Onboarding");
+    assert.equal(env.calls.linkStart.length, 1);
+    m.unmount();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 6. Help & Setup docs contract
 // ---------------------------------------------------------------------------
 
 test("HubHelp and docs/setup.md document Android 17 Nearby devices / local network permission", () => {
