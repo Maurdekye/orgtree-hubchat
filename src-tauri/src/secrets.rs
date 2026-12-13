@@ -111,6 +111,362 @@ pub fn forget_identity(dir: &Path) -> Result<(), String> {
     backup::forget(dir)
 }
 
+// ------------------------------------------------------------ hub access tokens
+
+/// What loading per-hub access tokens found at startup.
+pub enum TokensLoaded {
+    Found(std::collections::HashMap<String, String>),
+    Missing,
+    /// The token store failed to open or decode; existing file is left untouched.
+    Unreadable(String),
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct StoredHubTokens {
+    v: u32,
+    tokens: std::collections::HashMap<String, String>,
+}
+
+fn encode_hub_tokens(tokens: &std::collections::HashMap<String, String>) -> Result<String, String> {
+    let payload = StoredHubTokens {
+        v: 1,
+        tokens: tokens.clone(),
+    };
+    serde_json::to_string(&payload).map_err(|e| format!("couldn't encode hub tokens: {e}"))
+}
+
+fn decode_hub_tokens(raw: &str) -> Result<std::collections::HashMap<String, String>, String> {
+    let parsed: StoredHubTokens =
+        serde_json::from_str(raw.trim()).map_err(|_| "hub token store is damaged".to_string())?;
+    if parsed.v != 1 {
+        return Err(format!("unsupported hub token store version {}", parsed.v));
+    }
+    let mut out = std::collections::HashMap::new();
+    for (k, v) in parsed.tokens {
+        let trimmed = v.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let norm = hubchat_core::HubAddress::parse(&k)
+            .map(|a| a.to_string())
+            .unwrap_or(k);
+        out.insert(norm, trimmed.to_owned());
+    }
+    Ok(out)
+}
+
+/// Load all persisted per-hub access tokens (never stored in SQLite).
+pub fn load_hub_tokens(dir: &Path) -> TokensLoaded {
+    hub_tokens_store::load(dir)
+}
+
+/// Persist the full per-hub access token map (deletes the store if empty).
+pub fn save_hub_tokens(
+    dir: &Path,
+    tokens: &std::collections::HashMap<String, String>,
+) -> Result<(), String> {
+    if tokens.is_empty() {
+        return forget_hub_tokens(dir);
+    }
+    hub_tokens_store::save(dir, tokens)
+}
+
+/// Update or remove one hub's access token and persist the resulting map.
+pub fn set_hub_token(
+    dir: &Path,
+    url: &str,
+    token: Option<&str>,
+) -> Result<std::collections::HashMap<String, String>, String> {
+    let norm = hubchat_core::HubAddress::parse(url)
+        .map_err(|e| e.to_string())?
+        .to_string();
+    let mut map = match load_hub_tokens(dir) {
+        TokensLoaded::Found(m) => m,
+        TokensLoaded::Missing => std::collections::HashMap::new(),
+        TokensLoaded::Unreadable(_) => {
+            // Re-entering a token after an unreadable store recovers cleanly.
+            std::collections::HashMap::new()
+        }
+    };
+    match token.map(str::trim).filter(|t| !t.is_empty()) {
+        Some(t) => {
+            map.insert(norm, t.to_owned());
+        }
+        None => {
+            map.remove(&norm);
+        }
+    }
+    save_hub_tokens(dir, &map)?;
+    Ok(map)
+}
+
+/// Forget all persisted per-hub access tokens (sign-out / start-over / identity wipe).
+pub fn forget_hub_tokens(dir: &Path) -> Result<(), String> {
+    hub_tokens_store::forget(dir)
+}
+
+#[cfg(windows)]
+mod hub_tokens_store {
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
+
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Cryptography::{
+        CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
+    };
+
+    use super::{decode_hub_tokens, encode_hub_tokens, TokensLoaded};
+
+    const FILE: &str = "hub-tokens.dpapi";
+    const ENTROPY: &[u8] = b"dev.orgtree.hubchat hub tokens v1";
+
+    fn path(dir: &Path) -> PathBuf {
+        dir.join(FILE)
+    }
+
+    fn blob(b: &[u8]) -> CRYPT_INTEGER_BLOB {
+        CRYPT_INTEGER_BLOB {
+            cbData: b.len() as u32,
+            pbData: b.as_ptr() as *mut u8,
+        }
+    }
+
+    fn take(out: CRYPT_INTEGER_BLOB, wipe: bool) -> Vec<u8> {
+        unsafe {
+            let v = std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec();
+            if wipe {
+                std::ptr::write_bytes(out.pbData, 0, out.cbData as usize);
+            }
+            LocalFree(out.pbData as _);
+            v
+        }
+    }
+
+    fn seal(text: &str) -> Result<Vec<u8>, String> {
+        let (input, entropy) = (blob(text.as_bytes()), blob(ENTROPY));
+        let mut out = CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() };
+        let ok = unsafe {
+            CryptProtectData(&input, std::ptr::null(), &entropy, std::ptr::null(), std::ptr::null(), CRYPTPROTECT_UI_FORBIDDEN, &mut out)
+        };
+        if ok == 0 {
+            return Err(format!("DPAPI couldn't seal hub tokens: {}", std::io::Error::last_os_error()));
+        }
+        Ok(take(out, false))
+    }
+
+    fn open(sealed: &[u8]) -> Result<String, String> {
+        let (input, entropy) = (blob(sealed), blob(ENTROPY));
+        let mut out = CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() };
+        let ok = unsafe {
+            CryptUnprotectData(&input, std::ptr::null_mut(), &entropy, std::ptr::null(), std::ptr::null(), CRYPTPROTECT_UI_FORBIDDEN, &mut out)
+        };
+        if ok == 0 {
+            return Err(format!("DPAPI couldn't open hub tokens: {}", std::io::Error::last_os_error()));
+        }
+        String::from_utf8(take(out, true)).map_err(|_| "hub token store is damaged".to_string())
+    }
+
+    pub(super) fn load(dir: &Path) -> TokensLoaded {
+        match std::fs::read(path(dir)) {
+            Ok(bytes) => match open(&bytes).and_then(|raw| decode_hub_tokens(&raw)) {
+                Ok(map) => TokensLoaded::Found(map),
+                Err(why) => TokensLoaded::Unreadable(why),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => TokensLoaded::Missing,
+            Err(e) => TokensLoaded::Unreadable(format!("couldn't read hub token store: {e}")),
+        }
+    }
+
+    pub(super) fn save(dir: &Path, tokens: &HashMap<String, String>) -> Result<(), String> {
+        let raw = encode_hub_tokens(tokens)?;
+        let sealed = seal(&raw)?;
+        let tmp = dir.join(format!("{FILE}.tmp"));
+        std::fs::write(&tmp, sealed).map_err(|e| format!("couldn't write hub tokens: {e}"))?;
+        std::fs::rename(&tmp, path(dir)).map_err(|e| format!("couldn't save hub tokens: {e}"))
+    }
+
+    pub(super) fn forget(dir: &Path) -> Result<(), String> {
+        for name in [FILE, &format!("{FILE}.tmp")] {
+            match std::fs::remove_file(dir.join(name)) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(all(desktop, not(windows), not(target_os = "linux")))]
+mod hub_tokens_store {
+    use std::collections::HashMap;
+    use std::path::Path;
+
+    use super::{decode_hub_tokens, encode_hub_tokens, TokensLoaded, SERVICE, STORE};
+
+    fn entry(dir: &Path) -> Result<keyring::Entry, String> {
+        let user = format!("hub-tokens:{}", dir.to_string_lossy());
+        keyring::Entry::new(SERVICE, &user).map_err(|e| e.to_string())
+    }
+
+    pub(super) fn load(dir: &Path) -> TokensLoaded {
+        let e = match entry(dir) {
+            Ok(e) => e,
+            Err(why) => return TokensLoaded::Unreadable(why),
+        };
+        match e.get_password() {
+            Ok(raw) => match decode_hub_tokens(&raw) {
+                Ok(map) => TokensLoaded::Found(map),
+                Err(why) => TokensLoaded::Unreadable(why),
+            },
+            Err(keyring::Error::NoEntry) => TokensLoaded::Missing,
+            Err(err) => TokensLoaded::Unreadable(format!("{STORE} failed: {err}")),
+        }
+    }
+
+    pub(super) fn save(dir: &Path, tokens: &HashMap<String, String>) -> Result<(), String> {
+        let raw = encode_hub_tokens(tokens)?;
+        entry(dir)?.set_password(&raw).map_err(|e| e.to_string())
+    }
+
+    pub(super) fn forget(dir: &Path) -> Result<(), String> {
+        match entry(dir)?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod hub_tokens_store {
+    use std::collections::HashMap;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+
+    use super::{decode_hub_tokens, encode_hub_tokens, TokensLoaded, SERVICE};
+
+    fn entry(dir: &Path) -> Result<keyring::Entry, String> {
+        let user = format!("hub-tokens:{}", dir.to_string_lossy());
+        keyring::Entry::new(SERVICE, &user).map_err(|e| e.to_string())
+    }
+
+    fn file_path(dir: &Path) -> std::path::PathBuf {
+        dir.join("identity-store").join("hub-tokens.json")
+    }
+
+    pub(super) fn load(dir: &Path) -> TokensLoaded {
+        if super::linux_key_storage() == "file" {
+            let p = file_path(dir);
+            let meta = match std::fs::symlink_metadata(&p) {
+                Ok(m) => m,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return TokensLoaded::Missing,
+                Err(e) => return TokensLoaded::Unreadable(format!("couldn't read hub tokens: {e}")),
+            };
+            if !meta.file_type().is_file() || (meta.permissions().mode() & 0o7777) != 0o600 {
+                return TokensLoaded::Unreadable("hub token file permissions or type are invalid".into());
+            }
+            return match std::fs::read_to_string(&p) {
+                Ok(raw) => match decode_hub_tokens(&raw) {
+                    Ok(map) => TokensLoaded::Found(map),
+                    Err(why) => TokensLoaded::Unreadable(why),
+                },
+                Err(e) => TokensLoaded::Unreadable(format!("couldn't read hub tokens: {e}")),
+            };
+        }
+        let e = match entry(dir) {
+            Ok(e) => e,
+            Err(why) => return TokensLoaded::Unreadable(why),
+        };
+        match e.get_password() {
+            Ok(raw) => match decode_hub_tokens(&raw) {
+                Ok(map) => TokensLoaded::Found(map),
+                Err(why) => TokensLoaded::Unreadable(why),
+            },
+            Err(keyring::Error::NoEntry) => TokensLoaded::Missing,
+            Err(err) => TokensLoaded::Unreadable(format!("the keyring failed: {err}")),
+        }
+    }
+
+    pub(super) fn save(dir: &Path, tokens: &HashMap<String, String>) -> Result<(), String> {
+        let raw = encode_hub_tokens(tokens)?;
+        if super::linux_key_storage() == "file" {
+            let store = dir.join("identity-store");
+            std::fs::create_dir_all(&store).map_err(|e| e.to_string())?;
+            std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o700))
+                .map_err(|e| e.to_string())?;
+            let tmp = store.join("hub-tokens.json.tmp");
+            std::fs::write(&tmp, &raw).map_err(|e| e.to_string())?;
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))
+                .map_err(|e| e.to_string())?;
+            std::fs::rename(&tmp, file_path(dir)).map_err(|e| e.to_string())?;
+            return Ok(());
+        }
+        entry(dir)?.set_password(&raw).map_err(|e| e.to_string())
+    }
+
+    pub(super) fn forget(dir: &Path) -> Result<(), String> {
+        if super::linux_key_storage() == "file" {
+            for p in [file_path(dir), dir.join("identity-store").join("hub-tokens.json.tmp")] {
+                match std::fs::remove_file(&p) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e.to_string()),
+                }
+            }
+            return Ok(());
+        }
+        match entry(dir)?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+}
+
+#[cfg(target_os = "android")]
+mod hub_tokens_store {
+    use std::collections::HashMap;
+    use std::path::Path;
+
+    use super::{decode_hub_tokens, encode_hub_tokens, TokensLoaded};
+
+    const FILE: &str = "hub-tokens.sealed";
+
+    pub(super) fn load(dir: &Path) -> TokensLoaded {
+        let sealed = match std::fs::read_to_string(dir.join(FILE)) {
+            Ok(s) => s,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return TokensLoaded::Missing,
+            Err(e) => return TokensLoaded::Unreadable(format!("couldn't read hub tokens: {e}")),
+        };
+        match crate::android::open(&sealed) {
+            Some(raw) => match decode_hub_tokens(&raw) {
+                Ok(map) => TokensLoaded::Found(map),
+                Err(why) => TokensLoaded::Unreadable(why),
+            },
+            None => TokensLoaded::Unreadable("the Android Keystore couldn't open the hub token store".into()),
+        }
+    }
+
+    pub(super) fn save(dir: &Path, tokens: &HashMap<String, String>) -> Result<(), String> {
+        let raw = encode_hub_tokens(tokens)?;
+        let sealed = crate::android::seal(&raw)
+            .ok_or("the Android Keystore refused to seal the hub tokens")?;
+        let tmp = dir.join(format!("{FILE}.tmp"));
+        std::fs::write(&tmp, sealed).map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, dir.join(FILE)).map_err(|e| e.to_string())
+    }
+
+    pub(super) fn forget(dir: &Path) -> Result<(), String> {
+        for name in [FILE, &format!("{FILE}.tmp")] {
+            match std::fs::remove_file(dir.join(name)) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        Ok(())
+    }
+}
+
 /// While the main copy has the key, the backup holds that same key or none:
 /// an older Hubchat made none, and one left from another identity (when a
 /// new key's backup couldn't be written) must never come back in its place.
@@ -1020,6 +1376,22 @@ mod tests {
         assert!(matches!(classify(Ok("not a key".into())), Main::Missing(_)));
         let failed = classify(Err(keyring::Error::NoStorageAccess(Box::new(std::io::Error::other("busy")))));
         assert!(matches!(failed, Main::Failed(_)));
+    }
+
+    #[test]
+    fn hub_token_codec_normalizes_urls_and_rejects_damage() {
+        let mut map = std::collections::HashMap::new();
+        map.insert("http://hub.example.test:7370/".to_string(), "  mht1_secret123  ".to_string());
+        map.insert("https://empty.test".to_string(), "   ".to_string());
+        let encoded = encode_hub_tokens(&map).unwrap();
+        let decoded = decode_hub_tokens(&encoded).unwrap();
+        assert_eq!(decoded.len(), 1);
+        assert_eq!(
+            decoded.get("http://hub.example.test:7370").map(String::as_str),
+            Some("mht1_secret123")
+        );
+        assert!(decode_hub_tokens("not json").is_err());
+        assert!(decode_hub_tokens(r#"{"v":2,"tokens":{}}"#).is_err());
     }
 
     // DPAPI needs a signed-in Windows user: a batch or service logon without

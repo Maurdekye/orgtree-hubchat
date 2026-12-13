@@ -85,6 +85,9 @@ pub struct State {
     /// Linux only: where this session keeps the identity key ("keyring" or "file").
     #[serde(skip_serializing_if = "Option::is_none")]
     key_storage: Option<&'static str>,
+    /// Set when the per-hub access token store could not be opened/decoded at startup.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tokens_unreadable: Option<String>,
 }
 
 fn meta(c: &Core, k: &str) -> String {
@@ -120,6 +123,7 @@ pub fn hc_state() -> R<State> {
         key_storage: Some(crate::secrets::linux_key_storage()),
         #[cfg(not(target_os = "linux"))]
         key_storage: None,
+        tokens_unreadable: c.tokens_unreadable(),
         platform: if cfg!(target_os = "android") {
             "android"
         } else {
@@ -421,6 +425,14 @@ pub enum Probe {
         orgs: Option<u64>,
         /// Found by trying a bare host's known ports ("Found X on port N").
         discovered: bool,
+        /// Mail hub 2.10.0 (`secure_hubs`): whether access tokens are required.
+        secure: bool,
+        /// Mail hub 2.10.0 (`secure_hubs`): stable hub UUID.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        hub_id: Option<String>,
+        /// Mail hub 2.10.0 (`secure_hubs`): validity echo when `X-Hub-Token` was sent.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        token: Option<hubchat_core::hub::TokenProbe>,
     },
     Unreachable {
         url: String,
@@ -599,6 +611,9 @@ async fn probe_request(input: &str, name: Option<&str>, limit: Duration,
             version: h.version,
             orgs: h.orgs,
             discovered: false,
+            secure: h.secure,
+            hub_id: h.hub_id,
+            token: h.token,
         },
         Ok(Err(hubchat_core::Error::NotAHub(e))) => Probe::NotAHub { url, error: e },
         Ok(Err(e)) => Probe::Unreachable { url, error: s(e) },
@@ -633,11 +648,98 @@ pub fn hc_set_hub_enabled(url: String, enabled: bool) -> R<()> {
     Ok(())
 }
 
+/// Probe a hub while attaching a caller-supplied `token` (without persisting it).
+#[tauri::command]
+pub async fn hc_probe_hub_with_token(input: String, token: Option<String>) -> R<Probe> {
+    let token = token.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty());
+    let cands = match HubAddress::candidates(&input) {
+        Ok(c) => c,
+        Err(e) => return Ok(Probe::Invalid { error: s(e) }),
+    };
+    let urls: Vec<String> = cands.iter().map(|a| a.to_string()).collect();
+    let discovered = cands.len() > 1;
+    let limit = if discovered { Duration::from_secs(10) } else { Duration::from_secs(30) };
+    on_core(async move {
+        let requests = hubchat_core::link::Discovery::new(move |address| {
+            let c = core::get().map_err(hubchat_core::Error::Invalid)?;
+            hubchat_core::link::start_client_with_token(&c.store, address, token.clone(), || c.engine().ok())
+        });
+        let mut p = probe_first_inner(urls, None, limit, Ok(requests)).await;
+        if discovered {
+            if let Probe::Connected { discovered: d, .. } = &mut p {
+                *d = true;
+            }
+        }
+        Ok(p)
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn hc_set_hub_token(url: String, token: String) -> R<()> {
+    let trimmed = token.trim().to_owned();
+    if trimmed.is_empty() {
+        return Err("Access token cannot be empty.".into());
+    }
+    core::get()?.set_hub_token(&url, Some(trimmed))
+}
+
+#[tauri::command]
+pub fn hc_clear_hub_token(url: String) -> R<()> {
+    core::get()?.set_hub_token(&url, None)
+}
+
+#[derive(Serialize)]
+pub struct RedeemHubInviteResult {
+    pub url: String,
+    pub id: String,
+    pub kind: String,
+    pub label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token_hint: Option<String>,
+    pub saved: bool,
+}
+
+#[tauri::command]
+pub async fn hc_redeem_hub_invite(url: String, invite: String, save: Option<bool>) -> R<RedeemHubInviteResult> {
+    let c = core::get()?;
+    let addr = HubAddress::parse(&url).map_err(s)?;
+    let norm = addr.to_string();
+    let device_name = c.device_name();
+    let save = save.unwrap_or(true);
+    let redeemed = on_core(async move {
+        hubchat_core::HubClient::new(addr)
+            .redeem_invite(&invite, Some(&device_name))
+            .await
+            .map_err(s)
+    })
+    .await?;
+    if save {
+        c.set_hub_token(&norm, Some(redeemed.token))?;
+    }
+    Ok(RedeemHubInviteResult {
+        url: norm,
+        id: redeemed.id,
+        kind: redeemed.kind,
+        label: redeemed.label,
+        token_hint: redeemed.token_hint,
+        saved: save,
+    })
+}
+
+#[tauri::command]
+pub fn hc_parse_hub_invite(input: String) -> R<hubchat_core::setup::HubInviteLink> {
+    hubchat_core::setup::HubInviteLink::parse(&input).map_err(s)
+}
+
 #[tauri::command]
 pub async fn hc_remove_hub(url: String, unregister: bool) -> R<()> {
     let e = engine()?;
+    let url_for_clear = url.clone();
     on_core(async move { e.remove_hub(&url, unregister).await.map_err(s) }).await?;
-    core::get()?.platform().refresh_push();
+    let c = core::get()?;
+    let _ = c.set_hub_token(&url_for_clear, None);
+    c.platform().refresh_push();
     Ok(())
 }
 
@@ -1416,17 +1518,23 @@ pub async fn hc_is_local_network_target(input: String) -> R<bool> {
 }
 
 /// Join the setup link's hub and send the org our code (the identity
-/// exists by now). Returns the chat to open.
+/// exists by now). Returns the chat to open. Persists a redeemed v2 invite
+/// token ONLY after `setup_join_with_token` succeeds.
 #[tauri::command]
 pub async fn hc_setup_start(input: String, name: String) -> R<String> {
     let link = hubchat_core::setup::SetupLink::parse(&input).map_err(s)?;
+    let hub_url = link.hub.clone();
     let e = engine()?;
-    on_core(async move {
-        e.setup_join(&link, name.trim(), Duration::from_secs(20))
+    let (org, redeemed) = on_core(async move {
+        e.setup_join_with_token(&link, name.trim(), Duration::from_secs(20))
             .await
             .map_err(s)
     })
-    .await
+    .await?;
+    if let Some(tok) = redeemed {
+        core::get()?.set_hub_token(&hub_url, Some(tok))?;
+    }
+    Ok(org)
 }
 
 /// Where the setup with `org` stands (its chat's note), if one was started.

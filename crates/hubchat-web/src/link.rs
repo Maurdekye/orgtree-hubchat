@@ -70,6 +70,7 @@ pub struct HubRow {
     name: Option<String>,
     error: Option<String>,
     reachable: bool,
+    secure: bool,
 }
 
 /// The address as the shell keeps it, when it is one a page can call.
@@ -227,29 +228,29 @@ impl Shell {
             return (LinkEvent::Failed { error: HAS_IDENTITY.into() }, None);
         }
         let rows = link::review_hubs(&bundle.hubs, via, aliases);
-        let probed: Vec<(HubRow, Option<link::HubKey>)> = futures_util::future::join_all(rows.into_iter().map(|(theirs, all)| async move {
+        let probed: Vec<(HubRow, Option<link::HubIdentity>)> = futures_util::future::join_all(rows.into_iter().map(|(theirs, all)| async move {
             // the addresses a page can call; for a hub known by http only, the same over https
             let own = reachable_hubs(&all);
             let reach = if own.is_empty() { second_round(&all, &[], false) } else { own.clone() };
             match self.probe_first(&all, None, Duration::from_secs(5), Some(reception)).await {
-                Probe::Connected { url, name, version, orgs, .. } => {
-                    let key = (name.clone(), version, orgs);
-                    (HubRow { theirs, address: url, candidates: reach, name: Some(name), error: None, reachable: true }, Some(key))
+                Probe::Connected { url, name, version, orgs, secure, hub_id, .. } => {
+                    let key = link::HubIdentity { name: name.clone(), version, orgs, hub_id, url: url.clone() };
+                    (HubRow { theirs, address: url, candidates: reach, name: Some(name), error: None, reachable: true, secure }, Some(key))
                 }
                 // no address a page can call, and nothing answered over https at the same one
                 _ if own.is_empty() => {
                     let address = all.first().cloned().unwrap_or_default();
-                    (HubRow { theirs, address, candidates: all, name: None, error: Some(NEEDS_HTTPS.into()), reachable: false }, None)
+                    (HubRow { theirs, address, candidates: all, name: None, error: Some(NEEDS_HTTPS.into()), reachable: false, secure: false }, None)
                 }
                 Probe::Unreachable { error, .. } | Probe::NotAHub { error, .. } | Probe::Invalid { error } => {
-                    (HubRow { theirs, address: own[0].clone(), candidates: own, name: None, error: Some(error), reachable: false }, None)
+                    (HubRow { theirs, address: own[0].clone(), candidates: own, name: None, error: Some(error), reachable: false, secure: false }, None)
                 }
             }
         }))
         .await;
-        // one row per hub: the same hub under two names merges
-        let keyed: Vec<(String, Vec<String>, Option<link::HubKey>)> = probed.iter().map(|(r, k)| (r.theirs.clone(), r.candidates.clone(), k.clone())).collect();
-        let hubs: Vec<HubRow> = link::merge_same_hubs(&keyed, &bundle.hubs, via)
+        // one row per hub: the same hub under two names merges (`hub_id` when available)
+        let keyed: Vec<(String, Vec<String>, Option<link::HubIdentity>)> = probed.iter().map(|(r, k)| (r.theirs.clone(), r.candidates.clone(), k.clone())).collect();
+        let hubs: Vec<HubRow> = link::merge_same_hubs_identified(&keyed, &bundle.hubs, via)
             .into_iter()
             .map(|(i, theirs, candidates)| HubRow { theirs, candidates, ..probed[i].0.clone() })
             .collect();
@@ -273,18 +274,33 @@ impl Shell {
         }
         let (hub, device_name): (String, String) = (arg(args, "hub")?, arg(args, "deviceName")?);
         let (code, aliases): (Option<String>, Option<Vec<String>>) = (arg(args, "code")?, arg(args, "aliases")?);
+        let (token, invite): (Option<String>, Option<String>) = (arg(args, "token")?, arg(args, "invite")?);
         let addr = HubAddress::parse(&hub).map_err(s)?;
         if !page_can_reach(addr.as_str()) {
             return Err(NEEDS_HTTPS.into());
         }
+        // Clear any stale ephemeral tokens from an earlier unconfirmed link attempt.
+        self.pending_tokens.lock().unwrap().clear();
+        let hub_norm = addr.to_string();
+        let name = if device_name.trim().is_empty() { self.device_name() } else { device_name.trim().chars().take(48).collect() };
+        // P4: ephemeral token/invite held only in memory until `hc_link_confirm`.
+        let ephemeral_token = if let Some(inv) = invite.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty()) {
+            let redeemed = HubClient::new(addr.clone()).redeem_invite(&inv, Some(&name)).await.map_err(s)?;
+            self.pending_tokens.lock().unwrap().insert(hub_norm.clone(), redeemed.token.clone());
+            Some(redeemed.token)
+        } else if let Some(tok) = token.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty()) {
+            self.pending_tokens.lock().unwrap().insert(hub_norm.clone(), tok.clone());
+            Some(tok)
+        } else {
+            None
+        };
         // a code from a scanned or typed link (the other device made it), or our own
         let code = match code {
             Some(c) => link::format_code(&link::normalize_code(&c).map_err(s)?),
             None => link::new_link_code(),
         };
         let temp = link::link_identity(&code).map_err(s)?;
-        let client = link::start_client(self.store(), addr.clone(), || None).map_err(s)?;
-        let name = if device_name.trim().is_empty() { self.device_name() } else { device_name.trim().chars().take(48).collect() };
+        let client = link::start_client_with_token(self.store(), addr.clone(), ephemeral_token, || None).map_err(s)?;
         let profile = Profile { kind: "chat".into(), org_name: name, username: "link".into(), blurb: "Waiting to be linked to a Hubchat identity".into() };
         client.register(&temp, &profile).await.map_err(s)?;
         let stop = CancelFlag::default();
@@ -379,10 +395,12 @@ impl Shell {
                 if let Some(f) = self.link_stop.lock().unwrap().take() {
                     f.cancel();
                 }
+                self.pending_tokens.lock().unwrap().clear();
                 Ok(Value::Null)
             }
             "hc_link_discard" => {
                 self.pending.lock().unwrap().take();
+                self.pending_tokens.lock().unwrap().clear();
                 Ok(Value::Null)
             }
             // a caller without a key store of its own (tests); the worker plans first (wasm.rs)

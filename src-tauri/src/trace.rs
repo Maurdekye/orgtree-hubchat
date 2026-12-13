@@ -130,7 +130,8 @@ pub fn cut(s: &str, n: usize) -> &str {
 /// what Hubchat has).
 fn masked(name: &str) -> bool {
     const KEYS: &[&str] = &[
-        "secret", "password", "token", "apikey", "api_key", "access_token", "refresh_token", "auth", "auth_token",
+        "secret", "password", "token", "hub_token", "x-hub-token", "x_hub_token", "invite",
+        "apikey", "api_key", "access_token", "refresh_token", "auth", "auth_token",
         "authorization", "cookie", "key", "secret_key", "private_key", "credentials", "words", "recovery", "p256dh",
         "endpoint", "body", "text", "preview", "about", "address", "addr", "url", "error", "err", "detail", "reason", "why",
     ];
@@ -156,7 +157,9 @@ fn mask_tokens(s: &str) -> Cow<'_, str> {
             alpha |= b[i].is_ascii_alphabetic();
             i += 1;
         }
-        if i - start >= 32 && digit && alpha {
+        let slice = &s[start..i];
+        let prefixed = slice.starts_with("mht1_") || slice.starts_with("mhi1_");
+        if (i - start >= 32 && digit && alpha) || (prefixed && i - start >= 8) {
             let o = out.get_or_insert_with(|| String::with_capacity(s.len()));
             o.push_str(&s[copied..start]);
             o.push_str("<token>");

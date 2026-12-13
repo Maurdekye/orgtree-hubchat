@@ -228,6 +228,8 @@ pub struct Core {
     host: Arc<ShellHost>,
     /// Set while this device had an identity but its key can't be found.
     key_lost: Mutex<Option<KeyLost>>,
+    /// Set when the per-hub token store failed to open/decode at startup.
+    tokens_unreadable: Mutex<Option<String>>,
     identity_load: hubchat_core::notification_reply::IdentityLoader,
     /// Set while Sign out of this device runs (its hub phase takes up to LEAVE_BUDGET): no identity is
     /// taken, loaded or started over meanwhile, and the sign-out isn't finished twice.
@@ -566,6 +568,7 @@ pub fn init(dir: PathBuf, platform: Arc<dyn Platform>) -> Result<&'static Core, 
         rt,
         host,
         key_lost: Mutex::new(None),
+        tokens_unreadable: Mutex::new(None),
         identity_load: Default::default(),
         signing_out_now: Default::default(),
         #[cfg(windows)]
@@ -860,6 +863,26 @@ impl Core {
         self.key_lost.lock().unwrap().clone()
     }
 
+    pub fn tokens_unreadable(&self) -> Option<String> {
+        self.tokens_unreadable.lock().unwrap().clone()
+    }
+
+    /// Persist (`Some`) or remove (`None`) a per-hub access token, update the
+    /// live engine immediately, and refresh Android UnifiedPush (P1).
+    pub fn set_hub_token(&self, url: &str, token: Option<String>) -> Result<(), String> {
+        let norm = hubchat_core::HubAddress::parse(url)
+            .map_err(|e| e.to_string())?
+            .to_string();
+        crate::secrets::set_hub_token(&self.dir, &norm, token.as_deref())?;
+        *self.tokens_unreadable.lock().unwrap() = None;
+        if let Ok(e) = self.engine() {
+            let _g = self.rt.enter();
+            e.set_hub_token(&norm, token).map_err(|e| e.to_string())?;
+        }
+        self.platform().refresh_push();
+        Ok(())
+    }
+
     #[cfg(target_os = "linux")]
     fn store_mismatch(&self, me: &Identity) -> Result<bool, String> {
         let owner = self
@@ -983,6 +1006,8 @@ impl Core {
         // the hub registration when this device can no longer authenticate.
         self.forget_push();
         crate::secrets::forget_identity(&self.dir)?;
+        let _ = crate::secrets::forget_hub_tokens(&self.dir);
+        *self.tokens_unreadable.lock().unwrap() = None;
         self.store.wipe().map_err(|e| e.to_string())?;
         *self.key_lost.lock().unwrap() = None;
         keylog::note(&self.dir, "started over: the local data of the lost identity was removed", &[Fact::StartedOver]);
@@ -1045,6 +1070,9 @@ impl Core {
                     (Some(me), Some(device)) => {
                         let profile = self.profile_from_store(&me);
                         let e = Engine::new(self.store.clone(), me, profile, self.host.clone());
+                        if let crate::secrets::TokensLoaded::Found(tokens) = crate::secrets::load_hub_tokens(&self.dir) {
+                            e.load_hub_tokens(tokens);
+                        }
                         e.set_device(&device, &self.device_name());
                         let only = kept.map(|k| k.into_iter().map(|u| u.url).collect::<Vec<_>>());
                         self.tell_hubs(e, only).await
@@ -1088,7 +1116,11 @@ impl Core {
     pub(crate) fn finish_sign_out(&self, forget: impl FnOnce(&std::path::Path) -> Result<(), String>) -> Result<(), String> {
         let address = self.store.meta("identity.address").ok().flatten();
         self.clear_message_notifications();
-        match forget(&self.dir).and_then(|_| self.store.wipe().map_err(|e| e.to_string())) {
+        match forget(&self.dir).and_then(|_| {
+            let _ = crate::secrets::forget_hub_tokens(&self.dir);
+            *self.tokens_unreadable.lock().unwrap() = None;
+            self.store.wipe().map_err(|e| e.to_string())
+        }) {
             Ok(()) => {
                 *self.key_lost.lock().unwrap() = None;
                 keylog::note(&self.dir, "signed out of this device: key and local data forgotten", &[Fact::LeftIdentity]);
@@ -1117,6 +1149,8 @@ impl Core {
         };
         self.leave_engine(e, None).await;
         crate::secrets::forget_identity(&self.dir)?;
+        let _ = crate::secrets::forget_hub_tokens(&self.dir);
+        *self.tokens_unreadable.lock().unwrap() = None;
         self.store.wipe().map_err(|e| e.to_string())?;
         *self.key_lost.lock().unwrap() = None;
         keylog::note(&self.dir, "left this identity: key and local data forgotten", &[Fact::LeftIdentity]);
@@ -1170,6 +1204,8 @@ impl Core {
         let owner = self.store.meta("identity.address").ok().flatten();
         if must_wipe(owner.as_deref(), self.had_identity(), &me.address(), brand_new) {
             self.forget_push();
+            let _ = crate::secrets::forget_hub_tokens(&self.dir);
+            *self.tokens_unreadable.lock().unwrap() = None;
             self.store.wipe().map_err(|e| e.to_string())?;
             keylog::note(&self.dir, "another identity's local data was removed before taking this one", &[Fact::OtherLocalDataRemoved]);
         }
@@ -1185,6 +1221,18 @@ impl Core {
     fn start_engine(&self, me: Identity) -> Result<(), String> {
         let profile = self.profile_from_store(&me);
         let engine = Engine::new(self.store.clone(), me, profile, self.host.clone());
+        match crate::secrets::load_hub_tokens(&self.dir) {
+            crate::secrets::TokensLoaded::Found(tokens) => {
+                *self.tokens_unreadable.lock().unwrap() = None;
+                engine.load_hub_tokens(tokens);
+            }
+            crate::secrets::TokensLoaded::Missing => {
+                *self.tokens_unreadable.lock().unwrap() = None;
+            }
+            crate::secrets::TokensLoaded::Unreadable(why) => {
+                *self.tokens_unreadable.lock().unwrap() = Some(why);
+            }
+        }
         // v2 hubs list each installation as a device: a stable id, a readable name.
         let device_id = match self.store.meta("device.id").ok().flatten() {
             Some(id) => id,
@@ -1325,6 +1373,7 @@ mod linux_r5_core_tests {
             rt: rt.handle().clone(),
             host,
             key_lost: Mutex::new(None),
+            tokens_unreadable: Mutex::new(None),
             identity_load: Default::default(),
             signing_out_now: Default::default(),
         };
@@ -1745,6 +1794,7 @@ mod tray_identity_tests {
             rt: rt.handle().clone(),
             host,
             key_lost: Mutex::new(None),
+            tokens_unreadable: Mutex::new(None),
             identity_load: Default::default(),
             signing_out_now: Default::default(),
             shortcut_projection: Mutex::new(None),
@@ -1855,6 +1905,7 @@ mod sign_out_tests {
             rt: rt.handle().clone(),
             host,
             key_lost: Mutex::new(None),
+            tokens_unreadable: Mutex::new(None),
             identity_load: Default::default(),
             signing_out_now: Default::default(),
             shortcut_projection: Mutex::new(None),

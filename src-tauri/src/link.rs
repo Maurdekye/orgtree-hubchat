@@ -69,6 +69,8 @@ pub struct HubRow {
     /// Why `address` did not answer.
     error: Option<String>,
     reachable: bool,
+    /// Mail hub 2.10.0 (`secure_hubs`): whether this hub requires an access token.
+    secure: bool,
 }
 
 #[derive(Serialize)]
@@ -132,16 +134,24 @@ async fn arrived(bundle: Bundle, via: &str, aliases: &[String], reception: &link
         let reception = reception.clone();
         set.spawn(async move {
             let p = crate::commands::probe_first_for(candidates.clone(), None, Duration::from_secs(5), reception).await;
-            let mut key: Option<link::HubKey> = None;
+            let mut key: Option<link::HubIdentity> = None;
             let row = match p {
                 crate::commands::Probe::Connected {
                     url,
                     name,
                     version,
                     orgs,
+                    secure,
+                    hub_id,
                     ..
                 } => {
-                    key = Some((name.clone(), version, orgs));
+                    key = Some(link::HubIdentity {
+                        name: name.clone(),
+                        version,
+                        orgs,
+                        hub_id,
+                        url: url.clone(),
+                    });
                     HubRow {
                         theirs,
                         address: url,
@@ -149,6 +159,7 @@ async fn arrived(bundle: Bundle, via: &str, aliases: &[String], reception: &link
                         name: Some(name),
                         error: None,
                         reachable: true,
+                        secure,
                     }
                 }
                 crate::commands::Probe::Unreachable { error, .. }
@@ -160,24 +171,25 @@ async fn arrived(bundle: Bundle, via: &str, aliases: &[String], reception: &link
                     name: None,
                     error: Some(error),
                     reachable: false,
+                    secure: false,
                 },
             };
             (i, row, key)
         });
     }
-    let mut probed: Vec<(usize, HubRow, Option<link::HubKey>)> = Vec::new();
+    let mut probed: Vec<(usize, HubRow, Option<link::HubIdentity>)> = Vec::new();
     while let Some(r) = set.join_next().await {
         if let Ok(r) = r {
             probed.push(r);
         }
     }
     probed.sort_by_key(|(i, _, _)| *i);
-    // one row per hub: the same hub under two names merges
-    let keyed: Vec<(String, Vec<String>, Option<link::HubKey>)> = probed
+    // one row per hub: the same hub under two names merges (`hub_id` when available)
+    let keyed: Vec<(String, Vec<String>, Option<link::HubIdentity>)> = probed
         .iter()
         .map(|(_, r, k)| (r.theirs.clone(), r.candidates.clone(), k.clone()))
         .collect();
-    let rows: Vec<HubRow> = link::merge_same_hubs(&keyed, &bundle.hubs, via)
+    let rows: Vec<HubRow> = link::merge_same_hubs_identified(&keyed, &bundle.hubs, via)
         .into_iter()
         .map(|(i, theirs, candidates)| HubRow {
             theirs,
@@ -196,6 +208,19 @@ async fn arrived(bundle: Bundle, via: &str, aliases: &[String], reception: &link
 
 /// What a link brought, until the user confirms or drops it. Memory only.
 static PENDING: Mutex<Option<Bundle>> = Mutex::new(None);
+/// Ephemeral per-hub access tokens entered or redeemed while linking (P4).
+/// Held ONLY in memory until `hc_link_confirm`; dropped on cancel/discard.
+static PENDING_TOKENS: Mutex<Option<std::collections::HashMap<String, String>>> = Mutex::new(None);
+
+fn stash_pending_token(url: &str, token: String) {
+    let mut g = PENDING_TOKENS.lock().unwrap();
+    g.get_or_insert_with(std::collections::HashMap::new)
+        .insert(url.to_owned(), token);
+}
+
+fn take_pending_tokens() -> std::collections::HashMap<String, String> {
+    PENDING_TOKENS.lock().unwrap().take().unwrap_or_default()
+}
 
 /// The user confirmed the review: on a signed-in device leave the current
 /// identity first (off the device lists of v2 hubs; key and local data
@@ -207,6 +232,7 @@ pub async fn hc_link_confirm(hubs: Vec<String>) -> R<String> {
         .unwrap()
         .take()
         .ok_or("nothing to confirm: link again")?;
+    let ephemeral_tokens = take_pending_tokens();
     let c = core::get()?;
     if c.engine().is_ok() {
         c.leave_identity().await?;
@@ -218,13 +244,20 @@ pub async fn hc_link_confirm(hubs: Vec<String>) -> R<String> {
             keep.push(a);
         }
     }
-    adopt(bundle, keep)
+    let address = adopt(bundle, keep.clone())?;
+    for (url, tok) in ephemeral_tokens {
+        if keep.contains(&url) {
+            let _ = c.set_hub_token(&url, Some(tok));
+        }
+    }
+    Ok(address)
 }
 
 /// The user kept things as they were: drop what the link brought.
 #[tauri::command]
 pub fn hc_link_discard() -> R<()> {
     PENDING.lock().unwrap().take();
+    PENDING_TOKENS.lock().unwrap().take();
     Ok(())
 }
 
@@ -257,18 +290,46 @@ pub async fn hc_link_start<R2: Runtime>(
     device_name: String,
     code: Option<String>,
     aliases: Option<Vec<String>>,
+    token: Option<String>,
+    invite: Option<String>,
 ) -> R<LinkStart> {
     let c = core::get()?;
     // A signed-in device may join too: what arrives is held for a decision
     // (same identity: nothing; another one: offer to switch).
     let addr = HubAddress::parse(&hub).map_err(s)?;
+    let hub_norm = addr.to_string();
+    // Clear any stale ephemeral tokens from an earlier unconfirmed link attempt.
+    PENDING_TOKENS.lock().unwrap().take();
+    // P4: if the relay hub is secure, accept a raw token or redeem a one-time
+    // invite strictly in memory — nothing is saved to disk before `hc_link_confirm`.
+    let ephemeral_token = if let Some(inv) = invite.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty()) {
+        let addr_for_redeem = addr.clone();
+        let label = device_name.trim().to_owned();
+        let redeemed = c
+            .rt
+            .spawn(async move {
+                HubClient::new(addr_for_redeem)
+                    .redeem_invite(&inv, if label.is_empty() { None } else { Some(label.as_str()) })
+                    .await
+            })
+            .await
+            .map_err(s)?
+            .map_err(s)?;
+        stash_pending_token(&hub_norm, redeemed.token.clone());
+        Some(redeemed.token)
+    } else if let Some(tok) = token.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty()) {
+        stash_pending_token(&hub_norm, tok.clone());
+        Some(tok)
+    } else {
+        None
+    };
     // A code from a scanned/typed QR (the other device made it), or our own.
     let code = match code {
         Some(c) => link::format_code(&link::normalize_code(&c).map_err(s)?),
         None => link::new_link_code(),
     };
     let temp = link::link_identity(&code).map_err(s)?;
-    let client = link::start_client(&c.store, addr.clone(), || c.engine().ok()).map_err(s)?;
+    let client = link::start_client_with_token(&c.store, addr.clone(), ephemeral_token, || c.engine().ok()).map_err(s)?;
     let profile = Profile {
         kind: "chat".into(),
         org_name: if device_name.trim().is_empty() {
@@ -374,6 +435,7 @@ pub fn hc_link_cancel() -> R<()> {
     if let Some(f) = LISTENING.lock().unwrap().take() {
         f.cancel();
     }
+    PENDING_TOKENS.lock().unwrap().take();
     Ok(())
 }
 

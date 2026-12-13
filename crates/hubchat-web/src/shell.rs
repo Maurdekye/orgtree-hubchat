@@ -151,6 +151,13 @@ pub struct Shell {
     /// The key of a sign-out that stopped partway (the page's key store still had it, or this page
     /// signed out with it): Try again asks the hubs that weren't told again. Memory only.
     leaving_key: Mutex<Option<Identity>>,
+    /// Per-hub access tokens loaded from IndexedDB (`src/web/keys.ts`) and synced on change.
+    pub(crate) hub_tokens: Mutex<std::collections::HashMap<String, String>>,
+    /// Ephemeral per-hub access tokens entered/redeemed during device linking (P4).
+    /// Held ONLY in memory until `hc_link_confirm`; dropped on cancel/discard.
+    pub(crate) pending_tokens: Mutex<std::collections::HashMap<String, String>>,
+    /// Set if IndexedDB failed to decrypt/parse saved hub tokens at boot.
+    tokens_unreadable: Mutex<Option<String>>,
 }
 
 fn must_wipe(owner: Option<&str>, has_data: bool, new: &str, brand_new: bool) -> bool {
@@ -181,7 +188,20 @@ pub(crate) fn out<T: Serialize>(v: T) -> R<Value> {
 #[derive(Serialize)]
 #[serde(tag = "result", rename_all = "snake_case")]
 pub(crate) enum Probe {
-    Connected { url: String, name: String, max_attachment_bytes: u64, features: Vec<String>, version: Option<String>, orgs: Option<u64>, discovered: bool },
+    Connected {
+        url: String,
+        name: String,
+        max_attachment_bytes: u64,
+        features: Vec<String>,
+        version: Option<String>,
+        orgs: Option<u64>,
+        discovered: bool,
+        secure: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        hub_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        token: Option<hubchat_core::hub::TokenProbe>,
+    },
     Unreachable { url: String, error: String },
     NotAHub { url: String, error: String },
     Invalid { error: String },
@@ -211,8 +231,41 @@ impl Shell {
         Self::open_at(store, sink, own_name, identity, PathBuf::from("/"))
     }
 
+    /// `open`, with preloaded per-hub access tokens from the browser's key store.
+    pub fn open_with_tokens(
+        store: Arc<Store>,
+        sink: Sink,
+        own_name: &str,
+        identity: Option<Identity>,
+        hub_tokens: std::collections::HashMap<String, String>,
+        tokens_unreadable: Option<String>,
+    ) -> R<Arc<Shell>> {
+        Self::open_at_with_tokens(store, sink, own_name, identity, PathBuf::from("/"), hub_tokens, tokens_unreadable)
+    }
+
     /// `open`, with this shell's files under `root`.
     pub fn open_at(store: Arc<Store>, sink: Sink, own_name: &str, identity: Option<Identity>, root: PathBuf) -> R<Arc<Shell>> {
+        Self::open_at_with_tokens(store, sink, own_name, identity, root, std::collections::HashMap::new(), None)
+    }
+
+    fn open_at_with_tokens(
+        store: Arc<Store>,
+        sink: Sink,
+        own_name: &str,
+        identity: Option<Identity>,
+        root: PathBuf,
+        hub_tokens: std::collections::HashMap<String, String>,
+        tokens_unreadable: Option<String>,
+    ) -> R<Arc<Shell>> {
+        let mut norm_tokens = std::collections::HashMap::new();
+        for (k, v) in hub_tokens {
+            let trimmed = v.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let url = HubAddress::parse(&k).map(|a| a.to_string()).unwrap_or(k);
+            norm_tokens.insert(url, trimmed.to_owned());
+        }
         let shell = Arc::new(Shell {
             store,
             engine: Mutex::new(None),
@@ -226,6 +279,9 @@ impl Shell {
             suggested: Mutex::new(Vec::new()),
             signing_out_now: AtomicBool::new(false),
             leaving_key: Mutex::new(None),
+            hub_tokens: Mutex::new(norm_tokens),
+            pending_tokens: Mutex::new(std::collections::HashMap::new()),
+            tokens_unreadable: Mutex::new(tokens_unreadable),
         });
         match identity {
             // a sign-out that stopped partway: never resumed. Its screen offers Try again, which finishes
@@ -293,6 +349,10 @@ impl Shell {
         let m = |k: &str| self.meta(k);
         let profile = Profile { kind: "person".into(), org_name: m("profile.name"), username: me.id().to_owned(), blurb: m("profile.about") };
         let engine = Engine::new(self.store.clone(), me, profile, self.host.clone());
+        let saved_tokens = self.hub_tokens.lock().unwrap().clone();
+        if !saved_tokens.is_empty() {
+            engine.load_hub_tokens(saved_tokens);
+        }
         // v2 hubs list each installation as a device: a stable id, a readable name
         let device_id = match self.store.meta("device.id").ok().flatten() {
             Some(id) => id,
@@ -334,6 +394,28 @@ impl Shell {
         Ok(Some(plan))
     }
 
+    /// Snapshot of persisted per-hub access tokens for `wasm.rs` IndexedDB sync.
+    pub fn hub_tokens_snapshot(&self) -> std::collections::HashMap<String, String> {
+        self.hub_tokens.lock().unwrap().clone()
+    }
+
+    pub(crate) fn set_hub_token_local(&self, url: &str, token: Option<String>) -> R<()> {
+        let norm = HubAddress::parse(url).map_err(s)?.to_string();
+        let trimmed = token.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty());
+        {
+            let mut map = self.hub_tokens.lock().unwrap();
+            match &trimmed {
+                Some(t) => { map.insert(norm.clone(), t.clone()); }
+                None => { map.remove(&norm); }
+            }
+        }
+        *self.tokens_unreadable.lock().unwrap() = None;
+        if let Ok(e) = self.engine() {
+            e.set_hub_token(&norm, trimmed).map_err(s)?;
+        }
+        Ok(())
+    }
+
     /// Take the identity (its key is saved): local data that belongs to
     /// another identity goes first (user 2026-10-10: a new identity must
     /// never inherit the old one's chats and hubs). Returns its address.
@@ -348,21 +430,29 @@ impl Shell {
         // (the page's key store keeps one), and its data goes with the mark, so a later page can't
         // finish it by removing the identity taken now
         if self.sign_out_pending() {
+            self.hub_tokens.lock().unwrap().clear();
             self.store.wipe().map_err(s)?;
             *self.leaving_key.lock().unwrap() = None;
         }
         let address = plan.me.address();
         let owner = self.store.meta("identity.address").ok().flatten();
         if must_wipe(owner.as_deref(), self.had_identity(), &address, plan.brand_new) {
+            self.hub_tokens.lock().unwrap().clear();
             self.store.wipe().map_err(s)?;
         }
         for (k, v) in &plan.meta {
             self.store.set_meta(k, v).map_err(s)?;
         }
+        let pending_toks = std::mem::take(&mut *self.pending_tokens.lock().unwrap());
         self.start_with(plan.me)?;
         if let Ok(e) = self.engine() {
             for h in &plan.hubs {
                 let _ = e.add_hub(h);
+            }
+            for (url, tok) in pending_toks {
+                if plan.hubs.iter().any(|h| HubAddress::parse(h).map(|a| a.to_string()).ok().as_deref() == Some(url.as_str())) {
+                    let _ = self.set_hub_token_local(&url, Some(tok));
+                }
             }
         }
         Ok(address)
@@ -377,6 +467,9 @@ impl Shell {
         if self.signing_out_now.load(Ordering::SeqCst) {
             return Err(STILL_SIGNING_OUT.into());
         }
+        self.hub_tokens.lock().unwrap().clear();
+        self.pending_tokens.lock().unwrap().clear();
+        *self.tokens_unreadable.lock().unwrap() = None;
         self.store.wipe().map_err(s)?;
         *self.key_lost.lock().unwrap() = None;
         Ok(())
@@ -422,6 +515,10 @@ impl Shell {
                 match (key, self.store.meta("device.id").ok().flatten()) {
                     (Some(me), Some(device)) => {
                         let e = Engine::new(self.store.clone(), me, Profile::default(), self.host.clone());
+                        let saved_tokens = self.hub_tokens.lock().unwrap().clone();
+                        if !saved_tokens.is_empty() {
+                            e.load_hub_tokens(saved_tokens);
+                        }
                         e.set_device(&device, &self.device_name());
                         let only = kept.map(|k| k.into_iter().map(|u| u.url).collect::<Vec<_>>());
                         let missed = tell(&e, only).await;
@@ -436,6 +533,9 @@ impl Shell {
         let _ = self.store.set_meta(SIGNING_OUT, &mark_of(&missed));
         match clear_key().await.and_then(|_| self.store.wipe().map_err(s)) {
             Ok(()) => {
+                self.hub_tokens.lock().unwrap().clear();
+                self.pending_tokens.lock().unwrap().clear();
+                *self.tokens_unreadable.lock().unwrap() = None;
                 *self.key_lost.lock().unwrap() = None;
                 *self.leaving_key.lock().unwrap() = None;
                 Ok(missed.into_iter().map(|u| u.name).collect())
@@ -483,25 +583,35 @@ impl Shell {
             "hubs": engine.map(|e| e.hub_statuses()).unwrap_or_default(),
             "key_lost": self.key_lost.lock().unwrap().clone(),
             "key_restored": false,
+            "tokens_unreadable": self.tokens_unreadable.lock().unwrap().clone(),
             // the layout; the page picks it by its own width (src/web/webApi.ts)
             "platform": "android",
             "shell": "web",
         })
     }
 
-    fn discovery(&self) -> hubchat_core::link::Discovery {
+    fn discovery_with_token(&self, token: Option<String>) -> hubchat_core::link::Discovery {
         let store = self.store.clone();
         let engine = self.engine().ok();
-        hubchat_core::link::Discovery::new(move |address| hubchat_core::link::start_client(&store, address, || engine.clone()))
-    }
-
-    async fn probe_one(&self, input: &str, limit: Duration) -> Probe {
-        self.probe_with(input, None, limit, None).await
+        hubchat_core::link::Discovery::new(move |address| {
+            hubchat_core::link::start_client_with_token(&store, address, token.clone(), || engine.clone())
+        })
     }
 
     /// /healthz at `input` within `limit`. `name`: the hub that must answer. `origin`: the link
     /// this request belongs to (it ends with the link).
     pub(crate) async fn probe_with(&self, input: &str, name: Option<&str>, limit: Duration, origin: Option<hubchat_core::link::Reception>) -> Probe {
+        self.probe_with_token(input, name, limit, origin, None).await
+    }
+
+    async fn probe_with_token(
+        &self,
+        input: &str,
+        name: Option<&str>,
+        limit: Duration,
+        origin: Option<hubchat_core::link::Reception>,
+        token: Option<String>,
+    ) -> Probe {
         let addr = match HubAddress::parse(input) {
             Ok(a) => a,
             Err(e) => return Probe::Invalid { error: s(e) },
@@ -511,8 +621,8 @@ impl Shell {
             return Probe::Invalid { error: NEEDS_HTTPS.into() };
         }
         let requests = match origin {
-            Some(origin) => self.discovery().with_origin(origin),
-            None => self.discovery(),
+            Some(origin) => self.discovery_with_token(token).with_origin(origin),
+            None => self.discovery_with_token(token),
         };
         let r: Result<hubchat_core::Result<Health>, _> = rt::time::timeout(limit, requests.health(addr)).await;
         match r {
@@ -526,6 +636,9 @@ impl Shell {
                 version: h.version,
                 orgs: h.orgs,
                 discovered: false,
+                secure: h.secure,
+                hub_id: h.hub_id,
+                token: h.token,
             },
             Ok(Err(hubchat_core::Error::NotAHub(e))) => Probe::NotAHub { url, error: e },
             Ok(Err(e)) => Probe::Unreachable { url, error: s(e) },
@@ -534,7 +647,7 @@ impl Shell {
 
     /// Check an address before adding it. A bare host is tried only where a
     /// page can reach it: over https, and on this machine's own ports.
-    async fn probe_hub(&self, input: &str) -> Probe {
+    async fn probe_hub(&self, input: &str, token: Option<String>) -> Probe {
         let cands = match HubAddress::candidates(input) {
             Ok(c) => c,
             Err(e) => return Probe::Invalid { error: s(e) },
@@ -544,14 +657,14 @@ impl Shell {
             return Probe::Invalid { error: NEEDS_HTTPS.into() };
         }
         if cands.len() == 1 {
-            return self.probe_one(&urls[0], Duration::from_secs(30)).await;
+            return self.probe_with_token(&urls[0], None, Duration::from_secs(30), None, token).await;
         }
         // a bare host: each reachable address in turn, the likeliest first
         let mut first_failure = None;
         for u in &urls {
-            match self.probe_one(u, Duration::from_secs(10)).await {
-                Probe::Connected { url, name, max_attachment_bytes, features, version, orgs, .. } => {
-                    return Probe::Connected { url, name, max_attachment_bytes, features, version, orgs, discovered: true }
+            match self.probe_with_token(u, None, Duration::from_secs(10), None, token.clone()).await {
+                Probe::Connected { url, name, max_attachment_bytes, features, version, orgs, secure, hub_id, token, .. } => {
+                    return Probe::Connected { url, name, max_attachment_bytes, features, version, orgs, discovered: true, secure, hub_id, token }
                 }
                 other => {
                     first_failure.get_or_insert(other);
@@ -731,7 +844,56 @@ impl Shell {
                 Ok(Value::Null)
             }
             // ------------------------------------------------------- hubs
-            "hc_probe_hub" => out(self.probe_hub(&arg::<String>(args, "input")?).await),
+            "hc_probe_hub" => out(self.probe_hub(&arg::<String>(args, "input")?, None).await),
+            "hc_probe_hub_with_token" => {
+                let input: String = arg(args, "input")?;
+                let token: Option<String> = arg(args, "token")?;
+                out(self.probe_hub(&input, token.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty())).await)
+            }
+            "hc_set_hub_token" => {
+                let url: String = arg(args, "url")?;
+                let token: String = arg(args, "token")?;
+                let trimmed = token.trim().to_owned();
+                if trimmed.is_empty() {
+                    return Err("Access token cannot be empty.".into());
+                }
+                self.set_hub_token_local(&url, Some(trimmed))?;
+                Ok(Value::Null)
+            }
+            "hc_clear_hub_token" => {
+                let url: String = arg(args, "url")?;
+                self.set_hub_token_local(&url, None)?;
+                Ok(Value::Null)
+            }
+            "hc_redeem_hub_invite" => {
+                let url: String = arg(args, "url")?;
+                let invite: String = arg(args, "invite")?;
+                let save: bool = arg::<Option<bool>>(args, "save")?.unwrap_or(true);
+                let addr = HubAddress::parse(&url).map_err(s)?;
+                let norm = addr.to_string();
+                if !page_can_reach(&norm) {
+                    return Err(NEEDS_HTTPS.into());
+                }
+                let redeemed = hubchat_core::HubClient::new(addr)
+                    .redeem_invite(&invite, Some(&self.device_name()))
+                    .await
+                    .map_err(s)?;
+                if save {
+                    self.set_hub_token_local(&norm, Some(redeemed.token))?;
+                }
+                Ok(json!({
+                    "url": norm,
+                    "id": redeemed.id,
+                    "kind": redeemed.kind,
+                    "label": redeemed.label,
+                    "token_hint": redeemed.token_hint,
+                    "saved": save,
+                }))
+            }
+            "hc_parse_hub_invite" => {
+                let parsed = hubchat_core::setup::HubInviteLink::parse(&arg::<String>(args, "input")?).map_err(s)?;
+                out(parsed)
+            }
             "hc_add_hub" => {
                 let input: String = arg(args, "input")?;
                 let url = HubAddress::parse(&input).map_err(s)?.to_string();
@@ -741,7 +903,13 @@ impl Shell {
                 out(self.engine()?.add_hub(&url).map(|a| a.to_string()).map_err(s)?)
             }
             "hc_set_hub_enabled" => unit(self.engine()?.set_hub_enabled(&arg::<String>(args, "url")?, arg(args, "enabled")?)),
-            "hc_remove_hub" => unit(self.engine()?.remove_hub(&arg::<String>(args, "url")?, arg(args, "unregister")?).await),
+            "hc_remove_hub" => {
+                let url: String = arg(args, "url")?;
+                let unregister: bool = arg(args, "unregister")?;
+                self.engine()?.remove_hub(&url, unregister).await.map_err(s)?;
+                let _ = self.set_hub_token_local(&url, None);
+                Ok(Value::Null)
+            }
             "hc_retry_now" => {
                 self.engine()?.retry_now();
                 Ok(Value::Null)
@@ -1295,5 +1463,50 @@ pub(crate) mod tests {
             }
             assert_eq!(store.meta(SIGNING_OUT).unwrap(), None);
         }
+    }
+
+    #[tokio::test]
+    async fn secure_hub_tokens_lifecycle_and_ephemeral_link_tokens() {
+        let (sh, _) = fresh();
+        take(&sh, "hc_create_identity", json!({ "id": "sam", "name": "Sam" })).await;
+        sh.call("hc_add_hub", &json!({ "input": "https://sec.example.test:7378" })).await.unwrap();
+
+        // Set token -> present in snapshot and reflected in hc_state (has_token + non-secret hint).
+        sh.call("hc_set_hub_token", &json!({ "url": "https://sec.example.test:7378", "token": "mht1_web_secret_abcd" })).await.unwrap();
+        assert_eq!(sh.hub_tokens_snapshot().get("https://sec.example.test:7378").map(String::as_str), Some("mht1_web_secret_abcd"));
+        let st = sh.call("hc_state", &json!({})).await.unwrap();
+        assert_eq!(st["hubs"][0]["has_token"], true);
+        assert_eq!(st["hubs"][0]["token_hint"], "••••abcd");
+
+        // Parse hub invite link.
+        let inv = sh.call("hc_parse_hub_invite", &json!({
+            "input": "hubchat://hub?v=1&url=https%3A%2F%2Fsec.example.test%3A7378&invite=mhi1_inv123&name=Sec"
+        })).await.unwrap();
+        assert_eq!(inv["url"], "https://sec.example.test:7378");
+        assert_eq!(inv["invite"], "mhi1_inv123");
+        assert_eq!(inv["name"], "Sec");
+
+        // P4: pending link tokens stay out of persisted snapshot and vanish on hc_link_discard.
+        sh.pending_tokens.lock().unwrap().insert("https://ephemeral.example.test:7378".into(), "mht1_ephemeral_9999".into());
+        assert!(!sh.hub_tokens_snapshot().contains_key("https://ephemeral.example.test:7378"));
+        sh.call("hc_link_discard", &json!({})).await.unwrap();
+        assert!(sh.pending_tokens.lock().unwrap().is_empty());
+        assert!(!sh.hub_tokens_snapshot().contains_key("https://ephemeral.example.test:7378"));
+
+        // Clear token removes it from snapshot.
+        sh.call("hc_clear_hub_token", &json!({ "url": "https://sec.example.test:7378" })).await.unwrap();
+        assert!(sh.hub_tokens_snapshot().is_empty());
+
+        // Set again, then remove hub -> token is deleted with the hub.
+        sh.call("hc_set_hub_token", &json!({ "url": "https://sec.example.test:7378", "token": "mht1_web_secret_efgh" })).await.unwrap();
+        assert_eq!(sh.hub_tokens_snapshot().len(), 1);
+        sh.call("hc_remove_hub", &json!({ "url": "https://sec.example.test:7378", "unregister": false })).await.unwrap();
+        assert!(sh.hub_tokens_snapshot().is_empty());
+
+        // Sign out clears all remaining hub tokens.
+        sh.call("hc_set_hub_token", &json!({ "url": "https://other.example.test:7378", "token": "mht1_other_1234" })).await.unwrap();
+        assert_eq!(sh.hub_tokens_snapshot().len(), 1);
+        sh.sign_out_with(|| async { Ok(()) }).await.unwrap();
+        assert!(sh.hub_tokens_snapshot().is_empty());
     }
 }

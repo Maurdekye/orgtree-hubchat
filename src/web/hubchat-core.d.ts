@@ -12,6 +12,9 @@ declare module "@hubchat-core" {
     loadIdentity(): Promise<{ id: string; secret: string } | null>;
     saveIdentity(id: string, secret: string): Promise<void>;
     clearIdentity(): Promise<void>;
+    loadHubTokens(): Promise<string>;
+    saveHubTokens(json: string): Promise<void>;
+    clearHubTokens(): Promise<void>;
   }
   /** Load the WebAssembly module (wasm-bindgen's own start). */
   export default function init(options: { module_or_path: string | URL }): Promise<unknown>;

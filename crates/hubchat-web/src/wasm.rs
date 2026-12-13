@@ -110,8 +110,20 @@ pub async fn boot(host: JsValue) -> Result<(), JsValue> {
         Some(Identity::from_parts(&id, &secret).map_err(err)?)
     };
     let name = text_field(&host, "deviceName").unwrap_or_default();
+    let (hub_tokens, tokens_unreadable) = match host_call("loadHubTokens", &[]).await {
+        Ok(val) => match val.as_string() {
+            Some(raw) if !raw.trim().is_empty() => {
+                match serde_json::from_str::<std::collections::HashMap<String, String>>(&raw) {
+                    Ok(map) => (map, None),
+                    Err(_) => (std::collections::HashMap::new(), Some("this browser keeps hub tokens Hubchat can't read".to_string())),
+                }
+            }
+            _ => (std::collections::HashMap::new(), None),
+        },
+        Err(e) => (std::collections::HashMap::new(), Some(thrown(&e))),
+    };
     let sink: Sink = Arc::new(emit);
-    let shell = Shell::open(store, sink, &name, identity).map_err(err)?;
+    let shell = Shell::open_with_tokens(store, sink, &name, identity, hub_tokens, tokens_unreadable).map_err(err)?;
     SHELL.with(|s| *s.borrow_mut() = Some(shell.clone()));
     // previews of messages that are gone, chosen files kept long enough
     hubchat_core::rt::spawn(async move { shell.sweep_files().await });
@@ -175,6 +187,19 @@ pub async fn raw(cmd: String, args: String, blob: JsValue) -> Result<JsValue, Js
     }
 }
 
+async fn sync_hub_tokens(shell: &Shell) -> Result<(), JsValue> {
+    let map = shell.hub_tokens_snapshot();
+    if map.is_empty() {
+        let _ = host_call("clearHubTokens", &[]).await;
+    } else {
+        let json = serde_json::to_string(&map).map_err(err)?;
+        host_call("saveHubTokens", &[JsValue::from_str(&json)])
+            .await
+            .map_err(|e| err(format!("Hubchat couldn't save hub access tokens in this browser: {}", thrown(&e))))?;
+    }
+    Ok(())
+}
+
 /// One command of the UI: its name and its arguments as JSON; the answer as
 /// JSON. An error is the sentence the UI shows.
 #[wasm_bindgen]
@@ -187,21 +212,37 @@ pub async fn call(cmd: String, args: String) -> Result<String, JsValue> {
             host_call("saveIdentity", &[JsValue::from_str(plan.me.id()), JsValue::from_str(plan.me.secret())])
                 .await
                 .map_err(|e| err(format!("Hubchat couldn't keep your key in this browser: {}", thrown(&e))))?;
-            Value::String(shell.adopt(plan).map_err(err)?)
+            let addr = shell.adopt(plan).map_err(err)?;
+            sync_hub_tokens(&shell).await?;
+            Value::String(addr)
         }
         None if cmd == "hc_start_over" => {
             // the key first: local data without its key is the lost-key
             // screen again, a key without its data would be a silent restore
             host_call("clearIdentity", &[]).await.map_err(|e| err(thrown(&e)))?;
+            let _ = host_call("clearHubTokens", &[]).await;
             shell.start_over().map_err(err)?;
             Value::Null
         }
         None if cmd == "hc_sign_out" => {
             // the hubs first, while the key can sign; then the browser's key store; then the data
-            let clear = || async { host_call("clearIdentity", &[]).await.map(|_| ()).map_err(|e| thrown(&e)) };
+            let clear = || async {
+                host_call("clearIdentity", &[]).await.map(|_| ()).map_err(|e| thrown(&e))?;
+                let _ = host_call("clearHubTokens", &[]).await;
+                Ok(())
+            };
             serde_json::to_value(shell.sign_out_with(clear).await.map_err(err)?).map_err(err)?
         }
-        None => shell.call(&cmd, &args).await.map_err(err)?,
+        None => {
+            let result = shell.call(&cmd, &args).await.map_err(err)?;
+            if matches!(
+                cmd.as_str(),
+                "hc_set_hub_token" | "hc_clear_hub_token" | "hc_redeem_hub_invite" | "hc_remove_hub"
+            ) {
+                sync_hub_tokens(&shell).await?;
+            }
+            result
+        }
     };
     serde_json::to_string(&out).map_err(err)
 }

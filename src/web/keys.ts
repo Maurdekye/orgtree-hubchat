@@ -12,10 +12,12 @@
 const DB = "hubchat-keys";
 const STORE = "identity";
 const RECORD = "me";
+const RECORD_HUB_TOKENS = "hub_tokens";
 
 export interface KeptIdentity { id: string; secret: string }
 
 interface KeyRecord { v: 1; id: string; iv: Uint8Array<ArrayBuffer>; ciphertext: ArrayBuffer; key: CryptoKey }
+interface HubTokensRecord { v: 1; iv: Uint8Array<ArrayBuffer>; ciphertext: ArrayBuffer; key: CryptoKey }
 
 function open(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -62,4 +64,27 @@ export async function saveIdentity(id: string, secret: string): Promise<void> {
 /** Forget the key (Start over). */
 export async function clearIdentity(): Promise<void> {
   await run("readwrite", (s) => s.delete(RECORD));
+}
+
+/** Per-hub access tokens kept in this browser, encrypted with a non-extractable AES-GCM key. */
+export async function loadHubTokens(): Promise<string> {
+  const rec = await run<HubTokensRecord | undefined>("readonly", (s) => s.get(RECORD_HUB_TOKENS));
+  if (!rec) return "{}";
+  if (rec.v !== 1 || !rec.key) throw new Error("this browser keeps hub tokens Hubchat can't read");
+  const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: rec.iv }, rec.key, rec.ciphertext);
+  return new TextDecoder().decode(plain);
+}
+
+/** Persist the JSON-encoded per-hub access token map (replaces any prior map). */
+export async function saveHubTokens(json: string): Promise<void> {
+  const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ciphertext = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, new TextEncoder().encode(json));
+  const rec: HubTokensRecord = { v: 1, iv, ciphertext, key };
+  await run("readwrite", (s) => s.put(rec, RECORD_HUB_TOKENS));
+}
+
+/** Forget all persisted per-hub access tokens (Sign out / Start over / empty map). */
+export async function clearHubTokens(): Promise<void> {
+  await run("readwrite", (s) => s.delete(RECORD_HUB_TOKENS));
 }

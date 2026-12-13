@@ -5,7 +5,7 @@
 // and gets answers and events (wire.ts).
 import init, { boot, call, raw, scan, stop } from "@hubchat-core";
 import wasmUrl from "@hubchat-core/wasm?url";
-import { clearIdentity, loadIdentity, saveIdentity } from "./keys";
+import { clearHubTokens, clearIdentity, loadHubTokens, loadIdentity, saveHubTokens, saveIdentity } from "./keys";
 import { sentence, type FromCore, type ToCore } from "./wire";
 
 // lib "DOM" types `self` as a window; a dedicated worker's own is this much
@@ -25,6 +25,9 @@ async function start(deviceName: string): Promise<void> {
     loadIdentity,
     saveIdentity,
     clearIdentity,
+    loadHubTokens,
+    saveHubTokens,
+    clearHubTokens,
   });
 }
 
