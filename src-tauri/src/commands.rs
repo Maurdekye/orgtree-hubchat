@@ -554,6 +554,20 @@ async fn probe_inner(input: &str, name: Option<&str>, limit: Duration,
     probe_request(input, name, limit, requests).await
 }
 
+async fn local_network_blocked_for(url: &str) -> bool {
+    let Ok(c) = core::get() else {
+        return false;
+    };
+    let p = c.platform();
+    // Android 17 Local Network Protection exempts TRANSPORT_VPN traffic:
+    // only fast-fail when permission is blocked AND no VPN is active, so
+    // custom WireGuard/corporate VPNs routing 10/8 or 192.168/16 still probe.
+    if !p.local_network_permission().is_blocked() || p.vpn_active() == Some(true) {
+        return false;
+    }
+    hubchat_core::local_net::is_local_network_target(url).await
+}
+
 async fn probe_request(input: &str, name: Option<&str>, limit: Duration,
     requests: hubchat_core::link::Discovery) -> Probe {
     let addr = match HubAddress::parse(input) {
@@ -561,6 +575,12 @@ async fn probe_request(input: &str, name: Option<&str>, limit: Duration,
         Err(e) => return Probe::Invalid { error: s(e) },
     };
     let url = addr.to_string();
+    if local_network_blocked_for(&url).await {
+        return Probe::Unreachable {
+            url,
+            error: "local network access is off".into(),
+        };
+    }
     let r: Result<Result<Health, _>, _> = tokio::time::timeout(limit, requests.health(addr)).await;
     match r {
         Err(_) => Probe::Unreachable {
@@ -1212,6 +1232,14 @@ pub struct SetupReach {
 pub async fn hc_setup_check(hub: String, hubname: String) -> R<SetupReach> {
     let addr = HubAddress::parse(&hub).map_err(s)?;
     on_core(async move {
+        let url = addr.to_string();
+        if local_network_blocked_for(&url).await {
+            return Ok(SetupReach {
+                reachable: false,
+                name: None,
+                error: Some("local network access is off".into()),
+            });
+        }
         let requests = discovery_context(None)?;
         let r = tokio::time::timeout(Duration::from_secs(5), requests.health(addr)).await;
         Ok(match r {
@@ -1355,6 +1383,34 @@ pub fn hc_open_orgtree_link(app: tauri::AppHandle, org: String, token: Option<St
 #[tauri::command]
 pub fn hc_vpn_active() -> R<Option<bool>> {
     Ok(core::get()?.platform().vpn_active())
+}
+
+/// Android 17 (API 37+): runtime state of `ACCESS_LOCAL_NETWORK`.
+/// Elsewhere (desktop, Android <= 16): `"not_needed"`.
+#[tauri::command]
+pub fn hc_local_network_permission() -> R<hubchat_core::local_net::LocalNetworkPermission> {
+    Ok(core::get()?.platform().local_network_permission())
+}
+
+/// Android 17 (API 37+): request `ACCESS_LOCAL_NETWORK` in context (never at cold start).
+/// Elsewhere: `"not_needed"`.
+#[tauri::command]
+pub async fn hc_request_local_network_permission() -> R<hubchat_core::local_net::LocalNetworkPermission> {
+    #[cfg(target_os = "android")]
+    {
+        Ok(crate::android::request_local_network_permission().await)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        Ok(hubchat_core::local_net::LocalNetworkPermission::NotNeeded)
+    }
+}
+
+/// Whether `input` targets a LAN address (RFC 1918, link-local, ULA, `.local`,
+/// or a hostname resolving to one), excluding Tailscale and loopback.
+#[tauri::command]
+pub async fn hc_is_local_network_target(input: String) -> R<bool> {
+    Ok(hubchat_core::local_net::is_local_network_target(&input).await)
 }
 
 /// Join the setup link's hub and send the org our code (the identity

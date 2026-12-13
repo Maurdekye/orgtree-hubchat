@@ -24,51 +24,192 @@ pub enum LocalNetworkPermission {
 }
 
 impl LocalNetworkPermission {
-    pub fn parse_raw(_raw: &str) -> Self {
-        Self::NotNeeded
+    pub fn parse_raw(raw: &str) -> Self {
+        match raw.trim() {
+            "granted" => Self::Granted,
+            "can_ask" => Self::CanAsk,
+            "denied_permanently" => Self::DeniedPermanently,
+            _ => Self::NotNeeded,
+        }
     }
 
     pub fn is_blocked(self) -> bool {
-        let _ = self;
-        false
+        matches!(self, Self::CanAsk | Self::DeniedPermanently)
     }
 }
 
-pub fn is_tailscale_host(_host: &str) -> bool {
-    false
+fn normalize_host(host: &str) -> String {
+    host.trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase()
 }
 
-pub fn is_tailscale_ip(_ip: IpAddr) -> bool {
-    false
+pub fn is_tailscale_host(host: &str) -> bool {
+    let h = normalize_host(host);
+    h.len() > ".ts.net".len() && h.ends_with(".ts.net")
 }
 
-pub fn is_local_ip(_ip: IpAddr) -> bool {
-    false
+fn is_mdns_host(host: &str) -> bool {
+    let h = normalize_host(host);
+    h.len() > ".local".len() && h.ends_with(".local")
 }
 
-pub fn classify_host_ips(_host: &str, _ips: &[IpAddr]) -> bool {
-    false
+fn is_loopback_host(host: &str) -> bool {
+    let h = normalize_host(host);
+    h == "localhost" || h.ends_with(".localhost")
 }
 
-pub async fn is_local_network_target_with<F, Fut>(_input: &str, _resolve: F) -> bool
+pub fn is_tailscale_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, _, _] = v4.octets();
+            // Tailscale IPv4 CGNAT range: 100.64.0.0/10 (100.64.0.0 - 100.127.255.255).
+            a == 100 && (64..=127).contains(&b)
+        }
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_tailscale_ip(IpAddr::V4(v4));
+            }
+            let s = v6.segments();
+            // Tailscale IPv6 ULA prefix: fd7a:115c:a1e0::/48.
+            s[0] == 0xfd7a && s[1] == 0x115c && s[2] == 0xa1e0
+        }
+    }
+}
+
+pub fn is_local_ip(ip: IpAddr) -> bool {
+    if is_tailscale_ip(ip) {
+        return false;
+    }
+    match ip {
+        IpAddr::V4(v4) => v4.is_private() || v4.is_link_local(),
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_local_ip(IpAddr::V4(v4));
+            }
+            if v6.is_loopback() || v6.is_unspecified() {
+                return false;
+            }
+            let s0 = v6.segments()[0];
+            // ULA fc00::/7 (excluding Tailscale fd7a:115c:a1e0::/48 above) or link-local fe80::/10.
+            (s0 & 0xfe00) == 0xfc00 || (s0 & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+pub fn classify_host_ips(host: &str, ips: &[IpAddr]) -> bool {
+    if is_tailscale_host(host) || is_loopback_host(host) {
+        return false;
+    }
+    // If any resolved address is on the Tailscale overlay, treat it as a VPN target, not LAN.
+    if ips.iter().any(|ip| is_tailscale_ip(*ip)) {
+        return false;
+    }
+    if is_mdns_host(host) {
+        return true;
+    }
+    ips.iter().any(|ip| is_local_ip(*ip))
+}
+
+/// Strip an IPv6 zone identifier (`%...` inside `[...]`, such as `[fe80::1%25wlan0]`)
+/// before WHATWG URL parsing, which rejects `%` inside IPv6 host literals.
+fn strip_ipv6_zone(with_scheme: &str) -> String {
+    let Some(scheme_end) = with_scheme.find("://") else {
+        return with_scheme.to_owned();
+    };
+    let auth_start = scheme_end + 3;
+    let rest = &with_scheme[auth_start..];
+    let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let auth = &rest[..auth_end];
+    let Some(open) = auth.find('[') else {
+        return with_scheme.to_owned();
+    };
+    let Some(rel_close) = auth[open..].find(']') else {
+        return with_scheme.to_owned();
+    };
+    let close = open + rel_close;
+    let inner = &auth[open + 1..close];
+    let Some(pct) = inner.find('%') else {
+        return with_scheme.to_owned();
+    };
+    let mut out = String::with_capacity(with_scheme.len());
+    out.push_str(&with_scheme[..auth_start + open + 1]);
+    out.push_str(&inner[..pct]);
+    out.push_str(&with_scheme[auth_start + close..]);
+    out
+}
+
+fn extract_host_and_port(input: &str) -> Option<(String, u16)> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let with_scheme = if trimmed.contains("://") {
+        trimmed.to_owned()
+    } else {
+        format!("http://{trimmed}")
+    };
+    let sanitized = strip_ipv6_zone(&with_scheme);
+    let parsed = url::Url::parse(&sanitized).ok()?;
+    let host = parsed.host_str()?.trim_start_matches('[').trim_end_matches(']');
+    if host.is_empty() {
+        return None;
+    }
+    let port = parsed.port_or_known_default().unwrap_or(7371);
+    Some((host.to_owned(), port))
+}
+
+pub async fn is_local_network_target_with<F, Fut>(input: &str, resolve: F) -> bool
 where
     F: FnOnce(String, u16) -> Fut,
     Fut: Future<Output = std::io::Result<Vec<IpAddr>>>,
 {
-    false
+    let Some((host, port)) = extract_host_and_port(input) else {
+        return false;
+    };
+    if is_tailscale_host(&host) || is_loopback_host(&host) {
+        return false;
+    }
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return is_local_ip(ip);
+    }
+    if is_mdns_host(&host) {
+        return true;
+    }
+    match resolve(host.clone(), port).await {
+        Ok(ips) => classify_host_ips(&host, &ips),
+        Err(_) => false,
+    }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub async fn is_local_network_target(input: &str) -> bool {
+    is_local_network_target_with(input, |host, port| async move {
+        let lookup = tokio::net::lookup_host((host.as_str(), port));
+        match tokio::time::timeout(std::time::Duration::from_secs(2), lookup).await {
+            Ok(Ok(addrs)) => Ok(addrs.map(|sa| sa.ip()).collect()),
+            Ok(Err(e)) => Err(e),
+            Err(_) => Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "dns timeout")),
+        }
+    })
+    .await
+}
+
+#[cfg(target_arch = "wasm32")]
 pub async fn is_local_network_target(_input: &str) -> bool {
     false
 }
 
-#[allow(dead_code)]
+/// Coordinates a single in-flight Android `ACCESS_LOCAL_NETWORK` runtime prompt
+/// across the JNI boundary without blocking the calling async task or leaking
+/// stale replies after a newer request supersedes an earlier one.
 pub struct LocalNetworkBroker {
     next_id: AtomicU64,
     pending: Mutex<Option<(u64, oneshot::Sender<LocalNetworkPermission>)>>,
 }
 
-#[allow(dead_code)]
 pub struct LocalNetworkGuard<'a> {
     broker: &'a LocalNetworkBroker,
     id: u64,
@@ -80,7 +221,6 @@ impl Drop for LocalNetworkGuard<'_> {
     }
 }
 
-#[allow(dead_code)]
 impl LocalNetworkBroker {
     pub const fn new() -> Self {
         Self {
@@ -92,13 +232,43 @@ impl LocalNetworkBroker {
     pub fn begin(&self) -> (u64, LocalNetworkGuard<'_>, oneshot::Receiver<LocalNetworkPermission>) {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
-        let _ = tx.send(LocalNetworkPermission::NotNeeded);
+        let prev = self
+            .pending
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .replace((id, tx));
+        if let Some((_, old_tx)) = prev {
+            let _ = old_tx.send(LocalNetworkPermission::CanAsk);
+        }
         (id, LocalNetworkGuard { broker: self, id }, rx)
     }
 
-    pub fn clear(&self, _id: u64) {}
+    pub fn clear(&self, id: u64) {
+        let mut slot = self.pending.lock().unwrap_or_else(|p| p.into_inner());
+        if slot.as_ref().is_some_and(|(cur, _)| *cur == id) {
+            *slot = None;
+        }
+    }
 
-    pub fn finish(&self, _id: u64, _raw_state: &str) {}
+    pub fn finish(&self, id: u64, raw_state: &str) {
+        let tx = {
+            let mut slot = self.pending.lock().unwrap_or_else(|p| p.into_inner());
+            if slot.as_ref().is_some_and(|(cur, _)| *cur == id) {
+                slot.take().map(|(_, tx)| tx)
+            } else {
+                None
+            }
+        };
+        if let Some(tx) = tx {
+            let _ = tx.send(LocalNetworkPermission::parse_raw(raw_state));
+        }
+    }
+}
+
+impl Default for LocalNetworkBroker {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 #[cfg(test)]

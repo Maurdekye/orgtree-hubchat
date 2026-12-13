@@ -19,6 +19,35 @@ struct Jni {
 
 static JNI: OnceLock<Jni> = OnceLock::new();
 static PHOTO: crate::photo_capture::PhotoBroker = crate::photo_capture::PhotoBroker::new();
+static LOCAL_NET: hubchat_core::local_net::LocalNetworkBroker =
+    hubchat_core::local_net::LocalNetworkBroker::new();
+
+/// Request Android 17's `ACCESS_LOCAL_NETWORK` permission in context (never at cold start).
+/// Returns the resulting state (`not_needed | granted | can_ask | denied_permanently`).
+pub async fn request_local_network_permission() -> hubchat_core::local_net::LocalNetworkPermission {
+    use hubchat_core::local_net::LocalNetworkPermission;
+    let Some(j) = JNI.get() else {
+        return LocalNetworkPermission::NotNeeded;
+    };
+    let (id, guard, rx) = LOCAL_NET.begin();
+    let id_str = id.to_string();
+    match call(&j.service, "requestLocalNetworkPermission", &[&id_str], true) {
+        Some(state) if !state.is_empty() => {
+            drop(guard);
+            return LocalNetworkPermission::parse_raw(&state);
+        }
+        Some(_) => {}
+        None => {
+            drop(guard);
+            return call(&j.service, "localNetworkPermission", &[], true)
+                .map(|s| LocalNetworkPermission::parse_raw(&s))
+                .unwrap_or(LocalNetworkPermission::NotNeeded);
+        }
+    }
+    let result = rx.await.unwrap_or(LocalNetworkPermission::CanAsk);
+    drop(guard);
+    result
+}
 
 /// Launch Android's system camera (rear camera by default) and await the
 /// staged FileProvider content:// URI, None on cancel, or a short error string.
@@ -202,6 +231,12 @@ impl crate::core::Platform for AndroidPlatform {
             "0" => Some(false),
             _ => None,
         }
+    }
+    fn local_network_permission(&self) -> hubchat_core::local_net::LocalNetworkPermission {
+        JNI.get()
+            .and_then(|j| call(&j.service, "localNetworkPermission", &[], true))
+            .map(|s| hubchat_core::local_net::LocalNetworkPermission::parse_raw(&s))
+            .unwrap_or(hubchat_core::local_net::LocalNetworkPermission::NotNeeded)
     }
     /// The sound follows Android's own settings for the Messages channel
     /// (the design has no sound switch on Android).
@@ -625,3 +660,20 @@ pub extern "system" fn Java_dev_orgtree_hubchat_ConnectionService_photoCaptureRe
 pub extern "system" fn Java_dev_orgtree_hubchat_ConnectionService_00024Companion_photoCaptureResult(
     env: JNIEnv, _this: JObject, request_id: JString, status: JString, payload: JString,
 ) { photo_capture_result(env, request_id, status, payload); }
+
+fn local_network_permission_result(mut env: JNIEnv, request_id: JString, state: JString) {
+    let Ok(id_str) = env.get_string(&request_id).map(String::from) else { return };
+    let Ok(id) = id_str.parse::<u64>() else { return };
+    let state = env.get_string(&state).map(String::from).unwrap_or_default();
+    LOCAL_NET.finish(id, &state);
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_orgtree_hubchat_ConnectionService_localNetworkPermissionResult(
+    env: JNIEnv, _class: JClass, request_id: JString, state: JString,
+) { local_network_permission_result(env, request_id, state); }
+
+#[no_mangle]
+pub extern "system" fn Java_dev_orgtree_hubchat_ConnectionService_00024Companion_localNetworkPermissionResult(
+    env: JNIEnv, _this: JObject, request_id: JString, state: JString,
+) { local_network_permission_result(env, request_id, state); }

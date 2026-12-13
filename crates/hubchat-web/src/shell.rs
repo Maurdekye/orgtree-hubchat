@@ -828,8 +828,9 @@ impl Shell {
             "hc_setup_status" => out(self.engine()?.setup_state(&arg::<String>(args, "org")?)),
             // ------------------- what belongs to an installed app: nothing here
             "hc_take_pending_chat" | "hc_take_pending_link" | "hc_app_update_check" | "hc_vpn_active" | "hc_app_installed" | "hc_clipboard_text" => Ok(Value::Null),
+            "hc_local_network_permission" | "hc_request_local_network_permission" => Ok(json!("not_needed")),
             "hc_tray_updates" => Ok(Value::Null),
-            "hc_exit_on_close" | "hc_set_exit_on_close" | "hc_set_autostart" | "hc_orgtree_links" | "hc_open_app" => Ok(json!(false)),
+            "hc_exit_on_close" | "hc_set_exit_on_close" | "hc_set_autostart" | "hc_orgtree_links" | "hc_open_app" | "hc_is_local_network_target" => Ok(json!(false)),
             "hc_local_orgtree_orgs" => Ok(json!([])),
             "hc_app_update_state" => Ok(json!("")),
             "hc_log_info" | "hc_set_verbose_logging" => Ok(json!({

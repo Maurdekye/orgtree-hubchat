@@ -88,6 +88,11 @@ pub trait Platform: Send + Sync + 'static {
     fn vpn_active(&self) -> Option<bool> {
         None
     }
+    /// Android 17 (API 37+): runtime state of `ACCESS_LOCAL_NETWORK`.
+    /// Elsewhere (desktop and Android <= 16), `NotNeeded`.
+    fn local_network_permission(&self) -> hubchat_core::local_net::LocalNetworkPermission {
+        hubchat_core::local_net::LocalNetworkPermission::NotNeeded
+    }
     /// Android (design D6): stay connected with the ongoing notification
     /// (true, the default) or check about every 15 minutes (false). None
     /// where there is no such choice.
