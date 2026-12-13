@@ -16,9 +16,10 @@ import { baseName, errText, pickKeyFile, scanQr, serverName, suggestedHubs } fro
 import { getSnap, refreshAll, refreshState, setOnboarding, useSnap } from "../lib/store";
 import { splitAddr } from "../lib/peers";
 import { toast } from "../lib/toast";
-import { isLocalNetworkBlockedState } from "../lib/localNetwork";
+import { allowLocalNetwork, isLocalNetworkBlockedState, isVpnActive, openLocalNetworkSettings, refreshLocalNetworkPermission, resolveLocalNetworkPermission, useOnResume, type LocalNetworkBlockedState } from "../lib/localNetwork";
 import { HubAdder, type Suggested } from "./HubAdder";
 import { HubReview, useHubReview } from "./HubReview";
+import { LocalNetworkCard } from "./LocalNetworkCard";
 import { chatLinkTarget } from "../lib/chatlink";
 import { usePendingLink } from "../lib/visibility";
 import { isSetupLink, scanSetup, startSetup, useLinkInstead } from "../lib/setup";
@@ -495,6 +496,9 @@ export function Onboarding({ start, home, onMismatchRefused }: { start?: "method
   const [pass, setPass] = useState("");
   const [join, setJoin] = useState<Join | null>(null);
   const [joinProbe, setJoinProbe] = useState<Probe | null>(null);
+  const [joinLn, setJoinLn] = useState<LocalNetworkBlockedState | null>(null);
+  const [joinAttempt, setJoinAttempt] = useState(0);
+  const joinPromptRef = useRef(true);
   const [code, setCode] = useState("");
   const otherDev = "your other device";
   const replaceFound = snap.state?.key_lost?.found ?? null;
@@ -554,6 +558,7 @@ export function Onboarding({ start, home, onMismatchRefused }: { start?: "method
 
   /** Join the other device's code through `hub` (checked next, on the name step). */
   const joinWith = (c: string, hub: string | null, f: Flow, hubs: string[] = [], hubName: string | null = null) => {
+    setJoinLn(null); joinPromptRef.current = true;
     setJoin({ code: c, hub, hubs, hubName }); setJoinProbe(null); setFlow(f); go("joinname");
   };
   // a phone camera opened a hubchat:// link: a signed-in device's QR (role
@@ -567,10 +572,12 @@ export function Onboarding({ start, home, onMismatchRefused }: { start?: "method
   });
   // the name step checks that this device reaches the code's hub; if not, ask for an address that works
   useEffect(() => {
-    if (step !== "joinname" || !join) return;
+    if (step !== "joinname" || !join || joinLn) return;
     if (join.ok) { go("join"); return; }
     if (!join.hub) { go("joinhub"); return; }
     let live = true;
+    const promptIfCanAsk = joinPromptRef.current;
+    joinPromptRef.current = true;
     const candidates = join.hubs && join.hubs.length > 0 ? join.hubs : [join.hub];
     const runProbe = () =>
       (join.hubs && join.hubs.length > 0 ? api.probeLinkHubs(join.hubs, join.hubName ?? null) : api.probeHub(join.hub!));
@@ -578,20 +585,50 @@ export function Onboarding({ start, home, onMismatchRefused }: { start?: "method
       if (platform === "android" && !web) {
         const flags = await Promise.all(candidates.map((c) => api.isLocalNetworkTarget(c).catch(() => false)));
         if (!live) return;
-        const allLocal = flags.length > 0 && flags.every(Boolean);
-        if (allLocal) {
-          let perm = await api.localNetworkPermission().catch(() => "not_needed" as const);
+        const anyLocal = flags.some(Boolean);
+        const allLocal = anyLocal && flags.every(Boolean);
+        const vpn = anyLocal ? await isVpnActive() : false;
+        if (!live) return;
+        // Android 17 exempts TRANSPORT_VPN traffic: only short-circuit before probing
+        // when no VPN is active, so VPN-routed RFC1918 hubs still probe normally.
+        if (allLocal && !vpn) {
+          const ln = await resolveLocalNetworkPermission(promptIfCanAsk);
           if (!live) return;
-          if (perm === "can_ask") {
-            perm = await api.requestLocalNetworkPermission().catch(() => perm);
-            if (!live) return;
-          }
-          if (isLocalNetworkBlockedState(perm)) {
-            setJoinProbe({ result: "unreachable", url: join.hub!, error: "local network access is off" });
-            go("joinhub");
+          if (ln !== "ok") {
+            setJoinLn(ln);
             return;
           }
         }
+        const p = await runProbe();
+        if (!live) return;
+        if (p.result === "connected") {
+          setJoin((j) => (j ? { ...j, ok: { url: p.url, name: p.name } } : j));
+          return;
+        }
+        if (anyLocal && (!allLocal || vpn)) {
+          const before = await refreshLocalNetworkPermission();
+          if (!live) return;
+          if (isLocalNetworkBlockedState(before)) {
+            const after = await resolveLocalNetworkPermission(promptIfCanAsk);
+            if (!live) return;
+            if (after === "ok") {
+              const p2 = await runProbe();
+              if (!live) return;
+              if (p2.result === "connected") {
+                setJoin((j) => (j ? { ...j, ok: { url: p2.url, name: p2.name } } : j));
+                return;
+              }
+              setJoinProbe(p2);
+              go("joinhub");
+              return;
+            }
+            setJoinLn(after);
+            return;
+          }
+        }
+        setJoinProbe(p);
+        go("joinhub");
+        return;
       }
       // the link may name its hub several ways (a PC's localhost hub: its Tailscale name and addresses)
       const p = await runProbe();
@@ -602,7 +639,17 @@ export function Onboarding({ start, home, onMismatchRefused }: { start?: "method
       if (live) { setJoinProbe({ result: "invalid", error: errText(e) }); go("joinhub"); }
     });
     return () => { live = false; };
-  }, [step, join, platform, web]);
+  }, [step, join, joinLn, joinAttempt, platform, web]);
+
+  useOnResume(platform === "android" && !web && step === "joinname" && joinLn !== null, () => {
+    void api.localNetworkPermission().then((p) => {
+      if (!isLocalNetworkBlockedState(p)) {
+        joinPromptRef.current = false;
+        setJoinLn(null);
+        setJoinAttempt((a) => a + 1);
+      }
+    }, () => {});
+  });
 
   /** Scan the other device's link QR (a key QR restores straight away, as before). */
   const scanLink = async () => {
@@ -833,6 +880,7 @@ export function Onboarding({ start, home, onMismatchRefused }: { start?: "method
         const p = await api.parseLink(code);
         if (p.role === "take") { go("needgive"); return; }
         const hub = p.hub ?? linkHub?.url ?? null;
+        setJoinLn(null); joinPromptRef.current = true;
         setJoin({ code: p.code, hub, hubs: p.hubs, hubName: p.hub_name, ok: linkHub && hub === linkHub.url ? linkHub : undefined }); setJoinProbe(null);
         go("joinname");
       } catch (e) { setErr(errText(e)); setBusy(false); }
@@ -863,10 +911,34 @@ export function Onboarding({ start, home, onMismatchRefused }: { start?: "method
 
   if (step === "joinname" && join) {
     // no name to type (user 00:16Z): this step only reaches the code's hub, then goes on
+    const retryJoinProbe = () => {
+      joinPromptRef.current = false;
+      setJoinLn(null);
+      setJoinAttempt((a) => a + 1);
+    };
+    const allowJoinProbe = () => {
+      void allowLocalNetwork().then((next) => {
+        if (!isLocalNetworkBlockedState(next)) retryJoinProbe();
+        else setJoinLn(next);
+      }, () => {});
+    };
     return (
-      <Frame step={step} flow={flow} back={() => go(flow === "type" ? "typecode" : "method")} actions={[]}>
+      <Frame step={step} flow={flow} back={() => { setJoinLn(null); go(flow === "type" ? "typecode" : "method"); }} actions={[]}>
         <h2>Linking this {device}</h2>
-        <div className="probe-card busy"><span className="spin" /><div>Reaching the hub at <span className="mono">{join.hub}</span>…</div></div>
+        {joinLn ? (
+          <>
+            <p className="lead">The code goes through <span className="mono">{join.hub}</span> on your local network.</p>
+            <LocalNetworkCard
+              state={joinLn}
+              onAllow={allowJoinProbe}
+              onOpenSettings={() => void openLocalNetworkSettings()}
+              onRetry={retryJoinProbe}
+              extra={<button className="btn ghost" onClick={() => { setJoinLn(null); setJoinProbe({ result: "unreachable", url: join.hub!, error: "local network access is off" }); go("joinhub"); }}>Use another address</button>}
+            />
+          </>
+        ) : (
+          <div className="probe-card busy"><span className="spin" /><div>Reaching the hub at <span className="mono">{join.hub}</span>…</div></div>
+        )}
       </Frame>
     );
   }

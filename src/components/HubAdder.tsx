@@ -11,7 +11,7 @@ import { bytes } from "../lib/format";
 import { copyText, errText } from "../lib/native";
 import { hubVersion } from "../lib/peers";
 import { refreshState } from "../lib/store";
-import { checkLocalNetworkFor, isLocalNetworkBlockedState, openLocalNetworkSettings, useOnResume, type LocalNetworkBlockedState } from "../lib/localNetwork";
+import { allowLocalNetwork, isLocalNetworkBlockedState, isVpnActive, openLocalNetworkSettings, refreshLocalNetworkPermission, resolveLocalNetworkPermission, useOnResume, type LocalNetworkBlockedState } from "../lib/localNetwork";
 import { HubHelp } from "./HubHelp";
 import { foundWhere } from "./HubReview";
 import { LocalNetworkCard } from "./LocalNetworkCard";
@@ -50,29 +50,63 @@ export function HubAdder({ onAdded, onPick, existing, autoFocus, onCancel, initi
     setPh({ k: "checking", input });
     try {
       if (platform === "android" && !web && !opts?.skipLocalCheck) {
-        const ln = await checkLocalNetworkFor(input, opts?.prompt ?? true);
-        if (ln !== "ok") {
-          setPh({ k: "local-network", input, state: ln });
-          return;
+        const local = await api.isLocalNetworkTarget(input).catch(() => false);
+        if (local) {
+          const vpn = await isVpnActive();
+          if (!vpn) {
+            const ln = await resolveLocalNetworkPermission(opts?.prompt ?? true);
+            if (ln !== "ok") {
+              setPh({ k: "local-network", input, state: ln });
+              return;
+            }
+          } else {
+            // Active VPN: Android 17 exempts TRANSPORT_VPN traffic, so probe first
+            // before showing a local-network permission prompt or denial card.
+            const p = await api.probeHub(input);
+            if (p.result !== "unreachable") {
+              setPh({ k: "result", p });
+              return;
+            }
+            const before = await refreshLocalNetworkPermission();
+            if (isLocalNetworkBlockedState(before)) {
+              const after = await resolveLocalNetworkPermission(opts?.prompt ?? true);
+              if (after !== "ok") {
+                setPh({ k: "local-network", input, state: after });
+                return;
+              }
+              setPh({ k: "result", p: await api.probeHub(input) });
+              return;
+            }
+            setPh({ k: "result", p });
+            return;
+          }
         }
       }
       setPh({ k: "result", p: await api.probeHub(input) });
     } catch (e) { setPh({ k: "error", msg: errText(e) }); }
   };
   const check = () => void runCheck({ prompt: true });
+  const allowFromLocalNetwork = async (input: string) => {
+    setPh({ k: "checking", input });
+    const next = await allowLocalNetwork();
+    if (!isLocalNetworkBlockedState(next)) {
+      await runCheck({ skipLocalCheck: true });
+      return;
+    }
+    setPh({ k: "local-network", input, state: next });
+  };
   const retryFromLocalNetwork = async (input: string, state: LocalNetworkBlockedState) => {
-    const p = await api.localNetworkPermission().catch(() => "not_needed" as const);
+    const p = await refreshLocalNetworkPermission();
     if (!isLocalNetworkBlockedState(p)) {
       await runCheck({ skipLocalCheck: true });
       return;
     }
     // WireGuard / corporate VPN escape hatch: Android 17 exempts TRANSPORT_VPN traffic.
-    const vpn = await api.vpnActive().catch(() => null);
-    if (vpn === true) {
+    if (await isVpnActive()) {
       setPh({ k: "checking", input });
       try {
         const res = await api.probeHub(input);
-        if (res.result === "connected") {
+        if (res.result !== "unreachable") {
           setPh({ k: "result", p: res });
           return;
         }
@@ -105,7 +139,7 @@ export function HubAdder({ onAdded, onPick, existing, autoFocus, onCancel, initi
     card = (
       <LocalNetworkCard
         state={ph.state}
-        onAllow={() => void runCheck({ prompt: true })}
+        onAllow={() => void allowFromLocalNetwork(ph.input)}
         onOpenSettings={() => void openLocalNetworkSettings()}
         onRetry={() => void retryFromLocalNetwork(ph.input, ph.state)}
         extra={onPick ? null : <button className="btn ghost" onClick={() => add(ph.input.replace(/^https?:\/\//, ""), ph.input)}>Add anyway and keep trying</button>}

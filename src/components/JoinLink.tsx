@@ -13,7 +13,7 @@ import { errText } from "../lib/native";
 import { copyWords, downloadWords } from "../lib/recovery";
 import { getSnap, reloadAfterSwitch, useSnap } from "../lib/store";
 import { toast } from "../lib/toast";
-import { isLocalNetworkBlockedState, openLocalNetworkSettings, useOnResume, type LocalNetworkBlockedState } from "../lib/localNetwork";
+import { allowLocalNetwork, isLocalNetworkBlockedState, isVpnActive, openLocalNetworkSettings, refreshLocalNetworkPermission, resolveLocalNetworkPermission, useOnResume, type LocalNetworkBlockedState } from "../lib/localNetwork";
 import { HubAdder } from "./HubAdder";
 import { HubReview, useHubReview } from "./HubReview";
 import { LocalNetworkCard } from "./LocalNetworkCard";
@@ -23,7 +23,7 @@ import { Addr, Modal, ModalHead, NoteCard, defaultDeviceName, useDeviceWord, use
 type Hub = { url: string; name: string };
 type Arrived = Extract<LinkEvent, { state: "review" }>;
 type St =
-  | { k: "probe"; hub: string; all?: string[] }
+  | { k: "probe"; hub: string; all?: string[]; prompt?: boolean }
   | { k: "local-network"; hub: string; all?: string[]; state: LocalNetworkBlockedState }
   | { k: "hub"; hub: string | null; why: string | null }
   | { k: "starting"; hub: Hub }
@@ -156,6 +156,7 @@ export function JoinFlow({ req }: { req: JoinReq }) {
   useEffect(() => {
     if (st.k !== "probe") return;
     let live = true;
+    const promptIfCanAsk = st.prompt !== false;
     const candidates = st.all && st.all.length > 0 ? st.all : [st.hub];
     // the link may name its hub several ways (a PC's localhost hub: its Tailscale name and addresses)
     const runProbe = () =>
@@ -166,15 +167,15 @@ export function JoinFlow({ req }: { req: JoinReq }) {
         if (!live) return;
         const anyLocal = flags.some(Boolean);
         const allLocal = anyLocal && flags.every(Boolean);
-        if (allLocal) {
-          let perm = await api.localNetworkPermission().catch(() => "not_needed" as const);
+        const vpn = anyLocal ? await isVpnActive() : false;
+        if (!live) return;
+        // Android 17 exempts TRANSPORT_VPN traffic: only short-circuit before probing
+        // when no VPN is active, so VPN-routed RFC1918 hubs still probe normally.
+        if (allLocal && !vpn) {
+          const ln = await resolveLocalNetworkPermission(promptIfCanAsk);
           if (!live) return;
-          if (perm === "can_ask") {
-            perm = await api.requestLocalNetworkPermission().catch(() => perm);
-            if (!live) return;
-          }
-          if (isLocalNetworkBlockedState(perm)) {
-            setSt({ k: "local-network", hub: st.hub, all: st.all, state: perm });
+          if (ln !== "ok") {
+            setSt({ k: "local-network", hub: st.hub, all: st.all, state: ln });
             return;
           }
         }
@@ -184,14 +185,15 @@ export function JoinFlow({ req }: { req: JoinReq }) {
           setSt({ k: "starting", hub: { url: p.url, name: p.name } });
           return;
         }
-        // Mixed candidates (e.g. Tailscale + LAN): Tailscale didn't answer, and a LAN candidate exists.
-        if (anyLocal && !allLocal) {
-          let perm = await api.localNetworkPermission().catch(() => "not_needed" as const);
+        // Mixed candidates (e.g. Tailscale + LAN) where non-LAN failed, or all-LAN
+        // probed over an active VPN that didn't route the target.
+        if (anyLocal && (!allLocal || vpn)) {
+          const before = await refreshLocalNetworkPermission();
           if (!live) return;
-          if (perm === "can_ask") {
-            perm = await api.requestLocalNetworkPermission().catch(() => perm);
+          if (isLocalNetworkBlockedState(before)) {
+            const after = await resolveLocalNetworkPermission(promptIfCanAsk);
             if (!live) return;
-            if (!isLocalNetworkBlockedState(perm)) {
+            if (after === "ok") {
               const p2 = await runProbe();
               if (!live) return;
               if (p2.result === "connected") {
@@ -201,9 +203,7 @@ export function JoinFlow({ req }: { req: JoinReq }) {
               setSt({ k: "hub", hub: st.hub, why: p2.error });
               return;
             }
-          }
-          if (isLocalNetworkBlockedState(perm)) {
-            setSt({ k: "local-network", hub: st.hub, all: st.all, state: perm });
+            setSt({ k: "local-network", hub: st.hub, all: st.all, state: after });
             return;
           }
         }
@@ -223,7 +223,7 @@ export function JoinFlow({ req }: { req: JoinReq }) {
   useOnResume(platform === "android" && !web && st.k === "local-network", () => {
     void api.localNetworkPermission().then((p) => {
       if (!isLocalNetworkBlockedState(p) && stRef.current.k === "local-network") {
-        setSt({ k: "probe", hub: stRef.current.hub, all: stRef.current.all });
+        setSt({ k: "probe", hub: stRef.current.hub, all: stRef.current.all, prompt: false });
       }
     }, () => {});
   });
@@ -286,13 +286,19 @@ export function JoinFlow({ req }: { req: JoinReq }) {
 
   const title = "Use another identity";
   if (st.k === "local-network") {
-    const retryProbe = () => setSt({ k: "probe", hub: st.hub, all: st.all });
+    const retryProbe = () => setSt({ k: "probe", hub: st.hub, all: st.all, prompt: false });
+    const allowProbe = () => {
+      void allowLocalNetwork().then((next) => {
+        if (!isLocalNetworkBlockedState(next)) setSt({ k: "probe", hub: st.hub, all: st.all, prompt: false });
+        else setSt((s) => (s.k === "local-network" ? { ...s, state: next } : s));
+      }, () => {});
+    };
     return (
       <Shell title={title} onClose={close}>
         <Lead>The code goes through <span className="mono">{st.hub}</span> on your local network.</Lead>
         <LocalNetworkCard
           state={st.state}
-          onAllow={retryProbe}
+          onAllow={allowProbe}
           onOpenSettings={() => void openLocalNetworkSettings()}
           onRetry={retryProbe}
           extra={<button className="btn ghost" onClick={() => setSt({ k: "hub", hub: st.hub, why: null })}>Use another address</button>}

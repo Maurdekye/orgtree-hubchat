@@ -151,6 +151,32 @@ export async function openLocalNetworkSettings(): Promise<boolean> {
   return ok;
 }
 
+/** True when Android reports an active VPN (Android 17 LNP exempts TRANSPORT_VPN traffic). */
+export async function isVpnActive(): Promise<boolean> {
+  return (await api.vpnActive().catch(() => null)) === true;
+}
+
+/**
+ * Resolve current local-network permission for a LAN-classified target.
+ * When `promptIfCanAsk` is true and permission is `can_ask`, requests it once.
+ * Returns `"ok"` when granted/not_needed, otherwise the blocked state.
+ */
+export async function resolveLocalNetworkPermission(
+  promptIfCanAsk: boolean,
+): Promise<"ok" | LocalNetworkBlockedState> {
+  let p = await refreshLocalNetworkPermission();
+  if (!isLocalNetworkBlockedState(p)) return "ok";
+  if (p === "can_ask" && promptIfCanAsk) {
+    p = await api.requestLocalNetworkPermission().catch(() => p);
+    if (p !== perm) {
+      perm = p;
+      notify();
+    }
+    if (!isLocalNetworkBlockedState(p)) return "ok";
+  }
+  return p;
+}
+
 /**
  * Contextual pre-check before probing `target` on Android:
  * - Non-LAN targets (Tailscale, public hosts, loopback) return "ok" without prompting.
@@ -163,17 +189,7 @@ export async function checkLocalNetworkFor(
 ): Promise<"ok" | LocalNetworkBlockedState> {
   const local = await api.isLocalNetworkTarget(target).catch(() => false);
   if (!local) return "ok";
-  let p = await refreshLocalNetworkPermission();
-  if (!isLocalNetworkBlockedState(p)) return "ok";
-  if (p === "can_ask" && promptIfCanAsk) {
-    p = await api.requestLocalNetworkPermission().catch(() => p);
-    if (p !== perm) {
-      perm = p;
-      notify();
-    }
-    if (!isLocalNetworkBlockedState(p)) return "ok";
-  }
-  return p;
+  return resolveLocalNetworkPermission(promptIfCanAsk);
 }
 
 /**

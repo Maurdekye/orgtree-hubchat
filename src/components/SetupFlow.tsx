@@ -11,7 +11,7 @@ import { errText } from "../lib/native";
 import { endSetup, openAfterSetup, scanSetup, updateHubchat, openOther, wantLinkInstead, type SetupReq } from "../lib/setup";
 import { getSnap, refreshAll, refreshState, setOnboarding } from "../lib/store";
 import { useUpdate } from "../lib/updates";
-import { isLocalNetworkBlockedState, openLocalNetworkSettings, useOnResume } from "../lib/localNetwork";
+import { allowLocalNetwork, isLocalNetworkBlockedState, isVpnActive, openLocalNetworkSettings, refreshLocalNetworkPermission, resolveLocalNetworkPermission, useOnResume } from "../lib/localNetwork";
 import { LocalNetworkCard } from "./LocalNetworkCard";
 import { Addr, Avatar, Modal, ModalHead, useDeviceWord, useIsWindowsDesktop, usePlatform } from "./ui";
 import { idFromName } from "./Onboarding";
@@ -34,15 +34,23 @@ export function SetupFlow({ req }: { req: SetupReq }) {
   const [link, setLink] = useState<SetupLink | null>(null);
   const [st, setSt] = useState<St>({ k: "check" });
   const [attempt, setAttempt] = useState(0);
+  const promptRef = useRef(true);
   const [name, setName] = useState("");
   const close = () => endSetup();
 
   // the checks, in order; each shows only if it fails
   useEffect(() => {
     let live = true;
+    const promptIfCanAsk = promptRef.current;
+    promptRef.current = true;
     setSt({ k: "check" });
     void (async () => {
       const fail = (f: Fail, why?: string) => { if (live) setSt({ k: "fail", f, why }); };
+      const succeed = () => {
+        if (!live) return;
+        setSt({ k: "ok" });
+        setTimeout(() => { if (live) setSt({ k: getSnap().state?.me ? "add" : "name" }); }, 700);
+      };
       const p = await api.parseSetup(req.input);
       if (!live) return;
       if (!p.link) return fail(p.error?.kind === "needs_newer" ? "update" : "damaged");
@@ -56,21 +64,38 @@ export function SetupFlow({ req }: { req: SetupReq }) {
         const isLan = l.net === "wifi" || await api.isLocalNetworkTarget(l.hub).catch(() => false);
         if (!live) return;
         if (isLan) {
-          let perm = await api.localNetworkPermission().catch(() => "not_needed" as const);
+          const vpn = await isVpnActive();
           if (!live) return;
-          if (perm === "can_ask") {
-            perm = await api.requestLocalNetworkPermission().catch(() => perm);
+          if (!vpn) {
+            const ln = await resolveLocalNetworkPermission(promptIfCanAsk);
             if (!live) return;
+            if (ln === "can_ask") return fail("local-network");
+            if (ln === "denied_permanently") return fail("local-network-off");
+          } else {
+            // Active VPN: Android 17 exempts TRANSPORT_VPN traffic, so probe first
+            // before showing a local-network permission prompt or denial card.
+            const r = await api.setupCheck(l.hub, l.hubname).catch((e) => ({ reachable: false, error: errText(e) }));
+            if (!live) return;
+            if (r.reachable) return succeed();
+            const before = await refreshLocalNetworkPermission();
+            if (!live) return;
+            if (isLocalNetworkBlockedState(before)) {
+              const after = await resolveLocalNetworkPermission(promptIfCanAsk);
+              if (!live) return;
+              if (after === "can_ask") return fail("local-network");
+              if (after === "denied_permanently") return fail("local-network-off");
+              const r2 = await api.setupCheck(l.hub, l.hubname).catch((e) => ({ reachable: false, error: errText(e) }));
+              if (!live) return;
+              if (r2.reachable) return succeed();
+              return fail(l.net === "wifi" ? "unreach-wifi" : "unreach", r2.error ?? undefined);
+            }
+            return fail(l.net === "wifi" ? "unreach-wifi" : "unreach", r.error ?? undefined);
           }
-          if (perm === "can_ask") return fail("local-network");
-          if (perm === "denied_permanently") return fail("local-network-off");
         }
       }
       const r = await api.setupCheck(l.hub, l.hubname).catch((e) => ({ reachable: false, error: errText(e) }));
       if (!r.reachable) return fail(l.net === "wifi" ? "unreach-wifi" : "unreach", r.error ?? undefined);
-      if (!live) return;
-      setSt({ k: "ok" });
-      setTimeout(() => { if (live) setSt({ k: getSnap().state?.me ? "add" : "name" }); }, 700);
+      succeed();
     })().catch((e) => { if (live) setSt({ k: "fail", f: "damaged", why: errText(e) }); });
     return () => { live = false; };
   }, [req.input, attempt, android]);
@@ -135,11 +160,25 @@ export function SetupFlow({ req }: { req: SetupReq }) {
   const pc = link?.pc ?? "";
   const blk = android ? " block" : "";
   const retry = () => setAttempt((a) => a + 1);
+  const retryFromLocalNetwork = () => {
+    promptRef.current = false;
+    retry();
+  };
+  const allowAndRetry = () => {
+    void allowLocalNetwork().then((next) => {
+      if (!isLocalNetworkBlockedState(next)) {
+        promptRef.current = false;
+        retry();
+      } else {
+        setSt({ k: "fail", f: next === "can_ask" ? "local-network" : "local-network-off" });
+      }
+    }, () => {});
+  };
   useOnResume(
     android && st.k === "fail" && (st.f === "local-network" || st.f === "local-network-off"),
     () => {
       void api.localNetworkPermission().then((p) => {
-        if (!isLocalNetworkBlockedState(p)) retry();
+        if (!isLocalNetworkBlockedState(p)) retryFromLocalNetwork();
       }, () => {});
     },
   );
@@ -209,9 +248,9 @@ export function SetupFlow({ req }: { req: SetupReq }) {
       else if (st.f === "local-network" || st.f === "local-network-off") card = (
         <LocalNetworkCard
           state={st.f === "local-network" ? "can_ask" : "denied_permanently"}
-          onAllow={retry}
+          onAllow={allowAndRetry}
           onOpenSettings={() => void openLocalNetworkSettings()}
-          onRetry={retry}
+          onRetry={retryFromLocalNetwork}
         />
       );
       else card = bad(<>Couldn't join {pc}'s hub.</>, " Try again.", sm("Try again", () => void join(), true));
