@@ -1,0 +1,34 @@
+# Secure hubs (Hubchat 1.8.0 / Mail hub 2.10.0)
+
+Optional hub access tokens (`mht1_...`) and short-lived invites (`mhi1_...`) for Mail hubs with feature `secure_hubs`, off by default.
+
+Decided: user 2026-12-13 `m05012268b5dd` via Orgtree docket `mail-hub-secure-hubs-optional-access-tokens-requ`.
+
+## Secret storage & redaction
+
+- Per-hub access tokens (`mht1_...`) live ONLY in each platform's encrypted secret store (never in SQLite `hubs`, URLs, logs, `Debug`, or link/QR/key-file bundles):
+  - Windows: DPAPI `hub-tokens.dpapi` (`src-tauri/src/secrets.rs`).
+  - macOS: Keychain (`service="net.orgtree.hubchat"`, `account="hub-tokens"`).
+  - Linux: Secret Service, or `0600` `identity-store/hub-tokens.json` fallback.
+  - Android: `SecretBox` `hub-tokens.sealed`.
+  - Hubchat Web: IndexedDB `hub_tokens` encrypted with a non-extractable AES-256-GCM `CryptoKey` (`src/web/keys.ts`).
+- `HubClient::access_token` is held in a zeroizing `SecretToken` wrapper; `Debug` redacts tokens and invites across `SecretToken`, `RedeemedToken`, `SetupLink`, and `HubInviteLink`.
+- `src-tauri/src/trace.rs` scrubs `mht1_*`, `mhi1_*`, `X-Hub-Token`, and `orgtree-hub-token.*` before writing logs.
+- Hubchat Web server stays 100% stateless: never place tokens or invites in `/config.json` or `HUBCHAT_WEB_SUGGEST_HUBS` (see `docs/hubchat-web-server.md`).
+
+## Transport, `HubState::TokenRequired`, and push recovery
+
+- `HubClient` attaches `X-Hub-Token` to all hub HTTP routes and native WebSocket `/api/stream` upgrades, except `POST /api/tokens/redeem` (which sends neither `X-Hub-Token` nor `X-Org-Auth`).
+- `Error::HubToken` returns `status() -> None` so generic HTTP 403/401 branches never misclassify token refusals as lockdown, bad identity, or permanent send failure.
+- Native WebSocket `403` JSON `hub_token_*` and WS close `4403` surface `Error::HubToken` directly without downgrading to HTTP long polling (`crates/hubchat-core/src/stream.rs`).
+- On `Error::HubToken`, `Engine` pauses the hub in `HubState::TokenRequired` (`retry_at_ms = None`, no retry hammer), holds queued outgoing sends and pending deletes (`Drain::Stop`), and allows Android periodic `check_now` to return `true` promptly when remaining queued messages belong only to blocked/disabled hubs.
+- Saving or changing a hub token (`Engine::set_hub_token`) clears `webpush.said.<url>` (and refreshes Android push sync) so Web Push / UnifiedPush re-registers with the new token (P1), wakes the paused hub, and delivers held messages.
+- While paused in `TokenRequired`, a periodic `/healthz` recheck (5 minutes; configurable in tests) auto-recovers if the hub disables `secure` mode.
+
+## Discovery, deduplication, and linking
+
+- Redacted secure `/healthz` (`door_redacted == true`, or `secure && door.is_none()`) yields `Door::Unknown` instead of `Door::Off` (`crates/hubchat-core/src/door.rs`).
+- `merge_same_hubs_identified` deduplicates by stable `hub_id` first and keeps distinct hubs with `orgs: None` separate (`crates/hubchat-core/src/link.rs`).
+- `hubchat://setup` supports `v=2` (`invite=mhi1_...`), redeems on confirm only (`Engine::setup_join_with_token`), persists the minted token only on success, and restores any prior working token on failure.
+- `hubchat://hub?v=1&url=...&invite=...` (`HubInviteLink`) prefills hub URL and invite in onboarding/add-hub flows and redeems on confirm.
+- Device linking (`hc_link_start`, `hc_link_probe_hub`) accepts an ephemeral in-memory token or invite before registration (P4), persists nothing until `hc_link_confirm`, and discards ephemeral tokens on cancel.

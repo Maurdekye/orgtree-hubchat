@@ -8,10 +8,13 @@ browser and, on a phone, add it to the Home Screen.
 **What the server does:** it hands out the web app's files. That is all.
 
 **What it does not do:** it holds no accounts, no identities, no keys, no
-messages and no database. It sets no cookie, needs no volume and connects
-to nothing. Each person's identity and keys are made and kept in their own
-browser, and that browser talks to the mail hub directly. The server never
-sees a message or a hub request.
+hub access tokens, no invites, no messages and no database. It sets no cookie,
+needs no volume and connects to nothing. Each person's identity, keys, and any
+per-hub access tokens for secure mail hubs (Mail hub 2.10.0+) are made and kept
+in their own browser, and that browser talks to the mail hub directly. The
+server never sees a message, a token, or a hub request. Never place access
+tokens or invite codes in `compose.web.yaml`, `/config.json`, or
+`HUBCHAT_WEB_SUGGEST_HUBS`.
 
 Whoever runs the server controls the code those browsers run, so use a
 server you or your organisation run (the app says this too, in Settings,
