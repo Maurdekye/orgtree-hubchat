@@ -451,6 +451,8 @@ export interface NewOutgoing {
   peer: string;
   body: string;
   kind?: string | null;
+  /** Preset options when `kind === "question"` (Hubchat 1.8.0 Options attachment); absent/null = free-response question. */
+  question?: QuestionMeta | null;
   reply_to?: string | null;
   /** A multi-reply: every message it answers, oldest first (reply_to is the first). */
   replies?: string[];
@@ -467,6 +469,8 @@ export interface NewOutgoing {
 export interface UnsentDraft {
   peer: string;
   body: string;
+  kind?: string | null;
+  question?: QuestionMeta | null;
   reply_to: string | null;
   replies?: string[];
   answers?: Answer[];
@@ -499,12 +503,19 @@ export interface Answer {
   picked: string[];
 }
 
+/** Unsent Options attachment held beside replies and picks (Hubchat 1.8.0). */
+export interface DraftQuestion {
+  options: string[];
+  multiple: boolean;
+}
+
 /** A chat's unsent answers (they survive a restart, user 2026-10-11 22:42Z):
- *  the messages the next message replies to, and the options picked on
- *  question cards (card id to labels). */
+ *  the messages the next message replies to, the options picked on
+ *  question cards (card id to labels), and any attached Options draft. */
 export interface DraftAnswers {
   replies: string[];
   picks: Record<string, string[]>;
+  draft_question?: DraftQuestion | null;
 }
 
 /** A device using this identity, as a mail hub v2.0 lists it. */

@@ -36,14 +36,60 @@ export function cardOf(m: Message): Card | null {
   return { options: q.options, multiple: q.multiple === true };
 }
 
+/** Match a plain `"Answer: <opt1>, <opt2>"` reply (no `meta.answers`, e.g. from
+ *  an Orgtree agent or hubtool) against exact card option labels, handling
+ *  option labels that themselves contain `", "`. */
+function parsePlainAnswer(body: string, card: Card): string[] | null {
+  const trimmed = body.trim();
+  if (!trimmed.startsWith("Answer: ") || /[\r\n]/.test(trimmed)) return null;
+  const rest = trimmed.slice("Answer: ".length);
+  if (!rest) return null;
+  if (!card.multiple) {
+    return card.options.includes(rest) ? [rest] : null;
+  }
+  // Exact decomposition of `rest` into distinct card options separated by ", ".
+  const dead = new Set<number>();
+  const dfs = (pos: number, used: Set<string>): string[] | null => {
+    if (pos === rest.length) return used.size > 0 ? [] : null;
+    if (dead.has(pos)) return null;
+    for (const opt of card.options) {
+      if (used.has(opt) || !rest.startsWith(opt, pos)) continue;
+      const after = pos + opt.length;
+      if (after === rest.length) {
+        return [opt];
+      }
+      if (rest.startsWith(", ", after)) {
+        used.add(opt);
+        const tail = dfs(after + 2, used);
+        used.delete(opt);
+        if (tail) return [opt, ...tail];
+      }
+    }
+    dead.add(pos);
+    return null;
+  };
+  const found = dfs(0, new Set());
+  if (!found || !found.length) return null;
+  return card.options.filter((o) => found.includes(o));
+}
+
 /** The labels a message picked on a card, if they are a valid answer to it. */
 export function pickedFor(m: Message, cardId: string, card: Card): string[] | null {
+  if (!card.options.length) return null;
   const a = m.answers?.find((x) => x.question === cardId);
-  if (!a || !card.options.length || !Array.isArray(a.picked) || !a.picked.length) return null;
-  const labels = [...new Set(a.picked)];
-  if (!labels.every((l) => card.options.includes(l))) return null;
-  if (!card.multiple && labels.length !== 1) return null;
-  return card.options.filter((o) => labels.includes(o));
+  if (a && Array.isArray(a.picked) && a.picked.length) {
+    const labels = [...new Set(a.picked)];
+    if (!labels.every((l) => card.options.includes(l))) return null;
+    if (!card.multiple && labels.length !== 1) return null;
+    return card.options.filter((o) => labels.includes(o));
+  }
+  if (!m.answers?.length) {
+    const ids = replyIds(m);
+    if (ids.length === 1 && ids[0] === cardId) {
+      return parsePlainAnswer(m.body, card);
+    }
+  }
+  return null;
 }
 
 /** What a reply did to one card it answers: the options it picked, or a

@@ -3,9 +3,11 @@
 // on the chat) and a size check against the hub's limit before anything is
 // sent.
 import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type Ref } from "react";
-import { api, isWeb, newId, type Contact, type HubStatus, type Message, type NewAttachment, type NewOutgoing } from "../api";
+import { api, isWeb, newId, type Contact, type DraftQuestion, type HubStatus, type Message, type NewAttachment, type NewOutgoing } from "../api";
 import { Icon } from "../lib/icons";
 import { bytes, fileTitle, isLong, MAX_FILES, num, utf8Len } from "../lib/format";
+import { optionsSuffix, validateOptionsDraft } from "../lib/optionsDraft";
+import { OptionsChip, OptionsEditor } from "./OptionsComposer";
 import { imageType, isImage, isPastedImage, MAX_PASTED_BYTES, needsNativePaste, pastedFiles, pastedName, thumbable, useFilePreview } from "../lib/images";
 import { isOverlayOrMenuOpen, openMenu, pasteInto } from "../lib/ctxmenu";
 import { errText, pickFiles, takePhoto } from "../lib/native";
@@ -73,6 +75,9 @@ interface Props {
   off?: string | null;
   /** Ctrl+Z (Cmd+Z on macOS) when the box is empty unsends the newest outgoing message (or shows its refusal). */
   onUnsendLast?: (m: Message) => void;
+  /** Attached Options draft for asking a question (persisted beside replies/picks in DraftAnswers). */
+  draftQuestion?: DraftQuestion | null;
+  onChangeQuestion?: (q: DraftQuestion | null) => void;
 }
 
 /** For the conversation: files dropped on the chat join the attachments;
@@ -126,7 +131,7 @@ function keepMentionItemInView(listEl: HTMLElement, activeEl: HTMLElement | null
   activeEl.scrollIntoView?.({ block: "nearest" });
 }
 
-export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos, onRemoveReply, onUnpick, onCancelReply, onSent, ref, off, of, via, onUnsendLast }: Props) {
+export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos, onRemoveReply, onUnpick, onCancelReply, onSent, ref, off, of, via, onUnsendLast, draftQuestion = null, onChangeQuestion }: Props) {
   // which thread each chat this box showed was (a draft save says it: one that comes after that thread went and
   // another took its name is not kept for the other; second review batch, finding 5)
   const ofs = useRef(new Map<string, string>());
@@ -152,6 +157,10 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
   const [atts, setAtts] = useState<NewAttachment[]>([]);
   const [err, setErr] = useState<string | null>(null);
   const [allReplies, setAllReplies] = useState(false);
+  const [optionsOpen, setOptionsOpen] = useState(false);
+  const [optionsFocusSeq, setOptionsFocusSeq] = useState(0);
+  const draftQuestionRef = useRef<DraftQuestion | null>(draftQuestion);
+  draftQuestionRef.current = draftQuestion;
   const preparation = usePreparation(peer);
   const sending = preparation?.phase === "preparing";
   const ta = useRef<HTMLTextAreaElement>(null);
@@ -171,10 +180,10 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
   const textRef = useRef(text);
   textRef.current = text;
   const refreshId = refreshKey("composer", getSnap().state?.me?.address ?? "", peer);
-  const retainedRefresh = useRestoredRefreshState<{text:string;atts:NewAttachment[]}>(refreshId);
+  const retainedRefresh = useRestoredRefreshState<{text:string;atts:NewAttachment[];draftQuestion?:DraftQuestion|null}>(refreshId);
   useRefreshState(refreshId, () => {
     if (sending) throw Error("Wait for the message to finish preparing before refreshing.");
-    return {text:textRef.current,atts:attsRef.current};
+    return {text:textRef.current,atts:attsRef.current,draftQuestion:draftQuestionRef.current};
   });
   // typing heartbeats while our user writes (hub feature `typing`, user
   // 2026-10-13 22:33Z): an edit with text tells the core, at most every
@@ -204,11 +213,12 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
   // load this chat's draft; flush the previous chat's on switch
   useEffect(() => {
     let live = true;
-    setText(""); setCaret(0); setSelection({ key: null, index: -1, pick: null }); setShownState({ key: null, count: MENU_STEP }); setDismissedAt(null); setAtts([]); setErr(null);
+    setText(""); setCaret(0); setSelection({ key: null, index: -1, pick: null }); setShownState({ key: null, count: MENU_STEP }); setDismissedAt(null); setAtts([]); setErr(null); setOptionsOpen(false);
     const saved = getPreparation(peer);
     const refreshed = retainedRefresh;
     if (refreshed) {
       setText(refreshed.text); setAtts(refreshed.atts); noteDraft(peer, refreshed.text);
+      if (refreshed.draftQuestion !== undefined) onChangeQuestion?.(refreshed.draftQuestion);
       void api.setDraft(peer, refreshed.text, ofs.current.get(peer)).catch(() => {});
     } else if (saved && saved.phase !== "queued") {
       const draft = saved.retainedDraft ?? saved.message;
@@ -433,9 +443,23 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
     });
   };
 
+  const replyMetaIds = useMemo(() => {
+    const ids = replies.map((r) => r.id);
+    for (const p of picked) if (!ids.includes(p.card.id)) ids.push(p.card.id);
+    return ids;
+  }, [replies, picked]);
+  const pickedMetaAnswers = useMemo(
+    () => picked.map((p) => ({ question: p.card.id, picked: p.labels })),
+    [picked],
+  );
+  const optVal = useMemo(
+    () => (draftQuestion ? validateOptionsDraft(draftQuestion, replyMetaIds, pickedMetaAnswers) : null),
+    [draftQuestion, replyMetaIds, pickedMetaAnswers],
+  );
   // (a thread's message goes through a hub that holds the thread: that hub's limit)
   const lim = limitFor(c, hubs, threadOf(peer) ? findThread(snap.threads, peer)?.hubs ?? [] : null, via);
-  const total = utf8Len(text) + atts.reduce((n, a) => n + a.bytes, 0);
+  const suffixBytes = optVal?.question ? utf8Len(optionsSuffix(optVal.question)) : 0;
+  const total = utf8Len(text) + suffixBytes + atts.reduce((n, a) => n + a.bytes, 0);
   const over = lim ? total > lim.bytes : false;
   const overNote = lim ? "This message is " + bytes(total) + ". Hub " + lim.hub.name + " takes up to " + bytes(lim.bytes) + " per message, text and files together." : "";
   // a message may go with no text when it answers or skips a question card
@@ -447,7 +471,10 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
   const skips = plain.filter((r) => cardState(r.id) === "open").length;
   const checking = text.trim() ? 0 : plain.filter((r) => cardState(r.id) === "unknown").length;
   const answersCard = picked.length > 0 || skips > 0;
-  const can = (!!text.trim() || atts.length > 0 || answersCard) && !checking && !over && !sending;
+  // Decision 2B: when Options is attached, text lives in the main box and empty text is allowed when a file or sketch is attached.
+  const can = (draftQuestion
+    ? (!!text.trim() || atts.length > 0) && !!optVal?.valid
+    : (!!text.trim() || atts.length > 0 || answersCard)) && !checking && !over && !sending;
 
   const attsRef = useRef(atts);
   attsRef.current = atts;
@@ -469,7 +496,7 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
     addFiles: (sources) => { if (!document.querySelector(".modal.sketch, .sketch-scr")) void addFiles(sources); },
     focus: () => ta.current?.focus(),
     busy: () => sending,
-    canUndoLast: () => !sending && !off && !mentionOpen && textRef.current === "" && attsRef.current.length === 0,
+    canUndoLast: () => !sending && !off && !mentionOpen && textRef.current === "" && attsRef.current.length === 0 && !draftQuestionRef.current,
   }));
   // a file pasted into the box joins the attachments, an image since user 23:40Z and any file now (symmetry audit
   // ux10 S4, as Orgtree's composer); text still pastes as text. A file is read into memory to hand it to the app, so
@@ -541,6 +568,29 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
   const syncDrafts = (sources: string[], sending: string[]) => api.setDraftCaptures(sources, sending);
   useEffect(() => { void setComposerDraftCaptures(draftKey, atts.map((a) => a.source), syncDrafts); }, [atts, draftKey]);
   useEffect(() => () => { void setComposerDraftCaptures(draftKey, [], syncDrafts); }, [draftKey]);
+  const openOptions = () => {
+    if (sending) return;
+    setErr(null);
+    if (!draftQuestionRef.current) {
+      onChangeQuestion?.({ options: [], multiple: false });
+      // Decision 1A: Desktop opens inline card immediately; Android attaches compact chip so 0-option questions take 1 tap.
+      if (platform !== "android") {
+        setOptionsOpen(true);
+        setOptionsFocusSeq((n) => n + 1);
+      } else {
+        setOptionsOpen(false);
+      }
+      return;
+    }
+    setOptionsOpen(true);
+    setOptionsFocusSeq((n) => n + 1);
+  };
+  const removeOptions = () => {
+    setOptionsOpen(false);
+    setErr(null);
+    onChangeQuestion?.(null);
+    ta.current?.focus();
+  };
   const clip = (e: ReactMouseEvent<HTMLButtonElement>) => {
     const r = e.currentTarget.getBoundingClientRect();
     openMenu(r.left, r.top, composerAttachEntries({
@@ -548,6 +598,8 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
       onAttach: () => void attach(),
       onTakePhoto: () => void capturePhoto(),
       onSketch: () => requestSketch({ peer, mode: "blank" }),
+      onOptions: openOptions,
+      hasOptions: !!draftQuestionRef.current,
     }));
     // On mobile layouts, dismiss the soft keyboard once the tap lands so the
     // bottom sheet sits cleanly at the bottom (and is not covered on iOS web).
@@ -575,7 +627,11 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
   };
 
   const send = async () => {
-    if (!can) { if (over) setErr(overNote); return; }
+    if (!can) {
+      if (over) setErr(overNote);
+      else if (draftQuestion && optVal && !optVal.valid && optVal.error) setErr(optVal.error);
+      return;
+    }
     composing(false);
     if (saveT.current) { clearTimeout(saveT.current); saveT.current = null; }
     // every card answered is also replied to; the whole set goes oldest first
@@ -585,13 +641,15 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
     const ids = all.map((r) => r.id), prev = preparation?.retainedDraft ? undefined : preparation?.message;
     const message: NewOutgoing = {
       id: newId(), peer, body: text.trim(), attachments: atts, of: ofs.current.get(peer),
+      ...(draftQuestion ? { kind: "question" } : {}),
+      ...(draftQuestion && optVal?.question ? { question: optVal.question } : {}),
       reply_to: ids[0] ?? prev?.reply_to ?? null,
       replies: ids.length > 1 ? ids : ids.length ? undefined : prev?.replies,
       answers: picked.length ? picked.map((p) => ({ question: p.card.id, picked: p.labels })) : ids.length ? undefined : prev?.answers,
     };
     // The bubble shows and the box empties at once; the draft save, the send and the draft clear run after, unwaited.
     setText(""); setCaret(0); setSelection({ key: null, index: -1, pick: null }); setShownState({ key: null, count: MENU_STEP }); setDismissedAt(null);
-    setAtts([]); setErr(null);
+    setAtts([]); setErr(null); setOptionsOpen(false);
     void handoffDraftCapturesToSend(draftKey, message.id, (message.attachments ?? []).map((a) => a.source), syncDrafts);
     noteDraft(peer, "");
     submitOutgoing(message);
@@ -607,7 +665,7 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
     takeRestore(peer);
     // (never one written in another thread of this name: `discardLocal` keeps those where they are)
     if (restore.msg.of && restore.msg.of !== ofs.current.get(peer)) { void clearFailedDraftCaptures(restore.msg.id, syncDrafts); return; }
-    if (!restore.overwrite && (textRef.current.trim() !== "" || attsRef.current.length > 0)) { void clearFailedDraftCaptures(restore.msg.id, syncDrafts); return; }
+    if (!restore.overwrite && (textRef.current.trim() !== "" || attsRef.current.length > 0 || draftQuestionRef.current !== null)) { void clearFailedDraftCaptures(restore.msg.id, syncDrafts); return; }
     if (saveT.current) { clearTimeout(saveT.current); saveT.current = null; }
     clearPreparation(peer);
     const m = restore.msg;
@@ -622,9 +680,14 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
     noteDraft(peer, m.body);
     if (restore.overwrite) {
       void api.setDraft(peer, m.body, ofs.current.get(peer)).catch(() => {});
+      setOptionsOpen(platform !== "android" && m.kind === "question");
     } else {
       const ids = m.replies ?? (m.reply_to ? [m.reply_to] : []);
       if (ids.length) setReplies(peer, ids);
+      if (m.kind === "question") {
+        onChangeQuestion?.(m.question ? { options: [...m.question.options], multiple: m.question.multiple } : { options: [], multiple: false });
+        if (platform !== "android") setOptionsOpen(true);
+      }
     }
     const el = ta.current;
     if (el) {
@@ -715,14 +778,50 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
           ))}
         </div>
       ) : null}
-      {atts.length ? (
+      {draftQuestion && optVal && platform !== "android" && optionsOpen ? (
+        <OptionsEditor
+          draft={draftQuestion}
+          validation={optVal}
+          platform={platform}
+          disabled={sending}
+          focusSeq={optionsFocusSeq}
+          onChange={(next) => { setErr(null); onChangeQuestion?.(next); }}
+          onRemove={removeOptions}
+          onClose={() => setOptionsOpen(false)}
+          onFocusComposer={() => ta.current?.focus()}
+        />
+      ) : null}
+      {atts.length || (draftQuestion && optVal && (platform === "android" || !optionsOpen)) ? (
         <div className="attrow">
+          {draftQuestion && optVal && (platform === "android" || !optionsOpen) ? (
+            <OptionsChip
+              draft={draftQuestion}
+              validation={optVal}
+              platform={platform}
+              disabled={sending}
+              onOpen={() => { setOptionsOpen(true); setOptionsFocusSeq((n) => n + 1); }}
+              onRemove={removeOptions}
+            />
+          ) : null}
           {atts.map((a) => {
             const remove = () => { clearPreparation(peer); setAtts(atts.filter((x) => x !== a)); };
             const edit = () => reopen(a);
             return thumbable(a.name, a.bytes) ? <AttThumb key={a.source} a={a} onRemove={remove} onEdit={edit} editLabel={made.current.has(a.source) ? "Edit sketch" : "Sketch on it"} disabled={sending} /> : <AttChip key={a.source} a={a} onRemove={remove} disabled={sending} />;
           })}
         </div>
+      ) : null}
+      {draftQuestion && optVal && platform === "android" && optionsOpen ? (
+        <OptionsEditor
+          draft={draftQuestion}
+          validation={optVal}
+          platform={platform}
+          disabled={sending}
+          focusSeq={optionsFocusSeq}
+          onChange={(next) => { setErr(null); onChangeQuestion?.(next); }}
+          onRemove={removeOptions}
+          onClose={() => setOptionsOpen(false)}
+          onFocusComposer={() => ta.current?.focus()}
+        />
       ) : null}
       {sending && preparation.total > 0 ? <div className="comp-preparing" role="status" aria-live="polite">
         <span className="spin" /><span><b>Preparing files...</b> {bytes(preparation.done)} / {bytes(preparation.total)}<br /><small>{preparation.name}. Your message will queue when its files are ready.</small></span>
@@ -746,8 +845,8 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
     <div className="comp-row">
       <div className="comp-box">
         {/* keep focus through mousedown (as Send does) so a soft keyboard cannot hide mid-press and shift the button */}
-        <button className="icon-btn" disabled={sending} onMouseDown={(e) => e.preventDefault()} onClick={clip} title="Attach or sketch" aria-label="Attach or sketch" aria-haspopup="menu"><Icon name="attach" /></button>
-        <textarea disabled={sending} ref={ta} rows={1} value={text} spellCheck dir="auto" aria-label={"Message " + displayName(c, contactOf(peer))} placeholder={"Message " + displayName(c, contactOf(peer))}
+        <button className="icon-btn" disabled={sending} onMouseDown={(e) => e.preventDefault()} onClick={clip} title="Attach" aria-label="Attach" aria-haspopup="menu"><Icon name="attach" /></button>
+        <textarea disabled={sending} ref={ta} rows={1} value={text} spellCheck dir="auto" aria-label={draftQuestion ? "Ask " + displayName(c, contactOf(peer)) + " a question" : "Message " + displayName(c, contactOf(peer))} placeholder={draftQuestion ? "Ask " + displayName(c, contactOf(peer)) + " a question…" : "Message " + displayName(c, contactOf(peer))}
           onChange={(e) => { setCaret(e.target.selectionStart ?? e.target.value.length); setDismissedAt(null); change(e.target.value); }}
           onSelect={syncCaret}
           onClick={syncCaret}
@@ -814,7 +913,7 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
             const undoMod = os === "macos" ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
             if (!e.defaultPrevented && undoMod && !e.shiftKey && !e.altKey && !e.repeat && !e.nativeEvent.isComposing && !mentionOpen && !sending
               && !isOverlayOrMenuOpen(e.nativeEvent)
-              && e.key.toLowerCase() === "z" && text === "" && atts.length === 0 && onUnsendLast && msgs?.length) {
+              && e.key.toLowerCase() === "z" && text === "" && atts.length === 0 && !draftQuestion && onUnsendLast && msgs?.length) {
               for (let i = msgs.length - 1; i >= 0; i--) {
                 if (msgs[i].outgoing) {
                   e.preventDefault();

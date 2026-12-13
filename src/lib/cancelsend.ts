@@ -106,6 +106,8 @@ function draftToOutgoing(id: string, d: UnsentDraft, of?: string): NewOutgoing {
     id,
     peer: d.peer,
     body: d.body,
+    kind: d.kind ?? null,
+    question: d.question ?? undefined,
     reply_to: d.reply_to,
     replies: d.replies?.length ? d.replies : undefined,
     answers: d.answers?.length ? d.answers : undefined,

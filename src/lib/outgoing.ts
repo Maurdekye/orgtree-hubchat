@@ -202,6 +202,7 @@ export function toMessage(l: Local): Message {
   const m = l.msg;
   return {
     id: m.id, peer: m.peer, outgoing: true, hub: null, body: m.body, kind: m.kind ?? null,
+    ...(m.question ? { question: m.question } : {}),
     reply_to: m.reply_to ?? null, ...(m.replies ? { replies: m.replies } : {}), ...(m.answers ? { answers: m.answers } : {}),
     sent_at: null, received_at: null, created_at: l.at, state: l.phase === "failed" ? "failed" : "queued",
     fetched_at: null, delivered_at: null, read_at: null, error: l.error, seen: true,

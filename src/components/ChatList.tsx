@@ -182,7 +182,7 @@ export function ChatRows({ rows, selected, onOpen, onInfo, onCloseDm, onShowQues
         if (writing.has(c.peer)) prev = <span className="typing-prev">typing…</span>;
         else if (typed) prev = <><span className="q" style={{ color: "var(--accent-text)" }}>Draft:</span> <span className="t" dir="auto">{typed}</span></>;
         else if (!m) prev = <span className="t">No messages yet</span>;
-        else if (m.outgoing) prev = <><Tick m={m} /><span className="you">You:</span><span className="t" dir="auto">{preview(m)}</span></>;
+        else if (m.outgoing) prev = <><Tick m={m} /><span className="you">You:</span>{m.kind === "question" ? <span className="q">Question ·</span> : null}<span className="t" dir="auto">{preview(m)}</span></>;
         else prev = <>{m.kind === "question" ? <span className="q">Question ·</span> : null}{m.kind === "question" ? " " : null}<span className="t" dir="auto">{preview(m)}</span></>;
         const cls = (selected === c.peer ? " sel" : "") + (c.unread ? " unread" : "") + (c.needs_answer ? " asks" : "");
         const click = () => { if (Date.now() - pressedAt.current <= PRESS_CLICK_MS) return; const go = rowClick(c, !!onShowQuestion); if (go.to === "question") onShowQuestion?.(c.peer, go.id); else onOpen(c.peer); };

@@ -17,7 +17,7 @@ import { getSnap, isLocalId, refreshChats, useMessages, useSendRoute, useSnap, u
 import { FORWARD_MAX_MESSAGES } from "../lib/forward";
 import { replyIds } from "../lib/replies";
 import { cardOf, answerNotes, cardKnown, isOpen, isSettled, settlement, type CardState } from "../lib/questions";
-import { addReplies, loadDraftAnswers, noteThreadOf, pick, removeReply, sentDraftAnswers, setReplies, unpick, useDraftAnswers } from "../lib/answers";
+import { addReplies, loadDraftAnswers, noteThreadOf, pick, removeReply, sentDraftAnswers, setDraftQuestion, setReplies, unpick, useDraftAnswers } from "../lib/answers";
 import { toast } from "../lib/toast";
 import { UNSEND_LABEL, canCancelMessage, cancelSend } from "../lib/cancelsend";
 import { markReadEntry, onMarkedRead } from "../lib/markread";
@@ -584,7 +584,7 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onLeaveClosed, 
         const n = msgs.filter((x) => !x.outgoing && msgTime(x) >= t).length;
         out.push(<div className="newmark" key="new">{n} new message{n > 1 ? "s" : ""}</div>);
       }
-      const first = !prev || prev.outgoing !== m.outgoing || t - msgTime(prev) > GROUP_GAP || (!m.outgoing && m.kind === "question");
+      const first = !prev || prev.outgoing !== m.outgoing || t - msgTime(prev) > GROUP_GAP || m.kind === "question";
       out.push(
         <MessageView key={m.id} m={m} first={first} peerName={name} peerKind={kind} ownThreads={ownThreads} reactCtx={reactCtx} quoted={quotedOf(m.reply_to)} quotes={quoteLists.get(m.id)} card={cards.get(m.id)} picks={pending.picks[m.id]} notes={notes.get(m.id)} hover={platform === "desktop"} selected={sel.includes(m.id)} highlighted={hl === m.id} canCancel={canCancelMessage(m, hubs)}
           onReply={reply} onReact={react} onMoreReact={openFullPicker} onForward={canForwardHere ? forwardOne : undefined} onSelect={toggleSel} onPick={closed ? undefined : onPick} closed={closed} onInfo={info} onDelete={del} onCancel={cancelOne} onJump={jump} onOpenAddr={onOpenAddr} onContactInfo={onContactInfo} />,
@@ -718,6 +718,7 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onLeaveClosed, 
   else if (threadInfo?.of && box.current.of !== threadInfo.of) box.current = { peer, of: threadInfo.of, n: box.current.n + 1 };
   noteThreadOf(peer, threadInfo?.of);
   const composer = <Composer key={box.current.n} of={box.current.of} via={route?.pinned ?? route?.next ?? null} ref={comp} peer={peer} c={c} hubs={hubs} msgs={msgs} replies={replies} picked={picked} cardState={cardState} pos={pos} onRemoveReply={(id) => removeReply(peer, id)} onUnpick={(id) => unpick(peer, [id])} onCancelReply={() => setReplies(peer, [])}
+    draftQuestion={pending.draft_question ?? null} onChangeQuestion={(q) => setDraftQuestion(peer, q)}
     onSent={(m) => { sentDraftAnswers(peer, m); feed.follow(); refresh(); }} onUnsendLast={unsendLast} off={off} />;
   // either side blocks the other (Mail hub 2.6.0): the composer gives way to the bar that says so
   // a block wins; then a lockdown that doesn't list us (Mail hub 2.6.0): they can't be messaged

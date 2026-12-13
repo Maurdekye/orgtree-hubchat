@@ -906,7 +906,7 @@ export const mockApi: Api = {
       await sleep(250);
     }
     const m = add(n.peer, true, now(), n.body, {
-      id: n.id, kind: n.kind ?? null, reply_to: n.reply_to ?? null, state: "queued", hub: null,
+      id: n.id, kind: n.kind ?? null, question: n.question ?? undefined, reply_to: n.reply_to ?? null, state: "queued", hub: null,
       replies: n.replies && n.replies.length > 1 ? n.replies : undefined, answers: n.answers?.length ? n.answers : undefined,
       sent_at: null, received_at: null, fetched_at: null, delivered_at: null, read_at: null,
       attachments: (n.attachments || []).map((a) => att(a.name, a.bytes, "pending", { source: a.source, hub_id: null })),
@@ -1035,6 +1035,8 @@ export const mockApi: Api = {
     return {
       peer: p,
       body: m.body,
+      kind: m.kind ?? null,
+      question: m.question ?? null,
       reply_to: m.reply_to ?? null,
       replies: m.replies ?? [],
       answers: m.answers ?? [],
@@ -1082,7 +1084,7 @@ export const mockApi: Api = {
   },
   setDraftAnswers: async (peer, answers) => {
     const all = savedAnswers();
-    if (answers.replies.length || Object.keys(answers.picks).length) all[peer] = answers; else delete all[peer];
+    if (answers.replies.length || Object.keys(answers.picks).length || answers.draft_question) all[peer] = answers; else delete all[peer];
     localStorage.setItem(ANSWERS_KEY, JSON.stringify(all));
   },
   saveRecovery: async (dest) => dest || "Downloads/hubchat-recovery-alex.txt",

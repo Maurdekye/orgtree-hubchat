@@ -180,12 +180,17 @@ export function composerAttachEntries(opts: {
   onAttach: () => void;
   onTakePhoto: () => void;
   onSketch: () => void;
+  onOptions?: () => void;
+  hasOptions?: boolean;
 }): MenuItem[] {
   const items: MenuItem[] = [{ label: "Attach files", icon: "upload", run: opts.onAttach }];
   if (opts.showTakePhoto) {
     items.push({ label: "Take a photo", icon: "camera", run: opts.onTakePhoto });
   }
   items.push({ label: "New Sketch", icon: "edit", run: opts.onSketch });
+  if (opts.onOptions) {
+    items.push({ label: opts.hasOptions ? "Edit options" : "Options", icon: "ballot", run: opts.onOptions });
+  }
   return items;
 }
 

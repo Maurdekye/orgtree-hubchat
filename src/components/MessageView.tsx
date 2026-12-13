@@ -375,10 +375,11 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
       <div className="qhead">
         <div className="kchip kc-q">Question</div>
         {canPick ? <button className="q-hint" onClick={(e) => { e.stopPropagation(); onReply(m); }}>{qc.options.length ? "Reply to answer something else" : "Reply to answer"}</button>
-          : settled ? <button className={"q-state " + settled.st} onClick={(e) => { e.stopPropagation(); onJump(settled.by.id); }} title="Show the answer">{settled.st === "skipped" ? "Skipped" : "Answered"} · {time(msgTime(settled.by))}</button> : null}
+          : settled ? <button className={"q-state " + settled.st} onClick={(e) => { e.stopPropagation(); onJump(settled.by.id); }} title="Show the answer">{settled.st === "skipped" ? "Skipped" : "Answered"} · {time(msgTime(settled.by))}</button>
+          : m.outgoing ? <span className="q-state">Waiting for answer</span> : null}
       </div>
     );
-    if (qc.options.length && answerOptionsShown({ settled: !!settled, closed })) {
+    if (qc.options.length && (m.outgoing || answerOptionsShown({ settled: !!settled, closed }))) {
       const chosen = settled?.st === "answered" ? settled.picked ?? [] : canPick ? picks ?? [] : [];
       qopts = (
         <div className={"q-opts" + (qc.multiple ? " multi" : "")} role={qc.multiple ? "group" : "radiogroup"} aria-label={qc.multiple ? "Pick one or more" : "Pick one"}>

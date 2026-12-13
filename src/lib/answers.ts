@@ -4,7 +4,7 @@
 // (user 2026-10-11 22:42Z), so the core
 // keeps them beside the chat's draft.
 import { useSyncExternalStore } from "react";
-import { api, type DraftAnswers, type NewOutgoing } from "../api";
+import { api, type DraftAnswers, type DraftQuestion, type NewOutgoing } from "../api";
 
 const EMPTY: DraftAnswers = { replies: [], picks: {} };
 const cache = new Map<string, DraftAnswers>();
@@ -27,8 +27,8 @@ export async function loadDraftAnswers(peer: string): Promise<void> {
   // 2026-12-04, second batch: an old thread's reply targets came back into its replacement)
   const of = threadOf.get(peer);
   const d = await api.draftAnswers(peer).catch(() => null);
-  if (mine !== generation || of !== threadOf.get(peer) || cache.has(peer) || !d || (!d.replies.length && !Object.keys(d.picks).length)) return;
-  cache.set(peer, { replies: d.replies, picks: d.picks }); changed();
+  if (mine !== generation || of !== threadOf.get(peer) || cache.has(peer) || !d || (!d.replies.length && !Object.keys(d.picks).length && !d.draft_question)) return;
+  cache.set(peer, { replies: d.replies, picks: d.picks, ...(d.draft_question ? { draft_question: d.draft_question } : {}) }); changed();
 }
 
 // Which thread each thread chat's answers were picked in (`Thread.of`). Another thread under the same name is
@@ -53,15 +53,28 @@ export function setReplies(peer: string, ids: string[]) {
   const d = cache.get(peer) ?? EMPTY;
   save(peer, { ...d, replies: ids });
 }
-/** Replace BOTH reply targets and picked question options for `peer` (Unsend
- *  overwrites any existing draft entirely, per user ruling 2026-12-06 m3bfa9e7ca7ad). */
+/** Replace reply targets, picked question options, and any attached Options draft for `peer`
+ *  (Unsend overwrites any existing draft entirely, per user ruling 2026-12-06 m3bfa9e7ca7ad). */
 export function replaceDraftAnswers(peer: string, next: DraftAnswers) {
-  save(peer, { replies: [...next.replies], picks: { ...next.picks } });
+  save(peer, {
+    replies: [...next.replies],
+    picks: { ...next.picks },
+    ...(next.draft_question ? { draft_question: { options: [...next.draft_question.options], multiple: next.draft_question.multiple } } : {}),
+  });
 }
-/** Split a sent message's reply targets and question answers back into the
+/** Set or clear the unsent Options attachment for `peer` (persists across restarts). */
+export function setDraftQuestion(peer: string, draft_question: DraftQuestion | null) {
+  const d = cache.get(peer) ?? EMPTY;
+  save(peer, {
+    replies: d.replies,
+    picks: d.picks,
+    ...(draft_question ? { draft_question: { options: [...draft_question.options], multiple: draft_question.multiple } } : {}),
+  });
+}
+/** Split a sent message's reply targets, question answers, and outgoing question options back into the
  *  exact `DraftAnswers` shape the composer held before Send (`Composer.tsx`). */
 export function draftAnswersFromMessage(
-  m: Pick<NewOutgoing, "reply_to" | "replies" | "answers">,
+  m: Pick<NewOutgoing, "reply_to" | "replies" | "answers" | "kind" | "question">,
 ): DraftAnswers {
   const picks: Record<string, string[]> = {};
   for (const a of m.answers ?? []) {
@@ -69,7 +82,13 @@ export function draftAnswersFromMessage(
   }
   const all = m.replies && m.replies.length > 1 ? m.replies : m.reply_to ? [m.reply_to] : [];
   const replies = all.filter((id) => !(id in picks));
-  return { replies, picks };
+  const draft_question: DraftQuestion | undefined =
+    m.kind === "question"
+      ? m.question
+        ? { options: [...m.question.options], multiple: m.question.multiple }
+        : { options: [], multiple: false }
+      : undefined;
+  return { replies, picks, ...(draft_question ? { draft_question } : {}) };
 }
 /** Reply adds targets to the current draft; replying again never duplicates
  *  one or drops another. The composer orders them by the chat timeline. */
@@ -107,13 +126,14 @@ export function unpick(peer: string, cards: string[]) {
  *  them, are done. Everything else stays: a reply or pick chosen while it was
  *  being prepared (review R3), and a pick it couldn't carry yet (its card not
  *  known to be open). */
-export function sentDraftAnswers(peer: string, m: Pick<NewOutgoing, "reply_to" | "replies" | "answers">) {
+export function sentDraftAnswers(peer: string, m: Pick<NewOutgoing, "reply_to" | "replies" | "answers" | "kind">) {
   const d = cache.get(peer);
   if (!d) return;
   const went = new Set([...(m.replies ?? []), ...(m.reply_to ? [m.reply_to] : []), ...(m.answers ?? []).map((a) => a.question)]);
   const picks = { ...d.picks };
   for (const c of went) delete picks[c];
-  save(peer, { replies: d.replies.filter((id) => !went.has(id)), picks });
+  const keepQuestion = m.kind === "question" ? undefined : d.draft_question;
+  save(peer, { replies: d.replies.filter((id) => !went.has(id)), picks, ...(keepQuestion ? { draft_question: keepQuestion } : {}) });
 }
 
 /** Another identity now holds this device: forget the old one's, including
