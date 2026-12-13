@@ -26,7 +26,7 @@ const sessionOf = (pid) => { try { return Number(execFileSync("powershell", ["-N
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // the steps whose outcome depends on how positions round
-const SCALED = ["return-short", "placeholder", "wheel-notch", "tiny-touch", "past-the-end", "no-input-up", "nudge-while-typing", "idle-writes"];
+const SCALED = ["return-short", "placeholder", "wheel-notch", "tiny-touch", "past-the-end", "no-input-up", "nudge-while-typing", "idle-writes", "android-keyboard"];
 // What the source before the fix (integ/hubchat-1.7.2 a7185a1) fails: measured there on 2026-12-09, at every scale
 // a check runs at. The other checks pass there too and are guards: every never-sticky check, the real wheel and the
 // real finger, the reader's row under a late picture and an older page, and the short chat's older page (the old
@@ -73,7 +73,12 @@ app.whenReady().then(async () => {
       win.webContents.setAudioMuted(true);
       win.webContents.on("console-message", (_e, _l, m) => { if (/error|warn/i.test(m)) console.log(platform + " page: " + String(m).slice(0, 300)); });
       await win.loadFile(path.join(rootOut, platform + ".html"), { query: { platform, scale } });
+      const pid = { main: process.pid, renderer: win.webContents.getOSProcessId() };
+      const sess = { main: sessionOf(pid.main), renderer: sessionOf(pid.renderer) };
+      if (!pid.renderer || sess.main !== 0 || sess.renderer !== 0) throw Error("Session 0 required for both processes");
       const js = (code) => win.webContents.executeJavaScript(code);
+      const recorder = await js("Object.hasOwn(navigator, 'clipboard') && window.__copied?.length === 0 && typeof window.require === 'undefined'");
+      if (!recorder) throw Error("Missing isolated clipboard or unexpected native bridge");
       await js(`(async()=>{const d=performance.now()+25000;while(!window.followFixture){if(window.followFixtureError)throw Error(window.followFixtureError);if(performance.now()>d)throw Error('No fixture');await new Promise(r=>setTimeout(r,20));}})()`);
       const dpr = await js("window.devicePixelRatio"), viewport = await js("[window.innerWidth, window.innerHeight]");
       const all = await js("window.followFixture.steps");
@@ -168,7 +173,7 @@ app.whenReady().then(async () => {
       win.webContents.invalidate(); await sleep(300);
       if (full) fs.writeFileSync(path.join(subOut, `${red ? "before" : "after"}-${platform}.png`), (await win.webContents.capturePage()).toPNG());
       const checks = await js("window.followFixture.checks"), copied = await js("(window.__copied||[]).length");
-      const sess = { main: sessionOf(process.pid), renderer: sessionOf(win.webContents.getOSProcessId()) };
+      if (win.webContents.getOSProcessId() !== pid.renderer) throw Error("Renderer changed during proof");
       const failed = checks.filter((c) => !c.ok).map((c) => c.name);
       const past = (actions.find((a) => a.step === "past-the-end") || {}).state;
       const blind = !!past && past.found === true && past.rest + past.by >= -0.01;
@@ -177,7 +182,7 @@ app.whenReady().then(async () => {
       const sane = Math.abs(dpr - Number(scale)) < 0.02 && Math.abs(viewport[0] - w) <= 2 && Math.abs(viewport[1] - h) <= 2 && checks.length > 0;
       // red: exactly the expected checks fail; green: none
       const verdict = sane && (red ? expected.every((n) => failed.includes(n)) && failed.every((n) => expected.includes(n)) : failed.length === 0);
-      results.push({ platform, scale: Number(scale), dpr, viewport, session: sess, copied, verdict, failed, expected: red ? expected : undefined, real, checks, actions });
+      results.push({ platform, scale: Number(scale), dpr, viewport, session: sess, pid, recorder, permissionsDenied: true, copied, verdict, failed, expected: red ? expected : undefined, real, checks, actions });
       win.destroy(); win = null;
     }
     const passed = results.length === 2 && results.every((r) => r.verdict && r.session.main === 0 && r.session.renderer === 0);
