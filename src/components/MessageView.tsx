@@ -62,12 +62,13 @@ function FileCard({ a, m }: { a: Attachment; m: Message }) {
     else if (v.open && a.local_path) openAttachment(m.id, a.local_id, false).catch((e) => toast(errText(e)));
     else if (m.outgoing && a.source && v.st === "local" && !a.source.startsWith("content://")) openFile(a.source).catch(() => {});
   };
+  const sub = v.sub + (v.retry ? " · Retry" : "");
   return (
     <div className={"att-file " + v.st} data-att={a.local_id} onClick={click} title={a.name} role="button" tabIndex={0} onKeyDown={pressKeys(click)}>
       <span className="att-ic"><Icon name={v.ic} /></span>
       <span className="att-t">
         <span className="att-n">{a.name}</span>
-        <span className="att-s">{v.sub}{v.retry ? " · Retry" : ""}</span>
+        <span className="att-s" title={sub}>{sub}</span>
         {remove ? <button className="link" onClick={(e) => { e.stopPropagation(); api.removeAttachment(m.id,a.local_id).catch(err=>toast(errText(err))); }}>Remove file</button> : null}
         {v.bar != null ? <span className="att-bar"><i style={{ width: v.bar + "%" }} /></span> : null}
         {v.open && a.local_path && platform === "desktop" && !isWeb ? <button className="link" style={{ fontSize: 12, alignSelf: "flex-start", marginTop: 2 }} onClick={(e) => { e.stopPropagation(); openAttachment(m.id, a.local_id, true).catch((err) => toast(errText(err))); }}>Show in folder</button> : null}

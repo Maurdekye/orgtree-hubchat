@@ -174,3 +174,9 @@ Since 1.5.0 (docket hubchat-linux-appimage-inline-video-audio-doesn-t, user
   `tools/check-media-client.mjs`, `tools/check-fullscreen-client.mjs`,
   `tools/att-media-lifecycle.test.ts`, and `cargo test -p hubchat-core media` /
   `cargo test -p hubchat --lib android_media`.
+- `tools/proof-att-meta-wrap.mjs` (Electron, Session 0, muted): verifies
+  narrow media file cards (e.g. desktop with Contact info open, before and
+  after fullscreen Escape) stack the text below the icon/action via
+  `@container (max-width: 200px)` on `.att-media` and truncate `.att-s` on one
+  line with a full `title` tooltip instead of wrapping character-by-character,
+  while wider cards keep their horizontal row and word-boundary wrapping.
