@@ -1512,7 +1512,7 @@ impl Store {
         let translation = m
             .translation
             .as_ref()
-            .and_then(|t| t.as_shown(env.reply_to.as_deref(), qa.fallback.is_some(), crate::forward::head_of(qa.forward.as_ref(), &env.body).is_some()))
+            .and_then(|t| t.as_shown(env.reply_to.as_deref(), qa.has_fallback(), crate::forward::head_of(qa.forward.as_ref(), &env.body).is_some()))
             .and_then(|t| serde_json::to_string(&t).ok());
         let hub_state = if !outgoing {
             "received"
@@ -3290,7 +3290,7 @@ mod store_pictures;
 mod store_questions;
 #[path = "store_taskbar.rs"]
 mod store_taskbar;
-pub use store_questions::DraftAnswers;
+pub use store_questions::{DraftAnswers, DraftQuestion};
 
 #[path = "store_tray.rs"]
 mod store_tray;

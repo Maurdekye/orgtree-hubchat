@@ -846,6 +846,8 @@ pub struct SendRequest {
     replies: Vec<String>,
     #[serde(default)]
     answers: Vec<hubchat_core::questions::Answer>,
+    #[serde(default)]
+    question: Option<hubchat_core::questions::QuestionMeta>,
     /// the thread the message was written in (`Thread.of`), as the window held it at Send
     #[serde(default)]
     of: Option<String>,
@@ -853,13 +855,13 @@ pub struct SendRequest {
 
 #[tauri::command]
 pub async fn hc_send(msg: SendRequest) -> R<()> {
-    let SendRequest { msg, replies, answers, of } = msg;
+    let SendRequest { msg, replies, answers, question, of } = msg;
     let c=core::get()?;
     let _admission=c.file_admission(!msg.attachments.is_empty() || msg.body.len() as u64>hubchat_core::engine::BODY_INLINE_MAX);
     let e=engine()?;
     let reply = hubchat_core::questions::ReplyMeta { replies, answers };
     // Own preparation even if the invoking view/command goes away.
-    c.rt.spawn(async move { let _admission=_admission; e.send_from(msg, reply, of).await.map_err(s) }).await.map_err(s)?
+    c.rt.spawn(async move { let _admission=_admission; e.send_from_with_question(msg, reply, question, of).await.map_err(s) }).await.map_err(s)?
 }
 
 #[tauri::command]

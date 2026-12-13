@@ -114,6 +114,10 @@ pub enum CancelMessageResult {
 pub struct UnsentDraft {
     pub peer: String,
     pub body: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<crate::questions::QuestionMeta>,
     pub reply_to: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replies: Vec<String>,
@@ -219,6 +223,8 @@ impl Engine {
         UnsentDraft {
             peer: m.peer.clone(),
             body: m.body.clone(),
+            kind: m.kind.clone(),
+            question: m.qa.question.clone(),
             reply_to: m.reply_to.clone(),
             replies: m.qa.replies.clone(),
             answers: m.qa.answers.clone(),

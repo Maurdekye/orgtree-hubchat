@@ -37,6 +37,24 @@ Hubchat (which shows them and sends the answers).
   takes you to the new messages even when a question is waiting. With no
   unread messages, the row still takes you to the waiting question. A
   jump to a question card keeps it in view when older history loads.
+- **Asking questions from Hubchat (Hubchat 1.8.0, Options attachment):**
+  open the paperclip (`Attach`) menu and choose **Options** to attach question
+  mode to the message being written. The question text stays in the main box
+  (empty text is allowed when at least one file or sketch is attached).
+  Sending with **0 preset options** sends a plain free-response question
+  (`kind: "question"`, no buttons); **2–10 options** sends a single- or
+  multiple-choice card with an optional **Allow multiple choices** toggle (1
+  option is blocked until another is added or cleared). On Desktop and Web the
+  editor opens inline above the message box and can collapse to an attachment
+  chip; on Android it attaches as a compact chip immediately (1 tap for an
+  open question) and opens a sheet when editing preset options. Unsent options
+  persist per chat alongside replies/picks and restore on Unsend. Outgoing
+  cards show `Waiting for answer` until the peer answers or skips, keep their
+  options visible if the peer later enters lockdown, and highlight the peer's
+  chosen option(s) both from `meta.answers` and from an exact plain-text
+  `"Answer: <option>"` reply (e.g. from an Orgtree agent).
+  Options combine freely with single replies, multi-replies, and picked card
+  answers in the same message.
 
 ## On the hub: `meta`
 
@@ -71,6 +89,7 @@ passing something on is no proof of anything.
 | `replies` | a multi-reply | Every message it answers, oldest first: 2-50 different ids of 1-200 characters. The envelope's `reply_to` must be the first. If not, only `reply_to` counts. |
 | `answers` | a reply to cards | For each card answered by picking: `question`, an id among the replies (or `reply_to`), and `picked`, 1-10 of that card's own labels (exactly one for a single-choice card). An entry that doesn't fit the card the receiver holds is ignored. That card then counts as a plain reply. |
 | `fallback` | anything with plain-text extras | `[start, end]`: byte offsets into the UTF-8 body of the part written for clients that don't read `meta`. It is a prefix (`start` 0) or a suffix (`end` = the body's length). Receivers that read `meta` leave it out of what they show and of the answer text, but only where its text is exactly what the accepted `meta` stands for (below): the card's numbered list, written from the accepted options; or the reply's lines, one quote line per message it answers (in order), each followed by `Answer: ` and the accepted picks for it, or by `Skipped` in a reply with no text. Anything else stays in the body, and a reply falls back to dropping its one quote line. A long body's preview keeps a range that reaches past it, for a card or a reply only, and checks it again on the whole body. |
+| `fallbacks` | a 2–10 option card combined with a reply or picked answers (Hubchat 1.8.0) | `[[0, prefix_end], [suffix_start, body_len]]`: two ordered, non-overlapping byte ranges (reply/answer prefix and options suffix). Single-range sends omit `fallbacks` and keep `fallback` unchanged. Dual-range sends also emit `fallback: [0, prefix_end]` so Hubchat `<= 1.7.6` degrades cleanly to readable question + numbered options text without dropping the question card. Hubchat `>= 1.8.0` verifies the suffix first and then the prefix against `content_end` (preserving every untrusted-input guarantee) and strips both ranges. |
 | `forward` | a forwarded message | Hubchat 1.5.0: `v`, `salt`, `who`, `at`, `head`. Who wrote the original (as a salted hash, never the address), when, and the bytes of the body's plain first line. It is its own key and not `fallback`, so no older client removes that line. Rules and checks: [forwarding.md](forwarding.md). |
 
 ## In the body: the plain-text version

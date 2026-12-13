@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use hubchat_core::engine::{Engine, Event, Host, Unreached};
 use hubchat_core::hub::{Health, Profile};
-use hubchat_core::questions::{Answer, ReplyMeta};
+use hubchat_core::questions::{Answer, QuestionMeta, ReplyMeta};
 use hubchat_core::store::{NewOutgoing, Store};
 use hubchat_core::{recovery, rt, HubAddress, Identity};
 use serde::de::DeserializeOwned;
@@ -196,6 +196,8 @@ struct SendRequest {
     replies: Vec<String>,
     #[serde(default)]
     answers: Vec<Answer>,
+    #[serde(default)]
+    question: Option<QuestionMeta>,
     /// the thread the message was written in (`Thread.of`), as the window held it at Send
     #[serde(default)]
     of: Option<String>,
@@ -785,8 +787,8 @@ impl Shell {
             "hc_refetch_chat" => out(self.engine()?.refetch_chat(&arg::<String>(args, "peer")?).await.map_err(s)?),
             "hc_message" => out(self.store.message(&arg::<String>(args, "id")?).map_err(s)?),
             "hc_send" => {
-                let SendRequest { msg, replies, answers, of } = arg(args, "msg")?;
-                unit(self.engine()?.send_from(msg, ReplyMeta { replies, answers }, of).await)
+                let SendRequest { msg, replies, answers, question, of } = arg(args, "msg")?;
+                unit(self.engine()?.send_from_with_question(msg, ReplyMeta { replies, answers }, question, of).await)
             }
             "hc_draft_answers" => out(self.store.draft_answers(&arg::<String>(args, "peer")?).map_err(s)?),
             "hc_set_draft_answers" => unit(self.store.set_draft_answers_of(&arg::<String>(args, "peer")?, &arg(args, "answers")?, arg::<Option<String>>(args, "of")?.as_deref())),

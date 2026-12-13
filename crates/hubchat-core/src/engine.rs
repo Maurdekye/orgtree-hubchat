@@ -2446,7 +2446,18 @@ impl Engine {
     /// `send_with` from a chat's window: `of` is the thread the message was written in (`Thread.of`, as the
     /// window held it when Send was pressed). A thread that went since, with another under its name, takes
     /// nothing: the message is refused here, before anything is copied or queued.
-    pub async fn send_from(&self, mut msg: NewOutgoing, mut reply: crate::questions::ReplyMeta, of: Option<String>) -> Result<()> {
+    pub async fn send_from(&self, msg: NewOutgoing, reply: crate::questions::ReplyMeta, of: Option<String>) -> Result<()> {
+        self.send_from_with_question(msg, reply, None, of).await
+    }
+
+    /// `send_from` with optional outgoing question preset options (Hubchat 1.8.0 Options attachment).
+    pub async fn send_from_with_question(
+        &self,
+        mut msg: NewOutgoing,
+        mut reply: crate::questions::ReplyMeta,
+        question: Option<crate::questions::QuestionMeta>,
+        of: Option<String>,
+    ) -> Result<()> {
         let (contact, thread) = crate::chat::split(&msg.peer);
         if contact == self.me.address() {
             return Err(Error::Invalid("that's you".into()));
@@ -2466,6 +2477,15 @@ impl Engine {
                 return Err(Error::Invalid("None of your hubs has this thread any more.".into()));
             }
         }
+        let validated_question = match question {
+            Some(q) => {
+                if msg.kind.as_deref() != Some("question") {
+                    return Err(Error::Invalid("Question options require a question message.".into()));
+                }
+                Some(crate::questions::validate_question(&q).map_err(Error::Invalid)?)
+            }
+            None => None,
+        };
         // its draft is done: no more typing heartbeats for it
         self.composing_sent(&msg.peer);
         // the first message answered is the reply_to older clients read; a
@@ -2489,10 +2509,16 @@ impl Engine {
                 return Err(Error::Invalid("A multi-reply can only answer messages in this chat.".into()));
             }
         }
-        if !crate::questions::fits(&reply) {
-            return Err(Error::Invalid("This message answers too much at once. Send it as two messages.".into()));
+        if !crate::questions::fits_with_question(&reply, validated_question.as_ref()) {
+            return Err(Error::Invalid("This message carries too many options or answers at once. Shorten the options or send it as two messages.".into()));
         }
-        let meta = crate::questions::Meta { replies: reply.replies, answers: reply.answers, ..Default::default() }.stored();
+        let meta = crate::questions::Meta {
+            replies: reply.replies,
+            answers: reply.answers,
+            question: validated_question,
+            ..Default::default()
+        }
+        .stored();
         self.admit_for(msg, meta, &[], admitted).await
     }
 
@@ -3128,7 +3154,13 @@ impl Engine {
                 card: q.as_ref().is_some_and(|q| !q.outgoing && q.kind.as_deref() == Some("question")),
             })
             .collect();
-        Ok(crate::questions::outgoing(&m.body, &quoted, &m.qa.answers, meta_field))
+        Ok(crate::questions::outgoing_with_question(
+            &m.body,
+            &quoted,
+            &m.qa.answers,
+            m.qa.question.as_ref(),
+            meta_field,
+        ))
     }
 
     /// v2 hubs: upload in a resumable session; a retry continues where the

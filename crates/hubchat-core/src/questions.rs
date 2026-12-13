@@ -47,6 +47,11 @@ pub struct Meta {
     /// later is shown without it too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallback: Option<(usize, usize)>,
+    /// Dual plain-text ranges (Hubchat 1.8.0): reply prefix + options suffix
+    /// when a question with preset options also replies to messages or carries
+    /// picked card answers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fallbacks: Vec<(usize, usize)>,
     /// A forwarded message's mark (forward.rs): who wrote the original, as a
     /// hash only this device's address book can read, and when.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -55,7 +60,16 @@ pub struct Meta {
 
 impl Meta {
     pub fn is_empty(&self) -> bool {
-        self.replies.is_empty() && self.question.is_none() && self.answers.is_empty() && self.fallback.is_none() && self.forward.is_none()
+        self.replies.is_empty()
+            && self.question.is_none()
+            && self.answers.is_empty()
+            && self.fallback.is_none()
+            && self.fallbacks.is_empty()
+            && self.forward.is_none()
+    }
+
+    pub fn has_fallback(&self) -> bool {
+        self.fallback.is_some() || !self.fallbacks.is_empty()
     }
 
     /// The column's value: None when there is nothing to keep.
@@ -110,6 +124,37 @@ pub fn check_question(v: &Value) -> Option<QuestionMeta> {
     Some(QuestionMeta { options, multiple })
 }
 
+/// Validate and normalize an outgoing question card's preset options (matching
+/// `check_question` and Orgtree's `net_cards::options`).
+pub fn validate_question(q: &QuestionMeta) -> std::result::Result<QuestionMeta, String> {
+    if q.options.len() < 2 {
+        return Err("Add at least 2 options, or remove options to send an open question.".into());
+    }
+    if q.options.len() > MAX_OPTIONS {
+        return Err(format!("A question can have at most {MAX_OPTIONS} options."));
+    }
+    let mut options = Vec::with_capacity(q.options.len());
+    let mut seen = std::collections::HashSet::new();
+    for raw in &q.options {
+        let trimmed = raw.trim();
+        let n = trimmed.chars().count();
+        if n == 0 {
+            return Err("Options cannot be empty.".into());
+        }
+        if n > MAX_LABEL {
+            return Err(format!("Each option can be at most {MAX_LABEL} characters."));
+        }
+        if trimmed.chars().any(char::is_control) {
+            return Err("Options must be single-line text without control characters.".into());
+        }
+        if !seen.insert(trimmed.to_lowercase()) {
+            return Err("Options must be different.".into());
+        }
+        options.push(trimmed.to_owned());
+    }
+    Ok(QuestionMeta { options, multiple: q.multiple })
+}
+
 /// A multi-reply's ids: 2-50 different ones, the first being reply_to; else none.
 fn check_replies(v: &Value, reply_to: Option<&str>) -> Vec<String> {
     let Some(a) = v.as_array() else { return vec![] };
@@ -161,6 +206,22 @@ fn check_fallback(v: &Value) -> Option<(usize, usize)> {
     (s <= e).then_some((s, e))
 }
 
+fn check_fallbacks(v: &Value) -> Vec<(usize, usize)> {
+    let Some(a) = v.as_array() else { return vec![] };
+    if !(1..=2).contains(&a.len()) {
+        return vec![];
+    }
+    let mut out = Vec::with_capacity(a.len());
+    for item in a {
+        let Some(r) = check_fallback(item) else { return vec![] };
+        out.push(r);
+    }
+    if out.len() == 2 && out[0].1 > out[1].0 {
+        return vec![];
+    }
+    out
+}
+
 /// The list a card with these options carries after its question, as
 /// Orgtree writes it: all a card's plain-text part may be.
 pub(crate) fn options_text(q: &QuestionMeta) -> String {
@@ -198,22 +259,103 @@ fn reply_prefix_ok(prefix: &str, set: &[&str], answers: &[Answer], no_text: bool
     lines.next().is_none()
 }
 
+fn reply_set<'a>(reply_to: Option<&'a str>, meta: &'a Meta) -> Vec<&'a str> {
+    match reply_to {
+        Some(first) if meta.replies.is_empty() => vec![first],
+        Some(_) => meta.replies.iter().map(String::as_str).collect(),
+        None => vec![],
+    }
+}
+
 /// Whether `body` may be shown without the range a sender named as its
 /// plain-text part: only when that text is exactly what the accepted `meta`
 /// shows instead (a card's options after its question, a reply's quote, pick
 /// and skip lines before its text). What arrives is untrusted, so anything
 /// else, such as a list whose card was refused, stays readable.
+#[cfg(test)]
 fn fallback_ok(body: &str, (s, e): (usize, usize), reply_to: Option<&str>, meta: &Meta) -> bool {
     if e > body.len() || !body.is_char_boundary(s) || !body.is_char_boundary(e) {
         return false;
     }
     let suffix = e == body.len() && meta.question.as_ref().is_some_and(|q| body[s..] == options_text(q));
     let prefix = s == 0
-        && reply_to.is_some_and(|first| {
-            let set: Vec<&str> = if meta.replies.is_empty() { vec![first] } else { meta.replies.iter().map(String::as_str).collect() };
-            reply_prefix_ok(&body[..e], &set, &meta.answers, e == body.len())
-        });
+        && reply_to.is_some()
+        && reply_prefix_ok(&body[..e], &reply_set(reply_to, meta), &meta.answers, e == body.len());
     suffix || prefix
+}
+
+struct ResolvedFallbacks {
+    prefix_end: Option<usize>,
+    content_end: usize,
+    kept: Vec<(usize, usize)>,
+}
+
+/// Validate one or two fallback ranges against `body` and accepted `meta`,
+/// checking suffix first and then prefix against `content_end` so empty-text
+/// `Skipped` prefixes validate cleanly before an options suffix while tampered
+/// text always remains visible.
+fn resolve_fallbacks(body: &str, reply_to: Option<&str>, meta: &Meta, candidates: &[(usize, usize)]) -> ResolvedFallbacks {
+    let mut content_end = body.len();
+    let mut prefix_end = None;
+    let mut kept = Vec::new();
+    match candidates {
+        [] => {}
+        &[r] => {
+            let is_suffix = r.1 == body.len()
+                && body.is_char_boundary(r.0)
+                && meta.question.as_ref().is_some_and(|q| body[r.0..] == options_text(q));
+            if is_suffix {
+                content_end = r.0;
+                kept.push(r);
+            } else {
+                let is_prefix = r.0 == 0
+                    && r.1 <= body.len()
+                    && body.is_char_boundary(r.1)
+                    && reply_to.is_some()
+                    && reply_prefix_ok(&body[..r.1], &reply_set(reply_to, meta), &meta.answers, r.1 == body.len());
+                if is_prefix {
+                    prefix_end = Some(r.1);
+                    kept.push(r);
+                } else if r.1 > body.len() && (meta.question.is_some() || reply_to.is_some()) {
+                    kept.push(r);
+                }
+            }
+        }
+        &[p, s] => {
+            let mut deferred_suffix_start = None;
+            let mut kept_suffix = None;
+            if let Some(q) = meta.question.as_ref() {
+                if s.1 == body.len() && body.is_char_boundary(s.0) && body[s.0..] == options_text(q) {
+                    content_end = s.0;
+                    kept_suffix = Some(s);
+                } else if s.1 > body.len() {
+                    deferred_suffix_start = Some(s.0);
+                    kept_suffix = Some(s);
+                }
+            }
+            let mut kept_prefix = None;
+            if p.0 == 0 && reply_to.is_some() {
+                if p.1 <= content_end && body.is_char_boundary(p.1) {
+                    let no_text = (p.1 == content_end && deferred_suffix_start.is_none())
+                        || deferred_suffix_start == Some(p.1);
+                    if reply_prefix_ok(&body[..p.1], &reply_set(reply_to, meta), &meta.answers, no_text) {
+                        prefix_end = Some(p.1);
+                        kept_prefix = Some(p);
+                    }
+                } else if p.1 > body.len() {
+                    kept_prefix = Some(p);
+                }
+            }
+            if let Some(kp) = kept_prefix {
+                kept.push(kp);
+            }
+            if let Some(ks) = kept_suffix {
+                kept.push(ks);
+            }
+        }
+        _ => {}
+    }
+    ResolvedFallbacks { prefix_end, content_end, kept }
 }
 
 /// The text a received body shows: without its plain-text part when `meta`
@@ -224,12 +366,19 @@ pub fn shown(body: &str, reply_to: Option<&str>, meta: &Meta) -> String {
     if let Some(n) = crate::forward::head_of(meta.forward.as_ref(), body) {
         return body[n..].to_owned();
     }
-    if let Some((s, e)) = meta.fallback.filter(|&r| fallback_ok(body, r, reply_to, meta)) {
-        return format!("{}{}", &body[..s], &body[e..]);
+    let candidates: Vec<(usize, usize)> = if !meta.fallbacks.is_empty() {
+        meta.fallbacks.clone()
+    } else {
+        meta.fallback.into_iter().collect()
+    };
+    let resolved = resolve_fallbacks(body, reply_to, meta, &candidates);
+    if let Some(p_end) = resolved.prefix_end {
+        return body[p_end..resolved.content_end].to_owned();
     }
+    let slice = &body[..resolved.content_end];
     match reply_to {
-        Some(_) => crate::engine::strip_quote(body).to_owned(),
-        None => body.to_owned(),
+        Some(_) => crate::engine::strip_quote(slice).to_owned(),
+        None => slice.to_owned(),
     }
 }
 
@@ -249,10 +398,21 @@ pub fn incoming(body: &str, kind: Option<&str>, reply_to: Option<&str>, meta: Op
         answers: v.get("answers").map(|a| check_answers(a, &set)).unwrap_or_default(),
         replies,
         fallback: None,
+        fallbacks: Vec::new(),
         forward: v.get("forward").and_then(crate::forward::check),
     };
-    let later = |e: usize| e > body.len() && (m.question.is_some() || reply_to.is_some());
-    m.fallback = v.get("fallback").and_then(check_fallback).filter(|&r| later(r.1) || fallback_ok(body, r, reply_to, &m));
+    let raw_fallbacks = v.get("fallbacks").map(check_fallbacks).unwrap_or_default();
+    let candidates: Vec<(usize, usize)> = if !raw_fallbacks.is_empty() {
+        raw_fallbacks
+    } else {
+        v.get("fallback").and_then(check_fallback).into_iter().collect()
+    };
+    let resolved = resolve_fallbacks(body, reply_to, &m, &candidates);
+    if resolved.kept.len() == 2 {
+        m.fallbacks = resolved.kept;
+    } else if let Some(&one) = resolved.kept.first() {
+        m.fallback = Some(one);
+    }
     (shown(body, reply_to, &m), m)
 }
 
@@ -271,9 +431,18 @@ pub struct Quoted<'a> {
 /// then the text. A single plain reply keeps the one-line form older Hubchat
 /// reads, with no `meta`; `meta` also stays home on a hub without it.
 pub fn outgoing(text: &str, quoted: &[Quoted], answers: &[Answer], hub_meta: bool) -> (String, Option<Value>) {
-    if quoted.is_empty() {
-        return (text.to_owned(), None);
-    }
+    outgoing_with_question(text, quoted, answers, None, hub_meta)
+}
+
+/// The body and `meta` a message goes out with when it may carry replies,
+/// picked answers, and/or outgoing preset question options (Hubchat 1.8.0).
+pub fn outgoing_with_question(
+    text: &str,
+    quoted: &[Quoted],
+    answers: &[Answer],
+    question: Option<&QuestionMeta>,
+    hub_meta: bool,
+) -> (String, Option<Value>) {
     let mut prefix = String::new();
     let mut extra = false;
     for q in quoted {
@@ -291,26 +460,76 @@ pub fn outgoing(text: &str, quoted: &[Quoted], answers: &[Answer], hub_meta: boo
             extra = true;
         }
     }
-    let body = format!("{prefix}{text}");
-    if (quoted.len() < 2 && !extra) || !hub_meta {
+    let suffix = question.map(options_text).unwrap_or_default();
+    let body = format!("{prefix}{text}{suffix}");
+    if !hub_meta {
         return (body, None);
     }
+    let Some(q) = question else {
+        if quoted.is_empty() || (quoted.len() < 2 && !extra) {
+            return (body, None);
+        }
+        let mut m = serde_json::Map::new();
+        if quoted.len() > 1 {
+            m.insert("replies".into(), json!(quoted.iter().map(|q| q.id).collect::<Vec<_>>()));
+        }
+        if !answers.is_empty() {
+            m.insert("answers".into(), json!(answers));
+        }
+        m.insert("fallback".into(), json!([0, prefix.len()]));
+        return (body, Some(Value::Object(m)));
+    };
     let mut m = serde_json::Map::new();
-    if quoted.len() > 1 {
-        m.insert("replies".into(), json!(quoted.iter().map(|q| q.id).collect::<Vec<_>>()));
+    let mut q_obj = serde_json::Map::new();
+    q_obj.insert("options".into(), json!(q.options));
+    if q.multiple {
+        q_obj.insert("multiple".into(), json!(true));
     }
-    if !answers.is_empty() {
-        m.insert("answers".into(), json!(answers));
+    m.insert("question".into(), Value::Object(q_obj));
+    let s_start = prefix.len() + text.len();
+    let s_end = body.len();
+    if quoted.is_empty() {
+        m.insert("fallback".into(), json!([s_start, s_end]));
+    } else {
+        if quoted.len() > 1 {
+            m.insert("replies".into(), json!(quoted.iter().map(|q| q.id).collect::<Vec<_>>()));
+        }
+        if !answers.is_empty() {
+            m.insert("answers".into(), json!(answers));
+        }
+        m.insert("fallback".into(), json!([0, prefix.len()]));
+        m.insert("fallbacks".into(), json!([[0, prefix.len()], [s_start, s_end]]));
     }
-    m.insert("fallback".into(), json!([0, prefix.len()]));
     (body, Some(Value::Object(m)))
 }
 
 /// Whether a reply's `meta` fits the hub's limit (checked before it is
 /// queued, so the composer can say so): the largest it can become.
 pub fn fits(r: &ReplyMeta) -> bool {
-    let v = json!({ "replies": r.replies, "answers": r.answers, "fallback": [0, u32::MAX] });
-    serde_json::to_vec(&v).map(|b| b.len() <= META_MAX).unwrap_or(false)
+    fits_with_question(r, None)
+}
+
+pub fn fits_with_question(r: &ReplyMeta, q: Option<&QuestionMeta>) -> bool {
+    let mut m = serde_json::Map::new();
+    if !r.replies.is_empty() {
+        m.insert("replies".into(), json!(r.replies));
+    }
+    if !r.answers.is_empty() {
+        m.insert("answers".into(), json!(r.answers));
+    }
+    if let Some(q) = q {
+        let mut q_obj = serde_json::Map::new();
+        q_obj.insert("options".into(), json!(q.options));
+        if q.multiple {
+            q_obj.insert("multiple".into(), json!(true));
+        }
+        m.insert("question".into(), Value::Object(q_obj));
+        m.insert("fallback".into(), json!([u32::MAX, u32::MAX]));
+        m.insert("fallbacks".into(), json!([[0, u32::MAX], [u32::MAX, u32::MAX]]));
+    } else {
+        m.insert("fallback".into(), json!([0, u32::MAX]));
+    }
+    serde_json::to_vec(&Value::Object(m)).map(|b| b.len() <= META_MAX).unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -437,5 +656,78 @@ mod tests {
         assert!(fits(&ReplyMeta { replies: vec!["a".repeat(32); 50], answers: vec![] }));
         let big = Answer { question: "q".repeat(32), picked: (0..10).map(|i| format!("{i}{}", "x".repeat(99))).collect() };
         assert!(!fits(&ReplyMeta { replies: vec![], answers: vec![big; 5] }));
+    }
+
+    #[test]
+    fn outgoing_question_options_roundtrip_and_validate() {
+        let q = |id, body, card| Quoted { id, body, card };
+        // Validation parity (trims, Unicode scalar count, duplicates, control chars)
+        let ok = validate_question(&QuestionMeta {
+            options: vec!["  🚀".repeat(1).trim().into(), "🚀".repeat(100)],
+            multiple: true,
+        })
+        .unwrap();
+        assert_eq!(ok.options[0], "🚀");
+        assert_eq!(ok.options[1].chars().count(), 100);
+        assert!(validate_question(&QuestionMeta { options: vec!["one".into()], multiple: false }).is_err());
+        assert!(validate_question(&QuestionMeta { options: vec!["a".into(), "A".into()], multiple: false }).is_err());
+        assert!(validate_question(&QuestionMeta { options: vec!["a".into(), "b\nc".into()], multiple: false }).is_err());
+        assert!(validate_question(&QuestionMeta { options: vec!["a".into(), "🚀".repeat(101)], multiple: false }).is_err());
+
+        // Standalone 2-10 options (multi-byte Unicode body & labels): single fallback only, identical to Orgtree
+        let card = QuestionMeta { options: vec!["🚀 Tonight".into(), "📅 Monday".into()], multiple: false };
+        let (body, meta) = outgoing_with_question("מה עדיף? 🤔", &[], &[], Some(&card), true);
+        let meta = meta.unwrap();
+        assert!(meta.get("fallbacks").is_none(), "standalone options omit fallbacks: {meta}");
+        assert!(meta["question"].get("multiple").is_none(), "multiple=false omitted");
+        let (shown_text, parsed) = incoming(&body, Some("question"), None, Some(&meta));
+        assert_eq!(shown_text, "מה עדיף? 🤔");
+        assert_eq!(parsed.question, Some(card.clone()));
+        assert!(parsed.has_fallback());
+
+        // Empty text + file/sketch + standalone 2-10 options
+        let (empty_body, empty_meta) = outgoing_with_question("", &[], &[], Some(&card), true);
+        let (empty_shown, empty_parsed) = incoming(&empty_body, Some("question"), None, empty_meta.as_ref());
+        assert_eq!(empty_shown, "");
+        assert_eq!(empty_parsed.question, Some(card.clone()));
+
+        // Dual-range: 2-10 options + multi-reply + picked answer
+        let picks = vec![Answer { question: "q1".into(), picked: vec!["Yes".into()] }];
+        let multi_card = QuestionMeta { options: vec!["Alpha".into(), "Beta".into()], multiple: true };
+        let (dual_body, dual_meta) = outgoing_with_question(
+            "Next step?",
+            &[q("q1", "Approve?", true), q("m2", "Notes", false)],
+            &picks,
+            Some(&multi_card),
+            true,
+        );
+        let dual_meta = dual_meta.unwrap();
+        assert!(dual_meta.get("fallbacks").is_some(), "dual-range emits fallbacks");
+        assert!(dual_meta.get("fallback").is_some(), "dual-range emits prefix fallback for <=1.7.6 compat");
+        let (dual_shown, dual_parsed) = incoming(&dual_body, Some("question"), Some("q1"), Some(&dual_meta));
+        assert_eq!(dual_shown, "Next step?");
+        assert_eq!(dual_parsed.question, Some(multi_card.clone()));
+        assert_eq!(dual_parsed.replies, vec!["q1", "m2"]);
+        assert_eq!(dual_parsed.answers, picks);
+        assert!(dual_parsed.has_fallback());
+
+        // Hubchat <= 1.7.6 degradation: stripping `fallbacks` leaves `fallback` + `question` readable
+        let mut legacy_meta = dual_meta.clone();
+        legacy_meta.as_object_mut().unwrap().remove("fallbacks");
+        let (legacy_shown, legacy_parsed) = incoming(&dual_body, Some("question"), Some("q1"), Some(&legacy_meta));
+        assert!(legacy_shown.contains("Next step?") && legacy_shown.contains("1. Alpha"));
+        assert_eq!(legacy_parsed.question, Some(multi_card.clone()));
+
+        // Hub without `meta` feature omits meta and keeps readable plain-text suffix
+        let (no_meta_body, no_meta) = outgoing_with_question("Pick?", &[], &[], Some(&card), false);
+        assert!(no_meta.is_none());
+        assert!(no_meta_body.contains("Pick one:\n1. 🚀 Tonight\n2. 📅 Monday"));
+
+        // META_MAX check catches giant 4-byte Unicode options
+        let giant = QuestionMeta {
+            options: (0..10).map(|i| format!("{i}{}", "🚀".repeat(99))).collect(),
+            multiple: true,
+        };
+        assert!(!fits_with_question(&ReplyMeta::default(), Some(&giant)));
     }
 }
