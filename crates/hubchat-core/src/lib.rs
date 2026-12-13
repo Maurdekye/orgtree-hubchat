@@ -14,6 +14,7 @@ pub mod hub_v2;
 pub mod identity;
 pub mod kinds;
 pub mod link;
+pub mod local_net;
 pub mod media;
 pub mod recovery;
 pub mod rt;
