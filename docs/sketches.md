@@ -40,7 +40,15 @@ hubchat-take-in-itamar-s-sketch-sketch-on-it-fea; approved "keep Attach").
 - Pan/Crop: the handles grow or shrink the page (100..2000 px a side); dragging inside moves all content, the
   picture included.
 - **Attach** puts the PNG in the message box (and, for a picture from a message, a reply to it; never text);
-  the user sends as with any attachment. The sheet closes only once the box took it.
+  the user sends as with any attachment. The sheet closes only once the box took it. Attach is guarded by a
+  synchronous re-entry ref, commits any active in-place pin/text edit synchronously before export, releases each
+  offscreen canvas immediately after `toBlob`, and bounds export + native save with `ATTACH_TIMEOUT_MS` (20 s) and an
+  `AbortSignal` so a stalled `toBlob` or Android IPC never spins on "Attaching…" forever and a late completion cannot
+  attach a ghost copy or close a newer sheet. `SketchHost` keys each open sheet by monotonic request id (`useSketchEntry`
+  / `closeSketch`) and resets `busy` before `onClose()`. On Android, attaching does not call `ta.current?.focus()`
+  behind the closing sheet (desktop keeps composer focus unchanged), and `openSketch` keeps its double-tap guard latched
+  across `ImageViewer`'s async `history.back()` → `popstate` handoff with a bounded fallback that removes the listener
+  and closes the viewer if WebView skips `popstate`.
 
 ## Rules
 
@@ -80,6 +88,10 @@ hubchat-take-in-itamar-s-sketch-sketch-on-it-fea; approved "keep Attach").
 - `node --test tools/sketch.test.ts`: the rules, crafted PNGs included (CI: build-linux).
 - `node --test tools/sketch-input.test.ts`: which input makes a gesture, from each engine's exact sequences
   (WebKitGTK touch, Chromium touch, pen, mouse; CI: build-linux). Nothing here runs WebKitGTK itself.
+- `node --test tools/mobile-sketch-attach.test.mjs`: headless real-module lifecycle tests for mobile/desktop Sketch
+  Attach (bounded `savePasted` and `toBlob` timeouts, late-completion isolation, rapid double-tap guard, per-request
+  `SketchHost` isolation, Android `openSketch` `popstate` double-tap/fallback, Android vs desktop composer focus, and
+  committing an active pin note on Attach).
 - `node tools/proof-sketch-touch.mjs [repo]`: touch in the mounted sheet (Session 0 Electron): CDP touch (Chromium's
   pointers plus touch events) and WebKitGTK's sequence replayed as synthetic touch events plus the late mouse press.
 - `node tools/proof-sketch-textsize.mjs [repo]`: Text size in the mounted sheet (Session 0 Electron, desktop and phone).

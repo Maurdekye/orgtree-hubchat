@@ -2,7 +2,7 @@
 // m1911c31de362), from the viewer's caption and from the attachment menu (bubble right-click / Android long-press,
 // the zoomed viewer, Contact info). Both read the preview's own bytes (lib/images.ts): no second fetch. docs/sketches.md
 import { type Attachment, type Message } from "../api";
-import { previewBlob } from "./images";
+import { closeImage, previewBlob } from "./images";
 import { readTextChunk } from "./pngmeta";
 import { carriedPicture, hasBox, parseDoc, reopenable, requestSketch, scanSketch, SCAN_MAX, sketchOf, SKETCH_KEY, usablePicture, type SketchDoc } from "./sketch";
 import { toast } from "./toast";
@@ -38,6 +38,7 @@ export async function openSketch(m: Message, a: Attachment, leave?: { close: () 
   // one press, one sheet (a double tap on Android would otherwise go back twice)
   if (opening || !hasBox(m.peer)) return;
   opening = true;
+  let handoffPending = false;
   try {
     const got = await docOf(m, a);
     let open: () => void;
@@ -51,12 +52,39 @@ export async function openSketch(m: Message, a: Attachment, leave?: { close: () 
       const url = URL.createObjectURL(await previewBlob(m, a));
       open = () => requestSketch({ peer: m.peer, mode: "over", url, name: a.name, reply: m.id });
     }
-    if (leave?.android) window.addEventListener("popstate", () => setTimeout(open, 0), { once: true });
+    if (leave?.android) {
+      // Keep `opening` latched across the async history.back() -> popstate handoff so a double-tap cannot
+      // traverse back twice; fall back cleanly if WebView skips popstate so the listener never leaks.
+      handoffPending = true;
+      let done = false;
+      const finish = (fromFallback: boolean) => {
+        if (done) return;
+        done = true;
+        window.removeEventListener("popstate", onPop);
+        clearTimeout(fallback);
+        opening = false;
+        if (fromFallback) closeImage();
+        setTimeout(open, 0);
+      };
+      const onPop = () => finish(false);
+      const fallback = setTimeout(() => finish(true), 250);
+      window.addEventListener("popstate", onPop, { once: true });
+      try {
+        leave.close();
+      } catch (e) {
+        done = true;
+        clearTimeout(fallback);
+        window.removeEventListener("popstate", onPop);
+        handoffPending = false;
+        throw e;
+      }
+      return;
+    }
     leave?.close();
-    if (!leave?.android) open();
+    open();
   } catch (e) {
     toast("Can't open the picture: " + errText(e));
   } finally {
-    opening = false;
+    if (!handoffPending) opening = false;
   }
 }

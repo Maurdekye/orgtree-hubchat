@@ -118,41 +118,83 @@ export async function usablePicture(pic: Uint8Array, decode: (b: Blob) => Promis
 /** A sketch png Hubchat can open again: drawn on a blank page, or over a picture it carries. */
 export const reopenable = (doc: SketchDoc | null, png: Uint8Array): doc is SketchDoc => !!doc && (!doc.over || !!carriedPicture(doc, png));
 
+/** Maximum time Attach waits for export + native save before surfacing a retryable error. */
+export const ATTACH_TIMEOUT_MS = 20_000;
+
 /** The sketch as a png at scale `k` (1: the page's own size): the picture under it at `p.bg`, the shapes, the shapes'
  *  chunk and, over a picture, the picture itself as drawn (JPEG for a photo; skipped above PICTURE_MAX, and then the
  *  sketch does not open again). ONE renderer for the sheet's Attach and the proof fixture. */
 export async function exportSketch(p: { w: number; h: number; bg: Bg | null; strokes: Stroke[] }, picture: CanvasImageSource | null,
-  pictureType: string | undefined, k: number): Promise<{ png: Uint8Array; w: number; h: number }> {
+  pictureType: string | undefined, k: number, signal?: AbortSignal): Promise<{ png: Uint8Array; w: number; h: number }> {
+  const abortErr = () => (signal?.reason instanceof Error ? signal.reason : new Error("cancelled"));
+  const checkAbort = () => { if (signal?.aborted) throw abortErr(); };
+  checkAbort();
   const w = Math.max(1, Math.round(p.w * k)), h = Math.max(1, Math.round(p.h * k));
-  const toPng = (c: HTMLCanvasElement, type = "image/png", q?: number) => new Promise<Uint8Array>((res, rej) =>
-    c.toBlob((b) => (b ? b.arrayBuffer().then((x) => res(new Uint8Array(x)), rej) : rej(new Error("couldn't make the picture"))), type, q));
-  const c = document.createElement("canvas");
-  c.width = w; c.height = h;
-  const g = c.getContext("2d")!;
-  g.scale(k, k);
-  g.fillStyle = "#ffffff"; g.fillRect(0, 0, p.w, p.h);
-  if (picture && p.bg) g.drawImage(picture, p.bg.x, p.bg.y, p.bg.w, p.bg.h);
-  for (const s of p.strokes) paintStroke(g, s);
+  const toPng = (c: HTMLCanvasElement, type = "image/png", q?: number) => new Promise<Uint8Array>((res, rej) => {
+    if (signal?.aborted) { rej(abortErr()); return; }
+    let settled = false;
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      signal?.removeEventListener("abort", onAbort);
+      fn();
+    };
+    const onAbort = () => finish(() => rej(abortErr()));
+    signal?.addEventListener("abort", onAbort, { once: true });
+    c.toBlob(
+      (b) => {
+        if (settled) return;
+        if (!b) { finish(() => rej(new Error("couldn't make the picture"))); return; }
+        b.arrayBuffer().then(
+          (x) => finish(() => res(new Uint8Array(x))),
+          (e) => finish(() => rej(e)),
+        );
+      },
+      type,
+      q,
+    );
+  });
   const scale = (q: Pt) => ({ x: Math.round(q.x * k * 10) / 10, y: Math.round(q.y * k * 10) / 10 });
-  // the picture under it, as drawn (at this scale, on white like the page): the sketch can then open again anywhere
+  // Encode and release the carried picture canvas before allocating the full export canvas so Android WebView
+  // never holds two MAX_SIDE RGBA backing stores at once.
   let base: Uint8Array | null = null, bg: Bg | undefined;
   if (picture && p.bg) {
     const pc = document.createElement("canvas");
     pc.width = Math.max(1, Math.min(MAX_SIDE, Math.round(p.bg.w * k))); pc.height = Math.max(1, Math.min(MAX_SIDE, Math.round(p.bg.h * k)));
-    const pg2 = pc.getContext("2d")!;
-    pg2.fillStyle = "#ffffff"; pg2.fillRect(0, 0, pc.width, pc.height);
-    pg2.drawImage(picture, 0, 0, pc.width, pc.height);
-    const photo = /jpe?g|webp|heic|avif/i.test(pictureType ?? "");
-    base = photo ? await toPng(pc, "image/jpeg", 0.9) : await toPng(pc);
-    if (base.length > PICTURE_MAX) base = await toPng(pc, "image/jpeg", 0.8);
-    if (base.length > PICTURE_MAX) base = null;
-    if (base) bg = { x: Math.round(p.bg.x * k * 10) / 10, y: Math.round(p.bg.y * k * 10) / 10, w: Math.round(p.bg.w * k * 10) / 10, h: Math.round(p.bg.h * k * 10) / 10 };
+    try {
+      const pg2 = pc.getContext("2d");
+      if (!pg2) throw new Error("couldn't make the picture");
+      pg2.fillStyle = "#ffffff"; pg2.fillRect(0, 0, pc.width, pc.height);
+      pg2.drawImage(picture, 0, 0, pc.width, pc.height);
+      const photo = /jpe?g|webp|heic|avif/i.test(pictureType ?? "");
+      base = photo ? await toPng(pc, "image/jpeg", 0.9) : await toPng(pc);
+      if (base.length > PICTURE_MAX) base = await toPng(pc, "image/jpeg", 0.8);
+      if (base.length > PICTURE_MAX) base = null;
+      if (base) bg = { x: Math.round(p.bg.x * k * 10) / 10, y: Math.round(p.bg.y * k * 10) / 10, w: Math.round(p.bg.w * k * 10) / 10, h: Math.round(p.bg.h * k * 10) / 10 };
+    } finally {
+      pc.width = 0; pc.height = 0;
+    }
   }
+  checkAbort();
+  const c = document.createElement("canvas");
+  c.width = w; c.height = h;
+  let png: Uint8Array;
+  try {
+    const g = c.getContext("2d");
+    if (!g) throw new Error("couldn't make the picture");
+    g.scale(k, k);
+    g.fillStyle = "#ffffff"; g.fillRect(0, 0, p.w, p.h);
+    if (picture && p.bg) g.drawImage(picture, p.bg.x, p.bg.y, p.bg.w, p.bg.h);
+    for (const s of p.strokes) paintStroke(g, s);
+    png = await toPng(c);
+  } finally {
+    c.width = 0; c.height = 0;
+  }
+  checkAbort();
   // the shapes go inside the png: an agent reads exact positions, and Hubchat can open the sketch again
   const doc: SketchDoc = { v: 1, w, h, over: !!picture, ...(bg ? { bg } : {}), strokes: p.strokes.map((s) => ({ ...s, width: s.width * k, pts: s.pts.map(scale) })) };
   // the shapes chunk first after the header, then the picture: a reader that reads only a png's head (Orgtree's chats
   // panel) finds the shapes, and the picture chunk's header, before the picture's bytes
-  let png = await toPng(c);
   if (base) png = addChunk(png, PICTURE_CHUNK, base);
   png = addTextChunk(png, SKETCH_KEY, ascii(JSON.stringify(doc)));
   return { png, w, h };
@@ -255,28 +297,44 @@ export type Bg = { x: number; y: number; w: number; h: number };
 export type Attached = { source: string };
 /** The message box of a chat takes the result: it attaches the png (rejecting with a reason it can show) and adds the
  *  reply. Pin notes never go into the text (user 2026-12-07 ma72307ab8a62): they travel in the png's shapes chunk,
- *  where Orgtree reads them for an agent. The sheet stays open until this resolves. */
-export type SketchTaker = (png: File, reply: string | null, made: Made) => Promise<void>;
+ *  where Orgtree reads them for an agent. The sheet stays open until this resolves (or `signal` aborts). */
+export type SketchTaker = (png: File, reply: string | null, made: Made, signal?: AbortSignal) => Promise<void>;
 /** What a taken sketch was made from, so the message box can open it again before it is sent. */
 export type Made = { doc: SketchDoc; picture?: { blob: Blob; name: string; bg: Bg }; replaces?: Attached };
+/** Each opened sheet carries a unique monotonic id so SketchHost never reuses stale state across same-peer requests. */
+export type SketchEntry = { id: number; req: SketchRequest };
 
-let request: SketchRequest | null = null;
+let entrySeq = 0;
+let entry: SketchEntry | null = null;
 const boxes = new Map<string, SketchTaker>();
 const subs = new Set<() => void>();
 const notify = () => subs.forEach((f) => f());
 const subscribe = (f: () => void) => { subs.add(f); return () => { subs.delete(f); }; };
 
 function drop(): void {
+  const request = entry?.req ?? null;
   if (request?.mode === "over") URL.revokeObjectURL(request.url);
   if (request?.mode === "edit" && request.picture) URL.revokeObjectURL(request.picture.url);
-  request = null;
+  entry = null;
 }
-export function requestSketch(r: SketchRequest | null): void { drop(); request = r; notify(); }
-export function useSketchRequest(): SketchRequest | null { return useSyncExternalStore(subscribe, () => request); }
+export function requestSketch(r: SketchRequest | null): void {
+  drop();
+  entry = r ? { id: ++entrySeq, req: r } : null;
+  notify();
+}
+/** Close the active sheet, or only the specific `id` so a stale completion cannot dismiss a newer sheet. */
+export function closeSketch(id?: number): void {
+  if (!entry) return;
+  if (id !== undefined && entry.id !== id) return;
+  drop();
+  notify();
+}
+export function useSketchEntry(): SketchEntry | null { return useSyncExternalStore(subscribe, () => entry); }
+export function useSketchRequest(): SketchRequest | null { return useSyncExternalStore(subscribe, () => entry?.req ?? null); }
 /** A chat's message box is on screen and takes sketches; the returned function unregisters it. */
 export function registerBox(peer: string, take: SketchTaker): () => void {
   boxes.set(peer, take); notify();
-  return () => { if (boxes.get(peer) === take) boxes.delete(peer); if (request?.peer === peer) drop(); notify(); };
+  return () => { if (boxes.get(peer) === take) boxes.delete(peer); if (entry?.req.peer === peer) drop(); notify(); };
 }
 export const sketchTaker = (peer: string): SketchTaker | undefined => boxes.get(peer);
 export const hasBox = (peer: string): boolean => boxes.has(peer);

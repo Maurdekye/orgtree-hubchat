@@ -11,9 +11,9 @@ import { errText } from "../lib/native";
 import { SketchInput, type ClientPt, type TouchIn } from "../lib/sketchInput";
 import { Icon, type IconName } from "../lib/icons";
 import {
-  COLORS, exportSketch, extendInPlace, LABEL_FAMILY, LABEL_MAX, LABEL_WEIGHT, labelGeom, MAX_SIDE, nextPin, paintStroke, PICTURE_PIXELS_MAX, requestSketch, sheetSize, sketchName, sketchTaker, strokeWidth,
+  ATTACH_TIMEOUT_MS, closeSketch, COLORS, exportSketch, extendInPlace, LABEL_FAMILY, LABEL_MAX, LABEL_WEIGHT, labelGeom, MAX_SIDE, nextPin, paintStroke, PICTURE_PIXELS_MAX, sheetSize, sketchName, sketchTaker, strokeWidth,
   TEXT_SIZE_DEFAULT, TEXT_SIZES, textSizeOf, WIDTHS,
-  useSketchRequest, type Bg, type Pt, type SketchDoc, type SketchRequest, type Stroke, type Tool,
+  useSketchEntry, type Bg, type Pt, type SketchDoc, type SketchRequest, type Stroke, type Tool,
 } from "../lib/sketch";
 import { useBackCloses } from "./HubHelp";
 import { Modal, ModalHead, usePlatform } from "./ui";
@@ -28,10 +28,29 @@ const HAS_WIDTH = (t: SheetTool) => t === "pen" || t === "line" || t === "arrow"
 export const SEND_MAX = 12 * 1024 * 1024;
 const MIN_SIDE = 100;
 
-/** The sheet for the open request, if any. */
+/** The sheet for the open request, if any. Keyed by monotonic request id so a fresh request never inherits state. */
 export function SketchHost() {
-  const r = useSketchRequest();
-  return r ? <Sketch key={r.peer + "/" + r.mode} req={r} onClose={() => requestSketch(null)} /> : null;
+  const e = useSketchEntry();
+  return e ? <Sketch key={e.id} req={e.req} onClose={() => closeSketch(e.id)} /> : null;
+}
+
+function raceAbort<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
+  const err = () => (signal.reason instanceof Error ? signal.reason : new Error("cancelled"));
+  if (signal.aborted) {
+    void p.catch(() => {});
+    return Promise.reject(err());
+  }
+  return new Promise<T>((res, rej) => {
+    const onAbort = () => {
+      void p.catch(() => {});
+      rej(err());
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    p.then(
+      (v) => { signal.removeEventListener("abort", onAbort); res(v); },
+      (e) => { signal.removeEventListener("abort", onAbort); rej(e); },
+    );
+  });
 }
 
 const TITLE = { blank: "Sketch", over: "Sketch on it", edit: "Edit sketch" } as const;
@@ -140,6 +159,18 @@ export function Sketch({ req, onClose }: { req: SketchRequest; onClose: () => vo
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const attachingRef = useRef(false);
+  const attachAbortRef = useRef<AbortController | null>(null);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      attachingRef.current = false;
+      attachAbortRef.current?.abort(new Error("closed"));
+      attachAbortRef.current = null;
+    };
+  }, []);
   const strokes = pg?.strokes ?? [];
 
   useEffect(() => {
@@ -234,18 +265,22 @@ export function Sketch({ req, onClose }: { req: SketchRequest; onClose: () => vo
     if (ed.tool === "pin") s.n = nextPin(p.strokes);
     return s;
   };
-  const finishEdit = (ed: Editing | null, keep: boolean) => {
-    setEditing(null);
-    if (!ed || !keep || !pg) return;
-    const s = editStroke(ed, pg);
+  const appliedEdit = (ed: Editing, p: Page): Page => {
+    const s = editStroke(ed, p);
     if (ed.index !== null) {
-      const old = strokes[ed.index]!;
-      if (((old.text ?? "") === (s.text ?? "") && old.width === s.width) || (old.tool === "text" && !s.text)) return;
-      commit(strokes.map((x, i) => (i === ed.index ? s : x)));
-      return;
+      const old = p.strokes[ed.index]!;
+      if (((old.text ?? "") === (s.text ?? "") && old.width === s.width) || (old.tool === "text" && !s.text)) return p;
+      return { ...p, strokes: p.strokes.map((x, i) => (i === ed.index ? s : x)) };
     }
-    if (ed.tool === "text" && !s.text) return;
-    commit([...strokes, s]);
+    if (ed.tool === "text" && !s.text) return p;
+    return { ...p, strokes: [...p.strokes, s] };
+  };
+  const finishEdit = (ed: Editing | null, keep: boolean): Page | null => {
+    setEditing(null);
+    if (!ed || !keep || !pg) return pg;
+    const next = appliedEdit(ed, pg);
+    if (next !== pg) step(pg, next);
+    return next;
   };
   /** Deletes the pin at `index`; the pins after it move down a number (user 14:30Z). */
   const deletePin = (index: number) => {
@@ -358,12 +393,11 @@ export function Sketch({ req, onClose }: { req: SketchRequest; onClose: () => vo
     };
   }, [hasPage]);
 
-  const make = async (): Promise<{ png: File; scaled: boolean; doc: SketchDoc }> => {
+  const make = async (p: Page, signal?: AbortSignal): Promise<{ png: File; scaled: boolean; doc: SketchDoc }> => {
     const over = req.mode === "over" ? req.name : req.mode === "edit" ? req.picture?.name ?? null : null;
     const name = sketchName(over, new Date());
-    const p = pg!;
     for (let k = 1; ; k *= 0.75) {
-      const { png, w, h } = await exportSketch(p, picture.current, pictureBlob.current?.type, k);
+      const { png, w, h } = await exportSketch(p, picture.current, pictureBlob.current?.type, k, signal);
       if (png.length <= SEND_MAX || Math.max(w, h) < 600) {
         if (png.length > SEND_MAX) throw new Error("the sketch is too large to send");
         return { png: new File([png as BlobPart], name, { type: "image/png" }), scaled: k < 1, doc: { v: 1, w: p.w, h: p.h, over: !!picture.current, strokes: p.strokes } };
@@ -371,20 +405,44 @@ export function Sketch({ req, onClose }: { req: SketchRequest; onClose: () => vo
     }
   };
   const attach = async () => {
-    if (busy || !pg) return;
-    if (editing) finishEdit(editing, true);
+    if (attachingRef.current || busy || !pg) return;
+    const page = editing ? finishEdit(editing, true) ?? pg : pg;
     const take = sketchTaker(req.peer);
     if (!take) { setErr("That chat's message box is closed: the sketch has nowhere to go."); return; }
+    const ac = new AbortController();
+    attachAbortRef.current = ac;
+    attachingRef.current = true;
     setBusy(true); setErr(null);
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      ac.abort(new Error("timed out"));
+    }, ATTACH_TIMEOUT_MS);
     try {
-      const { png, scaled, doc } = await make();
+      const { png, scaled, doc } = await raceAbort(make(page, ac.signal), ac.signal);
+      if (ac.signal.aborted || !mountedRef.current) return;
       if (scaled) setNote("Made smaller to send.");
       const over = req.mode === "over" ? req.name : req.mode === "edit" ? req.picture?.name : undefined;
       const attached = req.mode === "blank" ? undefined : req.attached;
-      const made = { doc, ...(pictureBlob.current && over && pg.bg ? { picture: { blob: pictureBlob.current, name: over, bg: pg.bg } } : {}), ...(attached ? { replaces: attached } : {}) };
-      await take(png, req.mode === "blank" ? null : req.reply, made);
+      const made = { doc, ...(pictureBlob.current && over && page.bg ? { picture: { blob: pictureBlob.current, name: over, bg: page.bg } } : {}), ...(attached ? { replaces: attached } : {}) };
+      await raceAbort(take(png, req.mode === "blank" ? null : req.reply, made, ac.signal), ac.signal);
+      if (ac.signal.aborted || !mountedRef.current) return;
+      attachingRef.current = false;
+      setBusy(false);
       onClose();
-    } catch (e) { setErr("Couldn't attach the sketch: " + errText(e)); setBusy(false); }
+    } catch (e) {
+      if (!mountedRef.current) return;
+      attachingRef.current = false;
+      setErr(timedOut ? "Couldn't attach the sketch: timed out. Try again." : "Couldn't attach the sketch: " + errText(e));
+      setBusy(false);
+    } finally {
+      clearTimeout(timer);
+      if (attachAbortRef.current === ac) attachAbortRef.current = null;
+      if (mountedRef.current && ac.signal.aborted) {
+        attachingRef.current = false;
+        setBusy(false);
+      }
+    }
   };
   const canAttach = !!pg && !busy && (req.mode === "blank" || dirty || editing !== null);
 
@@ -486,7 +544,7 @@ export function Sketch({ req, onClose }: { req: SketchRequest; onClose: () => vo
     <div className="modal-f sk-foot">
       {status}
       <button type="button" className="btn ghost" onClick={() => close()}>{asked ? "Discard sketch?" : "Cancel"}</button>
-      <button type="button" className="btn primary" disabled={!canAttach} onClick={() => void attach()}>{busy ? "Attaching…" : "Attach"}</button>
+      <button type="button" className="btn primary" disabled={!canAttach} onMouseDown={keepField} onClick={() => void attach()}>{busy ? "Attaching…" : "Attach"}</button>
     </div>
   );
 

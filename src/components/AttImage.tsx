@@ -50,9 +50,6 @@ export function AttImage({ a, m, fallback }: { a: Attachment; m: Message; fallba
   );
 }
 
-/** Android: the open viewer's history entry. */
-let entry: string | null = null;
-
 /** Mounted once per layout: the image a bubble opened, if any. */
 export function ImageViewer() {
   const s = useShownImage();
@@ -84,12 +81,12 @@ function Viewer({ m, a }: { m: Message; a: Attachment }) {
       // its own history entry, so the system back button closes it: pushed
       // once per opening (effects may run twice), keeping the screen's depth
       const id = m.id + "/" + a.local_id;
-      if (entry !== id) { entry = id; history.pushState({ ...(history.state || {}), hcImage: id }, ""); }
+      if (history.state?.hcImage !== id) history.pushState({ ...(history.state || {}), hcImage: id }, "");
       // Back with the picture's menu open closes the menu only: the entry Back used is put back, so the
       // next Back closes the viewer
       const pop = () => {
         if (menuIsOpen()) { closeMenu(); history.pushState({ ...(history.state || {}), hcImage: id }, ""); return; }
-        entry = null; closeImage();
+        closeImage();
       };
       window.addEventListener("popstate", pop);
       return () => window.removeEventListener("popstate", pop);
