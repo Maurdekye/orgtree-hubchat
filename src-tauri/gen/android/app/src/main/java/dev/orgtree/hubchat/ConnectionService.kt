@@ -89,6 +89,13 @@ class ConnectionService : Service() {
     @JvmStatic external fun pushModeChanged()
     @JvmStatic external fun pushForeground(on: String)
     @JvmStatic external fun photoCaptureResult(requestId: String, status: String, payload: String)
+    @JvmStatic external fun localNetworkPermissionResult(requestId: String, state: String)
+
+    @JvmStatic fun localNetworkPermission(): String =
+      appContext?.let { LocalNetworkPermission.check(it) } ?: LocalNetworkPermissionPolicy.STATE_NOT_NEEDED
+
+    @JvmStatic fun requestLocalNetworkPermission(requestId: String): String =
+      appContext?.let { LocalNetworkPermission.request(it, requestId) } ?: LocalNetworkPermissionPolicy.STATE_NOT_NEEDED
 
     @JvmStatic fun isPushActive(): String =
       if (appContext?.let { PushController.cachedActive(it) } == true) "1" else "0"
@@ -417,6 +424,9 @@ class ConnectionService : Service() {
         )
         "open_tailscale" -> listOfNotNull(ctx.packageManager.getLaunchIntentForPackage(ts))
         "wifi_settings" -> listOf(Intent(android.provider.Settings.ACTION_WIFI_SETTINGS))
+        "app_settings" -> listOf(
+          Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + ctx.packageName)),
+        )
         // the Background connection category itself, else Hubchat's
         // notification page, else its app page (no categories before 8.0)
         "connection_notification" -> listOf(

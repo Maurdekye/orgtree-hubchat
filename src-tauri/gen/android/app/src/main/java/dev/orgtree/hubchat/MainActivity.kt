@@ -35,8 +35,17 @@ class MainActivity : TauriActivity() {
       PhotoCapture.onCameraResult(applicationContext, result.resultCode)
     }
 
+  private val localNetworkPermissionLauncher =
+    registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+      LocalNetworkPermission.onPermissionResult(this, granted)
+    }
+
   internal fun requestCameraPermission() {
     cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+  }
+
+  internal fun requestLocalNetworkPermission() {
+    localNetworkPermissionLauncher.launch(LocalNetworkPermissionPolicy.PERMISSION)
   }
 
   internal fun launchTakePhotoIntent(intent: Intent) {
@@ -51,6 +60,7 @@ class MainActivity : TauriActivity() {
     super.onCreate(savedInstanceState)
     activeRef = WeakReference(this)
     PhotoCapture.restoreState(savedInstanceState)
+    LocalNetworkPermission.restoreState(savedInstanceState)
     PhotoCapture.sweepOnStartup(applicationContext)
     followKeyboard()
     if (Build.VERSION.SDK_INT >= 33 &&
@@ -91,6 +101,9 @@ class MainActivity : TauriActivity() {
     inFront = true
     TransferService.foreground(this)
     ConnectionService.pushForeground("1")
+    // Notify the UI on activity resume as well as visibilitychange, so returning
+    // from split-screen or multi-window Android Settings re-checks permissions.
+    findWebView(window.decorView)?.evaluateJavascript("window.dispatchEvent(new Event('hc-resume'))", null)
     // an update that finished downloading while Hubchat was in the
     // background: Android's confirmation opens now (InstallReceiver)
     ConnectionService.pendingConfirm?.let {
@@ -108,11 +121,15 @@ class MainActivity : TauriActivity() {
   override fun onSaveInstanceState(outState: Bundle) {
     super.onSaveInstanceState(outState)
     PhotoCapture.saveState(outState)
+    LocalNetworkPermission.saveState(outState)
   }
 
   override fun onDestroy() {
     if (activeRef?.get() === this) activeRef = null
-    if (isFinishing) PhotoCapture.onActivityFinishing(applicationContext)
+    if (isFinishing) {
+      PhotoCapture.onActivityFinishing(applicationContext)
+      LocalNetworkPermission.onActivityFinishing(applicationContext)
+    }
     super.onDestroy()
   }
 

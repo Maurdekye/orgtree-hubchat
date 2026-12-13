@@ -30,13 +30,33 @@ object LocalNetworkPermissionPolicy {
     shouldShowRationale: Boolean,
     hasActivity: Boolean,
     lastPermanent: Boolean = false,
-  ): String = STATE_NOT_NEEDED
+  ): String {
+    if (sdkInt < MIN_SDK) return STATE_NOT_NEEDED
+    if (granted) return STATE_GRANTED
+    if (!askedBefore) return STATE_CAN_ASK
+    if (hasActivity) {
+      return if (shouldShowRationale) STATE_CAN_ASK else STATE_DENIED_PERMANENTLY
+    }
+    return if (lastPermanent) STATE_DENIED_PERMANENTLY else STATE_CAN_ASK
+  }
 
   fun onPermissionResult(
     sdkInt: Int,
     granted: Boolean,
     shouldShowRationale: Boolean,
-  ): Outcome = Outcome(STATE_NOT_NEEDED, PrefsState(askedBefore = false, lastPermanent = false))
+  ): Outcome {
+    if (sdkInt < MIN_SDK) {
+      return Outcome(STATE_NOT_NEEDED, PrefsState(askedBefore = false, lastPermanent = false))
+    }
+    if (granted) {
+      return Outcome(STATE_GRANTED, PrefsState(askedBefore = false, lastPermanent = false))
+    }
+    val state = if (shouldShowRationale) STATE_CAN_ASK else STATE_DENIED_PERMANENTLY
+    return Outcome(
+      state = state,
+      prefs = PrefsState(askedBefore = true, lastPermanent = state == STATE_DENIED_PERMANENTLY),
+    )
+  }
 
   fun onChecked(
     sdkInt: Int,
@@ -44,5 +64,26 @@ object LocalNetworkPermissionPolicy {
     prefs: PrefsState,
     shouldShowRationale: Boolean,
     hasActivity: Boolean,
-  ): Outcome = Outcome(STATE_NOT_NEEDED, prefs)
+  ): Outcome {
+    if (sdkInt < MIN_SDK) {
+      return Outcome(STATE_NOT_NEEDED, PrefsState(askedBefore = false, lastPermanent = false))
+    }
+    if (granted) {
+      return Outcome(STATE_GRANTED, PrefsState(askedBefore = false, lastPermanent = false))
+    }
+    val state = resolveState(
+      sdkInt = sdkInt,
+      granted = false,
+      askedBefore = prefs.askedBefore,
+      shouldShowRationale = shouldShowRationale,
+      hasActivity = hasActivity,
+      lastPermanent = prefs.lastPermanent,
+    )
+    val nextPrefs = if (hasActivity && prefs.askedBefore) {
+      PrefsState(askedBefore = true, lastPermanent = state == STATE_DENIED_PERMANENTLY)
+    } else {
+      prefs
+    }
+    return Outcome(state, nextPrefs)
+  }
 }
