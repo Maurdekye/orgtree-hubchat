@@ -22,7 +22,7 @@ registerHooks({
   },
 });
 
-const { cardStates, pickedFor } = await import("../src/lib/questions.ts");
+const { answerNotes, cardStates, pickedFor } = await import("../src/lib/questions.ts");
 
 const repoFile = (rel: string) => new URL("../" + rel, import.meta.url);
 const readRepo = (rel: string) => readFileSync(repoFile(rel), "utf8");
@@ -200,6 +200,52 @@ test("pickedFor highlights exact 'Answer: <opt>' replies from agents without met
   if (st?.st === "answered") {
     assert.deepEqual(st.picked, ["Yes, ship it"]);
   }
+
+  // Overlapping comma-containing option labels: ["A", "B", "A, B"] with multiple=true.
+  // "Answer: A, B, A" has exactly one legal distinct-label decomposition (["A, B", "A"]).
+  const overlapCard = { options: ["A", "B", "A, B"], multiple: true };
+  const overlapReordered = { options: ["A, B", "A", "B"], multiple: true };
+  const overlapReply = msg({ id: "a-ov1", outgoing: false, reply_to: "q-ov", body: "Answer: A, B, A", received_at: "2026-12-13T10:02:00.000Z" });
+  assert.deepEqual(pickedFor(overlapReply, "q-ov", overlapCard), ["A", "A, B"]);
+  assert.deepEqual(pickedFor(overlapReply, "q-ov", overlapReordered), ["A, B", "A"]);
+
+  const overlapOutgoing = msg({
+    id: "q-ov",
+    outgoing: true,
+    kind: "question",
+    body: "Pick overlapping",
+    question: overlapCard,
+    received_at: "2026-12-13T10:00:00.000Z",
+  });
+  const ovStates = cardStates([overlapOutgoing, overlapReply]);
+  const ovSt = ovStates.get("q-ov");
+  assert.equal(ovSt?.st, "answered");
+  if (ovSt?.st === "answered") {
+    assert.deepEqual(ovSt.picked, ["A", "A, B"]);
+  }
+  const ovNotes = answerNotes([overlapOutgoing, overlapReply], ovStates).get("a-ov1");
+  assert.deepEqual(ovNotes, [{ id: "q-ov", picked: ["A", "A, B"], skipped: false, counted: true }]);
+
+  // Both orderings of all three options yield the same unique option subset -> valid
+  const allThree = msg({ id: "a-ov2", reply_to: "q-ov", body: "Answer: A, B, A, B" });
+  assert.deepEqual(pickedFor(allThree, "q-ov", overlapCard), ["A", "B", "A, B"]);
+
+  // Reversed non-overlapping pair -> valid
+  const revPair = msg({ id: "a-ov3", reply_to: "q-ov", body: "Answer: B, A" });
+  assert.deepEqual(pickedFor(revPair, "q-ov", overlapCard), ["A", "B"]);
+
+  // Duplicate option remains invalid
+  const dupOpt = msg({ id: "a-ov4", reply_to: "q-ov", body: "Answer: A, A" });
+  assert.equal(pickedFor(dupOpt, "q-ov", overlapCard), null);
+
+  // Ambiguous plain reply ("A" + "B" vs "A, B") returns null regardless of option order;
+  // structured meta.answers and single-choice cards still resolve unambiguously.
+  const ambig = msg({ id: "a-ov5", reply_to: "q-ov", body: "Answer: A, B" });
+  assert.equal(pickedFor(ambig, "q-ov", overlapCard), null);
+  assert.equal(pickedFor(ambig, "q-ov", overlapReordered), null);
+  assert.deepEqual(pickedFor(ambig, "q-ov", { options: ["A", "B", "A, B"], multiple: false }), ["A, B"]);
+  const structured = msg({ id: "a-ov6", reply_to: "q-ov", body: "Answer: A, B", answers: [{ question: "q-ov", picked: ["A, B"] }] });
+  assert.deepEqual(pickedFor(structured, "q-ov", overlapCard), ["A, B"]);
 });
 
 test("toMessage preserves outgoing question metadata and answers.ts/cancelsend.ts wire draft_question", () => {

@@ -38,7 +38,8 @@ export function cardOf(m: Message): Card | null {
 
 /** Match a plain `"Answer: <opt1>, <opt2>"` reply (no `meta.answers`, e.g. from
  *  an Orgtree agent or hubtool) against exact card option labels, handling
- *  option labels that themselves contain `", "`. */
+ *  option labels that themselves contain `", "`. Returns null if no distinct-
+ *  option decomposition exists or if two distinct option subsets match. */
 function parsePlainAnswer(body: string, card: Card): string[] | null {
   const trimmed = body.trim();
   if (!trimmed.startsWith("Answer: ") || /[\r\n]/.test(trimmed)) return null;
@@ -47,30 +48,41 @@ function parsePlainAnswer(body: string, card: Card): string[] | null {
   if (!card.multiple) {
     return card.options.includes(rest) ? [rest] : null;
   }
+  const n = card.options.length;
+  if (n > MAX_OPTIONS || !card.options.every(okLabel) || new Set(card.options).size !== n) return null;
   // Exact decomposition of `rest` into distinct card options separated by ", ".
-  const dead = new Set<number>();
-  const dfs = (pos: number, used: Set<string>): string[] | null => {
-    if (pos === rest.length) return used.size > 0 ? [] : null;
-    if (dead.has(pos)) return null;
-    for (const opt of card.options) {
-      if (used.has(opt) || !rest.startsWith(opt, pos)) continue;
-      const after = pos + opt.length;
-      if (after === rest.length) {
-        return [opt];
-      }
-      if (rest.startsWith(", ", after)) {
-        used.add(opt);
-        const tail = dfs(after + 2, used);
-        used.delete(opt);
-        if (tail) return [opt, ...tail];
-      }
+  // Memoize visited states by (offset, usedMask) because reachability from
+  // `pos` depends on which options remain unused along the current path.
+  // Collect distinct final option subsets and reject ambiguity (> 1 subset).
+  const visited = new Set<string>();
+  const solutions = new Set<number>();
+  const dfs = (pos: number, usedMask: number): void => {
+    if (solutions.size > 1) return;
+    if (pos === rest.length) {
+      if (usedMask !== 0) solutions.add(usedMask);
+      return;
     }
-    dead.add(pos);
-    return null;
+    const key = `${pos}:${usedMask}`;
+    if (visited.has(key)) return;
+    visited.add(key);
+    for (let i = 0; i < n; i++) {
+      if ((usedMask & (1 << i)) !== 0) continue;
+      const opt = card.options[i];
+      if (!rest.startsWith(opt, pos)) continue;
+      const after = pos + opt.length;
+      const nextMask = usedMask | (1 << i);
+      if (after === rest.length) {
+        dfs(after, nextMask);
+      } else if (rest.startsWith(", ", after)) {
+        dfs(after + 2, nextMask);
+      }
+      if (solutions.size > 1) return;
+    }
   };
-  const found = dfs(0, new Set());
-  if (!found || !found.length) return null;
-  return card.options.filter((o) => found.includes(o));
+  dfs(0, 0);
+  if (solutions.size !== 1) return null;
+  const [mask] = solutions;
+  return card.options.filter((_, i) => (mask & (1 << i)) !== 0);
 }
 
 /** The labels a message picked on a card, if they are a valid answer to it. */

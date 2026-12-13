@@ -497,8 +497,10 @@ await group('O8-settlement-and-lockdown', async () => {
     mkMsg('m-ans-single', MAYA, 'Answer: Yes', { outgoing: false, state: 'received', reply_to: 'm-q-single', sec: 2 }),
     mkMsg('m-q-multi', MAYA, 'Choose platforms', { outgoing: true, state: 'read', kind: 'question', question: { options: ['Win', 'Mac', 'Linux'], multiple: true }, sec: 3 }),
     mkMsg('m-ans-multi', MAYA, 'Answer: Win, Linux', { outgoing: false, state: 'received', reply_to: 'm-q-multi', sec: 4 }),
-    mkMsg('m-q-skip', MAYA, 'Optional feedback?', { outgoing: true, state: 'read', kind: 'question', question: { options: ['A', 'B'], multiple: false }, sec: 5 }),
-    mkMsg('m-ans-skip', MAYA, '', { outgoing: false, state: 'received', reply_to: 'm-q-skip', sec: 6 }),
+    mkMsg('m-q-overlap', MAYA, 'Pick overlapping', { outgoing: true, state: 'read', kind: 'question', question: { options: ['A', 'B', 'A, B'], multiple: true }, sec: 5 }),
+    mkMsg('m-ans-overlap', MAYA, 'Answer: A, B, A', { outgoing: false, state: 'received', reply_to: 'm-q-overlap', sec: 6 }),
+    mkMsg('m-q-skip', MAYA, 'Optional feedback?', { outgoing: true, state: 'read', kind: 'question', question: { options: ['A', 'B'], multiple: false }, sec: 7 }),
+    mkMsg('m-ans-skip', MAYA, '', { outgoing: false, state: 'received', reply_to: 'm-q-skip', sec: 8 }),
   ];
   await act(async () => { await store.refreshAll(); emit({ type: 'chat_filled', peer: MAYA }); });
   await mountConv(MAYA);
@@ -507,10 +509,13 @@ await group('O8-settlement-and-lockdown', async () => {
   const singlePicked = [...(singleRow?.querySelectorAll('.q-opt.on') ?? [])].map(b => b.textContent.trim());
   const multiRow = document.getElementById('m-m-q-multi');
   const multiPicked = [...(multiRow?.querySelectorAll('.q-opt.on') ?? [])].map(b => b.textContent.trim());
+  const overlapRow = document.getElementById('m-m-q-overlap');
+  const overlapPicked = [...(overlapRow?.querySelectorAll('.q-opt.on') ?? [])].map(b => b.textContent.trim());
   const skipRow = document.getElementById('m-m-q-skip');
-  check('O8a Decision 4b settles outgoing cards from plain "Answer: <opt>" (single & multi) and empty-text skip',
+  check('O8a Decision 4b settles outgoing cards from plain "Answer: <opt>" (single, multi & overlapping comma labels) and empty-text skip',
     singleRow?.textContent?.includes('Answered') && JSON.stringify(singlePicked) === JSON.stringify(['Yes'])
     && multiRow?.textContent?.includes('Answered') && JSON.stringify(multiPicked) === JSON.stringify(['Win', 'Linux'])
+    && overlapRow?.textContent?.includes('Answered') && JSON.stringify(overlapPicked) === JSON.stringify(['A', 'A, B'])
     && skipRow?.textContent?.includes('Skipped'));
 
   // Lockdown chat keeps outgoing question card visible
