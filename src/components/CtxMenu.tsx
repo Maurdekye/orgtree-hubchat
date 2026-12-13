@@ -1,9 +1,13 @@
 // The right-click menu (desktop; lib/ctxmenu.ts): at the pointer, kept
 // inside the window, in the design's popover style (.pop). It never takes
 // the focus, so a text field keeps its caret and selection: the arrow keys,
-// Enter and Escape work through a window listener while it is open. A click
-// elsewhere, the mouse wheel, resizing or leaving the window closes it; a
-// scroll the app makes itself (older history loading, a new message) doesn't.
+// Enter and Escape work through a window listener while it is open. On
+// desktop, a click elsewhere, the mouse wheel, resizing or leaving the window
+// closes it; a scroll the app makes itself (older history loading, a new
+// message) doesn't. On mobile (android), it is a modal bottom sheet over
+// .sheet-scrim: the scrim handles outside taps on click (matching ConvMenu
+// without premature unmount on mousedown), and soft-keyboard dismissal
+// (resize, blur, wheel or IME teardown keys) leaves the sheet open.
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { closeMenu, markMenuConsumedKey, useOpenMenu, type MenuItem } from "../lib/ctxmenu";
@@ -35,6 +39,7 @@ export function CtxMenu() {
     const run = (it: MenuItem) => { closeMenu(); it.run(); };
     const down = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) closeMenu(); };
     const key = (e: KeyboardEvent) => {
+      if (e.isComposing || e.key === "Process" || e.key === "Unidentified") return;
       const at = enabled.indexOf(activeRef.current);
       const isUndo = (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "z";
       // stopImmediatePropagation: another window listener (the image viewer's, or Ctrl+Z unsend)
@@ -55,14 +60,19 @@ export function CtxMenu() {
       } else if (e.key === "Enter" || e.key === " ") {
         const it = m.items[activeRef.current];
         if (it && it !== "sep" && !it.disabled) { e.preventDefault(); e.stopPropagation(); run(it); }
-      } else if (e.key !== "Shift" && e.key !== "Control" && e.key !== "Alt" && e.key !== "Meta") {
+      } else if (!android && e.key !== "Shift" && e.key !== "Control" && e.key !== "Alt" && e.key !== "Meta") {
         markMenuConsumedKey(e);
         closeMenu();
       }
     };
+    window.addEventListener("keydown", key, true);
+    if (android) {
+      return () => {
+        window.removeEventListener("keydown", key, true);
+      };
+    }
     const away = () => closeMenu();
     window.addEventListener("mousedown", down, true);
-    window.addEventListener("keydown", key, true);
     window.addEventListener("blur", away);
     window.addEventListener("resize", away);
     window.addEventListener("wheel", away, { capture: true, passive: true });
@@ -73,7 +83,7 @@ export function CtxMenu() {
       window.removeEventListener("resize", away);
       window.removeEventListener("wheel", away, true);
     };
-  }, [m]);
+  }, [m, android]);
 
   if (!m) return null;
   return createPortal(

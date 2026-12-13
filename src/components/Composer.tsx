@@ -538,6 +538,9 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
       onTakePhoto: () => void capturePhoto(),
       onSketch: () => requestSketch({ peer, mode: "blank" }),
     }));
+    // On mobile layouts, dismiss the soft keyboard once the tap lands so the
+    // bottom sheet sits cleanly at the bottom (and is not covered on iOS web).
+    if (platform === "android") ta.current?.blur();
   };
   const attach = async () => {
     setErr(null);
@@ -731,7 +734,8 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
   const row = (
     <div className="comp-row">
       <div className="comp-box">
-        <button className="icon-btn" disabled={sending} onClick={clip} title="Attach or sketch" aria-label="Attach or sketch" aria-haspopup="menu"><Icon name="attach" /></button>
+        {/* keep focus through mousedown (as Send does) so a soft keyboard cannot hide mid-press and shift the button */}
+        <button className="icon-btn" disabled={sending} onMouseDown={(e) => e.preventDefault()} onClick={clip} title="Attach or sketch" aria-label="Attach or sketch" aria-haspopup="menu"><Icon name="attach" /></button>
         <textarea disabled={sending} ref={ta} rows={1} value={text} spellCheck dir="auto" aria-label={"Message " + displayName(c, contactOf(peer))} placeholder={"Message " + displayName(c, contactOf(peer))}
           onChange={(e) => { setCaret(e.target.selectionStart ?? e.target.value.length); setDismissedAt(null); change(e.target.value); }}
           onSelect={syncCaret}
