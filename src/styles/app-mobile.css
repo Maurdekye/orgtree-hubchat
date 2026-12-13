@@ -2,7 +2,7 @@
 .scr-anim.enter { animation: push .22s cubic-bezier(.2, .8, .2, 1); }
 .scr-anim.back { animation: pop2 .2s ease; }
 .scr-anim > .scr { position: absolute; inset: 0; }
-.fab { bottom: calc(24px + env(safe-area-inset-bottom)); }
+.fab { bottom: calc(24px + var(--safe-bottom)); }
 .composer { padding-bottom: 10px; }
 .strip .icon-btn .ic { width: 18px; height: 18px; }
 .ob-body .fork { display: flex; flex-direction: column; gap: 10px; margin-bottom: 8px; }

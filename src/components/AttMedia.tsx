@@ -7,6 +7,7 @@
 // Open and progress. The bytes come through hcmedia (lib/media.ts), never a download.
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api, type Attachment, type Message } from "../api";
+import { createAttMediaLifecycle, exitMediaFullscreen, isElementFullscreen } from "../lib/attMediaLifecycle";
 import { MEDIA_MAX_BYTES, NOT_SUPPORTED, TOO_BIG, UNAVAILABLE, mediaFormat } from "../lib/media";
 
 export function AttMedia({ a, m, fallback }: { a: Attachment; m: Message; fallback: ReactNode }) {
@@ -23,27 +24,29 @@ export function AttMedia({ a, m, fallback }: { a: Attachment; m: Message; fallba
     if (media?.hasAttribute("src")) { media.pause(); media.removeAttribute("src"); media.load(); }
   };
   useEffect(() => {
-    const mounted = element.current;
-    let inView = typeof IntersectionObserver === "undefined", hidden = document.hidden;
-    const settle = () => {
-      // a player that has taken the whole screen is on screen, whatever its card reports; leaving fullscreen
-      // settles again, so a card out of view then lets go
-      if (mounted && document.fullscreenElement === mounted) return;
-      const on = inView && !hidden;
-      setOnScreen(on);
-      if (!on) release();
-    };
+    const lifecycle = createAttMediaLifecycle({
+      initialInView: typeof IntersectionObserver === "undefined",
+      initialHidden: document.hidden,
+      // Dynamic ref lookup: a player in fullscreen stays alive whatever its card reports.
+      isFullscreen: () => isElementFullscreen(element.current, card.current),
+      setOnScreen,
+      onRelease: () => release(),
+    });
     const observer = typeof IntersectionObserver === "undefined" ? null : new IntersectionObserver((entries) => {
       const latest = entries[entries.length - 1];
-      if (latest) { inView = latest.isIntersecting; settle(); }
+      if (latest) lifecycle.setInView(latest.isIntersecting);
     });
     if (card.current) observer?.observe(card.current);
-    const visibility = () => { hidden = document.hidden; settle(); };
+    const visibility = () => lifecycle.setHidden(document.hidden);
+    const onFullscreen = () => lifecycle.onFullscreenChange();
     document.addEventListener("visibilitychange", visibility);
-    document.addEventListener("fullscreenchange", settle);
+    document.addEventListener("fullscreenchange", onFullscreen);
+    document.addEventListener("webkitfullscreenchange", onFullscreen);
     return () => {
-      release(mounted); observer?.disconnect();
-      document.removeEventListener("visibilitychange", visibility); document.removeEventListener("fullscreenchange", settle);
+      lifecycle.dispose(); observer?.disconnect();
+      document.removeEventListener("visibilitychange", visibility);
+      document.removeEventListener("fullscreenchange", onFullscreen);
+      document.removeEventListener("webkitfullscreenchange", onFullscreen);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -57,7 +60,14 @@ export function AttMedia({ a, m, fallback }: { a: Attachment; m: Message; fallba
     return () => release(media);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [onScreen]);
-  const fail = () => { release(); setError(UNAVAILABLE); };
+  const fail = () => {
+    const media = element.current;
+    // Ignore stale error events after release() already stripped src.
+    if (!media?.hasAttribute("src")) return;
+    if (isElementFullscreen(media, card.current)) exitMediaFullscreen();
+    release(media);
+    setError(UNAVAILABLE);
+  };
   const player = !tooBig && !!src && !!format;
   return (
     <div ref={card} className={"att-media " + kind} data-att={a.local_id}>

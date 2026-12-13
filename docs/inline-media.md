@@ -47,6 +47,31 @@ at a time (206), as Tauri's own asset protocol answers video:
 `preload="metadata"` reads only the start of the file (and its index at the
 end if it isn't faststart) before Play.
 
+### Android in-process `hcmedia` stream (`MediaWebViewClient.kt`, `MediaStream.kt`, `src-tauri/src/android_media.rs`)
+
+Android WebView's `AndroidStreamReaderURLLoader` (`chromium/src@479142918b08fa4bf6b7dc65948bc27296d6abd3`,
+`components/embedder_support/android/util/android_stream_reader_url_loader.cc` and `input_stream_reader.cc`)
+unconditionally runs `InputStreamReader::Seek(byte_range_)` on any non-null `InputStream` returned from
+`shouldInterceptRequest`: it calls `available()` to validate `HttpByteRange::ComputeBounds(size)` and
+loops `skip()` to `first_byte_position`. Through wry's `ByteArrayInputStream` wrapper, returning a
+pre-sliced 1 MiB `206` body caused every request with `start > 0` (the second chunk and any seek) to fail
+`ComputeBounds` or skip past the slice, freezing playback once chunk 0 drained.
+
+Instead of opening a loopback port, Android keeps `hcmedia` in-process:
+
+- `MediaWebViewClient` wraps wry's `RustWebViewClient` (installed from `MainActivity.onWebViewCreate`,
+  delegating every other override verbatim; verified by `tools/check-media-client.mjs`).
+- For `http(s)://hcmedia.localhost/<msg>%2F<local>`, it resolves metadata locally via `Engine::media_meta`
+  (zero hub network I/O on the interceptor thread) and returns a `WebResourceResponse` backed by
+  `HcMediaInputStream` (`MediaStream.kt`): `available()` reports full file size before `Seek` (so Chromium
+  computes exact `Content-Length` and `head.content_length`), `skip(n)` advances only the offset, `read()`
+  lazily pulls bounded 1 MiB chunks via `Engine::media_range_with_cancel` over JNI and stops at the range's
+  `endExclusive`, and `close()` cancels any in-flight hub read immediately. Error responses (`403`/`404`/
+  `410`/`416`/`503`) and `HEAD` return a `null` stream so Chromium skips `Seek` and delivers the exact HTTP
+  status and headers.
+- Desktop shells keep the Tauri `hcmedia` asynchronous URI scheme protocol (`src-tauri/src/media.rs`)
+  unchanged.
+
 ## Linux AppImage: its own GStreamer
 
 WebKitGTK plays video and audio through GStreamer. The AppImage bundles
@@ -98,15 +123,27 @@ Since 1.5.0 (docket hubchat-linux-appimage-inline-video-audio-doesn-t, user
   back too.
 - **Android**: wry's chrome client refuses a page's fullscreen (its
   `onShowCustomView` hides the view at once). `FullscreenChromeClient`
-  (`src-tauri/gen/android/.../VideoFullscreen.kt`) shows that view over the
-  activity, system bars hidden, until the page leaves or Back is pressed; it
-  forwards every other call wry's client overrides to that client by
-  delegation, so the file chooser (the recovery-file import uses it) and
-  permission prompts work as before. MainActivity installs it once wry has set
-  its client (posted from `onWebViewCreate`). Android 8.0+ only
-  (`WebView.getWebChromeClient()`); on 7.x the refusal stays.
-  `tools/check-fullscreen-client.mjs` checks the forwarding against the wry
-  that `Cargo.lock` pins: re-run it when wry changes.
+  (`src-tauri/gen/android/.../VideoFullscreen.kt`) hosts Chromium's custom view
+  inside an app-owned black focusable `FrameLayout` over the activity (never
+  mutating Chromium's `FullScreenView` background directly), pads for display
+  cutouts under edge-to-edge, hides system bars until the page leaves, Back is
+  pressed, or the Activity stops/destroys (`DefaultLifecycleObserver`), restores
+  WebView focus on exit, and keeps `--hc-safe-*` CSS fallbacks synced with live
+  `systemBars() | displayCutout()` insets (because Chromium's
+  `DisplayCutoutHostImpl::DidExitFullscreen()` clears `current_rfh_` and zeroes
+  `env(safe-area-inset-*)` until the next main-frame navigation,
+  `content/browser/display_cutout/display_cutout_host_impl.cc:39-41,99-110`). It
+  forwards every other call wry's client
+  overrides to that client by delegation, so the file chooser (the
+  recovery-file import uses it) and permission prompts work as before.
+  MainActivity installs it once wry has set its client (posted from
+  `onWebViewCreate`). `tools/check-fullscreen-client.mjs` checks the forwarding
+  against the wry that `Cargo.lock` pins: re-run it when wry changes.
+- `AttMedia` (`src/components/AttMedia.tsx`, `src/lib/attMediaLifecycle.ts`)
+  checks both `fullscreenElement` and `webkitFullscreenElement` dynamically,
+  debounces transient off-screen `!inView` transitions (250 ms) so fullscreen
+  viewport/insets shifts never strip `src`, keeps `document.hidden` and unmount
+  release immediate, and exits fullscreen cleanly before hiding on media error.
 - On Android a player's controls start no swipe-to-reply or long-press.
 
 ## Proof
@@ -129,9 +166,11 @@ Since 1.5.0 (docket hubchat-linux-appimage-inline-video-audio-doesn-t, user
   above and the e2e below.
 - `tools/e2e-media.mjs`: the real desktop test build (WebView2 and hcmedia)
   against a scratch hub: the first frame from the hub in bounded ranges
-  without a download, a click plays, a fullscreen window, Escape with Contact
-  info as the canary, and a seek near the end playing to the end (the last
-  piece fetched, nothing failing).
-- Not measured here: Android's fullscreen, its file chooser through the
-  wrapper, and Android WebView's handling of the 206 pieces. The first real
-  test is an alpha on a phone.
+  without a download, a click plays continuously across the >1 MiB chunk
+  boundary without freezing, a fullscreen window, Escape with Contact info as
+  the canary, and a seek near the end playing to the end (the last piece
+  fetched, nothing failing).
+- Android unit & static checks: `MediaStreamTest` (`./gradlew :app:testDebugUnitTest`),
+  `tools/check-media-client.mjs`, `tools/check-fullscreen-client.mjs`,
+  `tools/att-media-lifecycle.test.ts`, and `cargo test -p hubchat-core media` /
+  `cargo test -p hubchat --lib android_media`.

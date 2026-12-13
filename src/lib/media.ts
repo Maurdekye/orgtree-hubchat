@@ -26,16 +26,26 @@ export const TOO_BIG = "Playback is limited to 256 MiB. Download this file to op
 // fullscreen on Escape by itself may still pass the key on: one that comes just after is held back too.
 let leftAt = -Infinity, wasMedia = false;
 if (typeof window !== "undefined") {
-  document.addEventListener("fullscreenchange", () => {
-    const media = document.fullscreenElement instanceof HTMLMediaElement;
+  const activeFullscreen = () => {
+    const d = document as Document & { webkitFullscreenElement?: Element | null };
+    return d.fullscreenElement ?? d.webkitFullscreenElement ?? null;
+  };
+  const onFsChange = () => {
+    const media = activeFullscreen() instanceof HTMLMediaElement;
     if (wasMedia && !media) leftAt = performance.now();
     wasMedia = media;
-  });
+  };
+  document.addEventListener("fullscreenchange", onFsChange);
+  document.addEventListener("webkitfullscreenchange", onFsChange);
   window.addEventListener("keydown", (e) => {
     if (e.key !== "Escape") return;
-    const media = document.fullscreenElement instanceof HTMLMediaElement;
+    const media = activeFullscreen() instanceof HTMLMediaElement;
     if (!media && performance.now() - leftAt > 300) return;
     e.preventDefault(); e.stopImmediatePropagation();
-    if (media) void document.exitFullscreen().catch(() => {});
+    if (media) {
+      const d = document as Document & { webkitExitFullscreen?: () => Promise<void> | void };
+      if (typeof d.exitFullscreen === "function") void d.exitFullscreen().catch(() => {});
+      else d.webkitExitFullscreen?.();
+    }
   }, true);
 }

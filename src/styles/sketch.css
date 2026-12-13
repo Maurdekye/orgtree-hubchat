@@ -42,7 +42,7 @@
 .sk-note { color: var(--dim); }
 
 .sketch-scr { position: fixed; inset: 0; z-index: 80; display: flex; flex-direction: column; background: var(--bg);
-  padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); }
+  padding-top: var(--safe-top); padding-bottom: var(--safe-bottom); }
 html[data-keyboard] .sketch-scr { top: var(--visible-top, 0); bottom: auto; height: var(--visible-height, 100%); }
 .sketch-scr .appbar .title { font-size: 19px; }
 .sketch-scr .sk-history { margin-right: 2px; }

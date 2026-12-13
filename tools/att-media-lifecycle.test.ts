@@ -157,7 +157,7 @@ test("AttMedia.tsx uses dynamic element lookup, webkit fullscreen support, and e
   const src = fs.readFileSync(path.join(ROOT, "src/components/AttMedia.tsx"), "utf8");
   assert.match(src, /createAttMediaLifecycle/);
   assert.match(src, /webkitfullscreenchange/);
-  assert.match(src, /exitFullscreen/);
+  assert.match(src, /exitMediaFullscreen/);
   assert.doesNotMatch(src, /const mounted = element\.current;[\s\S]*document\.fullscreenElement === mounted/,
     "must not capture stale mounted ref for fullscreen checks");
 });
@@ -172,4 +172,7 @@ test("VideoFullscreen.kt wraps Chromium FullScreenView in an app-owned FrameLayo
   assert.match(kt, /isClickable\s*=\s*true/, "container must consume clicks");
   assert.match(kt, /displayCutout\(\)/, "must handle display cutout insets under edge-to-edge");
   assert.match(kt, /DefaultLifecycleObserver/, "must clean up fullscreen on Activity onStop/onDestroy");
+  assert.match(kt, /--hc-safe-top/, "must restore safe-area CSS insets after Chromium DidExitFullscreen zeroes env()");
+  const baseCss = fs.readFileSync(path.join(ROOT, "src/styles/base.css"), "utf8");
+  assert.match(baseCss, /--safe-top:\s*max\(env\(safe-area-inset-top,\s*0px\),\s*var\(--hc-safe-top,\s*0px\)\)/);
 });
