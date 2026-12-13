@@ -11,6 +11,18 @@ non-question kinds are treated exactly as plain messages.
 Its screen-reader prefix likewise names only Question. Question choices,
 pick state, Reply hints, settled/skip state and jump actions are unchanged.
 
+## Retirement of `kind="request"` (2026-12-13)
+
+User ruling 2026-12-13 17:01Z (`retire-the-request-message-kind-mail-hub-rejects`):
+`kind="request"` is retired across the protocol. Mail hub 2.10.0 rejects sends
+with `kind="request"` (HTTP 400 on both `/api/send` and `/api/threads/send`),
+and Orgtree 4.12.0 removes `"request"` from `orgtree_message` and its API paths.
+
+Hubchat never sends `kind="request"` (outgoing messages send either no `kind`
+or `kind="question"` for Options/questions). Historical messages already stored
+or received with `kind="request"` remain readable and continue to render as
+normal plain messages (with no tag and no question-card interpretation).
+
 ## Kind presentation inventory and disposition
 
 - `Conversation.tsx` now starts a new incoming message group by kind only for
