@@ -92,8 +92,18 @@ export function startLocalNetworkWatch(): void {
   scanDisconnectedHubs();
   const onResume = () => {
     const hubs = getSnap().state?.hubs || [];
-    if (hubs.some((h) => h.state === "disconnected") || isLocalNetworkBlockedState(perm)) {
-      void refreshLocalNetworkPermission();
+    const anyDown = hubs.some((h) => h.state === "disconnected");
+    if (anyDown || isLocalNetworkBlockedState(perm)) {
+      void refreshLocalNetworkPermission().then((next) => {
+        // Re-classify disconnected hubs on resume so split-DNS hosts pick up
+        // network changes (e.g. moving from cellular to home Wi-Fi).
+        if (anyDown && isLocalNetworkBlockedState(next)) {
+          for (const h of getSnap().state?.hubs || []) {
+            if (h.state === "disconnected") localByUrl.delete(h.url);
+          }
+          scanDisconnectedHubs();
+        }
+      });
     }
   };
   document.addEventListener("visibilitychange", () => {
