@@ -103,6 +103,107 @@ impl std::fmt::Display for HubAddress {
 mod hub_pictures;
 pub(crate) use hub_pictures::{picture_http, picture_redirected, picture_refused, read_picture_wire, PICTURE_WHOLE};
 
+/// Secure-hub access token wrapper: never exposed in Debug output and wiped on drop.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SecretToken(String);
+
+impl SecretToken {
+    pub fn new(raw: impl Into<String>) -> Option<Self> {
+        let s = raw.into();
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(Self(trimmed.to_owned()))
+        }
+    }
+
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+
+    pub fn hint(&self) -> String {
+        let chars: Vec<char> = self.0.chars().collect();
+        if chars.len() <= 4 {
+            "••••".to_owned()
+        } else {
+            let tail: String = chars[chars.len() - 4..].iter().collect();
+            format!("••••{tail}")
+        }
+    }
+
+    pub fn fingerprint(&self) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
+        h.update(self.0.as_bytes());
+        h.finalize().into()
+    }
+}
+
+impl std::fmt::Debug for SecretToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SecretToken([redacted])")
+    }
+}
+
+impl Drop for SecretToken {
+    fn drop(&mut self) {
+        // SAFETY: zeroing the String's backing UTF-8 bytes with 0x00 leaves valid UTF-8.
+        let bytes = unsafe { self.0.as_bytes_mut() };
+        for b in bytes.iter_mut() {
+            unsafe { std::ptr::write_volatile(b, 0) };
+        }
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Token probe echo returned by `GET /healthz` on Mail hub 2.10.0+ when
+/// `X-Hub-Token` is sent.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct TokenProbe {
+    pub valid: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(default, alias = "role", skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+}
+
+/// Result of `POST /api/tokens/redeem` (one-time invite redemption).
+/// `Debug` redacts `token`.
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct RedeemedToken {
+    pub token: String,
+    pub id: String,
+    #[serde(default, alias = "role")]
+    pub kind: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_hint: Option<String>,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub expires_at: Option<String>,
+}
+
+impl std::fmt::Debug for RedeemedToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RedeemedToken")
+            .field("token", &"[redacted]")
+            .field("id", &self.id)
+            .field("kind", &self.kind)
+            .field("label", &self.label)
+            .field("token_hint", &self.token_hint)
+            .field("created_at", &self.created_at)
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Health {
     pub ok: bool,
@@ -134,6 +235,19 @@ pub struct Health {
     /// it translates (`state`: off, ok, no_key, key_refused) and its spend.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub translation: Option<serde_json::Value>,
+    /// Mail hub 2.10.0 (`secure_hubs`): whether access tokens are enforced.
+    #[serde(default)]
+    pub secure: bool,
+    /// Mail hub 2.10.0 (`secure_hubs`): stable opaque hub UUID for deduplication.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hub_id: Option<String>,
+    /// Mail hub 2.10.0 (`secure_hubs`): true when `door` was withheld from an
+    /// unauthenticated `/healthz` probe.
+    #[serde(default)]
+    pub door_redacted: bool,
+    /// Mail hub 2.10.0 (`secure_hubs`): present when the request carried `X-Hub-Token`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<TokenProbe>,
 }
 
 /// Where a hub's relay-only door listens: `bind` is an IP address, and
@@ -420,6 +534,9 @@ pub struct HubClient {
     session_stop: CancelFlag,
     /// how `sync` is carried (the stream or the long poll); copies share it
     pub(crate) carrier: std::sync::Arc<crate::stream::Carrier>,
+    /// Optional per-hub access token (`X-Hub-Token`); shared across clones so
+    /// token updates and rotations apply immediately to every in-flight handle.
+    access_token: std::sync::Arc<std::sync::Mutex<Option<SecretToken>>>,
 }
 
 impl HubClient {
@@ -433,7 +550,58 @@ impl HubClient {
         #[cfg(target_arch = "wasm32")]
         let builder = reqwest::Client::builder();
         let http = builder.build().expect("http client");
-        Self { addr, http, session_stop: CancelFlag::default(), carrier: Default::default() }
+        Self {
+            addr,
+            http,
+            session_stop: CancelFlag::default(),
+            carrier: Default::default(),
+            access_token: std::sync::Arc::new(std::sync::Mutex::new(None)),
+        }
+    }
+
+    pub fn with_access_token(self, token: Option<String>) -> Self {
+        self.set_access_token(token);
+        self
+    }
+
+    pub fn set_access_token(&self, token: Option<String>) {
+        *self.access_token.lock().unwrap() = token.and_then(SecretToken::new);
+    }
+
+    pub(crate) fn access_token_str(&self) -> Option<String> {
+        self.access_token
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|t| t.expose().to_owned())
+    }
+
+    pub fn has_access_token(&self) -> bool {
+        self.access_token.lock().unwrap().is_some()
+    }
+
+    pub fn access_token_hint(&self) -> Option<String> {
+        self.access_token
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(SecretToken::hint)
+    }
+
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) fn access_token_fingerprint(&self) -> Option<[u8; 32]> {
+        self.access_token
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(SecretToken::fingerprint)
+    }
+
+    pub(crate) fn apply_hub_token(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        match self.access_token_str() {
+            Some(tok) => req.header("X-Hub-Token", tok),
+            None => req,
+        }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -468,14 +636,18 @@ impl HubClient {
         &self.addr
     }
 
-    /// Probe: is something there, and is it a mail hub? Unauthenticated.
+    /// Probe: is something there, and is it a mail hub? Sends `X-Hub-Token`
+    /// when configured so a secure hub returns unredacted metadata and a
+    /// `token` validity echo.
     pub async fn healthz(&self) -> Result<Health> {
         self.session_work(async {
         let wire = crate::diag::Wire::start(self.addr.as_str(), "GET", "/healthz");
         let resp = match self
-            .http
-            .get(self.addr.join("/healthz"))
-            .timeout(Duration::from_secs(10))
+            .apply_hub_token(
+                self.http
+                    .get(self.addr.join("/healthz"))
+                    .timeout(Duration::from_secs(10)),
+            )
             .send()
             .await
         {
@@ -692,10 +864,12 @@ impl HubClient {
             roster: Vec<RosterEntry>,
         }
         let resp = self
-            .http
-            .get(self.addr.join("/api/roster?client_kinds=1"))
-            .header("X-Org-Auth", me.auth_header())
-            .timeout(Duration::from_secs(20))
+            .apply_hub_token(
+                self.http
+                    .get(self.addr.join("/api/roster?client_kinds=1"))
+                    .header("X-Org-Auth", me.auth_header())
+                    .timeout(Duration::from_secs(20)),
+            )
             .send()
             .await?;
         Ok(check(resp).await?.json::<R>().await?.roster)
@@ -758,11 +932,13 @@ impl HubClient {
                 .map_err(|e| Error::Invalid(e.to_string()))?;
             url.query_pairs_mut().append_pair("name", name);
             let resp = self
-                .http
-                .post(url)
-                .header("X-Org-Auth", me.auth_header())
-                .header(reqwest::header::CONTENT_LENGTH, total)
-                .body(stream_body(stream).await?)
+                .apply_hub_token(
+                    self.http
+                        .post(url)
+                        .header("X-Org-Auth", me.auth_header())
+                        .header(reqwest::header::CONTENT_LENGTH, total)
+                        .body(stream_body(stream).await?),
+                )
                 .send()
                 .await?;
             let r: R = check(resp).await?.json().await?;
@@ -820,9 +996,11 @@ impl HubClient {
         let result = self.session_work(stop
             .run(async {
                 let resp = self
-                    .http
-                    .get(self.addr.join(&format!("/api/attachments/{attachment_id}")))
-                    .header("X-Org-Auth", me.auth_header())
+                    .apply_hub_token(
+                        self.http
+                            .get(self.addr.join(&format!("/api/attachments/{attachment_id}")))
+                            .header("X-Org-Auth", me.auth_header()),
+                    )
                     .send()
                     .await?;
                 let resp = check(resp).await?;
@@ -864,6 +1042,43 @@ impl HubClient {
         }
     }
 
+    /// Redeem a one-time invite (`mhi1_...`) for a member access token via
+    /// `POST /api/tokens/redeem`. Never sends `X-Hub-Token` or `X-Org-Auth`.
+    pub async fn redeem_invite(&self, invite: &str, label: Option<&str>) -> Result<RedeemedToken> {
+        let invite = invite.trim();
+        if invite.is_empty() {
+            return Err(Error::Invalid("invite code is empty".into()));
+        }
+        self.session_work(async {
+            let wire = crate::diag::Wire::start(self.addr.as_str(), "POST", "/api/tokens/redeem");
+            let mut body = serde_json::json!({ "invite": invite });
+            if let Some(l) = label.map(str::trim).filter(|l| !l.is_empty()) {
+                body["label"] = serde_json::Value::String(l.to_owned());
+            }
+            // Deliberately do NOT attach X-Hub-Token or X-Org-Auth on redeem.
+            let resp = match self
+                .http
+                .post(self.addr.join("/api/tokens/redeem"))
+                .json(&body)
+                .timeout(Duration::from_secs(20))
+                .send()
+                .await
+            {
+                Ok(resp) => resp,
+                Err(e) => {
+                    let e = Error::from(e);
+                    wire.failed(&e);
+                    return Err(e);
+                }
+            };
+            let status = resp.status().as_u16();
+            let answer: Result<RedeemedToken> = async { Ok(check(resp).await?.json::<RedeemedToken>().await?) }.await;
+            wire.answered(status, &answer);
+            answer
+        })
+        .await
+    }
+
     pub(crate) async fn post_json<B: Serialize + ?Sized, R: serde::de::DeserializeOwned>(
         &self,
         me: &Identity,
@@ -874,11 +1089,13 @@ impl HubClient {
         self.session_work(async {
         let wire = crate::diag::Wire::start(self.addr.as_str(), "POST", path);
         let resp = match self
-            .http
-            .post(self.addr.join(path))
-            .header("X-Org-Auth", me.auth_header())
-            .json(body)
-            .timeout(timeout)
+            .apply_hub_token(
+                self.http
+                    .post(self.addr.join(path))
+                    .header("X-Org-Auth", me.auth_header())
+                    .json(body)
+                    .timeout(timeout),
+            )
             .send()
             .await
         {
@@ -930,15 +1147,12 @@ where
     Ok(reqwest::Body::from(all))
 }
 
-/// Turn an HTTP error status into `Error::Hub` with the hub's `detail`.
-pub(crate) async fn check(resp: reqwest::Response) -> Result<reqwest::Response> {
-    let status = resp.status();
-    if status.is_success() {
-        return Ok(resp);
-    }
-    let text = resp.text().await.unwrap_or_default();
-    let detail = serde_json::from_str::<serde_json::Value>(&text)
-        .ok()
+/// Parse an HTTP error status + body into `Error::HubToken` (for 403 JSON
+/// responses whose `"code"` starts with `"hub_token_"`) or `Error::Hub`.
+pub(crate) fn parse_hub_error(status: u16, text: String) -> Error {
+    let parsed = serde_json::from_str::<serde_json::Value>(&text).ok();
+    let detail = parsed
+        .as_ref()
         .and_then(|v| {
             v.get("detail").map(|d| {
                 d.as_str()
@@ -947,10 +1161,30 @@ pub(crate) async fn check(resp: reqwest::Response) -> Result<reqwest::Response> 
             })
         })
         .unwrap_or(text);
-    Err(Error::Hub {
-        status: status.as_u16(),
-        detail,
-    })
+    if status == 403 {
+        if let Some(code) = parsed
+            .as_ref()
+            .and_then(|v| v.get("code"))
+            .and_then(|c| c.as_str())
+            .filter(|c| c.starts_with("hub_token_"))
+        {
+            return Error::HubToken {
+                code: code.to_owned(),
+                detail,
+            };
+        }
+    }
+    Error::Hub { status, detail }
+}
+
+/// Turn an HTTP error status into `Error::HubToken` or `Error::Hub` with the hub's `detail`.
+pub(crate) async fn check(resp: reqwest::Response) -> Result<reqwest::Response> {
+    let status = resp.status();
+    if status.is_success() {
+        return Ok(resp);
+    }
+    let text = resp.text().await.unwrap_or_default();
+    Err(parse_hub_error(status.as_u16(), text))
 }
 
 #[cfg(test)]

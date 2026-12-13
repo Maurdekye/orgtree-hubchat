@@ -28,7 +28,22 @@ pub(crate) fn picture_refused()->Error { Error::Hub{status:502,detail:"Picture r
 pub(crate) async fn read_picture_wire(response:reqwest::Response, err_label:&str)->Result<Vec<u8>> {
     let status=response.status();
     // Never read an unbounded error body or include image bytes in diagnostics.
-    if !status.is_success() { return Err(Error::Hub{status:status.as_u16(),detail:err_label.into()}); }
+    if !status.is_success() {
+        if status.as_u16() == 403 {
+            let mut body = Vec::new();
+            let mut stream = response.bytes_stream();
+            while let Some(Ok(chunk)) = stream.next().await {
+                let take = chunk.len().min(4096usize.saturating_sub(body.len()));
+                body.extend_from_slice(&chunk[..take]);
+                if body.len() >= 4096 { break; }
+            }
+            if let Ok(text) = String::from_utf8(body) {
+                let err = crate::hub::parse_hub_error(403, text);
+                if err.is_hub_token() { return Err(err); }
+            }
+        }
+        return Err(Error::Hub{status:status.as_u16(),detail:err_label.into()});
+    }
     if response.content_length().is_some_and(|n|n>MAX_WIRE_BYTES as u64) { return Err(Error::Invalid("Picture response exceeds limit".into())); }
     let mut body=Vec::new();let mut stream=response.bytes_stream();
     while let Some(chunk)=stream.next().await {
@@ -51,8 +66,8 @@ impl HubClient {
     pub async fn picture(&self, me:&Identity, peer:&str)->Result<Option<PictureRecord>> {
         self.session_work(async {
         let asked=self.addr.join("/api/profile-picture");
-        let response=picture_http().get(&asked).query(&[("slug",peer)])
-            .header("X-Org-Auth",me.auth_header()).timeout(PICTURE_WHOLE).send().await?;
+        let response=self.apply_hub_token(picture_http().get(&asked).query(&[("slug",peer)])
+            .header("X-Org-Auth",me.auth_header()).timeout(PICTURE_WHOLE)).send().await?;
         if picture_redirected(&response,&asked) { return Err(picture_refused()); }
         picture_answer(response,peer!=me.address()).await
         }).await
@@ -61,8 +76,8 @@ impl HubClient {
         self.session_work(async {
         record.decoded()?;
         let asked=self.addr.join("/api/profile-picture");
-        let response=picture_http().post(&asked).header("X-Org-Auth",me.auth_header())
-            .json(&serde_json::json!({"slug":me.address(),"picture":record})).timeout(PICTURE_WHOLE).send().await?;
+        let response=self.apply_hub_token(picture_http().post(&asked).header("X-Org-Auth",me.auth_header())
+            .json(&serde_json::json!({"slug":me.address(),"picture":record})).timeout(PICTURE_WHOLE)).send().await?;
         if picture_redirected(&response,&asked) { return Err(picture_refused()); }
         picture_answer(response,false).await?.ok_or_else(||Error::Invalid("Missing picture acknowledgement".into()))
         }).await

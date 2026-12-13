@@ -8,8 +8,9 @@ use url::Url;
 
 use crate::HubAddress;
 
-/// The setup-link version this Hubchat understands.
-pub const SETUP_VERSION: u32 = 1;
+/// The setup-link version this Hubchat understands (v2 adds optional one-time
+/// hub invite for secure hubs).
+pub const SETUP_VERSION: u32 = 2;
 
 /// Longest org name or PC name kept from a link (they are only shown).
 const MAX_NAME_CHARS: usize = 64;
@@ -22,7 +23,7 @@ pub enum Net {
 }
 
 /// A checked `hubchat://setup?...` link.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Clone, PartialEq, Eq, Serialize)]
 pub struct SetupLink {
     /// The hub's relay-only door, normalised.
     pub hub: String,
@@ -39,6 +40,88 @@ pub struct SetupLink {
     /// The hub's name, for display and logs only (it may be the PC's
     /// Tailscale name when the hub's own name is blank: hubchat-opus 11:38Z).
     pub hubname: String,
+    /// Optional one-time hub access invite (`mhi1_...`) carried by `v=2` links
+    /// when the PC's hub is secure. Omitted from serialized JSON and redacted in `Debug`.
+    #[serde(skip_serializing)]
+    pub invite: Option<String>,
+    /// Safe indicator for the UI that this setup link carries a secure-hub invite.
+    pub has_invite: bool,
+}
+
+impl std::fmt::Debug for SetupLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SetupLink")
+            .field("hub", &self.hub)
+            .field("org", &self.org)
+            .field("orgname", &self.orgname)
+            .field("pc", &self.pc)
+            .field("ts", &self.ts)
+            .field("code", &self.code)
+            .field("net", &self.net)
+            .field("hubname", &self.hubname)
+            .field("invite", &self.invite.as_ref().map(|_| "[redacted]"))
+            .field("has_invite", &self.has_invite)
+            .finish()
+    }
+}
+
+/// A checked `hubchat://hub?v=1&url=...&invite=...[&name=...]` hub invite link.
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct HubInviteLink {
+    pub url: String,
+    pub invite: String,
+    pub name: Option<String>,
+}
+
+impl std::fmt::Debug for HubInviteLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HubInviteLink")
+            .field("url", &self.url)
+            .field("invite", &"[redacted]")
+            .field("name", &self.name)
+            .finish()
+    }
+}
+
+impl HubInviteLink {
+    pub fn parse(input: &str) -> Result<Self, SetupError> {
+        let u = Url::parse(input.trim()).map_err(|_| SetupError::NotSetup)?;
+        if !u.scheme().eq_ignore_ascii_case("hubchat")
+            || !u.host_str().is_some_and(|h| h.eq_ignore_ascii_case("hub"))
+        {
+            return Err(SetupError::NotSetup);
+        }
+        let pairs: Vec<(String, String)> = u.query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
+        let get = |k: &str| {
+            pairs
+                .iter()
+                .find(|(n, _)| n == k)
+                .map(|(_, v)| v.trim().to_owned())
+                .filter(|v| !v.is_empty())
+        };
+        let bad = |p: &str| SetupError::Invalid { param: p.into() };
+        let v = get("v").ok_or_else(|| bad("v"))?;
+        let n: u32 = v.parse().map_err(|_| bad("v"))?;
+        if n > 1 {
+            return Err(SetupError::NeedsNewer { v });
+        }
+        if n < 1 {
+            return Err(bad("v"));
+        }
+        let url = get("url")
+            .and_then(|h| HubAddress::parse(&h).ok())
+            .ok_or_else(|| bad("url"))?
+            .to_string();
+        let invite = get("invite")
+            .filter(|i| !i.chars().any(|c| c.is_whitespace() || c.is_control()))
+            .ok_or_else(|| bad("invite"))?;
+        let flat = |c: char| if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') { ' ' } else { c };
+        let name = get("name")
+            .map(|s| s.chars().map(flat).collect::<String>())
+            .map(|s| s.trim().chars().take(MAX_NAME_CHARS).collect::<String>())
+            .filter(|s| !s.is_empty());
+        Ok(Self { url, invite, name })
+    }
 }
 
 /// Why a scanned text is not a usable setup link.
@@ -121,7 +204,22 @@ impl SetupLink {
             Net::Tailscale => Some(name("ts")?),
             Net::Wifi => None,
         };
-        Ok(Self { hub, org, orgname, pc, ts, code, net, hubname })
+        let invite = if n >= 2 {
+            let present = pairs.iter().any(|(k, _)| k == "invite");
+            let val = get("invite");
+            if present {
+                let raw = val
+                    .filter(|i| !i.chars().any(|c| c.is_whitespace() || c.is_control()))
+                    .ok_or_else(|| bad("invite"))?;
+                Some(raw)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let has_invite = invite.is_some();
+        Ok(Self { hub, org, orgname, pc, ts, code, net, hubname, invite, has_invite })
     }
 }
 
@@ -249,7 +347,7 @@ mod tests {
 
     #[test]
     fn a_newer_version_needs_an_update_whatever_else_it_holds() {
-        assert_eq!(SetupLink::parse("hubchat://setup?v=2"), Err(SetupError::NeedsNewer { v: "2".into() }));
+        assert_eq!(SetupLink::parse("hubchat://setup?v=3"), Err(SetupError::NeedsNewer { v: "3".into() }));
         assert_eq!(
             SetupLink::parse(&GOOD.replace("v=1", "v=7")),
             Err(SetupError::NeedsNewer { v: "7".into() })

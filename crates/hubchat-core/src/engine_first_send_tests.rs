@@ -153,6 +153,7 @@ fn connect(engine: &Engine, start: u64) {
                 answered_ms: None,
                 waiting_since_ms: None,
                 translation: None, clock_offset_ms: Some(0), supports_reactions_cached: false,
+                secure: false, has_token: false, token_hint: None, token_error: None,
             },
             retry_now: Arc::new(Notify::new()),
             kick: Arc::new(Notify::new()), fill: Arc::new(Notify::new()),

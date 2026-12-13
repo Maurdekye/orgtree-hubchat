@@ -86,6 +86,7 @@ pub fn err_kind(e: &Error) -> String {
     match e {
         Error::Unreachable(m) => format!("unreachable:{}", net_cause(m)),
         Error::Hub { status, .. } => format!("hub-{status}"),
+        Error::HubToken { code, .. } => format!("hub-token:{code}"),
         Error::NotAHub(_) => "not-a-hub".into(),
         Error::Invalid(_) => "invalid".into(),
         Error::Store(_) => "store".into(),

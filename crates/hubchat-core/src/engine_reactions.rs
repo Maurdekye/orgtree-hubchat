@@ -83,6 +83,7 @@ impl Engine {
         match live {
             Some((HubState::Disabled, _)) => format!("{label} is disabled."),
             Some((HubState::Connecting, _)) => format!("Connecting to {label}…"),
+            Some((HubState::TokenRequired, _)) => format!("{label} needs an access token."),
             Some((HubState::Disconnected | HubState::Refused, _)) | None => {
                 format!("{label} is offline.")
             }

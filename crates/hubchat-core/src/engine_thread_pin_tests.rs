@@ -290,6 +290,10 @@ fn attach_hub(e: &Engine, url: &str, name: &str, state: HubState, features: &[&s
                 translation: None,
                 clock_offset_ms: None,
                 supports_reactions_cached: false,
+                secure: false,
+                has_token: false,
+                token_hint: None,
+                token_error: None,
             },
         },
     );

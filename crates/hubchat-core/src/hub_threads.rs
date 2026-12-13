@@ -171,7 +171,17 @@ impl HubClient {
         let r: Result<(u16, Option<u64>, String)> = self
             .session_work(async {
                 let wire = crate::diag::Wire::start(self.address().as_str(), "POST", path);
-                let resp = match self.http.post(self.address().join(path)).header("X-Org-Auth", me.auth_header()).json(body).timeout(Duration::from_secs(20)).send().await {
+                let resp = match self
+                    .apply_hub_token(
+                        self.http
+                            .post(self.address().join(path))
+                            .header("X-Org-Auth", me.auth_header())
+                            .json(body)
+                            .timeout(Duration::from_secs(20)),
+                    )
+                    .send()
+                    .await
+                {
                     Ok(resp) => resp,
                     Err(e) => {
                         let e = Error::from(e);
@@ -200,7 +210,7 @@ impl HubClient {
                 return Err(Refused::Exists(Box::new(t)));
             }
         }
-        let detail = v.get("detail").map(|d| d.as_str().map(str::to_owned).unwrap_or_else(|| d.to_string())).unwrap_or(text);
+        let detail = v.get("detail").map(|d| d.as_str().map(str::to_owned).unwrap_or_else(|| d.to_string())).unwrap_or_else(|| text.clone());
         if status == 429 {
             let retry_after_secs = retry_hdr
                 .or_else(|| v.get("retry_after").and_then(|x| x.as_u64()))
@@ -208,7 +218,7 @@ impl HubClient {
                 .clamp(1, 300);
             return Err(Refused::RateLimited { retry_after_secs, detail });
         }
-        Err(Refused::Other(Error::Hub { status, detail }))
+        Err(Refused::Other(crate::hub::parse_hub_error(status, text)))
     }
 
     /// Make an open, empty thread with `with`. `op` makes a repeat of the
@@ -257,7 +267,15 @@ impl HubClient {
             if let Some(a) = after {
                 path.push_str(&format!("&after={}", urlencode(a)));
             }
-            let resp = self.http.get(self.address().join(&path)).header("X-Org-Auth", me.auth_header()).timeout(Duration::from_secs(60)).send().await?;
+            let resp = self
+                .apply_hub_token(
+                    self.http
+                        .get(self.address().join(&path))
+                        .header("X-Org-Auth", me.auth_header())
+                        .timeout(Duration::from_secs(60)),
+                )
+                .send()
+                .await?;
             let r = crate::hub::check(resp).await?.json::<R>().await?;
             Ok((r.threads, r.after))
         })
@@ -302,7 +320,15 @@ impl HubClient {
             };
             let rx_q = if include_reactions { "&reactions=1" } else { "" };
             let path = format!("/api/history?with={}&before={}&limit={}{}{}", urlencode(with), urlencode(&before), limit, scope.query(), rx_q);
-            let resp = self.http.get(self.address().join(&path)).header("X-Org-Auth", me.auth_header()).timeout(Duration::from_secs(60)).send().await?;
+            let resp = self
+                .apply_hub_token(
+                    self.http
+                        .get(self.address().join(&path))
+                        .header("X-Org-Auth", me.auth_header())
+                        .timeout(Duration::from_secs(60)),
+                )
+                .send()
+                .await?;
             Ok(crate::hub::check(resp).await?.json().await?)
         })
         .await
@@ -317,7 +343,15 @@ impl HubClient {
                 #[serde(default)]
                 conversations: Vec<crate::hub_v2::Conversation>,
             }
-            let resp = self.http.get(self.address().join("/api/conversations?main=1")).header("X-Org-Auth", me.auth_header()).timeout(Duration::from_secs(60)).send().await?;
+            let resp = self
+                .apply_hub_token(
+                    self.http
+                        .get(self.address().join("/api/conversations?main=1"))
+                        .header("X-Org-Auth", me.auth_header())
+                        .timeout(Duration::from_secs(60)),
+                )
+                .send()
+                .await?;
             Ok(crate::hub::check(resp).await?.json::<R>().await?.conversations)
         })
         .await
@@ -344,11 +378,14 @@ impl HubClient {
             if let Some(id) = thread_ref {
                 q.push(("thread_ref", id));
             }
-            let response = crate::hub::picture_http()
-                .get(&asked)
-                .query(&q)
-                .header("X-Org-Auth", me.auth_header())
-                .timeout(crate::hub::PICTURE_WHOLE)
+            let response = self
+                .apply_hub_token(
+                    crate::hub::picture_http()
+                        .get(&asked)
+                        .query(&q)
+                        .header("X-Org-Auth", me.auth_header())
+                        .timeout(crate::hub::PICTURE_WHOLE),
+                )
                 .send()
                 .await?;
             if crate::hub::picture_redirected(&response, &asked) {
@@ -369,11 +406,14 @@ impl HubClient {
             if let Some(id) = thread_ref {
                 payload["thread_ref"] = id.into();
             }
-            let response = crate::hub::picture_http()
-                .post(&asked)
-                .header("X-Org-Auth", me.auth_header())
-                .json(&payload)
-                .timeout(crate::hub::PICTURE_WHOLE)
+            let response = self
+                .apply_hub_token(
+                    crate::hub::picture_http()
+                        .post(&asked)
+                        .header("X-Org-Auth", me.auth_header())
+                        .json(&payload)
+                        .timeout(crate::hub::PICTURE_WHOLE),
+                )
                 .send()
                 .await?;
             if crate::hub::picture_redirected(&response, &asked) {

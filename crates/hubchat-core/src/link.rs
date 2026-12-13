@@ -30,11 +30,24 @@ pub fn start_client(
     address: crate::HubAddress,
     engine: impl FnOnce() -> Option<std::sync::Arc<crate::engine::Engine>>,
 ) -> Result<crate::HubClient> {
+    start_client_with_token(store, address, None, engine)
+}
+
+/// Select the transport for temporary new-device linking, optionally attaching
+/// an ephemeral (in-memory, unpersisted) access token for a secure relay hub.
+pub fn start_client_with_token(
+    store: &crate::store::Store,
+    address: crate::HubAddress,
+    ephemeral_token: Option<String>,
+    engine: impl FnOnce() -> Option<std::sync::Arc<crate::engine::Engine>>,
+) -> Result<crate::HubClient> {
     // Lost-key recovery retains saved rows even when there is no engine.
     // Resolve that policy first: a disabled saved hub refuses with or
     // without one.
     let saved = store.hubs()?.into_iter().find(|h| h.url == address.as_str());
-    let Some(saved) = saved else { return Ok(crate::HubClient::new(address)); };
+    let Some(saved) = saved else {
+        return Ok(crate::HubClient::new(address).with_access_token(ephemeral_token));
+    };
     if !saved.enabled {
         return Err(Error::Invalid("Enable this saved hub on this device before linking.".into()));
     }
@@ -49,11 +62,21 @@ pub fn start_client(
         // as setup reaches it. Refusing showed the user's own working hubs
         // as "unavailable" while relinking (coordinator ruling 2026-10-14,
         // Orgtree docket phone-linking-says-existing-hubs-are-invalid-whe).
-        return Ok(crate::HubClient::new(address));
+        return Ok(crate::HubClient::new(address).with_access_token(ephemeral_token));
     };
-    running.hub_client(address.as_str())
+    let client = running
+        .hub_client(address.as_str())
         .filter(|client| !client.session_cancelled())
-        .ok_or_else(|| Error::Invalid("This saved hub is unavailable; restore the identity and connect it before linking.".into()))
+        .ok_or_else(|| Error::Invalid("This saved hub is unavailable; restore the identity and connect it before linking.".into()))?;
+    if let Some(tok) = ephemeral_token {
+        // Ephemeral override for link probe/relay without mutating the running saved hub's stored token.
+        let mut isolated = crate::HubClient::new(address).with_access_token(Some(tok));
+        if let Some(stop) = running.hub_stop_flag(saved.url.as_str()) {
+            isolated = isolated.bind_stop(stop);
+        }
+        return Ok(isolated);
+    }
+    Ok(client)
 }
 
 /// A received bundle belongs to both its hub runtime and its listener attempt.
@@ -609,11 +632,84 @@ pub fn review_hubs(bundle_hubs: &[String], via: &str, aliases: &[String]) -> Vec
 }
 
 /// What a hub's /healthz answers with: name, version, how many addresses it
-/// holds. Two addresses answering alike at the same moment lead to one hub.
+/// holds. Legacy tuple form kept for callers without `hub_id`.
 pub type HubKey = (String, Option<String>, Option<u64>);
 
-fn same_hub(a: &HubKey, b: &HubKey) -> bool {
-    a.0 == b.0 && a.1 == b.1 && (a.2.is_none() || b.2.is_none() || a.2 == b.2)
+/// Full hub identity from `/healthz` (Mail hub 2.10.0+ adds stable `hub_id`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HubIdentity {
+    pub name: String,
+    pub version: Option<String>,
+    pub orgs: Option<u64>,
+    pub hub_id: Option<String>,
+    pub url: String,
+}
+
+fn norm_hub_url(h: &str) -> String {
+    crate::HubAddress::parse(h)
+        .map(|a| a.to_string())
+        .unwrap_or_else(|_| h.to_string())
+}
+
+fn rows_share_url(a_theirs: &str, a_cands: &[String], b_theirs: &str, b_cands: &[String]) -> bool {
+    let a_set: Vec<String> = std::iter::once(a_theirs)
+        .chain(a_cands.iter().map(String::as_str))
+        .map(norm_hub_url)
+        .collect();
+    std::iter::once(b_theirs)
+        .chain(b_cands.iter().map(String::as_str))
+        .map(norm_hub_url)
+        .any(|u| a_set.contains(&u))
+}
+
+fn same_hub_identified(a: &HubIdentity, b: &HubIdentity) -> bool {
+    match (&a.hub_id, &b.hub_id) {
+        (Some(x), Some(y)) => x == y,
+        (Some(_), None) | (None, Some(_)) => false,
+        (None, None) => {
+            if a.name != b.name || a.version != b.version {
+                return false;
+            }
+            match (a.orgs, b.orgs) {
+                (Some(x), Some(y)) => x == y,
+                // Redacted / unknown org count: merge only when the probed canonical URL matches.
+                _ => norm_hub_url(&a.url) == norm_hub_url(&b.url),
+            }
+        }
+    }
+}
+
+/// One review row per hub using full `HubIdentity` (`hub_id` when available,
+/// never merging distinct hubs whose `orgs` count was redacted).
+pub fn merge_same_hubs_identified(
+    rows: &[(String, Vec<String>, Option<HubIdentity>)],
+    bundle_hubs: &[String],
+    via: &str,
+) -> Vec<(usize, String, Vec<String>)> {
+    let via = norm_hub_url(via);
+    let made_for_via = !bundle_hubs.iter().any(|h| norm_hub_url(h) == via);
+    let mut out: Vec<(usize, String, Vec<String>)> = Vec::new();
+    for (i, (theirs, candidates, key)) in rows.iter().enumerate() {
+        let earlier = key.as_ref().and_then(|k| {
+            out.iter()
+                .position(|(j, _, _)| rows[*j].2.as_ref().is_some_and(|o| same_hub_identified(o, k)))
+        });
+        match earlier {
+            Some(e) => {
+                let kept = &mut out[e];
+                if made_for_via && kept.1 == via {
+                    kept.1 = theirs.clone();
+                }
+                for c in candidates {
+                    if !kept.2.contains(c) {
+                        kept.2.push(c.clone());
+                    }
+                }
+            }
+            None => out.push((i, theirs.clone(), candidates.clone())),
+        }
+    }
+    out
 }
 
 /// One review row per hub (rows from review_hubs, each with the key of the
@@ -628,18 +724,24 @@ pub fn merge_same_hubs(
     bundle_hubs: &[String],
     via: &str,
 ) -> Vec<(usize, String, Vec<String>)> {
-    let norm = |h: &str| {
-        crate::HubAddress::parse(h)
-            .map(|a| a.to_string())
-            .unwrap_or_else(|_| h.to_string())
-    };
-    let via = norm(via);
-    let made_for_via = !bundle_hubs.iter().any(|h| norm(h) == via);
+    let via = norm_hub_url(via);
+    let made_for_via = !bundle_hubs.iter().any(|h| norm_hub_url(h) == via);
     let mut out: Vec<(usize, String, Vec<String>)> = Vec::new();
     for (i, (theirs, candidates, key)) in rows.iter().enumerate() {
         let earlier = key.as_ref().and_then(|k| {
-            out.iter()
-                .position(|(j, _, _)| rows[*j].2.as_ref().is_some_and(|o| same_hub(o, k)))
+            out.iter().position(|(j, _, _)| {
+                let (other_theirs, other_cands, other_key) = &rows[*j];
+                other_key.as_ref().is_some_and(|o| {
+                    if o.0 != k.0 || o.1 != k.1 {
+                        return false;
+                    }
+                    match (o.2, k.2) {
+                        (Some(x), Some(y)) => x == y,
+                        // Redacted secure-hub orgs=None: never merge two distinct addresses.
+                        _ => rows_share_url(other_theirs, other_cands, theirs, candidates),
+                    }
+                })
+            })
         });
         match earlier {
             Some(e) => {

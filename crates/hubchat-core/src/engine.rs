@@ -255,6 +255,10 @@ pub enum HubState {
     Connected,
     /// Reachable but refused us, or not a hub. Needs the user.
     Refused,
+    /// Hub enforces access tokens (`secure = true`) and has no valid token yet.
+    /// Paused without reconnect backoff until a token is supplied or `/healthz`
+    /// reports the hub is open/valid again.
+    TokenRequired,
     Disconnected,
     Disabled,
 }
@@ -286,6 +290,18 @@ pub struct HubStatus {
     /// Persisted `hub.reactions.<url>` flag from the last `/healthz` read,
     /// allowing offline reaction queueing while connecting/disconnected.
     pub supports_reactions_cached: bool,
+    /// Mail hub 2.10.0 (`secure_hubs`): whether this hub currently requires an access token.
+    #[serde(default)]
+    pub secure: bool,
+    /// Whether this device currently holds a saved/in-memory token for this hub.
+    #[serde(default)]
+    pub has_token: bool,
+    /// Non-secret suffix hint (`••••xxxx`) when a token is configured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_hint: Option<String>,
+    /// Structured `hub_token_*` error code while in `TokenRequired`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_error: Option<String>,
 }
 
 struct HubRuntime {
@@ -322,6 +338,19 @@ fn health_changed(prev: &crate::hub::Health, next: &crate::hub::Health) -> bool 
         || prev.name != next.name
         || prev.max_attachment_bytes != next.max_attachment_bytes
         || prev.translation_state() != next.translation_state()
+        || prev.secure != next.secure
+}
+
+const DEFAULT_TOKEN_RECHECK: Duration = Duration::from_secs(300);
+
+fn token_code_detail(code: Option<&str>) -> String {
+    match code {
+        Some("hub_token_required") => "Hub requires an access token".into(),
+        Some("hub_token_revoked") => "Access token has been revoked".into(),
+        Some("hub_token_expired") => "Access token has expired".into(),
+        Some("hub_token_scope") => "Access token does not have permission for this action".into(),
+        _ => "Invalid hub access token".into(),
+    }
 }
 
 pub struct Engine {
@@ -330,6 +359,10 @@ pub struct Engine {
     profile: Mutex<Profile>,
     host: Arc<dyn Host>,
     hubs: Mutex<HashMap<String, HubRuntime>>,
+    /// Per-hub access tokens loaded from the platform secret store (memory only, never in SQLite).
+    tokens: Mutex<HashMap<String, crate::hub::SecretToken>>,
+    /// Low-frequency `/healthz` recheck interval while a hub is in `TokenRequired`.
+    token_recheck_interval: Mutex<Duration>,
     queue_changed: Notify,
     body_changed: Notify,
     picture_changed: tokio::sync::watch::Sender<()>,
@@ -408,6 +441,8 @@ impl Engine {
             profile: Mutex::new(profile),
             host,
             hubs: Mutex::new(HashMap::new()),
+            tokens: Mutex::new(HashMap::new()),
+            token_recheck_interval: Mutex::new(DEFAULT_TOKEN_RECHECK),
             queue_changed: Notify::new(),
             body_changed: Notify::new(),
             picture_changed: tokio::sync::watch::channel(()).0,
@@ -444,6 +479,122 @@ impl Engine {
 
     pub fn store(&self) -> &Store {
         &self.store
+    }
+
+    /// Seed per-hub access tokens from the platform secret store before `start()`.
+    pub fn load_hub_tokens(&self, map: HashMap<String, String>) {
+        let mut tokens = self.tokens.lock().unwrap();
+        for (raw_url, raw_tok) in map {
+            let url = HubAddress::parse(&raw_url)
+                .map(|a| a.to_string())
+                .unwrap_or(raw_url);
+            if let Some(tok) = crate::hub::SecretToken::new(raw_tok) {
+                tokens.insert(url, tok);
+            }
+        }
+        drop(tokens);
+        // Propagate into any already-spawned hub runtimes.
+        let hubs = self.hubs.lock().unwrap();
+        let tokens = self.tokens.lock().unwrap();
+        for (url, rt) in hubs.iter() {
+            let tok = tokens.get(url).map(|t| t.expose().to_owned());
+            rt.client.set_access_token(tok);
+        }
+    }
+
+    pub fn hub_token_for(&self, url: &str) -> Option<String> {
+        let norm = HubAddress::parse(url)
+            .map(|a| a.to_string())
+            .unwrap_or_else(|_| url.to_owned());
+        self.tokens
+            .lock()
+            .unwrap()
+            .get(&norm)
+            .map(|t| t.expose().to_owned())
+    }
+
+    /// Set (`Some`) or clear (`None`) the access token for `url`, immediately
+    /// updating live hub clients, clearing cached Web Push state so push
+    /// re-registers under the new token (P1), and waking paused sessions.
+    pub fn set_hub_token(&self, url: &str, token: Option<String>) -> Result<()> {
+        let norm = HubAddress::parse(url)?.to_string();
+        let secret = token.and_then(crate::hub::SecretToken::new);
+        let has_token = secret.is_some();
+        let hint = secret.as_ref().map(crate::hub::SecretToken::hint);
+        let raw_opt = secret.as_ref().map(|t| t.expose().to_owned());
+        {
+            let mut tokens = self.tokens.lock().unwrap();
+            match secret {
+                Some(t) => {
+                    tokens.insert(norm.clone(), t);
+                }
+                None => {
+                    tokens.remove(&norm);
+                }
+            }
+        }
+        // P1: force Web Push re-registration on this hub when a token is stored or changed
+        // so Mail hub updates `admitted_by_token_id` on its push subscription row.
+        let _ = self.store.delete_meta(&format!("webpush.said.{norm}"));
+        let wake = {
+            let mut hubs = self.hubs.lock().unwrap();
+            if let Some(rt) = hubs.get_mut(&norm) {
+                rt.client.set_access_token(raw_opt);
+                rt.status.has_token = has_token;
+                rt.status.token_hint = hint;
+                if has_token {
+                    rt.status.token_error = None;
+                }
+                Some((rt.retry_now.clone(), rt.kick.clone()))
+            } else {
+                None
+            }
+        };
+        if let Some((retry_now, kick)) = wake {
+            retry_now.notify_one();
+            kick.notify_one();
+        }
+        self.status_wake.notify_waiters();
+        self.queue_changed.notify_one();
+        self.host.event(Event::Hub { url: norm });
+        Ok(())
+    }
+
+    pub fn clear_all_hub_tokens(&self) {
+        self.tokens.lock().unwrap().clear();
+        for rt in self.hubs.lock().unwrap().values_mut() {
+            rt.client.set_access_token(None);
+            rt.status.has_token = false;
+            rt.status.token_hint = None;
+        }
+    }
+
+    pub fn set_token_recheck_interval(&self, interval: Duration) {
+        *self.token_recheck_interval.lock().unwrap() = interval;
+    }
+
+    pub(crate) fn hub_stop_flag(&self, url: &str) -> Option<CancelFlag> {
+        self.hubs.lock().unwrap().get(url).map(|h| h.stop.clone())
+    }
+
+    pub(crate) fn note_hub_token_failure(&self, url: &str, err: &Error) {
+        let code = err.token_code().map(str::to_owned);
+        let kick = {
+            let mut hubs = self.hubs.lock().unwrap();
+            let Some(rt) = hubs.get_mut(url) else {
+                return;
+            };
+            rt.status.state = HubState::TokenRequired;
+            rt.status.secure = true;
+            rt.status.error = Some(err.to_string());
+            rt.status.token_error = code;
+            rt.status.retry_at_ms = None;
+            rt.status.waiting_since_ms = None;
+            rt.kick.clone()
+        };
+        self.host.event(Event::Hub { url: url.to_owned() });
+        self.host.event(Event::Directory);
+        kick.notify_one();
     }
 
     /// Start a task per stored hub plus the sender. Call once, inside a runtime.
@@ -727,9 +878,13 @@ impl Engine {
             // Explicit removal is still allowed to unregister a disabled hub;
             // disabling itself never uses this unbound cleanup client.
             if let Ok(address) = HubAddress::parse(url) {
-                let _ = HubClient::new(address).unregister(&self.me).await;
+                let _ = HubClient::new(address)
+                    .with_access_token(self.hub_token_for(url))
+                    .unregister(&self.me)
+                    .await;
             }
         }
+        let _ = self.set_hub_token(url, None);
         let held_peers = self.store.peers_with_messages_on_hub(url)?;
         let touched = self.store.remove_hub(url)?;
         self.host.event(Event::Hub { url: url.into() });
@@ -753,23 +908,58 @@ impl Engine {
 
     /// One check, for Android's periodic mode (design D6): start every hub's
     /// session over, then wait (up to `timeout`) until each has taken in an
-    /// answer or has a request parked (no news), and nothing waits to be
-    /// sent. True when everything got through in time.
+    /// answer or has a request parked (no news), and nothing deliverable waits
+    /// to be sent. Hubs paused in `TokenRequired` or `Refused` count as done
+    /// immediately and held sends targeting only such hubs do not spin the
+    /// periodic wakeup.
     pub async fn check_now(&self, timeout: Duration) -> bool {
         let start = unix_ms();
-        self.kick();
+        {
+            for rt in self.hubs.lock().unwrap().values() {
+                if rt.status.state != HubState::TokenRequired {
+                    rt.kick.notify_one();
+                }
+            }
+            self.queue_changed.notify_one();
+        }
         let deadline = crate::rt::time::Instant::now() + timeout;
         loop {
             let now_ms = unix_ms();
-            let hubs_done = self.hubs.lock().unwrap().values().all(|h| {
-                let s = &h.status;
-                s.state == HubState::Refused
-                    || s.answered_ms.is_some_and(|t| t >= start)
-                    || s
-                        .waiting_since_ms
-                        .is_some_and(|t| t >= start && now_ms.saturating_sub(t) >= PARKED_AFTER_MS)
-            });
-            let queue_empty = self.store.queued().map(|q| q.is_empty()).unwrap_or(true);
+            let (hubs_done, blocked_urls, all_blocked) = {
+                let hubs = self.hubs.lock().unwrap();
+                let done = hubs.values().all(|h| {
+                    let s = &h.status;
+                    matches!(s.state, HubState::Refused | HubState::TokenRequired)
+                        || s.answered_ms.is_some_and(|t| t >= start)
+                        || s
+                            .waiting_since_ms
+                            .is_some_and(|t| t >= start && now_ms.saturating_sub(t) >= PARKED_AFTER_MS)
+                });
+                let blocked: std::collections::HashSet<String> = hubs
+                    .iter()
+                    .filter(|(_, h)| matches!(h.status.state, HubState::Refused | HubState::TokenRequired | HubState::Disabled))
+                    .map(|(u, _)| u.clone())
+                    .collect();
+                let all_b = !hubs.is_empty() && blocked.len() == hubs.len();
+                (done, blocked, all_b)
+            };
+            let queue_empty = match self.store.queued() {
+                Ok(q) if q.is_empty() => true,
+                Ok(_) if all_blocked => true,
+                Ok(q) => q.iter().all(|m| {
+                    let contact = crate::chat::contact(&m.peer);
+                    if let Ok(Some(pin)) = self.store.send_hub(contact) {
+                        return blocked_urls.contains(&pin)
+                            || !self.store.hub_enabled(&pin).unwrap_or(false);
+                    }
+                    let reaching = self.store.hubs_reaching(contact).unwrap_or_default();
+                    !reaching.is_empty()
+                        && reaching
+                            .iter()
+                            .all(|(u, _)| blocked_urls.contains(u) || !self.store.hub_enabled(u).unwrap_or(false))
+                }),
+                Err(_) => true,
+            };
             if hubs_done && queue_empty {
                 return true;
             }
@@ -846,54 +1036,108 @@ impl Engine {
         name: &str,
         wait: Duration,
     ) -> Result<String> {
-        let addr = self.add_hub(&link.hub)?;
-        let url = addr.to_string();
-        let deadline = crate::rt::time::Instant::now() + wait;
-        let client = loop {
-            let found = self
-                .hubs
-                .lock()
-                .unwrap()
-                .get(&url)
-                .filter(|h| h.status.state == HubState::Connected)
-                .map(|h| h.client.clone());
-            if let Some(c) = found {
-                break c;
-            }
-            if crate::rt::time::Instant::now() >= deadline {
-                return Err(Error::Invalid(format!("couldn't join {}'s hub", link.pc)));
-            }
-            crate::rt::time::sleep(Duration::from_millis(200)).await;
+        let (org, _token) = self.setup_join_with_token(link, name, wait).await?;
+        Ok(org)
+    }
+
+    /// `setup_join`, also redeeming a `v=2` setup link's one-time invite and
+    /// returning `(org_address, redeemed_token)` so the shell persists the
+    /// redeemed token ONLY when setup succeeds. If any step after redemption
+    /// fails, any prior working token for that hub is restored in memory.
+    pub async fn setup_join_with_token(
+        self: &Arc<Self>,
+        link: &crate::setup::SetupLink,
+        name: &str,
+        wait: Duration,
+    ) -> Result<(String, Option<String>)> {
+        let parsed_addr = HubAddress::parse(&link.hub)?;
+        let url = parsed_addr.to_string();
+        let prev_token = self.hub_token_for(&url);
+        let redeemed_token = if let Some(invite) = &link.invite {
+            let device_label = {
+                let (_, dname) = self.device();
+                let trimmed = dname.trim();
+                if trimmed.is_empty() { None } else { Some(trimmed.to_owned()) }
+            };
+            let minted = HubClient::new(parsed_addr.clone())
+                .redeem_invite(invite, device_label.as_deref())
+                .await?;
+            self.set_hub_token(&url, Some(minted.token.clone()))?;
+            Some(minted.token)
+        } else {
+            None
         };
-        // A v1 hub sends its roster with the next poll answer, up to a minute
-        // away: ask now, so the first message goes through this hub.
-        let roster = client.roster(&self.me).await?;
-        self.admit_roster_batch(&client,&roster,true,&[],None,None,None)?;
-        if !roster.iter().any(|r| r.slug == link.org) {
-            return Err(Error::Invalid(format!("{} isn't on {}'s hub", link.orgname, link.pc)));
+
+        let result: Result<String> = async {
+            let _addr = self.add_hub(&url)?;
+            let deadline = crate::rt::time::Instant::now() + wait;
+            let client = loop {
+                let check = {
+                    let hubs = self.hubs.lock().unwrap();
+                    hubs.get(&url).map(|h| (h.status.state.clone(), h.status.error.clone(), h.client.clone()))
+                };
+                match check {
+                    Some((HubState::Connected, _, c)) => break c,
+                    Some((HubState::TokenRequired, err, _)) => {
+                        return Err(Error::HubToken {
+                            code: "hub_token_required".into(),
+                            detail: err.unwrap_or_else(|| "Hub requires an access token".into()),
+                        });
+                    }
+                    Some((HubState::Refused, err, _)) => {
+                        return Err(Error::Invalid(
+                            err.unwrap_or_else(|| format!("{}'s hub refused the connection", link.pc)),
+                        ));
+                    }
+                    _ => {}
+                }
+                if crate::rt::time::Instant::now() >= deadline {
+                    return Err(Error::Invalid(format!("couldn't join {}'s hub", link.pc)));
+                }
+                crate::rt::time::sleep(Duration::from_millis(200)).await;
+            };
+            // A v1 hub sends its roster with the next poll answer, up to a minute
+            // away: ask now, so the first message goes through this hub.
+            let roster = client.roster(&self.me).await?;
+            self.admit_roster_batch(&client, &roster, true, &[], None, None, None)?;
+            if !roster.iter().any(|r| r.slug == link.org) {
+                return Err(Error::Invalid(format!("{} isn't on {}'s hub", link.orgname, link.pc)));
+            }
+            let state = crate::setup::SetupState {
+                outcome: None,
+                code: link.code.clone(),
+                orgname: link.orgname.clone(),
+                pc: link.pc.clone(),
+                sent_at: now(),
+                at: None,
+                reply_id: None,
+            };
+            self.store.set_meta(
+                &crate::setup::meta_key(&link.org),
+                &serde_json::to_string(&state).map_err(|e| Error::Invalid(e.to_string()))?,
+            )?;
+            self.send(NewOutgoing {
+                id: uuid::Uuid::new_v4().to_string(),
+                peer: link.org.clone(),
+                body: crate::setup::first_message(&link.orgname, name, &link.code),
+                kind: None,
+                reply_to: None,
+                attachments: Vec::new(),
+            })
+            .await?;
+            Ok(link.org.clone())
         }
-        let state = crate::setup::SetupState {
-            outcome: None,
-            code: link.code.clone(),
-            orgname: link.orgname.clone(),
-            pc: link.pc.clone(),
-            sent_at: now(),
-            at: None,
-            reply_id: None,
-        };
-        self.store.set_meta(
-            &crate::setup::meta_key(&link.org),
-            &serde_json::to_string(&state).map_err(|e| Error::Invalid(e.to_string()))?,
-        )?;
-        self.send(NewOutgoing {
-            id: uuid::Uuid::new_v4().to_string(),
-            peer: link.org.clone(),
-            body: crate::setup::first_message(&link.orgname, name, &link.code),
-            kind: None,
-            reply_to: None,
-            attachments: Vec::new(),
-        }).await?;
-        Ok(link.org.clone())
+        .await;
+
+        match result {
+            Ok(org) => Ok((org, redeemed_token)),
+            Err(e) => {
+                if redeemed_token.is_some() {
+                    let _ = self.set_hub_token(&url, prev_token);
+                }
+                Err(e)
+            }
+        }
     }
 
     /// Where a setup with `org` stands, if one was started.
@@ -956,7 +1200,12 @@ impl Engine {
         let (device_id, _) = self.device();
         let told: Mutex<Vec<String>> = Mutex::new(Vec::new());
         // clients of their own: the running sessions' are stopped with the engine
-        let each = hubs.iter().filter_map(|h| HubAddress::parse(&h.url).ok().map(|a| (h.url.clone(), HubClient::new(a)))).map(|(url, client)| {
+        let each = hubs.iter().filter_map(|h| {
+            HubAddress::parse(&h.url).ok().map(|a| {
+                let client = HubClient::new(a).with_access_token(self.hub_token_for(&h.url));
+                (h.url.clone(), client)
+            })
+        }).map(|(url, client)| {
             let (told, me, device_id) = (&told, &self.me, &device_id);
             async move {
                 let push = client.unregister_push(me, device_id).await;
@@ -985,9 +1234,11 @@ impl Engine {
         for h in saved.into_iter().filter(|h| !h.enabled) {
             v.retain(|s| s.url != h.url);
             let supports_reactions_cached = self.store.hub_supports_reactions(&h.url).unwrap_or(false);
+            let tok = self.tokens.lock().unwrap().get(&h.url).cloned();
             v.push(HubStatus { url: h.url, name: h.name, state: HubState::Disabled, error: None,
                 retry_at_ms: None, max_attachment_bytes: h.max_attachment_bytes.unwrap_or(crate::hub::LEGACY_MAX_ATTACHMENT_BYTES),
-                features: Vec::new(), version: None, answered_ms: None, waiting_since_ms: None, translation: None, clock_offset_ms: None, supports_reactions_cached });
+                features: Vec::new(), version: None, answered_ms: None, waiting_since_ms: None, translation: None, clock_offset_ms: None, supports_reactions_cached,
+                secure: false, has_token: tok.is_some(), token_hint: tok.as_ref().map(crate::hub::SecretToken::hint), token_error: None });
         }
         v.sort_by(|a, b| a.url.cmp(&b.url));
         v
@@ -997,8 +1248,14 @@ impl Engine {
         let mut hubs = self.hubs.lock().unwrap();
         if self.stopped.load(std::sync::atomic::Ordering::Relaxed) || hubs.contains_key(addr.as_str()) || !self.store.hub_enabled(addr.as_str()).unwrap_or(false) { return; }
         let stop = CancelFlag::default();
+        let saved_tok = self.tokens.lock().unwrap().get(addr.as_str()).cloned();
+        let has_token = saved_tok.is_some();
+        let token_hint = saved_tok.as_ref().map(crate::hub::SecretToken::hint);
+        let client = HubClient::new(addr.clone())
+            .with_access_token(saved_tok.as_ref().map(|t| t.expose().to_owned()))
+            .bind_stop(stop.clone());
         let rt = HubRuntime {
-            client: HubClient::new(addr.clone()).bind_stop(stop.clone()),
+            client,
             status: HubStatus {
                 url: addr.to_string(),
                 name,
@@ -1021,6 +1278,10 @@ impl Engine {
                     .store
                     .hub_supports_reactions(addr.as_str())
                     .unwrap_or(false),
+                secure: false,
+                has_token,
+                token_hint,
+                token_error: None,
             },
             retry_now: Arc::new(Notify::new()),
             kick: Arc::new(Notify::new()),
@@ -1092,6 +1353,26 @@ impl Engine {
                 failures = 0;
                 prefetched = None;
                 self.mark_for(&url, &stop, |s| s.waiting_since_ms = None);
+                // If an out-of-band send/transfer already marked this hub `TokenRequired`,
+                // enter the token-hold pause loop instead of hammering `/api/register`.
+                let token_held = self
+                    .hubs
+                    .lock()
+                    .unwrap()
+                    .get(&url)
+                    .is_some_and(|h| h.stop.same(&stop) && h.status.state == HubState::TokenRequired);
+                if token_held {
+                    if let Some(h) = self.wait_token_hold(&client, &retry, &mut suspended, &stop).await {
+                        prefetched = Some(h);
+                    }
+                    if stop.is_cancelled() {
+                        return;
+                    }
+                    self.set_status_for(&url, &stop, |s| {
+                        s.state = HubState::Connecting;
+                        s.retry_at_ms = None;
+                    });
+                }
                 continue;
             };
             match outcome {
@@ -1101,6 +1382,33 @@ impl Engine {
                     prefetched = next_health;
                     self.mark_for(&url, &stop, |s| s.waiting_since_ms = None);
                     continue;
+                }
+                Err(e) if e.is_hub_token() => {
+                    if stop.is_cancelled() {
+                        return;
+                    }
+                    failures = 0;
+                    crate::diag::failure(&format!("hub {} paused for access token", crate::diag::tag("hub", &url)), &e);
+                    let code = e.token_code().map(str::to_owned);
+                    self.set_status_for(&url, &stop, |s| {
+                        s.state = HubState::TokenRequired;
+                        s.secure = true;
+                        s.error = Some(e.to_string());
+                        s.token_error = code;
+                        s.retry_at_ms = None;
+                        s.waiting_since_ms = None;
+                    });
+                    self.host.event(Event::Directory);
+                    if let Some(h) = self.wait_token_hold(&client, &retry, &mut suspended, &stop).await {
+                        prefetched = Some(h);
+                    }
+                    if stop.is_cancelled() {
+                        return;
+                    }
+                    self.set_status_for(&url, &stop, |s| {
+                        s.state = HubState::Connecting;
+                        s.retry_at_ms = None;
+                    });
                 }
                 Err(e) => {
                     if stop.is_cancelled() {
@@ -1135,6 +1443,44 @@ impl Engine {
         }
     }
 
+    /// Pause a hub in `TokenRequired` without backoff hammering. Wakes immediately
+    /// when a token is saved or the user clicks Try again (`retry`), or automatically
+    /// on the low-frequency `/healthz` recheck if the hub is open again or accepts
+    /// our current token.
+    async fn wait_token_hold(
+        &self,
+        client: &HubClient,
+        retry: &Arc<Notify>,
+        suspended: &mut tokio::sync::watch::Receiver<bool>,
+        stop: &CancelFlag,
+    ) -> Option<crate::hub::Health> {
+        loop {
+            if stop.is_cancelled() {
+                return None;
+            }
+            let recheck = *self.token_recheck_interval.lock().unwrap();
+            tokio::select! {
+                _ = retry.notified() => {
+                    return None;
+                }
+                _ = suspended.changed() => {
+                    let _ = *suspended.borrow_and_update();
+                }
+                _ = crate::rt::time::sleep(recheck) => {
+                    if *suspended.borrow() || stop.is_cancelled() {
+                        continue;
+                    }
+                    if let Ok(h) = stop.run(client.healthz()).await {
+                        let still_blocked = h.secure && !h.token.as_ref().is_some_and(|t| t.valid);
+                        if !still_blocked {
+                            return Some(h);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// One connected session: probe, register, then poll until an error or
     /// mid-session capability change (`SessionEnd::Reprobe`).
     async fn session(
@@ -1155,6 +1501,25 @@ impl Engine {
         };
         if stop.is_cancelled() {
             return Ok(SessionEnd::Stopped);
+        }
+        self.mark_for(url, stop, |s| {
+            s.secure = health.secure;
+            s.has_token = client.has_access_token();
+            s.token_hint = client.access_token_hint();
+        });
+        if health.secure {
+            if let Some(tp) = &health.token {
+                if !tp.valid {
+                    let code = tp.code.clone().unwrap_or_else(|| "hub_token_invalid".into());
+                    let detail = token_code_detail(Some(&code));
+                    return Err(Error::HubToken { code, detail });
+                }
+            } else if !client.has_access_token() {
+                return Err(Error::HubToken {
+                    code: "hub_token_required".into(),
+                    detail: "Hub requires an access token".into(),
+                });
+            }
         }
         client.note_health(&health).await;
         // a hub without profile times is read first, so this register never
@@ -1191,6 +1556,10 @@ impl Engine {
             s.version = health.version.clone();
             s.translation = health.translation_state();
             s.supports_reactions_cached = supports_reactions;
+            s.secure = health.secure;
+            s.has_token = client.has_access_token();
+            s.token_hint = client.access_token_hint();
+            s.token_error = None;
         });
         self.queue_changed.notify_one();
         // Optional image requests run concurrently and are dropped with this
@@ -2108,7 +2477,10 @@ impl Engine {
             .map(|(u, h)| {
                 (
                     u.clone(),
-                    matches!(h.status.state, HubState::Disconnected | HubState::Refused),
+                    matches!(
+                        h.status.state,
+                        HubState::Disconnected | HubState::Refused | HubState::TokenRequired
+                    ),
                     h.status.clock_offset_ms.unwrap_or(0),
                 )
             })
@@ -3116,6 +3488,12 @@ impl Engine {
                 let _ = self.store.requeue_send(id);
                 Ok(true)
             }
+            Err(e) if e.is_hub_token() => {
+                // U7-A / C3: hold outgoing sends in queue when a hub token is missing/revoked/expired/wrong-scope.
+                self.store.requeue_send(id)?;
+                self.note_hub_token_failure(&url, &e);
+                Ok(false)
+            }
             Err(e) if matches!(e.status(), Some(422) | Some(413) | Some(403)) => {
                 self.fail(&m.peer, id, &e.to_string())?;
                 Ok(true)
@@ -3603,6 +3981,9 @@ enum Drain {
 }
 
 fn drain_outcome(e: &Error) -> Drain {
+    if e.is_hub_token() {
+        return Drain::Stop;
+    }
     match e.status() {
         Some(401) => Drain::Stop,
         Some(408) | Some(429) => Drain::Later,

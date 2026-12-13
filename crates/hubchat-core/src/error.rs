@@ -10,6 +10,12 @@ pub enum Error {
     /// The hub answered with an HTTP error. `detail` is the hub's own message.
     #[error("hub said {status}: {detail}")]
     Hub { status: u16, detail: String },
+    /// The hub refused the request because a hub access token is missing,
+    /// invalid, revoked, expired, or lacks the required role (`403 hub_token_*`
+    /// or WS close `4403`). Intentionally returns `None` from `status()` so
+    /// generic 4xx-drop/permanent-fail paths never discard queued work.
+    #[error("{detail}")]
+    HubToken { code: String, detail: String },
     /// A clean user-facing refusal (e.g. cancelling an already-read or already-delivered message).
     #[error("{0}")]
     Refused(String),
@@ -57,6 +63,7 @@ impl Error {
             Self::Hub { status: 404 | 410, .. } => "The file is no longer on the hub".into(),
             Self::Hub { status: 413, .. } => "The file is too large for this hub".into(),
             Self::Hub { status: 401 | 403, .. } => "The hub refused access to this file".into(),
+            Self::HubToken { .. } => "This hub requires an access token".into(),
             Self::Hub { .. } => "The hub could not accept the file. Try again.".into(),
             Self::NotAHub(_) => "The hub sent an unexpected response. Try again.".into(),
             _ => self.to_string(),
@@ -66,6 +73,17 @@ impl Error {
     pub fn status(&self) -> Option<u16> {
         match self {
             Error::Hub { status, .. } => Some(*status),
+            _ => None,
+        }
+    }
+
+    pub fn is_hub_token(&self) -> bool {
+        matches!(self, Error::HubToken { .. })
+    }
+
+    pub fn token_code(&self) -> Option<&str> {
+        match self {
+            Error::HubToken { code, .. } => Some(code.as_str()),
             _ => None,
         }
     }

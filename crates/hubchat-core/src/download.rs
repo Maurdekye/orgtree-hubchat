@@ -102,10 +102,11 @@ impl HubClient {
                 let range = state.confirmed > 0 && spec.total > 0;
                 let id: String =
                     url::form_urlencoded::byte_serialize(spec.attachment_id.as_bytes()).collect();
-                let mut request = self
-                    .http
-                    .get(self.address().join(&format!("/api/attachments/{id}")))
-                    .header("X-Org-Auth", me.auth_header());
+                let mut request = self.apply_hub_token(
+                    self.http
+                        .get(self.address().join(&format!("/api/attachments/{id}")))
+                        .header("X-Org-Auth", me.auth_header()),
+                );
                 if range {
                     request = request
                         .header("Range", format!("bytes={offset}-"))

@@ -73,6 +73,7 @@ pub fn refusal_status(e: &Error) -> u16 {
     match e {
         Error::Invalid(_) => 404,
         Error::Hub { status: s @ (403 | 404 | 410), .. } => *s,
+        Error::HubToken { .. } => 403,
         Error::Cancelled | Error::FilePaused => 503,
         _ => 502,
     }
@@ -201,11 +202,13 @@ impl HubClient {
         self.session_work(async {
             let id: String = url::form_urlencoded::byte_serialize(attachment_id.as_bytes()).collect();
             let resp = self
-                .http
-                .get(self.address().join(&format!("/api/attachments/{id}")))
-                .header("X-Org-Auth", me.auth_header())
-                .header("Range", format!("bytes={}-{}", want.start, want.end))
-                .timeout(Duration::from_secs(60))
+                .apply_hub_token(
+                    self.http
+                        .get(self.address().join(&format!("/api/attachments/{id}")))
+                        .header("X-Org-Auth", me.auth_header())
+                        .header("Range", format!("bytes={}-{}", want.start, want.end))
+                        .timeout(Duration::from_secs(60)),
+                )
                 .send()
                 .await?;
             let said = resp

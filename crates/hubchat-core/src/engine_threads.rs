@@ -849,6 +849,10 @@ mod tests {
                     translation: None,
                     clock_offset_ms: None,
                     supports_reactions_cached: false,
+                    secure: false,
+                    has_token: false,
+                    token_hint: None,
+                    token_error: None,
                 },
             },
         );

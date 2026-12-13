@@ -182,6 +182,10 @@ fn attach_hub(e: &Engine, url: &str, name: &str, state: HubState, features: &[&s
                 clock_offset_ms: None,
                 translation: None,
                 supports_reactions_cached: false,
+                secure: false,
+                has_token: false,
+                token_hint: None,
+                token_error: None,
             },
             retry_now: Arc::new(Notify::new()),
             kick: Arc::new(Notify::new()),
@@ -419,6 +423,10 @@ async fn delivered_receipt_carries_read_receipts_setting_and_webpush_opts_in() {
         now: None,
         door: None,
         translation: None,
+        secure: false,
+        hub_id: None,
+        door_redacted: false,
+        token: None,
     };
     let stop = CancelFlag::default();
     let stop_clone = stop.clone();
@@ -553,6 +561,10 @@ async fn recipient_sync_deleted_removes_row_drops_unread_drops_held_and_emits_un
         now: None,
         door: None,
         translation: None,
+        secure: false,
+        hub_id: None,
+        door_redacted: false,
+        token: None,
     };
     let stop = CancelFlag::default();
     let stop_clone = stop.clone();

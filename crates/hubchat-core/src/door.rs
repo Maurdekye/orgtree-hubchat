@@ -56,6 +56,12 @@ pub async fn find_door(hub: &str, ips: &[IpAddr], ports: &[u16], limit: Duration
     let mut hosts: Vec<IpAddr> = vec![Ipv4Addr::LOCALHOST.into()];
     hosts.extend(ips.iter().copied().filter(|ip| !ip.is_loopback()));
     if me.supports("door") {
+        // Mail hub 2.10.0 (`secure_hubs`): an unauthenticated `/healthz`
+        // probe redacts `door` instead of leaking it; never misreport that as
+        // `Door::Off` ("phone access is off").
+        if me.door_redacted || (me.secure && me.door.is_none()) {
+            return Door::Unknown;
+        }
         let Some(d) = &me.door else {
             return Door::Off;
         };

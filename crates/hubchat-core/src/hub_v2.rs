@@ -499,15 +499,17 @@ impl HubClient {
             Before::Cursor(c) => c.clone(),
         };
         let resp = self
-            .http
-            .get(self.address().join(&format!(
-                "/api/history?with={}&before={}&limit={}",
-                urlencode(with),
-                urlencode(&before),
-                limit
-            )))
-            .header("X-Org-Auth", me.auth_header())
-            .timeout(Duration::from_secs(60))
+            .apply_hub_token(
+                self.http
+                    .get(self.address().join(&format!(
+                        "/api/history?with={}&before={}&limit={}",
+                        urlencode(with),
+                        urlencode(&before),
+                        limit
+                    )))
+                    .header("X-Org-Auth", me.auth_header())
+                    .timeout(Duration::from_secs(60)),
+            )
             .send()
             .await?;
         Ok(check(resp).await?.json().await?)
@@ -524,10 +526,12 @@ impl HubClient {
             conversations: Vec<Conversation>,
         }
         let resp = self
-            .http
-            .get(self.address().join("/api/conversations"))
-            .header("X-Org-Auth", me.auth_header())
-            .timeout(Duration::from_secs(60))
+            .apply_hub_token(
+                self.http
+                    .get(self.address().join("/api/conversations"))
+                    .header("X-Org-Auth", me.auth_header())
+                    .timeout(Duration::from_secs(60)),
+            )
             .send()
             .await?;
         Ok(check(resp).await?.json::<R>().await?.conversations)
@@ -622,11 +626,13 @@ impl HubClient {
         }
         let address = me.address();
         let resp = self
-            .http
-            .get(self.address().join("/api/directory"))
-            .query(&[("q", address.as_str()), ("limit", "100"), ("client_kinds", "1")])
-            .header("X-Org-Auth", me.auth_header())
-            .timeout(Duration::from_secs(20))
+            .apply_hub_token(
+                self.http
+                    .get(self.address().join("/api/directory"))
+                    .query(&[("q", address.as_str()), ("limit", "100"), ("client_kinds", "1")])
+                    .header("X-Org-Auth", me.auth_header())
+                    .timeout(Duration::from_secs(20)),
+            )
             .send()
             .await?;
         let r = crate::hub::check(resp).await?.json::<R>().await?;
@@ -638,12 +644,14 @@ impl HubClient {
     pub async fn message_body(&self, me: &Identity, id: &str, max_bytes: u64) -> Result<String> {
         self.session_work(async {
         let resp = self
-            .http
-            .get(
-                self.address()
-                    .join(&format!("/api/messages/{}/body", urlencode(id))),
+            .apply_hub_token(
+                self.http
+                    .get(
+                        self.address()
+                            .join(&format!("/api/messages/{}/body", urlencode(id))),
+                    )
+                    .header("X-Org-Auth", me.auth_header()),
             )
-            .header("X-Org-Auth", me.auth_header())
             .send()
             .await?;
         let resp = check(resp).await?;
@@ -700,10 +708,12 @@ impl HubClient {
             let path = format!("/api/messages/{}/cancel", urlencode(id));
             let wire = crate::diag::Wire::start(self.address().as_str(), "POST", &path);
             let resp = match self
-                .http
-                .post(self.address().join(&path))
-                .header("X-Org-Auth", me.auth_header())
-                .timeout(Duration::from_secs(30))
+                .apply_hub_token(
+                    self.http
+                        .post(self.address().join(&path))
+                        .header("X-Org-Auth", me.auth_header())
+                        .timeout(Duration::from_secs(30)),
+                )
                 .send()
                 .await
             {
@@ -791,10 +801,12 @@ impl HubClient {
         }
         let wire = crate::diag::Wire::start(self.address().as_str(), "DELETE", path);
         let resp = match self
-            .http
-            .delete(self.address().join(path))
-            .header("X-Org-Auth", me.auth_header())
-            .timeout(Duration::from_secs(60))
+            .apply_hub_token(
+                self.http
+                    .delete(self.address().join(path))
+                    .header("X-Org-Auth", me.auth_header())
+                    .timeout(Duration::from_secs(60)),
+            )
             .send()
             .await
         {
@@ -825,10 +837,12 @@ impl HubClient {
             devices: Vec<DeviceEntry>,
         }
         let resp = self
-            .http
-            .get(self.address().join("/api/devices"))
-            .header("X-Org-Auth", me.auth_header())
-            .timeout(Duration::from_secs(20))
+            .apply_hub_token(
+                self.http
+                    .get(self.address().join("/api/devices"))
+                    .header("X-Org-Auth", me.auth_header())
+                    .timeout(Duration::from_secs(20)),
+            )
             .send()
             .await?;
         Ok(check(resp).await?.json::<R>().await?.devices)
@@ -845,11 +859,13 @@ impl HubClient {
         }
         let len = body.len();
         let resp = self
-            .http
-            .post(self.address().join("/api/attachments?name=body.txt"))
-            .header("X-Org-Auth", me.auth_header())
-            .header(reqwest::header::CONTENT_LENGTH, len)
-            .body(body)
+            .apply_hub_token(
+                self.http
+                    .post(self.address().join("/api/attachments?name=body.txt"))
+                    .header("X-Org-Auth", me.auth_header())
+                    .header(reqwest::header::CONTENT_LENGTH, len)
+                    .body(body),
+            )
             .send()
             .await?;
         Ok(check(resp).await?.json::<R>().await?.id)
@@ -862,13 +878,15 @@ impl HubClient {
     pub async fn sign_out_device(&self, me: &Identity, device_id: &str) -> Result<()> {
         self.session_work(async {
         let resp = self
-            .http
-            .delete(
-                self.address()
-                    .join(&format!("/api/devices/{}", urlencode(device_id))),
+            .apply_hub_token(
+                self.http
+                    .delete(
+                        self.address()
+                            .join(&format!("/api/devices/{}", urlencode(device_id))),
+                    )
+                    .header("X-Org-Auth", me.auth_header())
+                    .timeout(Duration::from_secs(30)),
             )
-            .header("X-Org-Auth", me.auth_header())
-            .timeout(Duration::from_secs(30))
             .send()
             .await?;
         match check(resp).await {
@@ -954,13 +972,15 @@ impl HubClient {
     pub async fn unregister_push(&self, me: &Identity, device_id: &str) -> Result<()> {
         self.session_work(async {
         let response = self
-            .http
-            .delete(
-                self.address()
-                    .join(&format!("/api/push?device_id={}", urlencode(device_id))),
+            .apply_hub_token(
+                self.http
+                    .delete(
+                        self.address()
+                            .join(&format!("/api/push?device_id={}", urlencode(device_id))),
+                    )
+                    .header("X-Org-Auth", me.auth_header())
+                    .timeout(Duration::from_secs(15)),
             )
-            .header("X-Org-Auth", me.auth_header())
-            .timeout(Duration::from_secs(15))
             .send()
             .await?;
         match check(response).await {
@@ -995,13 +1015,15 @@ impl HubClient {
     pub async fn upload_state(&self, me: &Identity, id: &str) -> Result<UploadState> {
         self.session_work(async {
         let resp = self
-            .http
-            .get(
-                self.address()
-                    .join(&format!("/api/uploads/{}", urlencode(id))),
+            .apply_hub_token(
+                self.http
+                    .get(
+                        self.address()
+                            .join(&format!("/api/uploads/{}", urlencode(id))),
+                    )
+                    .header("X-Org-Auth", me.auth_header())
+                    .timeout(Duration::from_secs(30)),
             )
-            .header("X-Org-Auth", me.auth_header())
-            .timeout(Duration::from_secs(30))
             .send()
             .await?;
         Ok(check(resp).await?.json().await?)
@@ -1123,15 +1145,17 @@ impl HubClient {
                     chunk
                 });
             let resp = self
-                .http
-                .patch(self.address().join(&format!(
-                    "/api/uploads/{}?offset={}",
-                    urlencode(upload_id),
-                    st.offset
-                )))
-                .header("X-Org-Auth", me.auth_header())
-                .header(reqwest::header::CONTENT_LENGTH, count)
-                .body(crate::hub::stream_body(stream).await?)
+                .apply_hub_token(
+                    self.http
+                        .patch(self.address().join(&format!(
+                            "/api/uploads/{}?offset={}",
+                            urlencode(upload_id),
+                            st.offset
+                        )))
+                        .header("X-Org-Auth", me.auth_header())
+                        .header(reqwest::header::CONTENT_LENGTH, count)
+                        .body(crate::hub::stream_body(stream).await?),
+                )
                 .send()
                 .await?;
             let result: UploadState = check(resp).await?.json().await?;

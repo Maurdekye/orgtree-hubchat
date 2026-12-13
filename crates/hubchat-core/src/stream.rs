@@ -61,6 +61,7 @@ struct Conn {
     ws: Socket,
     opened: Instant,
     answered: bool,
+    token_fp: Option<[u8; 32]>,
 }
 
 #[derive(Default)]
@@ -180,10 +181,14 @@ impl Carrier {
                 }
                 return Ok(r);
             }
+            if g.conn.as_ref().is_some_and(|c| c.token_fp != client.access_token_fingerprint()) {
+                g.conn = None;
+                g.epoch = g.epoch.wrapping_add(1);
+            }
             if g.conn.is_none() {
                 match self.open(client, me, &mut g).await {
                     Ok(()) => {}
-                    Err(Opening::Unauthorized(e)) => return Err(e),
+                    Err(Opening::Unauthorized(e)) | Err(Opening::HubToken(e)) => return Err(e),
                     Err(Opening::Downgraded) if !handshake_403 => {
                         // a 403 with no body is a hub that no longer has the stream: look again
                         handshake_403 = true;
@@ -209,6 +214,12 @@ impl Carrier {
                             g.probed = false;
                         }
                         serde_json::from_value(answer).map_err(|e| Error::NotAHub(format!("sync answer: {e}")))
+                    } else if status == 403 {
+                        if let Some(code) = answer.get("code").and_then(|v| v.as_str()).filter(|c| c.starts_with("hub_token_")) {
+                            Err(Error::HubToken { code: code.to_owned(), detail: detail_of(&answer) })
+                        } else {
+                            Err(Error::Hub { status, detail: detail_of(&answer) })
+                        }
                     } else {
                         Err(Error::Hub { status, detail: detail_of(&answer) })
                     };
@@ -294,6 +305,13 @@ impl Carrier {
         let mut req = url.into_client_request().map_err(|e| Opening::Failed(format!("bad_url: {e}"), None))?;
         req.headers_mut().insert("sec-websocket-protocol", PROTO.parse().expect("header"));
         req.headers_mut().insert("x-org-auth", me.auth_header().parse().map_err(|_| Opening::Failed("bad_auth".into(), None))?);
+        let token_fp = client.access_token_fingerprint();
+        if let Some(tok) = client.access_token_str() {
+            req.headers_mut().insert(
+                "x-hub-token",
+                tok.parse().map_err(|_| Opening::HubToken(Error::HubToken { code: "hub_token_invalid".into(), detail: "Invalid hub access token header".into() }))?,
+            );
+        }
         let config = WebSocketConfig::default().max_message_size(Some(MAX_ANSWER)).max_frame_size(Some(MAX_ANSWER));
         // the same trust as the requests' (`tls.rs`); a `ws://` address takes no TLS at all
         let trust = tokio_tungstenite::Connector::Rustls(crate::tls::config());
@@ -303,7 +321,14 @@ impl Carrier {
             Ok(Ok((ws, _))) => ws,
             Ok(Err(tokio_tungstenite::tungstenite::Error::Http(resp))) => {
                 let code = resp.status().as_u16();
-                let empty = resp.body().as_ref().is_none_or(|b| b.is_empty());
+                let body_bytes = resp.body().as_deref().unwrap_or(&[]);
+                let empty = body_bytes.is_empty();
+                if code == 403 && !empty {
+                    let err = crate::hub::parse_hub_error(403, String::from_utf8_lossy(body_bytes).into_owned());
+                    if err.is_hub_token() {
+                        return Err(Opening::HubToken(err));
+                    }
+                }
                 return Err(match code {
                     403 if empty => Opening::Downgraded,
                     401 => self.unauthorized(g),
@@ -321,7 +346,7 @@ impl Carrier {
             loop {
                 match ws.next().await {
                     Some(Ok(Message::Text(t))) => return Ok(serde_json::from_str::<Value>(t.as_str()).ok()),
-                    Some(Ok(Message::Close(f))) => return Err(f.map(|f| u16::from(f.code))),
+                    Some(Ok(Message::Close(f))) => return Err(f.map(|f| (u16::from(f.code), f.reason.to_string()))),
                     Some(Ok(_)) => continue,
                     _ => return Err(None),
                 }
@@ -330,16 +355,17 @@ impl Carrier {
         .await;
         match welcome {
             Ok(Ok(Some(w))) if w["type"] == "welcome" => {}
-            Ok(Err(Some(4401))) => return Err(self.unauthorized(g)),
-            Ok(Err(Some(4429))) => return Err(Opening::Failed("limit".into(), Some(self.scaled(Duration::from_secs(15 * 60))))),
-            Ok(Err(Some(c @ (1009 | 4400)))) => {
+            Ok(Err(Some((4401, _)))) => return Err(self.unauthorized(g)),
+            Ok(Err(Some((4403, reason)))) => return Err(Opening::HubToken(hub_token_close_error(&reason))),
+            Ok(Err(Some((4429, _)))) => return Err(Opening::Failed("limit".into(), Some(self.scaled(Duration::from_secs(15 * 60))))),
+            Ok(Err(Some((c @ (1009 | 4400), _)))) => {
                 g.off_for_good = true;
                 return Err(Opening::Failed(format!("protocol_{c}"), Some(self.scaled(Duration::from_secs(60 * 60)))));
             }
             _ => return Err(Opening::Failed("no_welcome".into(), None)),
         }
         let recovered_from_fallback = g.next_attempt.is_some() || g.status.fallback_reason.is_some();
-        g.conn = Some(Conn { ws, opened: Instant::now(), answered: false });
+        g.conn = Some(Conn { ws, opened: Instant::now(), answered: false, token_fp });
         g.unauthorized_once = false;
         g.probe_step = 0;
         g.next_attempt = None;
@@ -381,7 +407,7 @@ impl Carrier {
                                     return Ok((v["status"].as_u64().unwrap_or(500) as u16, v["body"].clone()));
                                 }
                             }
-                            Some(Ok(Message::Close(f))) => return Err(f.map(|f| u16::from(f.code))),
+                            Some(Ok(Message::Close(f))) => return Err(f.map(|f| (u16::from(f.code), f.reason.to_string()))),
                             Some(Ok(_)) => {}
                             _ => return Err(None),
                         }
@@ -400,29 +426,33 @@ impl Carrier {
                 g.short_sessions = 0;
                 Trip::Answer(status, answer)
             }
-            Err(code) => self.dropped(g, code),
+            Err(close) => self.dropped(g, close),
         }
     }
 
     /// The stream ended (spec 9.3, 9.4): decide what the request does next.
-    fn dropped(&self, g: &mut Inner, code: Option<u16>) -> Trip {
+    fn dropped(&self, g: &mut Inner, close: Option<(u16, String)>) -> Trip {
         let conn = g.conn.take();
         if conn.is_some() {
             g.epoch = g.epoch.wrapping_add(1);
         }
-        match code {
-            Some(4401) => match self.unauthorized(g) {
+        let code = close.as_ref().map(|(c, _)| *c);
+        match close.as_ref() {
+            Some((4401, _)) => match self.unauthorized(g) {
                 Opening::Unauthorized(e) => return Trip::Fail(e),
                 _ => {
                     self.fall_back(g, "handshake_401", PROBE_MINUTES[0]);
                     return Trip::Retry;
                 }
             },
-            Some(4429) => {
+            Some((4403, reason)) => {
+                return Trip::Fail(hub_token_close_error(reason));
+            }
+            Some((4429, _)) => {
                 self.fall_back_for(g, "limit", Some(self.scaled(Duration::from_secs(15 * 60))));
                 return Trip::Retry;
             }
-            Some(c @ (1009 | 4400)) => {
+            Some((c @ (1009 | 4400), _)) => {
                 g.off_for_good = true;
                 self.fall_back_for(g, &format!("protocol_{c}"), Some(self.scaled(Duration::from_secs(60 * 60))));
                 return Trip::Retry;
@@ -452,10 +482,32 @@ impl Carrier {
 enum Opening {
     /// 401: handed to the caller
     Unauthorized(Error),
+    /// 403 JSON `hub_token_*` or WS close `4403`: handed to the caller without long-poll downgrade
+    HubToken(Error),
     /// 403 with an empty body: today's hub refusing every upgrade
     Downgraded,
     /// long poll, and try again after this (None: the schedule's next step)
     Failed(String, Option<Duration>),
+}
+
+fn hub_token_close_error(reason: &str) -> Error {
+    let trimmed = reason.trim();
+    let code = if trimmed.starts_with("hub_token_") {
+        trimmed.to_owned()
+    } else {
+        "hub_token_revoked".to_owned()
+    };
+    let detail = match code.as_str() {
+        "hub_token_required" => "Hub requires an access token",
+        "hub_token_expired" => "Access token has expired",
+        "hub_token_invalid" => "Invalid hub access token",
+        "hub_token_scope" => "Hub access token does not have permission for this action",
+        _ => "Hub access token was revoked or is no longer valid",
+    };
+    Error::HubToken {
+        code,
+        detail: detail.to_owned(),
+    }
 }
 
 fn detail_of(body: &Value) -> String {
