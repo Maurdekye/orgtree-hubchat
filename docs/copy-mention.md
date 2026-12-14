@@ -4,8 +4,9 @@ Every Hubchat menu on an addressable thing leads with what a left-click on it do
 the exact text that mentions it (USER 2026-11-10). The old menu entry "Copy address" became "Copy mention"
 (it already copied the mention); the icon buttons beside a shown address keep "Copy address".
 
-Proof: `tools/proof-copy-mention.mjs` (jsdom, recording clipboard stub; checks C1-C13, controls CT1-CT4) and
-`tools/proof-copy-thread-mention.mjs` (Session 0 muted offscreen Electron, desktop + Android thread menus).
+Proof: `tools/proof-copy-mention.mjs` (jsdom, recording clipboard stub; checks C1-C13, controls CT1-CT4),
+`tools/proof-copy-thread-mention.mjs` (Session 0 muted offscreen Electron, desktop + Android thread menus), and
+`tools/mobile-link-long-press.test.mjs` (jsdom, mounted `<Android>`, `<Conversation>`, `<MessageView>`, `<CtxMenu>`, and `mobile.css` for web URLs, Orgtree chips, contact mentions, and file cards).
 
 ## Surfaces
 
@@ -20,9 +21,11 @@ Proof: `tools/proof-copy-mention.mjs` (jsdom, recording clipboard stub; checks C
 | Chat list row | Android | opens the chat | long-press sheet: Open, Contact info, **Copy mention**, Close DM (as the desktop row menu; the press does not also open the chat) |
 | Thread row in chat list | Android | opens the thread | long-press sheet: Open, Mark read (when unread), **Copy mention** (org-contact, non-leftover threads), Copy link (non-leftover), Re-fetch older messages, thread picture, Close/Reopen thread |
 | Conversation menu (⋮) | Android | | Main chat: Contact info, Send through…, **Copy mention**, Close DM. Thread: Contact info, Send through…, **Copy mention** (org-contact, non-leftover threads), Copy link (non-leftover), New thread…, thread picture, Close/Reopen thread, Mark read, Re-fetch, Close DM |
-| Contact mention in a message | Android | opens its chat | long-press sheet: Open chat, Contact info, **Copy mention** (only Copy mention when no hub lists it) |
-| Orgtree chip in a message | Android | a toast with its hint | long-press sheet: **Copy mention** |
-| Message info preview | both | nothing | only **Copy mention** for the target |
+| Web URL in a message (`a.md-a`, incl. markdown image links) | Android | opens URL externally | long-press sheet: Open link, Copy link (same as desktop; lift click suppressed, no message selection or text selection) |
+| File card in a message (`.att-file`, standalone or under `.att-media`) | Android | downloads / opens / retries | long-press sheet: shared attachment menu (Download / Retry / Open / Cancel / Remove file, omitting desktop Show in folder; lift click suppressed; inner buttons excluded; expired files with no actions open no menu) |
+| Contact mention in a message (body & ForwardHeader) | Android | opens its chat | long-press sheet: Open chat, Contact info, **Copy mention** (only Copy mention when no hub lists it) |
+| Orgtree chip in a message | Android | opens own thread, else a toast with its hint | long-press sheet: Open thread (when own `@thread:`), **Copy mention** |
+| Message info preview | both | nothing | web URL: Open link, Copy link; file card: shared attachment menu; mention/chip: only **Copy mention** for the target |
 
 Android Directory and New chat rows have no long-press menu; a phone contact's mention is also copied from the
 conversation's ⋮ menu. There is no per-message sender name or avatar (chats are one-to-one).
