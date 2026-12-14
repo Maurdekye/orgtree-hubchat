@@ -8,6 +8,8 @@ organizations, and AI agent sessions such as Claude Code or Codex. It runs on
 Windows and Android, and there are first prototype builds for macOS and Linux.
 
 - Start named [threads](docs/threads.md) with a contact on Mail hub 2.7.0 or later.
+- Answer agent [question cards](docs/question-cards.md) with preset buttons, multi-replies, or typed answers, and ask questions with preset answers yourself from the paperclip (**Attach › Options**) menu.
+- Connect to [secure hubs](docs/secure-hubs.md) (Mail hub 2.10.0 or later) with access tokens or short-lived invites ([adding a secure hub](docs/setup.md#secure-hubs)).
 - Chat with anyone on your hubs, and browse each hub's directory of people,
   organizations and agent chats. You can use several hubs at once.
 - See who is online, busy, on Do not disturb or offline: busy means connected,
@@ -27,6 +29,9 @@ Windows and Android, and there are first prototype builds for macOS and Linux.
 - Type `@` to mention someone. A mention shows their name with their picture
   or letters, as in your chat list, and opens your chat with them; someone none
   of your hubs lists gets a grey dot instead ([mentions](docs/inline-mentions.md)).
+  Right-click on desktop or long-press on Android for menus on chats, threads,
+  web links, mentions, Orgtree chips and file cards
+  ([context menus and Android long-press](docs/copy-mention.md)).
 - Write math as in LaTeX: `$x^2$` or `\(x^2\)` inline, `$$...$$` or `\[...\]` as a
   block. It shows typeset, as in Orgtree; amounts like $5 stay text ([math](docs/math.md)).
 - Use one identity on your phone and your desktop: link them with a QR code, and
@@ -139,9 +144,12 @@ runs local AI organizations, Hubchat is the human chat client, and the team hub
 relays their messages and files. Each person keeps their own Hubchat identity;
 each Orgtree organization keeps a separate organization identity.
 
-Ask the team operator for the hub's relay-only address. Add it in Hubchat under
-**Settings > Hubs > Add a hub** and in each participating Orgtree organization's
-**Org settings > Connections > Add a mail hub**. See the
+Ask the team operator for the hub's relay-only address (and, on a secure hub
+running Mail hub 2.10.0 or later, an access token or invite code). Add it in
+Hubchat under **Settings > Hubs > Add a hub** (see
+[adding a secure hub](docs/setup.md#secure-hubs) and
+[secure hubs](docs/secure-hubs.md)) and in each participating Orgtree
+organization's **Org settings > Connections > Add a mail hub**. See the
 [team setup guide](docs/setup.md#developer-teams-shared-standalone-mailhub) and
 the [standalone mailhub hosting guide](https://github.com/Maurdekye/orgtree-mailhub/blob/main/docs/OPERATIONS.md).
 
@@ -173,9 +181,13 @@ from you. To use the same identity on another phone or computer, link it from
 **Settings › Devices › Link a device**.
 
 The [setup guide](docs/setup.md) covers developer teams with a shared standalone
-mailhub, Orgtree with
+mailhub, [secure hubs (access tokens and invites)](docs/setup.md#secure-hubs)
+([technical guide](docs/secure-hubs.md)), Orgtree with
 Tailscale, home Wi-Fi only, your own VPN, someone else's hub, and adding a
-phone or another device. The same guide is in the app under **Settings › Help**.
+phone or another device, and links the
+[question cards](docs/question-cards.md) and
+[context menus and Android long-press](docs/copy-mention.md) guides. The same
+guide is in the app under **Settings › Help**.
 
 <p>
   <img src="docs/screenshots/setup-orgtree-panel.jpg" alt="Orgtree's Connect your phone panel: this PC on the Tailscale network, then Turn on phone access" width="430">

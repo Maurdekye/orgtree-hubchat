@@ -6,10 +6,10 @@ Decided: user 2026-12-13 `m05012268b5dd` via Orgtree docket `mail-hub-secure-hub
 
 ## Secret storage & redaction
 
-- Per-hub access tokens (`mht1_...`) live ONLY in each platform's encrypted secret store (never in SQLite `hubs`, URLs, logs, `Debug`, or link/QR/key-file bundles):
+- Per-hub access tokens (`mht1_...`) normally live in each platform's encrypted secret store — never in SQLite `hubs`, URLs, logs, `Debug`, or link/QR/key-file bundles — with an owner-only unencrypted JSON file fallback on Linux when no Secret Service keyring is available (`src-tauri/src/secrets.rs`):
   - Windows: DPAPI `hub-tokens.dpapi` (`src-tauri/src/secrets.rs`).
-  - macOS: Keychain (`service="net.orgtree.hubchat"`, `account="hub-tokens"`).
-  - Linux: Secret Service, or `0600` `identity-store/hub-tokens.json` fallback.
+  - macOS: Keychain (`service="dev.orgtree.hubchat"`, `account="hub-tokens:<data-dir>"`).
+  - Linux: desktop Secret Service keyring (`service="dev.orgtree.hubchat"`, `account="hub-tokens:<data-dir>"`), or — only when no Secret Service is available in the session (`linux_key_storage() == "file"`) — an **unencrypted** JSON file at `identity-store/hub-tokens.json` protected by owner-only permissions (directory `0700`, file `0600`; `src-tauri/src/secrets.rs:130, 354–405`).
   - Android: `SecretBox` `hub-tokens.sealed`.
   - Hubchat Web: IndexedDB `hub_tokens` encrypted with a non-extractable AES-256-GCM `CryptoKey` (`src/web/keys.ts`).
 - `HubClient::access_token` is held in a zeroizing `SecretToken` wrapper; `Debug` redacts tokens and invites across `SecretToken`, `RedeemedToken`, `SetupLink`, and `HubInviteLink`.
@@ -36,3 +36,4 @@ Decided: user 2026-12-13 `m05012268b5dd` via Orgtree docket `mail-hub-secure-hub
 ## Settings UI
 
 - In **Settings > Hubs**, each hub row uses an icon-only key button (`icon-btn` with `<Icon name="key" />`, no text or resting border, `.icon-btn:hover` background on hover) matching the adjacent **Remove hub** button: `title="Token"` / `aria-label="Token for hub <name>"` normally, and accented `icon-btn on` with `title="Set token"` / `aria-label="Set token for hub <name>"` when `state === "token_required"` (`src/components/Settings.tsx`).
+- User-facing setup, token update, and queued-send behaviour: [Setting up Hubchat — Secure hubs](setup.md#secure-hubs).
