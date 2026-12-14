@@ -32,3 +32,7 @@ Decided: user 2026-12-13 `m05012268b5dd` via Orgtree docket `mail-hub-secure-hub
 - `hubchat://setup` supports `v=2` (`invite=mhi1_...`), redeems on confirm only (`Engine::setup_join_with_token`), persists the minted token only on success, and restores any prior working token on failure.
 - `hubchat://hub?v=1&url=...&invite=...` (`HubInviteLink`) prefills hub URL and invite in onboarding/add-hub flows and redeems on confirm.
 - Device linking (`hc_link_start`, `hc_link_probe_hub`) accepts an ephemeral in-memory token or invite before registration (P4), persists nothing until `hc_link_confirm`, and discards ephemeral tokens on cancel.
+
+## Settings UI
+
+- In **Settings > Hubs**, each hub row uses an icon-only key button (`icon-btn` with `<Icon name="key" />`, no text or resting border, `.icon-btn:hover` background on hover) matching the adjacent **Remove hub** button: `title="Token"` / `aria-label="Token for hub <name>"` normally, and accented `icon-btn on` with `title="Set token"` / `aria-label="Set token for hub <name>"` when `state === "token_required"` (`src/components/Settings.tsx`).
