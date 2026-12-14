@@ -279,7 +279,7 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
   const [allQuotes, setAllQuotes] = useState(false);
   const [pickerAnchor, setPickerAnchor] = useState<HTMLElement | null>(null);
   const reactBtnRef = useRef<HTMLButtonElement>(null);
-  const touchLp = useRef<{ t: ReturnType<typeof setTimeout>; x: number; y: number } | null>(null);
+  const touchLp = useRef<{ t: ReturnType<typeof setTimeout>; x: number; y: number; pointerId: number } | null>(null);
   const lpHeld = useRef(false);
   const suppressClickUntil = useRef(0);
   const touchOpenedAt = useRef(0);
@@ -536,40 +536,84 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
       touchLp.current = null;
     }
   }, []);
-  const releaseHeldRef = useRef<(() => void) | null>(null);
-  const detachHeldRelease = useCallback(() => {
-    const fn = releaseHeldRef.current;
+  const liftShieldRef = useRef<(() => void) | null>(null);
+  const detachLiftShield = useCallback(() => {
+    const fn = liftShieldRef.current;
     if (!fn) return;
-    releaseHeldRef.current = null;
-    window.removeEventListener("pointerup", fn, true);
-    window.removeEventListener("pointercancel", fn, true);
+    liftShieldRef.current = null;
+    fn();
   }, []);
-  const armHeldRelease = useCallback(() => {
+  const armHeldRelease = useCallback((pointerId?: number) => {
     lpHeld.current = true;
     suppressClickUntil.current = Date.now() + PRESS_CLICK_MS;
-    detachHeldRelease();
-    const release = () => {
-      if (!lpHeld.current) return;
-      lpHeld.current = false;
-      suppressClickUntil.current = Date.now() + PRESS_CLICK_MS;
-      detachHeldRelease();
+    detachLiftShield();
+    let held = true;
+    let postLiftUntil = 0;
+    let expireTimer: ReturnType<typeof setTimeout> | null = null;
+    const matchesHeld = (e: globalThis.PointerEvent) =>
+      e.isPrimary !== false && (pointerId === undefined || e.pointerId === pointerId);
+    const disarm = () => {
+      if (expireTimer !== null) {
+        clearTimeout(expireTimer);
+        expireTimer = null;
+      }
+      window.removeEventListener("pointerup", onUpOrCancel, true);
+      window.removeEventListener("pointercancel", onUpOrCancel, true);
+      window.removeEventListener("pointerdown", onDown, true);
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("click", onClick, true);
+      if (liftShieldRef.current === disarm) liftShieldRef.current = null;
     };
-    releaseHeldRef.current = release;
-    window.addEventListener("pointerup", release, true);
-    window.addEventListener("pointercancel", release, true);
-  }, [detachHeldRelease]);
-  const endTouchLp = useCallback(() => {
-    clearTouchLp();
-    if (lpHeld.current) {
+    const onUpOrCancel = (e: globalThis.PointerEvent) => {
+      if (!held || !matchesHeld(e)) return;
+      held = false;
       lpHeld.current = false;
-      suppressClickUntil.current = Date.now() + PRESS_CLICK_MS;
-      detachHeldRelease();
-    }
-  }, [clearTouchLp, detachHeldRelease]);
+      postLiftUntil = Date.now() + PRESS_CLICK_MS;
+      suppressClickUntil.current = postLiftUntil;
+      if (expireTimer !== null) clearTimeout(expireTimer);
+      expireTimer = setTimeout(disarm, PRESS_CLICK_MS + 20);
+    };
+    const onDown = (e: globalThis.PointerEvent) => {
+      if (e.isPrimary === false) return;
+      if (held && (pointerId === undefined || e.pointerId === pointerId)) return;
+      // A fresh primary press after lift (or a new primary pointer after a lost pointerup)
+      // starts a deliberate tap and must disarm the lift-click shield immediately.
+      held = false;
+      lpHeld.current = false;
+      suppressClickUntil.current = 0;
+      disarm();
+    };
+    const onKey = () => {
+      if (held) return;
+      suppressClickUntil.current = 0;
+      disarm();
+    };
+    const onClick = (e: globalThis.MouseEvent) => {
+      if (!held && Date.now() > postLiftUntil) {
+        disarm();
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      suppressClickUntil.current = 0;
+      if (!held) disarm();
+    };
+    liftShieldRef.current = disarm;
+    window.addEventListener("pointerup", onUpOrCancel, true);
+    window.addEventListener("pointercancel", onUpOrCancel, true);
+    window.addEventListener("pointerdown", onDown, true);
+    window.addEventListener("keydown", onKey, true);
+    window.addEventListener("click", onClick, true);
+  }, [detachLiftShield]);
+  const endTouchLp = useCallback((e: PointerEvent<HTMLDivElement>) => {
+    if (e.isPrimary === false) return;
+    if (touchLp.current && e.pointerId === touchLp.current.pointerId) clearTouchLp();
+  }, [clearTouchLp]);
   useEffect(() => () => {
     clearTouchLp();
-    detachHeldRelease();
-  }, [clearTouchLp, detachHeldRelease]);
+    detachLiftShield();
+  }, [clearTouchLp, detachLiftShield]);
   const menu = (e: MouseEvent<HTMLDivElement>) => {
     if (platform === "android") {
       // a long-press on a link, mention/chip, picture or file card (and only there; any other target is left alone)
@@ -578,10 +622,10 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
       if (!items) return;
       e.preventDefault();
       e.stopPropagation();
-      const activeHold = !!touchLp.current;
+      const activeHold = touchLp.current;
       clearTouchLp();
       suppressClickUntil.current = Date.now() + PRESS_CLICK_MS;
-      if (activeHold) armHeldRelease();
+      if (activeHold) armHeldRelease(activeHold.pointerId);
       // If the touch-hold fallback already opened the sheet for this press, swallow the trailing native
       // contextmenu without flickering or resetting the open sheet.
       if (menuIsOpen() && (lpHeld.current || Date.now() - touchOpenedAt.current <= PRESS_CLICK_MS)) {
@@ -645,15 +689,15 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
         lpHeld.current = false;
         suppressClickUntil.current = 0;
         touchOpenedAt.current = 0;
-        detachHeldRelease();
+        detachLiftShield();
       }
       if (e.pointerType !== "touch" && e.pointerType !== "pen") return;
       const t = targetElement(e.target);
       if (!androidMenuItems(t)) return;
       clearTouchLp();
-      const x = e.clientX, y = e.clientY;
+      const x = e.clientX, y = e.clientY, pointerId = e.pointerId;
       touchLp.current = {
-        x, y,
+        x, y, pointerId,
         t: setTimeout(() => {
           touchLp.current = null;
           if (!t?.isConnected) return;
@@ -661,7 +705,7 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
           if (!items) return;
           touchOpenedAt.current = Date.now();
           window.getSelection()?.removeAllRanges?.();
-          armHeldRelease();
+          armHeldRelease(pointerId);
           openMenu(x, y, items);
         }, 450),
       };
@@ -672,10 +716,10 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
     const t = targetElement(e.target);
     if (!t || t.closest("button, a, video, audio")) return;
     clearTouchLp();
-    const x = e.clientX, y = e.clientY;
+    const x = e.clientX, y = e.clientY, pointerId = e.pointerId;
     const target = e.currentTarget;
     touchLp.current = {
-      x, y,
+      x, y, pointerId,
       t: setTimeout(() => {
         touchLp.current = null;
         target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: x, clientY: y }));
@@ -684,7 +728,7 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
   };
   const onBubblePointerMove = (e: PointerEvent<HTMLDivElement>) => {
     const lp = touchLp.current;
-    if (lp && (Math.abs(e.clientX - lp.x) > 8 || Math.abs(e.clientY - lp.y) > 8)) clearTouchLp();
+    if (lp && e.pointerId === lp.pointerId && (Math.abs(e.clientX - lp.x) > 8 || Math.abs(e.clientY - lp.y) > 8)) clearTouchLp();
   };
   return (
     <div className={"msg " + (m.outgoing ? "out" : "in") + (first ? " first" : "") + (selected ? " sel" : "") + (highlighted ? " hl" : "") + (pickerAnchor ? " picker-open" : "")} id={"m-" + m.id} data-id={m.id}>

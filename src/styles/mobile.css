@@ -237,9 +237,10 @@
 .ladder .ln { font-size: 13px; color: var(--faint); }
 
 /* overlays inside the phone */
-.sheet-scrim { position: absolute; inset: 0; background: var(--scrim); z-index: 40; animation: fadein .15s ease; }
+.sheet-scrim { position: absolute; inset: 0; background: var(--scrim); z-index: 40; animation: fadein .15s ease; -webkit-user-select: none; user-select: none; }
 @keyframes fadein { from { opacity: 0; } }
-.sheet { position: absolute; left: 0; right: 0; bottom: 0; z-index: 41; background: var(--panel); border-radius: 26px 26px 0 0; padding: 10px 0 34px; animation: up .22s cubic-bezier(.2, .8, .2, 1); max-height: 80%; overflow-y: auto; }
+.sheet { position: absolute; left: 0; right: 0; bottom: 0; z-index: 41; background: var(--panel); border-radius: 26px 26px 0 0; padding: 10px 0 34px; animation: up .22s cubic-bezier(.2, .8, .2, 1); max-height: 80%; overflow-y: auto; -webkit-user-select: none; user-select: none; }
+.sheet input, .sheet textarea { -webkit-user-select: text; user-select: text; }
 @keyframes up { from { transform: translateY(40%); opacity: .5; } }
 .sheet .grip { width: 36px; height: 4px; border-radius: 2px; background: var(--line); margin: 2px auto 10px; }
 .sheet h4 { margin: 4px 24px 10px; font: 600 18px var(--font-display); color: var(--ink-strong); }
