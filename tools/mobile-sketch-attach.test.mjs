@@ -772,7 +772,9 @@ function makeEnv(opts = {}) {
     path.resolve("src/lib/sketchOpen.ts"),
     path.resolve("src/lib/photo.ts"),
     path.resolve("src/lib/ctxmenu.ts"),
+    path.resolve("src/lib/optionsDraft.ts"),
     path.resolve("src/components/HubHelp.tsx"),
+    path.resolve("src/components/OptionsComposer.tsx"),
     path.resolve("src/components/Sketch.tsx"),
     path.resolve("src/components/Composer.tsx"),
   ]);
@@ -884,6 +886,15 @@ function makeEnv(opts = {}) {
       return {
         KindGlyph: () => null,
         PeerAvatar: () => null,
+        Switch: ({ on, disabled, label, onChange }) =>
+          harness.React.createElement("button", {
+            type: "button",
+            role: "switch",
+            "aria-checked": !!on,
+            "aria-label": label,
+            disabled,
+            onClick: () => !disabled && onChange?.(!on),
+          }),
         Modal: ({ className, children }) => harness.React.createElement("div", { className: "modal " + (className || "") }, children),
         ModalHead: ({ title, children }) => harness.React.createElement("div", { className: "modal-h" }, title, children),
         PlatformCtx: { Provider: ({ children }) => children },

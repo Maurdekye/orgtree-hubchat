@@ -469,6 +469,8 @@ function makeModuleLoader(dom, React, ReactDOM, opts = {}) {
 
   const ctxmenuModPath = path.resolve("src/lib/ctxmenu.ts");
   const photoModPath = path.resolve("src/lib/photo.ts");
+  const optionsDraftModPath = path.resolve("src/lib/optionsDraft.ts");
+  const optionsComposerCompPath = path.resolve("src/components/OptionsComposer.tsx");
   const composerModPath = path.resolve("src/components/Composer.tsx");
   const ctxMenuCompPath = path.resolve("src/components/CtxMenu.tsx");
 
@@ -490,7 +492,14 @@ function makeModuleLoader(dom, React, ReactDOM, opts = {}) {
     const base = path.dirname(fromFull);
     for (const ext of ["", ".ts", ".tsx", ".js"]) {
       const cand = path.resolve(base, id + ext);
-      if (cand === ctxmenuModPath || cand === photoModPath || cand === composerModPath || cand === ctxMenuCompPath) {
+      if (
+        cand === ctxmenuModPath ||
+        cand === photoModPath ||
+        cand === optionsDraftModPath ||
+        cand === optionsComposerCompPath ||
+        cand === composerModPath ||
+        cand === ctxMenuCompPath
+      ) {
         return loadReal(cand);
       }
     }
@@ -595,10 +604,22 @@ function makeModuleLoader(dom, React, ReactDOM, opts = {}) {
         requestSketch: (req) => sketchRequests.push(req),
       };
     }
+    if (id === "./HubHelp") {
+      return { useBackCloses: () => {} };
+    }
     if (id === "./ui") {
       return {
         KindGlyph: () => null,
         PeerAvatar: () => null,
+        Switch: ({ on, disabled, label, onChange }) =>
+          React.createElement("button", {
+            type: "button",
+            role: "switch",
+            "aria-checked": !!on,
+            "aria-label": label,
+            disabled,
+            onClick: () => !disabled && onChange?.(!on),
+          }),
         useOs: () => (platform === "android" ? "android" : "windows"),
         usePlatform: () => platform,
         useWeb: () => web,
@@ -673,6 +694,7 @@ function makeModuleLoader(dom, React, ReactDOM, opts = {}) {
       RegExp,
       JSON,
       Error,
+      TextEncoder,
       Uint8Array,
       String,
       Number,
@@ -737,7 +759,7 @@ function mountApp(opts = {}) {
   );
 
   const attachBtn = () =>
-    findAll(harness.getTree(), (n) => n.tag === "button" && n.props["aria-label"] === "Attach or sketch")[0];
+    findAll(harness.getTree(), (n) => n.tag === "button" && n.props["aria-label"] === "Attach")[0];
   const textarea = () => findAll(harness.getTree(), (n) => n.tag === "textarea")[0];
   const menu = () => findAll(harness.getTree(), (n) => n.props?.role === "menu")[0] ?? null;
   const scrim = () => findAll(harness.getTree(), (n) => n.props?.className === "sheet-scrim")[0] ?? null;
@@ -827,7 +849,7 @@ test("Android touch tap on Attach with keyboard open keeps attachments menu open
 
   assert.ok(app.menu(), "attachments bottom sheet must stay open after soft-keyboard dismissal resize");
   assert.equal(app.menu().props.className, "sheet contact-file-menu");
-  assert.deepEqual(app.menuLabels(), ["Attach files", "Take a photo", "New Sketch"]);
+  assert.deepEqual(app.menuLabels(), ["Attach files", "Take a photo", "New Sketch", "Options"]);
 
   app.mods.ctxmenu.closeMenu();
   app.harness.unmount();
@@ -866,7 +888,7 @@ test("Android press on Attach keeps focus through mousedown so layout jump canno
   // Release hits button -> click runs -> menu opens, keyboard dismisses and resizes, menu stays open.
   if (hitOnRelease) app.dispatchClick(btn);
   assert.ok(app.menu(), "attachments menu must open on the first tap");
-  assert.deepEqual(app.menuLabels(), ["Attach files", "Take a photo", "New Sketch"]);
+  assert.deepEqual(app.menuLabels(), ["Attach files", "Take a photo", "New Sketch", "Options"]);
   assert.equal(keyboardOpen, false, "keyboard dismisses once the sheet opens");
 
   app.mods.ctxmenu.closeMenu();
@@ -896,7 +918,7 @@ test("Mobile Hubchat Web tab: tapping Attach with keyboard open dismisses keyboa
   app.harness.render();
 
   assert.ok(app.menu(), "mobile web attachments sheet must stay open after keyboard resize/blur");
-  assert.deepEqual(app.menuLabels(), ["Attach files", "New Sketch"]);
+  assert.deepEqual(app.menuLabels(), ["Attach files", "New Sketch", "Options"]);
 
   app.mods.ctxmenu.closeMenu();
   app.harness.unmount();
@@ -991,7 +1013,7 @@ test("Desktop control: Attach keeps textarea focused and popover still closes on
   assert.ok(app.menu());
   assert.equal(app.menu().props.className, "pop ctx");
   assert.equal(app.scrim(), null);
-  assert.deepEqual(app.menuLabels(), ["Attach files", "New Sketch"]);
+  assert.deepEqual(app.menuLabels(), ["Attach files", "New Sketch", "Options"]);
 
   // Resize closes desktop popover
   app.dom.win.dispatchEvent(makeEvent("resize"));
