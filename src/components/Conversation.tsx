@@ -240,6 +240,29 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onLeaveClosed, 
   const placed = useRef(false);
   const known = useRef<Set<string>>(new Set());
   const { changed: feedChanged, open: feedOpen, restore: feedRestore } = feed;
+  // Android may change the navigation padding and the WebView height in either order, even
+  // several layouts before the first resize event. A briefly taller timeline clamps scrollTop
+  // upward. By the time the shorter box is observed that looks just like a reader scrolling up.
+  // Let .tl-wrap flex freely, but resize the scroller only to observed heights before paint.
+  // The feed sees each clamp with the height that caused it. It still owns every scroll.
+  useLayoutEffect(() => {
+    const el = tl.current, wrap = el?.parentElement;
+    if (platform !== "android" || !el || !wrap || typeof ResizeObserver === "undefined") return;
+    const prior = el.style.flex;
+    let height = wrap.getBoundingClientRect().height;
+    el.style.flex = "0 0 " + height + "px";
+    const observer = new ResizeObserver(([entry]) => {
+      const next = entry.contentRect.height;
+      if (next === height) return;
+      feedChanged(); // see any pending reader movement before a larger view can clamp it
+      height = next;
+      el.style.flex = "0 0 " + height + "px";
+      feedChanged();
+    });
+    observer.observe(wrap);
+    return () => { observer.disconnect(); el.style.flex = prior; };
+  }, [platform, feedChanged]);
+
   useLayoutEffect(() => {
     if (!loaded) { feedChanged(); return; }
     if (!placed.current) {
