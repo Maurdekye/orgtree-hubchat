@@ -9,6 +9,7 @@ import { createRoot } from "react-dom/client";
 import App from "../src/App";
 import { api, type Contact, type Message } from "../src/api";
 import { mockApi } from "../src/lib/mock";
+import { keyboardInsets } from "./keyboard-insets";
 
 type Check = { name: string; ok: boolean; detail?: unknown };
 declare global {
@@ -250,6 +251,9 @@ async function run() {
     "android-keyboard": async () => {
       const el = await fresh("Kim", kimLast());
       const screen = el.closest<HTMLElement>(".screen")!;
+      for (const result of await keyboardInsets(el)) {
+        check("keyboard open and close keep the last message visible: " + result.order, result.ok, result);
+      }
       const before = el.clientHeight, bottom = screen.style.bottom;
       const keyboard = async (open: boolean) => { screen.style.bottom = open ? "200px" : bottom; await frames(4); };
       try {
