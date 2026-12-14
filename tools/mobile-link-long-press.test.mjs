@@ -934,3 +934,129 @@ test("§6 controls: plain message text long-press still selects message on Andro
   assert.deepEqual(menuLabels().slice(0, 2), ["Download", "Reply"], "desktop remote file menu leads with Download, Reply");
   await act(async () => { closeMenu(); });
 });
+
+test("§7 real Android WebView 450-575ms lift: implicit-capture lift click on scrim or sheet item is shielded, next tap works immediately", async () => {
+  resetRecorders();
+  await mountConversation("android");
+
+  const link = document.querySelector('#m-m-links a.md-a');
+  assert.ok(link, "web URL rendered");
+
+  // 1. Hold 500ms -> sheet mounts at 450ms -> pointerup fires on link (implicit touch capture, NOT scrim)
+  //    -> synthesized lift click hit-tests directly onto div.sheet-scrim (no prior pointerdown/up on scrim).
+  await act(async () => {
+    link.dispatchEvent(new window.PointerEvent("pointerdown", {
+      bubbles: true, cancelable: true, pointerId: 1, pointerType: "touch", isPrimary: true, clientX: 120, clientY: 220,
+    }));
+  });
+  await wait(500);
+  assert.equal(menuIsOpen(), true, "sheet opens at 450ms");
+  const scrim1 = document.querySelector(".sheet-scrim");
+  assert.ok(scrim1, "scrim mounted");
+  await act(async () => {
+    link.dispatchEvent(new window.PointerEvent("pointerup", {
+      bubbles: true, cancelable: true, pointerId: 1, pointerType: "touch", isPrimary: true, clientX: 120, clientY: 220,
+    }));
+    scrim1.dispatchEvent(new window.MouseEvent("click", {
+      bubbles: true, cancelable: true, detail: 1, clientX: 120, clientY: 220,
+    }));
+    await Promise.resolve();
+  });
+  await settle();
+  assert.equal(menuIsOpen(), true, "implicit-capture lift click hitting .sheet-scrim must keep sheet open");
+  assert.deepEqual(openedUrls, [], "lift click on scrim does not follow link");
+
+  // 2. Same 500ms hold when link sits near bottom of viewport -> synthesized lift click lands directly on a .sheet menu item.
+  await act(async () => { closeMenu(); });
+  resetRecorders();
+  await act(async () => {
+    link.dispatchEvent(new window.PointerEvent("pointerdown", {
+      bubbles: true, cancelable: true, pointerId: 2, pointerType: "touch", isPrimary: true, clientX: 120, clientY: 720,
+    }));
+  });
+  await wait(500);
+  const openBtn = pickItem("Open link");
+  assert.ok(openBtn, "Open link item mounted");
+  await act(async () => {
+    link.dispatchEvent(new window.PointerEvent("pointerup", {
+      bubbles: true, cancelable: true, pointerId: 2, pointerType: "touch", isPrimary: true, clientX: 120, clientY: 720,
+    }));
+    openBtn.dispatchEvent(new window.MouseEvent("click", {
+      bubbles: true, cancelable: true, detail: 1, clientX: 120, clientY: 720,
+    }));
+    await Promise.resolve();
+  });
+  await settle();
+  assert.equal(menuIsOpen(), true, "implicit-capture lift click hitting .sheet menu item must keep sheet open");
+  assert.deepEqual(openedUrls, [], "implicit-capture lift click hitting Open link must NOT open URL");
+
+  // 3. Multi-touch while holding: secondary finger down/up does not disarm primary hold's lift-click shield.
+  await act(async () => { closeMenu(); });
+  resetRecorders();
+  await act(async () => {
+    link.dispatchEvent(new window.PointerEvent("pointerdown", {
+      bubbles: true, cancelable: true, pointerId: 3, pointerType: "touch", isPrimary: true, clientX: 120, clientY: 220,
+    }));
+  });
+  await wait(500);
+  const scrim3 = document.querySelector(".sheet-scrim");
+  assert.ok(scrim3, "scrim mounted for multi-touch check");
+  await act(async () => {
+    document.body.dispatchEvent(new window.PointerEvent("pointerdown", {
+      bubbles: true, cancelable: true, pointerId: 4, pointerType: "touch", isPrimary: false, clientX: 300, clientY: 400,
+    }));
+    document.body.dispatchEvent(new window.PointerEvent("pointerup", {
+      bubbles: true, cancelable: true, pointerId: 4, pointerType: "touch", isPrimary: false, clientX: 300, clientY: 400,
+    }));
+    link.dispatchEvent(new window.PointerEvent("pointerup", {
+      bubbles: true, cancelable: true, pointerId: 3, pointerType: "touch", isPrimary: true, clientX: 120, clientY: 220,
+    }));
+    scrim3.dispatchEvent(new window.MouseEvent("click", {
+      bubbles: true, cancelable: true, detail: 1, clientX: 120, clientY: 220,
+    }));
+    await Promise.resolve();
+  });
+  await settle();
+  assert.equal(menuIsOpen(), true, "secondary finger activity while holding must not disarm primary lift shield");
+
+  // 4. After a 700ms hold where WebView emitted contextmenu (no lift click), an immediate genuine tap
+  //    (pointerdown -> pointerup -> click within 20ms) on Copy link works on the very first tap.
+  await act(async () => { closeMenu(); });
+  resetRecorders();
+  await act(async () => {
+    link.dispatchEvent(new window.PointerEvent("pointerdown", {
+      bubbles: true, cancelable: true, pointerId: 5, pointerType: "touch", isPrimary: true, clientX: 120, clientY: 220,
+    }));
+  });
+  await wait(500);
+  const scrim4 = document.querySelector(".sheet-scrim");
+  await fireContextMenu(scrim4);
+  await act(async () => {
+    link.dispatchEvent(new window.PointerEvent("pointerup", {
+      bubbles: true, cancelable: true, pointerId: 5, pointerType: "touch", isPrimary: true, clientX: 120, clientY: 220,
+    }));
+  });
+  await wait(20);
+  const copyBtn = pickItem("Copy link");
+  assert.ok(copyBtn, "Copy link item present");
+  await act(async () => {
+    copyBtn.dispatchEvent(new window.PointerEvent("pointerdown", {
+      bubbles: true, cancelable: true, pointerId: 6, pointerType: "touch", isPrimary: true, clientX: 120, clientY: 740,
+    }));
+    copyBtn.dispatchEvent(new window.PointerEvent("pointerup", {
+      bubbles: true, cancelable: true, pointerId: 6, pointerType: "touch", isPrimary: true, clientX: 120, clientY: 740,
+    }));
+    copyBtn.dispatchEvent(new window.MouseEvent("click", {
+      bubbles: true, cancelable: true, detail: 1, clientX: 120, clientY: 740,
+    }));
+    await Promise.resolve();
+  });
+  await wait(20);
+  assert.equal(menuIsOpen(), false, "immediate genuine tap on Copy link executes and closes sheet");
+  assert.deepEqual(copied, ["https://example.com/bare"], "immediate genuine tap copies exact URL");
+
+  // 5. mobile.css disables text selection on .sheet-scrim and .sheet.
+  const mobileCss = readFileSync(path.join(repoRoot, "src/styles/mobile.css"), "utf8");
+  assert.match(mobileCss, /\.sheet-scrim\s*\{[^}]*user-select:\s*none/, "mobile.css sets user-select: none on .sheet-scrim");
+  assert.match(mobileCss, /\.sheet\s*\{[^}]*user-select:\s*none/, "mobile.css sets user-select: none on .sheet");
+});
