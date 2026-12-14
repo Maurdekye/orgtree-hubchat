@@ -57,7 +57,7 @@ interface Props {
    *  leave the closed thread under it for Back to return to. Without it the contact's conversation is opened as any
    *  other is. */
   onLeaveClosed?: (thread: string, contact: string) => void;
-  /** Desktop: an address in a message offers that contact's Contact info. */
+  /** An address in a message offers that contact's Contact info (desktop panel or Android screen). */
   onContactInfo?: (address: string) => void;
   /** Contact info: desktop toggles the panel, Android opens the screen. */
   onContact?: () => void;

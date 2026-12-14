@@ -2,7 +2,7 @@
 // time and ticks, a question card's options, the failed line, and
 // (desktop) the hover actions.
 import { answerOptionsShown } from "../lib/lockdown";
-import { memo, useCallback, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
 import { api, isWeb, type Attachment, type HubStatus, type Message } from "../api";
 import { Icon, iconHTML } from "../lib/icons";
 import { fullWhen, isLong, ms, num, time } from "../lib/format";
@@ -14,7 +14,7 @@ import { foldAt, replyIds } from "../lib/replies";
 import { cardOf, type AnswerNote, type CardState } from "../lib/questions";
 import { previewable } from "../lib/images";
 import { playable } from "../lib/media";
-import { openMenu, selectionIn, type MenuEntry, type MenuReactions } from "../lib/ctxmenu";
+import { menuIsOpen, openMenu, selectionIn, type MenuEntry, type MenuReactions } from "../lib/ctxmenu";
 import { QUICK_EMOJIS, aggregateReactions, canReactOn, reactionTooltip, type ReactGateResult } from "../lib/reactions";
 import type { AnchorRect } from "../lib/emojiPicker";
 import { ReactionPicker, ReactionSheet } from "./ReactionPicker";
@@ -118,7 +118,7 @@ export interface MsgHandlers {
   onCancel?: (m: Message) => void;
   onJump: (id: string) => void;
   onOpenAddr: (address: string) => void;
-  /** Desktop: open that address's Contact info (its chat, with the panel). */
+  /** Open that address's Contact info (desktop panel or Android screen). */
   onContactInfo?: (address: string) => void;
 }
 
@@ -263,6 +263,16 @@ function ReactionBar({ m, gate, onReact }: { m: Message; gate: ReactGateResult; 
   );
 }
 
+/** How long after a mobile link/file long-press a click on the bubble is the lift of that press, not a tap. */
+const PRESS_CLICK_MS = 700;
+
+const targetElement = (target: EventTarget | null): Element | null => {
+  if (!target || typeof target !== "object") return null;
+  if ("closest" in target && typeof (target as Element).closest === "function") return target as Element;
+  if ("parentElement" in target) return (target as Node).parentElement ?? null;
+  return null;
+};
+
 export const MessageView = memo(function MessageView({ m, first, peerName, peerKind, quoted, quotes, card, picks, notes, hover, selected, highlighted, mentionOpen = true, canCancel = false, ownThreads, reactCtx, onReply, onReact, onMoreReact, onForward, onSelect, onPick, onInfo, onDelete, onCancel, onJump, onOpenAddr, onContactInfo, closed = false }: Props) {
   const platform = usePlatform();
   const [open, setOpen] = useState(false);
@@ -270,6 +280,9 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
   const [pickerAnchor, setPickerAnchor] = useState<HTMLElement | null>(null);
   const reactBtnRef = useRef<HTMLButtonElement>(null);
   const touchLp = useRef<{ t: ReturnType<typeof setTimeout>; x: number; y: number } | null>(null);
+  const lpHeld = useRef(false);
+  const suppressClickUntil = useRef(0);
+  const touchOpenedAt = useRef(0);
   // its translation for us (Mail hub 2.4.0): shown in place of the text, the original a click away
   const original = useShowingOriginal(m.id);
   const translated = translatedText(m);
@@ -477,36 +490,116 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
       copy,
     ];
   };
+  const linkBlock = (link: HTMLElement): MenuEntry[] => {
+    const href = link.dataset.href || "";
+    return [
+      { label: "Open link", icon: "open_in_new", run: () => void openLink(href) },
+      { label: "Copy link", icon: "link", run: () => void copyText(href, "Link copied") },
+    ];
+  };
+  const androidMenuItems = (t: Element | null): MenuEntry[] | null => {
+    if (!t) return null;
+    const link = t.closest("a.md-a") as HTMLElement | null;
+    if (link) return linkBlock(link);
+    const chip = t.closest("a.oref") as HTMLElement | null;
+    if (chip) return chipBlock(chip);
+    const addr = t.closest("a.addr") as HTMLElement | null;
+    if (addr) return addrBlock(addr);
+    if (t.closest("button")) return null;
+    const pic = t.closest(".att-img[data-att]") as HTMLElement | null;
+    if (pic) {
+      const a = m.attachments.find((x) => x.local_id === pic.dataset.att);
+      if (!a) return null;
+      return [
+        ...attachmentMenu(m, a, platform),
+        "sep",
+        { label: "Reply", icon: "reply", run: () => onReply(m) },
+        ...(forward ? [{ label: "Forward", icon: "forward" as const, run: forward }] : []),
+        ...(onSelect ? [{ label: selected ? "Unselect" : "Select", icon: "check_circle" as const, run: () => onSelect(m) }] : []),
+        ...(canCancel && onCancel ? ["sep" as const, { label: UNSEND_LABEL, icon: "undo" as const, bad: true, run: () => onCancel(m) }] : []),
+      ];
+    }
+    const file = t.closest(".att-file[data-att]") as HTMLElement | null;
+    if (file) {
+      const a = m.attachments.find((x) => x.local_id === file.dataset.att);
+      if (!a) return null;
+      const entries = attachmentMenu(m, a, platform);
+      return entries.length ? entries : null;
+    }
+    return null;
+  };
+  const androidMenuItemsRef = useRef(androidMenuItems);
+  androidMenuItemsRef.current = androidMenuItems;
+  const clearTouchLp = useCallback(() => {
+    if (touchLp.current) {
+      clearTimeout(touchLp.current.t);
+      touchLp.current = null;
+    }
+  }, []);
+  const releaseHeldRef = useRef<(() => void) | null>(null);
+  const detachHeldRelease = useCallback(() => {
+    const fn = releaseHeldRef.current;
+    if (!fn) return;
+    releaseHeldRef.current = null;
+    window.removeEventListener("pointerup", fn, true);
+    window.removeEventListener("pointercancel", fn, true);
+  }, []);
+  const armHeldRelease = useCallback(() => {
+    lpHeld.current = true;
+    suppressClickUntil.current = Date.now() + PRESS_CLICK_MS;
+    detachHeldRelease();
+    const release = () => {
+      if (!lpHeld.current) return;
+      lpHeld.current = false;
+      suppressClickUntil.current = Date.now() + PRESS_CLICK_MS;
+      detachHeldRelease();
+    };
+    releaseHeldRef.current = release;
+    window.addEventListener("pointerup", release, true);
+    window.addEventListener("pointercancel", release, true);
+  }, [detachHeldRelease]);
+  const endTouchLp = useCallback(() => {
+    clearTouchLp();
+    if (lpHeld.current) {
+      lpHeld.current = false;
+      suppressClickUntil.current = Date.now() + PRESS_CLICK_MS;
+      detachHeldRelease();
+    }
+  }, [clearTouchLp, detachHeldRelease]);
+  useEffect(() => () => {
+    clearTouchLp();
+    detachHeldRelease();
+  }, [clearTouchLp, detachHeldRelease]);
   const menu = (e: MouseEvent<HTMLDivElement>) => {
     if (platform === "android") {
-      // a long-press on a mention or a picture (and only there; any other target is left alone) opens its sheet;
-      // a picture's is the desktop menu's picture block, then Reply and Select (user 2026-11-25 mee317e7dbd9a)
-      const mention = (e.target as HTMLElement).closest("a.addr, a.oref") as HTMLElement | null;
-      const pic = mention ? null : (e.target as HTMLElement).closest(".att-img[data-att]") as HTMLElement | null;
-      const a = pic ? m.attachments.find((x) => x.local_id === pic.dataset.att) : undefined;
-      if (!mention && !a) return;
-      e.preventDefault(); e.stopPropagation();
-      if (a) {
-        openMenu(e.clientX, e.clientY, [...attachmentMenu(m, a, platform), "sep", { label: "Reply", icon: "reply", run: () => onReply(m) },
-          ...(forward ? [{ label: "Forward", icon: "forward" as const, run: forward }] : []),
-          ...(onSelect ? [{ label: selected ? "Unselect" : "Select", icon: "check_circle" as const, run: () => onSelect(m) }] : []),
-          ...(canCancel && onCancel ? ["sep" as const, { label: UNSEND_LABEL, icon: "undo" as const, bad: true, run: () => onCancel(m) }] : [])]);
-        return;
+      // a long-press on a link, mention/chip, picture or file card (and only there; any other target is left alone)
+      // opens its sheet; a picture's keeps the desktop picture block plus Reply/Forward/Select/Unsend (user 2026-11-25)
+      const items = androidMenuItems(targetElement(e.target));
+      if (!items) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const activeHold = !!touchLp.current;
+      clearTouchLp();
+      suppressClickUntil.current = Date.now() + PRESS_CLICK_MS;
+      if (activeHold) armHeldRelease();
+      // If the touch-hold fallback already opened the sheet for this press, swallow the trailing native
+      // contextmenu without flickering or resetting the open sheet.
+      if (menuIsOpen() && (lpHeld.current || Date.now() - touchOpenedAt.current <= PRESS_CLICK_MS)) {
+        if (!activeHold) return;
       }
-      openMenu(e.clientX, e.clientY, mention!.matches("a.addr") ? addrBlock(mention!) : chipBlock(mention!));
+      openMenu(e.clientX, e.clientY, items);
       return;
     }
     if (platform !== "desktop") return;
     e.preventDefault();
-    const t = e.target as HTMLElement;
+    const t = targetElement(e.target);
     const items: MenuEntry[] = [];
-    const link = t.closest("a.md-a") as HTMLElement | null;
-    const addr = t.closest("a.addr") as HTMLElement | null;
-    const chip = t.closest("a.oref") as HTMLElement | null;
-    const att = t.closest("[data-att]") as HTMLElement | null;
+    const link = t?.closest("a.md-a") as HTMLElement | null;
+    const addr = t?.closest("a.addr") as HTMLElement | null;
+    const chip = t?.closest("a.oref") as HTMLElement | null;
+    const att = t?.closest("[data-att]") as HTMLElement | null;
     if (link) {
-      const href = link.dataset.href || "";
-      items.push({ label: "Open link", icon: "open_in_new", run: () => void openLink(href) }, { label: "Copy link", icon: "link", run: () => void copyText(href, "Link copied") }, "sep");
+      items.push(...linkBlock(link), "sep");
     } else if (chip) {
       items.push(...chipBlock(chip), "sep");
     } else if (addr) {
@@ -537,12 +630,47 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
       : undefined;
     openMenu(e.clientX, e.clientY, items, menuReactions);
   };
-  const clearTouchLp = () => { if (touchLp.current) { clearTimeout(touchLp.current.t); touchLp.current = null; } };
+  const onBubbleClickCapture = (e: MouseEvent<HTMLDivElement>) => {
+    if (platform !== "android") return;
+    if (lpHeld.current || Date.now() <= suppressClickUntil.current) {
+      suppressClickUntil.current = 0;
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  };
   const onBubblePointerDown = (e: PointerEvent<HTMLDivElement>) => {
+    if (platform === "android") {
+      if (e.isPrimary === false) { clearTouchLp(); return; }
+      if (!menuIsOpen()) {
+        lpHeld.current = false;
+        suppressClickUntil.current = 0;
+        touchOpenedAt.current = 0;
+        detachHeldRelease();
+      }
+      if (e.pointerType !== "touch" && e.pointerType !== "pen") return;
+      const t = targetElement(e.target);
+      if (!androidMenuItems(t)) return;
+      clearTouchLp();
+      const x = e.clientX, y = e.clientY;
+      touchLp.current = {
+        x, y,
+        t: setTimeout(() => {
+          touchLp.current = null;
+          if (!t?.isConnected) return;
+          const items = androidMenuItemsRef.current(t);
+          if (!items) return;
+          touchOpenedAt.current = Date.now();
+          window.getSelection()?.removeAllRanges?.();
+          armHeldRelease();
+          openMenu(x, y, items);
+        }, 450),
+      };
+      return;
+    }
     // Wide touch screens (iPad / touch desktop Web): long-press opens bubble menu with quick emoji strip.
     if (platform !== "desktop" || e.pointerType !== "touch") return;
-    const t = e.target as HTMLElement;
-    if (t.closest("button, a, video, audio")) return;
+    const t = targetElement(e.target);
+    if (!t || t.closest("button, a, video, audio")) return;
     clearTouchLp();
     const x = e.clientX, y = e.clientY;
     const target = e.currentTarget;
@@ -562,7 +690,7 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
     <div className={"msg " + (m.outgoing ? "out" : "in") + (first ? " first" : "") + (selected ? " sel" : "") + (highlighted ? " hl" : "") + (pickerAnchor ? " picker-open" : "")} id={"m-" + m.id} data-id={m.id}>
       {platform === "android" ? <span className="swipe-ic"><Icon name="reply" /></span> : null}
       <div className="row">
-        <div ref={bubble} className={"bubble" + (m.attachments.length && !m.body ? " only-att" : "") + (m.reply_to ? " has-quote" : "") + (qc ? " qcard" : "")} onClick={delegate} onKeyDown={keyOpen} onContextMenu={menu} onPointerDown={onBubblePointerDown} onPointerMove={onBubblePointerMove} onPointerUp={clearTouchLp} onPointerCancel={clearTouchLp}>
+        <div ref={bubble} className={"bubble" + (m.attachments.length && !m.body ? " only-att" : "") + (m.reply_to ? " has-quote" : "") + (qc ? " qcard" : "")} onClickCapture={onBubbleClickCapture} onClick={delegate} onKeyDown={keyOpen} onContextMenu={menu} onPointerDown={onBubblePointerDown} onPointerMove={onBubblePointerMove} onPointerUp={endTouchLp} onPointerCancel={endTouchLp}>
           <span className="sr">{(m.outgoing ? "You" : peerName) + (qc ? ", Question" : "") + ": "}</span>
           {m.forward ? <ForwardHeader m={m} /> : null}
           {qhead}

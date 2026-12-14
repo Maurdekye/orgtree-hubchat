@@ -18,10 +18,17 @@ export function CtxMenu() {
   const android = usePlatform() === "android";
   const m = useOpenMenu();
   const ref = useRef<HTMLDivElement>(null);
+  const scrimDown = useRef(false);
+  const ignoreScrimClick = useRef(false);
   const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
   const [active, setActive] = useState(-1);
   const activeRef = useRef(active);
   activeRef.current = active;
+
+  useEffect(() => {
+    scrimDown.current = false;
+    ignoreScrimClick.current = false;
+  }, [m]);
 
   useLayoutEffect(() => {
     setActive(-1);
@@ -88,7 +95,15 @@ export function CtxMenu() {
   if (!m) return null;
   return createPortal(
     <>
-    {android && <div className="sheet-scrim" onClick={() => closeMenu()} />}
+    {android && (
+      <div
+        className="sheet-scrim"
+        onContextMenu={(e) => e.preventDefault()}
+        onPointerDown={() => { scrimDown.current = true; ignoreScrimClick.current = false; }}
+        onPointerUp={() => { if (!scrimDown.current) ignoreScrimClick.current = true; scrimDown.current = false; }}
+        onClick={() => { if (ignoreScrimClick.current) { ignoreScrimClick.current = false; return; } closeMenu(); }}
+      />
+    )}
     <div className={android ? "sheet contact-file-menu" : "pop ctx"} role="menu" ref={ref} onContextMenu={(e) => e.preventDefault()}
       style={android ? undefined : { left: pos?.x ?? m.x, top: pos?.y ?? m.y, visibility: pos ? "visible" : "hidden" }}>
       {m.reactions ? (

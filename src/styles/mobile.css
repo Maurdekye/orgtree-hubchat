@@ -97,6 +97,9 @@
 .msg .swipe-ic .ic { width: 18px; height: 18px; }
 .att-img { max-width: 260px; }
 .att-file { min-width: 0; max-width: 270px; }
+/* long-pressing a link, mention chip, contact mention, picture or file card opens its Hubchat sheet,
+   never a browser callout or text selection (including Message info previews outside .timeline) */
+.bubble a.md-a, .bubble a.oref, .bubble a.addr, .bubble .att-file, .bubble .att-img { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
 .att-media { width: 270px; }
 .day span { font-size: 12.5px; }
 .composer { flex: none; padding: 6px 8px 28px; background: var(--bg); }

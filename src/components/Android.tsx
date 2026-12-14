@@ -421,6 +421,7 @@ export function Android() {
   // Forward to, for the chat on top of the stack (one callback: the chat's rows hold it)
   const onForward = useCallback((ids: string[]) => { const t = stackRef.current[stackRef.current.length - 1]; if (t.s === "conv") go({ s: "forward", ids, p: t.p }); }, [go]);
   const openChat = useCallback((a: string) => go({ s: "conv", p: a }), [go]);
+  const openContactInfo = useCallback((a: string) => go({ s: "info", p: a }), [go]);
   // after a forward the chat it went to takes the place of Forward to, at the forward (USER 2026-11-30
   // m532a18ff0027): Back from it goes to the chat it came from, as Back from Forward to did
   const forwarded = useCallback((first: { peer: string; id: string; open?: boolean }) => {
@@ -463,7 +464,7 @@ export function Android() {
       const contact = () => go({ s: "info", p });
       return (
         <Shell dir={dir} k={"conv:" + p}>
-          <Conversation key={p} peer={p} showMessage={fileJump?.peer === p ? fileJump : null} onBack={back} onInfo={onInfo} onOpenAddr={openChat} onLeaveClosed={leaveClosed} onContact={contact} onMenu={() => openMenu(p)} onForward={onForward} />
+          <Conversation key={p} peer={p} showMessage={fileJump?.peer === p ? fileJump : null} onBack={back} onInfo={onInfo} onOpenAddr={openChat} onContactInfo={openContactInfo} onLeaveClosed={leaveClosed} onContact={contact} onMenu={() => openMenu(p)} onForward={onForward} />
           {menu === p ? <ConvMenu peer={p} onContact={contact} onClose={closeMenu} onCloseDm={() => close(p)} /> : null}
         </Shell>
       );
