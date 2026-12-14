@@ -311,7 +311,8 @@ function HubTokenModal({ h, onClose }: { h: HubStatus; onClose: () => void }) {
 
 function HubRow({ h, now, onToken, onRemove }: { h: HubStatus; now: number; onToken: () => void; onRemove: () => void }) {
   const platform = usePlatform();
-  const bad = h.state === "disconnected" || h.state === "refused" || h.state === "token_required";
+  const needTok = h.state === "token_required";
+  const bad = h.state === "disconnected" || h.state === "refused" || needTok;
   const lnBlocked = useLocalNetworkHubBlocked(h);
   const [busy, setBusy] = useState(false);
   const toggle = async (enabled: boolean) => {
@@ -330,7 +331,7 @@ function HubRow({ h, now, onToken, onRemove }: { h: HubStatus; now: number; onTo
       </>}
       right={<div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap", justifyContent: "flex-end" }}>
         <Switch on={h.state !== "disabled"} disabled={busy} onChange={(v) => void toggle(v)} label={"Enable hub " + h.name} />
-        <button className={h.state === "token_required" ? "btn primary" : "btn"} onClick={onToken}><Icon name="key" />{h.state === "token_required" ? "Set token" : "Token"}</button>
+        <button className={needTok ? "icon-btn on" : "icon-btn"} title={needTok ? "Set token" : "Token"} aria-label={(needTok ? "Set token for hub " : "Token for hub ") + h.name} onClick={onToken}><Icon name="key" /></button>
         {platform === "android" && lnBlocked
           ? (lnBlocked === "can_ask"
             ? <button className="btn" onClick={() => void allowLocalNetwork()}>Allow</button>
