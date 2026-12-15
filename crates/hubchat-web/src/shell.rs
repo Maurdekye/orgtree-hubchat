@@ -894,6 +894,27 @@ impl Shell {
                 let parsed = hubchat_core::setup::HubInviteLink::parse(&arg::<String>(args, "input")?).map_err(s)?;
                 out(parsed)
             }
+            "hc_probe_hub_invite_file" => {
+                let raw: String = arg(args, "raw")?;
+                let hub: Option<String> = arg(args, "hub")?;
+                let (_file, probe) = hubchat_core::invite_file::probe_invite_file(&raw, hub.as_deref(), false)
+                    .await
+                    .map_err(s)?;
+                out(probe)
+            }
+            "hc_accept_hub_invite_file" => {
+                let raw: String = arg(args, "raw")?;
+                let hub: Option<String> = arg(args, "hub")?;
+                let e = self
+                    .engine()
+                    .map_err(|_| "Create or restore your Hubchat identity before joining a hub.".to_string())?;
+                let (res, token) = e
+                    .accept_hub_invite_file(&raw, hub.as_deref(), false)
+                    .await
+                    .map_err(s)?;
+                self.set_hub_token_local(&res.url, Some(token))?;
+                out(res)
+            }
             "hc_add_hub" => {
                 let input: String = arg(args, "input")?;
                 let url = HubAddress::parse(&input).map_err(s)?.to_string();
@@ -997,7 +1018,7 @@ impl Shell {
             "hc_set_draft" => unit(self.store.set_draft_of(&arg::<String>(args, "peer")?, &arg::<String>(args, "body")?, arg::<Option<String>>(args, "of")?.as_deref())),
             "hc_setup_status" => out(self.engine()?.setup_state(&arg::<String>(args, "org")?)),
             // ------------------- what belongs to an installed app: nothing here
-            "hc_take_pending_chat" | "hc_take_pending_link" | "hc_app_update_check" | "hc_vpn_active" | "hc_app_installed" | "hc_clipboard_text" => Ok(Value::Null),
+            "hc_take_pending_chat" | "hc_take_pending_link" | "hc_take_pending_invite_file" | "hc_app_update_check" | "hc_vpn_active" | "hc_app_installed" | "hc_clipboard_text" => Ok(Value::Null),
             "hc_local_network_permission" | "hc_request_local_network_permission" => Ok(json!("not_needed")),
             "hc_tray_updates" => Ok(Value::Null),
             "hc_exit_on_close" | "hc_set_exit_on_close" | "hc_set_autostart" | "hc_orgtree_links" | "hc_open_app" | "hc_is_local_network_target" => Ok(json!(false)),

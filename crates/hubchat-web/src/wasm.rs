@@ -237,7 +237,11 @@ pub async fn call(cmd: String, args: String) -> Result<String, JsValue> {
             let result = shell.call(&cmd, &args).await.map_err(err)?;
             if matches!(
                 cmd.as_str(),
-                "hc_set_hub_token" | "hc_clear_hub_token" | "hc_redeem_hub_invite" | "hc_remove_hub"
+                "hc_set_hub_token"
+                    | "hc_clear_hub_token"
+                    | "hc_redeem_hub_invite"
+                    | "hc_accept_hub_invite_file"
+                    | "hc_remove_hub"
             ) {
                 sync_hub_tokens(&shell).await?;
             }

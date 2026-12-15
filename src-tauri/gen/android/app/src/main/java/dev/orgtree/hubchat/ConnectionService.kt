@@ -273,11 +273,114 @@ class ConnectionService : Service() {
     /** A hubchat:// link the system opened us with; the UI takes it once. */
     @Volatile var pendingLink: String = ""
 
+    /** A .mailhub-invite file opened via ACTION_VIEW or ACTION_SEND (JSON payload); memory only, taken once. */
+    @Volatile var pendingInviteFile: String = ""
+
+    private const val MAX_INVITE_FILE_BYTES = 16 * 1024
+
     @JvmStatic
     fun takePendingLink(): String {
       val l = pendingLink
       pendingLink = ""
       return l
+    }
+
+    @JvmStatic
+    fun takePendingInviteFile(): String {
+      val f = pendingInviteFile
+      pendingInviteFile = ""
+      return f
+    }
+
+    /**
+     * Read a .mailhub-invite file from an ACTION_VIEW or ACTION_SEND intent immediately
+     * while Android's temporary URI grant is active, storing only in volatile memory.
+     */
+    fun captureInviteIntent(ctx: Context, intent: Intent): Boolean {
+      val action = intent.action ?: return false
+      if (action != Intent.ACTION_VIEW && action != Intent.ACTION_SEND) return false
+      val uri: Uri? = when (action) {
+        Intent.ACTION_VIEW -> intent.data?.takeIf { it.scheme == "content" || it.scheme == "file" }
+        Intent.ACTION_SEND -> if (Build.VERSION.SDK_INT >= 33) {
+          intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        } else {
+          @Suppress("DEPRECATION")
+          intent.getParcelableExtra(Intent.EXTRA_STREAM) as? Uri
+        }
+        else -> null
+      }
+      if (uri != null) {
+        val name = queryDisplayName(ctx, uri) ?: uri.lastPathSegment ?: "invite.mailhub-invite"
+        val mime = (intent.type ?: ctx.contentResolver.getType(uri) ?: "").lowercase()
+        val looksLikeInvite = name.lowercase().endsWith(".mailhub-invite") ||
+          mime == "application/vnd.orgtree.mailhub-invite+json" ||
+          action == Intent.ACTION_SEND ||
+          mime == "application/json" ||
+          mime == "application/octet-stream" ||
+          mime == "text/plain"
+        if (!looksLikeInvite) return false
+        pendingInviteFile = readInviteUriBounded(ctx, uri, name)
+        return true
+      }
+      if (action == Intent.ACTION_SEND) {
+        val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT) ?: return false
+        if (sharedText.contains("mhi1_") && sharedText.toByteArray(Charsets.UTF_8).size <= MAX_INVITE_FILE_BYTES) {
+          pendingInviteFile = org.json.JSONObject()
+            .put("text", sharedText)
+            .put("name", "shared.mailhub-invite")
+            .toString()
+          return true
+        }
+      }
+      return false
+    }
+
+    private fun queryDisplayName(ctx: Context, uri: Uri): String? {
+      if (uri.scheme != "content") return uri.lastPathSegment
+      return try {
+        ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+          if (c.moveToFirst()) c.getString(0)?.takeIf { it.isNotBlank() } else null
+        }
+      } catch (_: Exception) {
+        null
+      }
+    }
+
+    private fun readInviteUriBounded(ctx: Context, uri: Uri, name: String): String {
+      return try {
+        val stream = ctx.contentResolver.openInputStream(uri)
+          ?: return org.json.JSONObject()
+            .put("error", "Couldn't open the invite file.")
+            .put("name", name)
+            .toString()
+        stream.use { input ->
+          val out = java.io.ByteArrayOutputStream()
+          val buf = ByteArray(4096)
+          var total = 0
+          while (true) {
+            val n = input.read(buf)
+            if (n <= 0) break
+            total += n
+            if (total > MAX_INVITE_FILE_BYTES) {
+              return org.json.JSONObject()
+                .put("error", "Invite file is too large (maximum 16 KiB).")
+                .put("name", name)
+                .toString()
+            }
+            out.write(buf, 0, n)
+          }
+          val text = String(out.toByteArray(), Charsets.UTF_8)
+          org.json.JSONObject()
+            .put("text", text)
+            .put("name", name)
+            .toString()
+        }
+      } catch (_: Exception) {
+        org.json.JSONObject()
+          .put("error", "Couldn't read the invite file.")
+          .put("name", name)
+          .toString()
+      }
     }
 
     @JvmStatic

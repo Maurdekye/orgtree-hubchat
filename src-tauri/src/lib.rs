@@ -108,6 +108,9 @@ mod desktop {
         fn take_pending_link(&self) -> Option<String> {
             PENDING.lock().unwrap().take()
         }
+        fn take_pending_invite_file(&self) -> Option<crate::core::PendingInviteFile> {
+            PENDING_INVITE.lock().unwrap().take()
+        }
     }
 
     /// Windows message toasts (user 2026-10-09 06:19Z: clicking one must open
@@ -244,6 +247,128 @@ mod desktop {
     /// A hubchat:// link Windows started us with, or handed the running
     /// Hubchat through a second launch, until the UI takes it.
     static PENDING: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+    /// A `.mailhub-invite` file opened via OS double-click / Open With, until
+    /// the UI takes it once. Held in memory only; never written to logs.
+    static PENDING_INVITE: std::sync::Mutex<Option<crate::core::PendingInviteFile>> =
+        std::sync::Mutex::new(None);
+
+    /// Extract a `.mailhub-invite` path from launch arguments (or a `file://` URL).
+    pub fn invite_file_arg<I: IntoIterator<Item = String>>(args: I) -> Option<std::path::PathBuf> {
+        for raw in args.into_iter().skip(1) {
+            let trimmed = raw.trim().trim_matches('"');
+            if trimmed.is_empty() || trimmed.len() >= 4096 || trimmed.starts_with('-') {
+                continue;
+            }
+            if trimmed.to_ascii_lowercase().starts_with("file://") {
+                if let Ok(u) = url::Url::parse(trimmed) {
+                    if let Ok(p) = u.to_file_path() {
+                        if p.to_string_lossy().to_ascii_lowercase().ends_with(".mailhub-invite") {
+                            return Some(p);
+                        }
+                    }
+                }
+                continue;
+            }
+            if trimmed.to_ascii_lowercase().ends_with(".mailhub-invite") {
+                return Some(std::path::PathBuf::from(trimmed));
+            }
+        }
+        None
+    }
+
+    /// Read a `.mailhub-invite` file from disk within the strict 16 KiB bound.
+    pub fn read_invite_file_pending(path: &std::path::Path) -> crate::core::PendingInviteFile {
+        use std::io::Read;
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .filter(|n| !n.is_empty());
+        let limit = hubchat_core::invite_file::MAX_INVITE_FILE_BYTES;
+        let meta = match std::fs::metadata(path) {
+            Ok(m) => m,
+            Err(e) => {
+                return crate::core::PendingInviteFile {
+                    text: None,
+                    error: Some(format!("Couldn't open invite file: {e}")),
+                    name,
+                };
+            }
+        };
+        if !meta.is_file() {
+            return crate::core::PendingInviteFile {
+                text: None,
+                error: Some("That path is not a regular file.".into()),
+                name,
+            };
+        }
+        if meta.len() > limit as u64 {
+            return crate::core::PendingInviteFile {
+                text: None,
+                error: Some(format!("Invite file is too large (maximum {} KiB).", limit / 1024)),
+                name,
+            };
+        }
+        let mut f = match std::fs::File::open(path) {
+            Ok(f) => f,
+            Err(e) => {
+                return crate::core::PendingInviteFile {
+                    text: None,
+                    error: Some(format!("Couldn't read invite file: {e}")),
+                    name,
+                };
+            }
+        };
+        let mut bytes = Vec::new();
+        if let Err(e) = f.by_ref().take((limit + 1) as u64).read_to_end(&mut bytes) {
+            return crate::core::PendingInviteFile {
+                text: None,
+                error: Some(format!("Couldn't read invite file: {e}")),
+                name,
+            };
+        }
+        if bytes.len() > limit {
+            return crate::core::PendingInviteFile {
+                text: None,
+                error: Some(format!("Invite file is too large (maximum {} KiB).", limit / 1024)),
+                name,
+            };
+        }
+        match String::from_utf8(bytes) {
+            Ok(text) => crate::core::PendingInviteFile {
+                text: Some(text),
+                error: None,
+                name,
+            },
+            Err(_) => crate::core::PendingInviteFile {
+                text: None,
+                error: Some("Invite file is not valid UTF-8 text.".into()),
+                name,
+            },
+        }
+    }
+
+    pub fn take_invite_file_arg<I: IntoIterator<Item = String>>(args: I) -> bool {
+        let Some(path) = invite_file_arg(args) else {
+            return false;
+        };
+        *PENDING_INVITE.lock().unwrap() = Some(read_invite_file_pending(&path));
+        true
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn take_opened_invite_urls(urls: &[url::Url]) -> bool {
+        for u in urls {
+            if u.scheme().eq_ignore_ascii_case("file") {
+                if let Ok(path) = u.to_file_path() {
+                    if path.to_string_lossy().to_ascii_lowercase().ends_with(".mailhub-invite") {
+                        *PENDING_INVITE.lock().unwrap() = Some(read_invite_file_pending(&path));
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
 
     /// The hubchat:// link among a launch's arguments, if there is one.
     fn link_arg<I: IntoIterator<Item = String>>(args: I) -> Option<String> {
@@ -432,10 +557,14 @@ pub fn run() {
                 app.exit(0);
                 return;
             }
-            // a hubchat:// link opened while we run: the UI takes it
-            if desktop::take_link_arg(args) {
+            // a hubchat:// link or .mailhub-invite file opened while we run: the UI takes it
+            if desktop::take_link_arg(args.iter().cloned()) {
                 use tauri::Emitter;
                 let _ = app.emit("hc-link-pending", ());
+            }
+            if desktop::take_invite_file_arg(args) {
+                use tauri::Emitter;
+                let _ = app.emit("hc-invite-file-pending", ());
             }
             desktop::show(app)
         }))
@@ -516,6 +645,10 @@ pub fn run() {
             commands::hc_clear_hub_token,
             commands::hc_redeem_hub_invite,
             commands::hc_parse_hub_invite,
+            commands::hc_read_invite_file,
+            commands::hc_probe_hub_invite_file,
+            commands::hc_accept_hub_invite_file,
+            commands::hc_take_pending_invite_file,
             commands::hc_retry_now,
             commands::hc_directory,
             commands::hc_resolve,
@@ -685,8 +818,13 @@ pub fn run() {
                     &app.path().app_data_dir()?,
                     &app.package_info().version.to_string(),
                 );
-                desktop::take_link_arg(desktop::start_link_arg(std::env::args(), first));
-                if desktop::stays_hidden(std::env::args(), first) {
+                let launch_args: Vec<String> = std::env::args().collect();
+                desktop::take_link_arg(desktop::start_link_arg(launch_args.iter().cloned(), first));
+                let hidden = desktop::stays_hidden(launch_args.iter().cloned(), first);
+                if !(first && launch_args.iter().any(|a| a == "--hidden")) {
+                    desktop::take_invite_file_arg(launch_args);
+                }
+                if hidden {
                     desktop::hide(app.handle());
                 }
             }
@@ -708,7 +846,16 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(|_app, event| {
+        .run(|app, event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Opened { urls } = &event {
+                if desktop::take_opened_invite_urls(urls) {
+                    use tauri::Emitter;
+                    let _ = app.emit("hc-invite-file-pending", ());
+                    desktop::show(app);
+                }
+            }
+            let _ = app;
             if let tauri::RunEvent::Exit = event {
                 trace::shutdown();
             }
@@ -786,5 +933,21 @@ mod start_tests {
         assert!(!first_start_of_version(&dir, "1.0.1"));
         assert!(first_start_of_version(&dir, "1.0.0"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn invite_file_arg_extracts_mailhub_invite_paths_only() {
+        assert_eq!(
+            super::desktop::invite_file_arg(args(&["hubchat.exe", "C:\\tmp\\team.mailhub-invite"])),
+            Some(std::path::PathBuf::from("C:\\tmp\\team.mailhub-invite"))
+        );
+        assert_eq!(
+            super::desktop::invite_file_arg(args(&["hubchat.exe", "--hidden"])),
+            None
+        );
+        assert_eq!(
+            super::desktop::invite_file_arg(args(&["hubchat.exe", "C:\\tmp\\notes.json"])),
+            None
+        );
     }
 }

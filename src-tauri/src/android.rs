@@ -335,6 +335,11 @@ impl crate::core::Platform for AndroidPlatform {
         let j = JNI.get()?;
         call(&j.service, "takePendingLink", &[], true).filter(|p| !p.is_empty())
     }
+    fn take_pending_invite_file(&self) -> Option<crate::core::PendingInviteFile> {
+        let j = JNI.get()?;
+        let raw = call(&j.service, "takePendingInviteFile", &[], true).filter(|p| !p.is_empty())?;
+        serde_json::from_str(&raw).ok()
+    }
     fn take_pending_chat(&self) -> Option<String> {
         let j = JNI.get()?;
         call(&j.service, "takePendingPeer", &[], true).filter(|p| !p.is_empty())

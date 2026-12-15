@@ -163,11 +163,11 @@ class MainActivity : TauriActivity() {
   // A tapped message notification names its chat; the UI picks it up.
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
-    takePeer(intent)
+    val tookInvite = takePeer(intent)
     // Already in front (singleTask), the page gets no focus or visibility
-    // change, so a link or a tapped chat would wait until Hubchat is hidden
+    // change, so a link, invite file, or tapped chat would wait until Hubchat is hidden
     // and shown again: tell it now (hubchat-opus 18:52Z)
-    if (intent.data?.scheme == "hubchat" || intent.hasExtra("peer")) {
+    if (tookInvite || intent.data?.scheme == "hubchat" || intent.hasExtra("peer")) {
       findWebView(window.decorView)?.evaluateJavascript("window.dispatchEvent(new Event('hc-pending'))", null)
     }
   }
@@ -180,9 +180,10 @@ class MainActivity : TauriActivity() {
     return null
   }
 
-  private fun takePeer(intent: Intent?) {
+  private fun takePeer(intent: Intent?): Boolean {
     intent?.getStringExtra("peer")?.let { ConnectionService.pendingPeer = it }
     // hubchat://link?... from a camera or QR app (user 19:12Z)
     intent?.data?.takeIf { it.scheme == "hubchat" }?.let { ConnectionService.pendingLink = it.toString() }
+    return intent?.let { ConnectionService.captureInviteIntent(this, it) } == true
   }
 }

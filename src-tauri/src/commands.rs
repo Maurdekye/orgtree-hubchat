@@ -732,6 +732,67 @@ pub fn hc_parse_hub_invite(input: String) -> R<hubchat_core::setup::HubInviteLin
     hubchat_core::setup::HubInviteLink::parse(&input).map_err(s)
 }
 
+/// Read a picked `.mailhub-invite` file (desktop path or Android `content://` URI)
+/// with a strict 16 KiB bound and validate its syntax before returning its UTF-8 text.
+#[tauri::command]
+pub fn hc_read_invite_file(source: String) -> R<String> {
+    use std::io::Read;
+    let c = core::get()?;
+    let limit = hubchat_core::invite_file::MAX_INVITE_FILE_BYTES;
+    let mut bytes = Vec::new();
+    c.platform()
+        .open_source(&source)
+        .map_err(s)?
+        .take((limit + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(s)?;
+    if bytes.len() > limit {
+        return Err(format!("Invite file is too large (maximum {} KiB).", limit / 1024));
+    }
+    let text = String::from_utf8(bytes)
+        .map_err(|_| "Invite file is not valid UTF-8 text.".to_string())?;
+    hubchat_core::invite_file::InviteFile::parse(&text).map_err(s)?;
+    Ok(text)
+}
+
+/// Probe a `.mailhub-invite` file's hub without redeeming or saving anything
+/// (used in device linking before confirmation).
+#[tauri::command]
+pub async fn hc_probe_hub_invite_file(
+    raw: String,
+    hub: Option<String>,
+) -> R<hubchat_core::invite_file::ProbeInviteFileResult> {
+    on_core(async move {
+        let (_file, probe) = hubchat_core::invite_file::probe_invite_file(&raw, hub.as_deref(), true)
+            .await
+            .map_err(s)?;
+        Ok(probe)
+    })
+    .await
+}
+
+/// Redeem a `.mailhub-invite` file, persist the minted access token in the
+/// platform secret store, and add or re-enable the hub in one step.
+#[tauri::command]
+pub async fn hc_accept_hub_invite_file(
+    raw: String,
+    hub: Option<String>,
+) -> R<hubchat_core::invite_file::AcceptInviteFileResult> {
+    let c = core::get()?;
+    let e = c
+        .engine()
+        .map_err(|_| "Create or restore your Hubchat identity before joining a hub.".to_string())?;
+    let (res, token) = on_core(async move {
+        e.accept_hub_invite_file(&raw, hub.as_deref(), true)
+            .await
+            .map_err(s)
+    })
+    .await?;
+    c.set_hub_token(&res.url, Some(token))?;
+    c.platform().refresh_push();
+    Ok(res)
+}
+
 #[tauri::command]
 pub async fn hc_remove_hub(url: String, unregister: bool) -> R<()> {
     let e = engine()?;
@@ -1031,6 +1092,12 @@ pub async fn hc_download(message_id: String, local_id: String, fresh_copy: Optio
 #[tauri::command]
 pub fn hc_take_pending_link() -> R<Option<String>> {
     Ok(core::get()?.platform().take_pending_link())
+}
+
+/// A `.mailhub-invite` file the system opened us with (desktop or Android), taken once.
+#[tauri::command]
+pub fn hc_take_pending_invite_file() -> R<Option<crate::core::PendingInviteFile>> {
+    Ok(core::get()?.platform().take_pending_invite_file())
 }
 
 /// The chat a tapped notification asked for (Android), taken once.

@@ -17,6 +17,28 @@ use tauri::{AppHandle, Emitter};
 use crate::keylog::{self, Fact};
 use crate::secrets::Loaded;
 
+/// A `.mailhub-invite` file opened through OS double-click / Open With / Android Share,
+/// held in memory until the UI takes it once. `Debug` redacts `text`.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub struct PendingInviteFile {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+impl std::fmt::Debug for PendingInviteFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PendingInviteFile")
+            .field("text", &self.text.as_ref().map(|_| "<redacted>"))
+            .field("error", &self.error)
+            .field("name", &self.name)
+            .finish()
+    }
+}
+
 /// What only the platform can do.
 pub trait Platform: Send + Sync + 'static {
     /// Schedule a fresh native launcher projection, including while the UI is hidden.
@@ -66,6 +88,10 @@ pub trait Platform: Send + Sync + 'static {
     fn transfer_abandoned(&self, _key:&str, _source:&str)->std::io::Result<()> { Ok(()) }
     /// A hubchat:// link the system opened the app with (taken once).
     fn take_pending_link(&self) -> Option<String> {
+        None
+    }
+    /// A `.mailhub-invite` file the system opened the app with (taken once).
+    fn take_pending_invite_file(&self) -> Option<PendingInviteFile> {
         None
     }
     /// A chat a tapped notification asked to open (taken once).
