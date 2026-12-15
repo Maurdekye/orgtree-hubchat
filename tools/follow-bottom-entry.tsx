@@ -193,15 +193,17 @@ async function run() {
   const steps: Record<string, () => Promise<unknown>> = {
     // ---------------------------------------------------------------------------------- follow must hold
     "composer-resize": async () => {
-      const el = await fresh("Kim", kimLast());
+      // Use a text-only history with a fixed last row, separate from Kim's image and rounding tests.
+      const el = await fresh("Old", "o129");
       const ta = document.querySelector<HTMLTextAreaElement>(".composer textarea")!;
       ta.focus({ preventScroll: true });
       const start = el.clientHeight;
       const results: Record<string, unknown> = {};
       const pinned = async (name: string, resized: boolean) => {
-        const state = { height: el.clientHeight, gap: r2(gap()), mode: el.dataset.follow, newest: inView(kimLast()) };
+        const fits = Math.abs(el.getBoundingClientRect().bottom - el.parentElement!.getBoundingClientRect().bottom) <= 1;
+        const state = { height: el.clientHeight, gap: r2(gap()), mode: el.dataset.follow, newest: inView("o129"), fits };
         results[name] = state;
-        const ok = resized && state.mode === "following" && Math.abs(state.gap) <= 2 && state.newest;
+        const ok = resized && state.mode === "following" && Math.abs(state.gap) <= 2 && state.newest && state.fits;
         check("composer follows through " + name, ok, state);
         // A failure in one edit must not cause every later case to fail too.
         if (!ok) { document.querySelector<HTMLButtonElement>(".tl-wrap .jump")!.click(); await frames(3); }
@@ -220,6 +222,7 @@ async function run() {
         };
       };
       const remove = async () => { document.querySelector<HTMLButtonElement>('.attrow .attthumb button[title="Remove"]')!.click(); await frames(3); };
+      await pinned("opening a long chat", max() > 500);
       await draft("one\ntwo");
       const two = el.clientHeight;
       await pinned("a second line", two < start);
@@ -622,9 +625,9 @@ async function run() {
       return { chars: text.length, lines: rep.log?.length ?? 0 };
     },
   };
-  const order = ["composer-resize", "return-short", "open-unread-short", "open-on-question", "send-after-jump", "placeholder", "typing-ends-under-a-tap", "touch-on-a-row-that-goes", "older-while-following", "fits-up",
+  const order = ["return-short", "open-unread-short", "open-on-question", "send-after-jump", "placeholder", "typing-ends-under-a-tap", "touch-on-a-row-that-goes", "older-while-following", "fits-up",
     "wheel-notch", "tiny-touch", "past-the-end", "slow-drag", "wobble", ...(platform === "desktop" ? ["scrollbar", "lost-release"] : []), "no-input-up", "nudge-while-typing", "jump-in-the-last-screen", ...(platform === "desktop" ? ["keyboard-steps"] : []), "picture-above-a-reader", "older-page-while-reading", "idle-writes",
-    ...(platform === "desktop" ? ["scroll-log"] : ["android-keyboard"])];
+    ...(platform === "desktop" ? ["scroll-log"] : ["android-keyboard"]), "composer-resize"];
   // the driver's own part: it moves the view with the browser's real wheel scrolling between these
   steps["real-prepare"] = async () => { await fresh("Kim", kimLast()); return r2(gap()); };
   steps["real-arrive"] = async () => arrive(KIM, "While the real wheel has the view: " + line.repeat(4));
