@@ -98,9 +98,9 @@ export async function stageWebPhoto(
 }
 
 /** The text of a file picked with `pickFile`, at most `limit` bytes of it. Rejects with a sentence. */
-export async function pickedText(token: string, limit: number): Promise<string> {
+export async function pickedText(token: string, limit: number, tooLargeMsg?: string): Promise<string> {
   const file = picked.get(token);
   if (!file) throw "Choose the file again.";
-  if (file.size > limit) throw "That file is too large to be a Hubchat key file.";
+  if (file.size > limit) throw tooLargeMsg || "That file is too large to be a Hubchat key file.";
   return await file.text();
 }

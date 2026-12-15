@@ -3,7 +3,7 @@
 // window is focused (desktop) or the app is in the foreground (Android); on
 // desktop also only while the window is in use (IDLE_STOPS_READING).
 import { useEffect, useRef, useState } from "react";
-import { api, type Message } from "../api";
+import { api, type Message, type PendingInviteFile } from "../api";
 import { getSnap, onChatChange, useSnap } from "./store";
 
 export function useForeground(platform: "desktop" | "android"): boolean {
@@ -149,6 +149,33 @@ export function usePendingLink(f: (link: string) => void): void {
     // Android, with Hubchat already in front: MainActivity says so
     window.addEventListener("hc-pending", take);
     const un = api.onPendingLink(take);
+    return () => {
+      window.removeEventListener("focus", take);
+      document.removeEventListener("visibilitychange", take);
+      window.removeEventListener("hc-pending", take);
+      void un.then((u) => u());
+    };
+  }, []);
+}
+
+/** Desktop & Android: a `.mailhub-invite` file opened through the OS (double-click,
+ *  Open With, or Android Share). Taken at start and whenever the app comes forward. */
+export function usePendingInviteFile(f: (file: PendingInviteFile) => void): void {
+  const ref = useRef(f);
+  ref.current = f;
+  useEffect(() => {
+    const take = () => {
+      if (document.visibilityState !== "visible") return;
+      return api.takePendingInviteFile().then((file) => {
+        if (file) ref.current(file);
+        return !!file;
+      }, () => false);
+    };
+    startTake(take());
+    window.addEventListener("focus", take);
+    document.addEventListener("visibilitychange", take);
+    window.addEventListener("hc-pending", take);
+    const un = api.onPendingInviteFile(take);
     return () => {
       window.removeEventListener("focus", take);
       document.removeEventListener("visibilitychange", take);

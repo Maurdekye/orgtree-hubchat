@@ -809,6 +809,43 @@ export const mockApi: Api = {
     const u = new URL(input.trim());
     return { url: u.searchParams.get("url") || "", invite: u.searchParams.get("invite") || "", name: u.searchParams.get("name") };
   },
+  readInviteFile: async () => JSON.stringify({
+    format: "orgtree-mailhub-invite",
+    version: 1,
+    invite: "mhi1_mockinvite123456",
+    hubs: ["https://hub.example.test"],
+    hub_name: "Example Hub",
+    label: "Demo device",
+  }),
+  probeHubInviteFile: async (_raw, hub) => ({
+    url: normHub(hub || "https://hub.example.test") || "https://hub.example.test",
+    hub_name: "Example Hub",
+    hub_id: "hub-mock-1",
+    version: "2.10.1",
+    max_attachment_bytes: 25 * 1024 * 1024,
+    secure: true,
+    features: ["v2", "secure_hubs"],
+    invite_label: "Demo device",
+    expires_at: null,
+  }),
+  acceptHubInviteFile: async (_raw, hub) => {
+    const url = normHub(hub || "https://hub.example.test") || "https://hub.example.test";
+    const existed = st.hubs.some((h) => h.url === url);
+    if (!existed) {
+      await mockApi.addHub(url);
+    }
+    return {
+      url,
+      hub_name: "Example Hub",
+      hub_id: "hub-mock-1",
+      token_id: "tok-mock",
+      kind: "member",
+      label: st.device_name,
+      token_hint: "mht1_m…mock",
+      already_connected: existed,
+      re_enabled: false,
+    };
+  },
   probeLinkHubs: async (hubs, name): Promise<Probe> => {
     let first: Probe | null = null;
     for (const h of hubs) {
@@ -1329,6 +1366,8 @@ export const mockApi: Api = {
   setupStatus: async (org) => clone(setups.get(org) ?? null),
 
   onPendingLink: async () => () => {},
+  onPendingInviteFile: async () => () => {},
+  takePendingInviteFile: async () => null,
   // window.__hcIntent({ link | peer }) acts out Android handing Hubchat a
   // link or a tapped chat while it is in front (MainActivity.onNewIntent)
   takePendingLink: async () => {

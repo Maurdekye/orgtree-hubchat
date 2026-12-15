@@ -8,6 +8,7 @@
 // `hubchat` (Use it here).
 import type { InvokeArgs, InvokeOptions } from "@tauri-apps/api/core";
 import { makeApi, type Api, type Probe } from "../api";
+import { parseInviteFile, MAX_INVITE_FILE_BYTES } from "../lib/inviteFile";
 import { installWebNative } from "../lib/native";
 import { deviceName, layout } from "./device";
 import { pickFile, pickFilesToSend, pickedText, stageWebPhoto, takePhotoFile } from "./files";
@@ -196,6 +197,15 @@ export async function openCore(takeOver = false): Promise<Core | null> {
     keepStorage();
     return address;
   };
+  const readInviteFile = async (args: Record<string, unknown>): Promise<string> => {
+    const text = await pickedText(
+      String(args.source ?? ""),
+      MAX_INVITE_FILE_BYTES,
+      `Invite file is too large (maximum ${MAX_INVITE_FILE_BYTES / 1024} KiB).`,
+    );
+    parseInviteFile(text);
+    return text;
+  };
   const exportKeyFile = async (args: Record<string, unknown>): Promise<void> => {
     const file = await call<RecoveryFile>("hc_key_file_text", { passphrase: args.passphrase });
     if (!(await saveText(file.name, file.text))) throw "The key file wasn't saved.";
@@ -231,6 +241,7 @@ export async function openCore(takeOver = false): Promise<Core | null> {
     }
     if (cmd === "hc_key_file_import") return importKeyFile((args ?? {}) as Record<string, unknown>) as Promise<T>;
     if (cmd === "hc_key_file_export") return exportKeyFile((args ?? {}) as Record<string, unknown>) as Promise<T>;
+    if (cmd === "hc_read_invite_file") return readInviteFile((args ?? {}) as Record<string, unknown>) as Promise<T>;
     const answer = call<T>(cmd, args);
     if (cmd === "hc_probe_hub" || cmd === "hc_probe_hub_with_token") return (answer as Promise<Probe>).then(explain) as Promise<T>;
     if (cmd === "hc_recovery_words") {
@@ -260,6 +271,7 @@ export async function openCore(takeOver = false): Promise<Core | null> {
   installWebNative({
     scanQr: () => scanQr(readFrame),
     pickKeyFile: () => pickFile(".hubchat-key,text/plain"),
+    pickInviteFile: () => pickFile(".mailhub-invite,.json,application/json,text/plain"),
     pickFiles: async () => {
       const paths: string[] = [];
       for (const file of await pickFilesToSend()) paths.push(await keepFile(file, file.name));

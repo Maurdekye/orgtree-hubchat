@@ -5,6 +5,7 @@ import { Android } from "./components/Android";
 import { CtxMenu } from "./components/CtxMenu";
 import { BlockConfirm } from "./components/Block";
 import { Desktop } from "./components/Desktop";
+import { InviteFileModal, requestPendingInviteFile, syncInviteFileGate } from "./components/InviteFileModal";
 import { LostKey, Onboarding } from "./components/Onboarding";
 import { SetupFlow } from "./components/SetupFlow";
 import { OsCtx, PlatformCtx, Toasts, WebCtx, detectOs } from "./components/ui";
@@ -17,6 +18,7 @@ import { isMismatchState } from "./lib/mismatchFlow";
 import { startStore, useSnap } from "./lib/store";
 import { toast } from "./lib/toast";
 import { useShortcutTaskIcons } from "./lib/shortcutIcons";
+import { usePendingInviteFile } from "./lib/visibility";
 
 export default function App() {
   const snap = useSnap();
@@ -27,9 +29,14 @@ export default function App() {
   useEffect(() => { void startStore(); }, []);
   const mismatch = isMismatchState(snap.state);
   const canOpenSetup = Boolean(snap.ready && snap.state?.me && !snap.onboarding && !mismatch);
+  const canOpenInvite = Boolean(snap.ready && snap.state?.me && !mismatch);
   useEffect(() => {
-    if (snap.ready) syncSetupGate(mismatch, canOpenSetup);
-  }, [snap.ready, mismatch, canOpenSetup]);
+    if (snap.ready) {
+      syncSetupGate(mismatch, canOpenSetup);
+      syncInviteFileGate(mismatch, canOpenInvite);
+    }
+  }, [snap.ready, mismatch, canOpenSetup, canOpenInvite]);
+  usePendingInviteFile((file) => requestPendingInviteFile(file));
   const platform = snap.state?.platform ?? "desktop";
   // Hubchat Web: the state says so; before there is one, the page's own mark does
   const web = snap.state ? snap.state.shell === "web" : isWeb;
@@ -64,5 +71,5 @@ export default function App() {
   // Scan setup code: a screen over everything on Android, a modal on desktop
   if (setup && !mismatch) body = <>{body}<SetupFlow key={setup.n} req={setup} /></>;
   const os = snap.state.os ?? detectOs(platform);
-  return <WebCtx.Provider value={web}><PlatformCtx.Provider value={platform}><OsCtx.Provider value={os}>{framed(<>{body}<CtxMenu /><BlockConfirm /></>)}</OsCtx.Provider></PlatformCtx.Provider></WebCtx.Provider>;
+  return <WebCtx.Provider value={web}><PlatformCtx.Provider value={platform}><OsCtx.Provider value={os}>{framed(<>{body}<InviteFileModal /><CtxMenu /><BlockConfirm /></>)}</OsCtx.Provider></PlatformCtx.Provider></WebCtx.Provider>;
 }

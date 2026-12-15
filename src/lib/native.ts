@@ -22,6 +22,8 @@ export interface WebNative {
   takePhoto(): Promise<string | null>;
   /** Choose a key file: what stands for it in `api.keyFileImport`. */
   pickKeyFile(): Promise<string | null>;
+  /** Choose a .mailhub-invite file: what stands for it in `api.readInviteFile`. */
+  pickInviteFile(): Promise<string | null>;
   /** What stands for "where to save the key file" in `api.keyFileExport`: the browser decides where. */
   saveKeyFileTo(): Promise<string | null>;
   /** Hub addresses to offer for the first hub (spec R6.2a). `listed`: the server named them, so each
@@ -94,6 +96,21 @@ export async function pickKeyFile(): Promise<string | null> {
   return typeof r === "string" ? r : null;
 }
 
+/** Pick a .mailhub-invite file to import: a path (desktop), content:// URI (Android), or web token. */
+export async function pickInviteFile(platform?: "desktop" | "android"): Promise<string | null> {
+  if (isWeb) return onWeb().pickInviteFile();
+  if (!isTauri) { await sleep(150); return MOCK_INVITE_FILE; }
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const r = platform === "android"
+    ? await open({ multiple: false, directory: false })
+    : await open({
+        multiple: false,
+        directory: false,
+        filters: [{ name: "Mail hub invite", extensions: ["mailhub-invite", "json"] }],
+      });
+  return typeof r === "string" ? r : null;
+}
+
 /** Where to save the key file (a path, or on Android a content:// URI). */
 export async function saveKeyFileTo(): Promise<string | null> {
   if (isWeb) return onWeb().saveKeyFileTo();
@@ -109,6 +126,7 @@ export function baseName(source: string): string {
   return s.split(/[\\/:]/).filter(Boolean).pop() || source;
 }
 const MOCK_KEY_FILE = "C:\\Users\\alex\\Documents\\hubchat-key.hubchat-key";
+const MOCK_INVITE_FILE = "C:\\Users\\alex\\Downloads\\work-hub.mailhub-invite";
 
 /** Scan one QR code with the camera (Android). Null when the user backs out. */
 export async function scanQr(mockText: string): Promise<string | null> {

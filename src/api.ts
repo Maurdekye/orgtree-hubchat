@@ -45,6 +45,36 @@ export interface HubInviteLink {
   name: string | null;
 }
 
+export interface PendingInviteFile {
+  text?: string | null;
+  error?: string | null;
+  name?: string | null;
+}
+
+export interface AcceptInviteFileResult {
+  url: string;
+  hub_name: string;
+  hub_id?: string | null;
+  token_id: string;
+  kind: string;
+  label: string;
+  token_hint?: string | null;
+  already_connected: boolean;
+  re_enabled: boolean;
+}
+
+export interface ProbeInviteFileResult {
+  url: string;
+  hub_name: string;
+  hub_id?: string | null;
+  version?: string | null;
+  max_attachment_bytes: number;
+  secure: boolean;
+  features: string[];
+  invite_label?: string | null;
+  expires_at?: string | null;
+}
+
 export interface HubStatus {
   url: string;
   name: string;
@@ -759,6 +789,9 @@ export const makeApi = ({ invoke, listen, mediaUrl }: Transport) => ({
   clearHubToken: (url: string) => invoke<void>("hc_clear_hub_token", { url }),
   redeemHubInvite: (url: string, invite: string, save = true) => invoke<RedeemHubInviteResult>("hc_redeem_hub_invite", { url, invite, save }),
   parseHubInvite: (input: string) => invoke<HubInviteLink>("hc_parse_hub_invite", { input }),
+  readInviteFile: (source: string) => invoke<string>("hc_read_invite_file", { source }),
+  probeHubInviteFile: (raw: string, hub?: string | null) => invoke<ProbeInviteFileResult>("hc_probe_hub_invite_file", { raw, hub: hub ?? null }),
+  acceptHubInviteFile: (raw: string, hub?: string | null) => invoke<AcceptInviteFileResult>("hc_accept_hub_invite_file", { raw, hub: hub ?? null }),
   removeHub: (url: string, unregister: boolean) => invoke<void>("hc_remove_hub", { url, unregister }),
   retryNow: () => invoke<void>("hc_retry_now"),
 
@@ -933,6 +966,10 @@ export const makeApi = ({ invoke, listen, mediaUrl }: Transport) => ({
   takePendingLink: () => invoke<string | null>("hc_take_pending_link"),
   /** Desktop: a hubchat:// link arrived while Hubchat runs (take it). */
   onPendingLink: (f: () => void): Promise<UnlistenFn> => listen("hc-link-pending", () => f()),
+  /** A .mailhub-invite file the system opened the app with, taken once. */
+  takePendingInviteFile: () => invoke<PendingInviteFile | null>("hc_take_pending_invite_file"),
+  /** Desktop: a .mailhub-invite file arrived while Hubchat runs (take it). */
+  onPendingInviteFile: (f: () => void): Promise<UnlistenFn> => listen("hc-invite-file-pending", () => f()),
   /** Open a downloaded attachment (or, desktop, show it in its folder). */
   openAttachment: (messageId: string, localId: string, reveal: boolean) => invoke<void>("hc_open_attachment", { messageId, localId, reveal }),
 

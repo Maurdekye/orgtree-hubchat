@@ -4,17 +4,20 @@
 // linking a new device needs a reachable hub but adds nothing yet.
 // "Don't have a mail hub?" under the field (and a link in the "Can't reach
 // that hub" card) opens the hub help in place.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type DragEvent } from "react";
 import { api, type Probe } from "../api";
 import { Icon } from "../lib/icons";
 import { bytes } from "../lib/format";
-import { copyText, errText } from "../lib/native";
+import { useFileDrop } from "../lib/drop";
+import { MAX_INVITE_FILE_BYTES, parseInviteFile } from "../lib/inviteFile";
+import { baseName, copyText, errText, pickInviteFile } from "../lib/native";
 import { hubVersion } from "../lib/peers";
 import { classifyCredentialInput, parseHubInviteLink, tokenRequiredStatusText } from "../lib/secureHubs";
 import { refreshState } from "../lib/store";
 import { allowLocalNetwork, isLocalNetworkBlockedState, isVpnActive, openLocalNetworkSettings, refreshLocalNetworkPermission, resolveLocalNetworkPermission, useOnResume, type LocalNetworkBlockedState } from "../lib/localNetwork";
 import { HubHelp } from "./HubHelp";
 import { foundWhere } from "./HubReview";
+import { openInviteFileDialog } from "./InviteFileModal";
 import { LocalNetworkCard } from "./LocalNetworkCard";
 import { NoteCard, usePlatform, useWeb } from "./ui";
 
@@ -48,12 +51,125 @@ export function HubAdder({ onAdded, onPick, existing, autoFocus, onCancel, initi
   const [testingTok, setTestingTok] = useState(false);
   const [credErr, setCredErr] = useState<string | null>(null);
   const [inviteFilled, setInviteFilled] = useState(false);
+  const [inviteNote, setInviteNote] = useState<string | null>(null);
+  const [webOver, setWebOver] = useState(false);
   const [help, setHelp] = useState(false);
   const [helpAsk, setHelpAsk] = useState(0);
   const helpRef = useRef<HTMLDivElement>(null);
+  const dropRef = useRef<HTMLDivElement>(null);
   // the card's link opens the help and brings it into view
   useEffect(() => { if (helpAsk) helpRef.current?.scrollIntoView({ block: "start", behavior: "smooth" }); }, [helpAsk]);
   const showHelp = () => { setHelp(true); setHelpAsk((n) => n + 1); };
+
+  const handleInviteText = async (raw: string, name?: string) => {
+    setInviteNote(null);
+    let parsed;
+    try {
+      parsed = parseInviteFile(raw);
+    } catch (e) {
+      setPh({ k: "error", msg: errText(e) });
+      return;
+    }
+    if (onPick) {
+      // Device linking: never redeem or persist before the user confirms the link.
+      const hubArg = parsed.hubs.length > 0 ? null : (value.trim() || null);
+      if (!hubArg && parsed.hubs.length === 0) {
+        setCred(parsed.invite);
+        setCredUrl("");
+        setStageOpen(true);
+        setInviteFilled(true);
+        setInviteNote("Invite code loaded from file — enter the hub address and press Check.");
+        setCredErr(null);
+        return;
+      }
+      setPh({ k: "checking", input: hubArg || parsed.hubs[0] });
+      try {
+        const probed = await api.probeHubInviteFile(parsed.raw, hubArg);
+        setValue(probed.url);
+        setCred(parsed.invite);
+        setCredUrl(probed.url);
+        setStageOpen(true);
+        setInviteFilled(true);
+        setInviteNote(null);
+        setCredErr(null);
+        setPh({
+          k: "result",
+          p: {
+            result: "connected",
+            url: probed.url,
+            name: probed.hub_name,
+            version: probed.version,
+            max_attachment_bytes: probed.max_attachment_bytes,
+            features: probed.features,
+            discovered: false,
+            secure: probed.secure,
+            hub_id: probed.hub_id ?? null,
+          },
+        });
+      } catch (e) {
+        setPh({ k: "error", msg: errText(e) });
+      }
+      return;
+    }
+    openInviteFileDialog({
+      raw: parsed.raw,
+      name: name ?? null,
+      fixedHub: parsed.hubs.length === 0 && value.trim() ? value.trim() : null,
+      onJoined: (res) => {
+        setValue(""); setCred(""); setCredUrl(""); setStageOpen(false); setInviteFilled(false); setInviteNote(null); setPh({ k: "idle" });
+        onAdded?.(res.url, res.hub_name);
+      },
+    });
+  };
+
+  const importInviteFromPath = async (source: string) => {
+    try {
+      const raw = await api.readInviteFile(source);
+      await handleInviteText(raw, baseName(source));
+    } catch (e) {
+      setPh({ k: "error", msg: errText(e) });
+    }
+  };
+
+  const pickInvite = async () => {
+    try {
+      const source = await pickInviteFile(platform);
+      if (!source) return;
+      await importInviteFromPath(source);
+    } catch (e) {
+      setPh({ k: "error", msg: errText(e) });
+    }
+  };
+
+  const nativeOver = useFileDrop(dropRef, !web && platform === "desktop", (paths) => {
+    if (paths[0]) void importInviteFromPath(paths[0]);
+  });
+
+  const onWebDragOver = (e: DragEvent<HTMLDivElement>) => {
+    if (!web) return;
+    e.preventDefault();
+    setWebOver(true);
+  };
+  const onWebDragLeave = (e: DragEvent<HTMLDivElement>) => {
+    if (!web) return;
+    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setWebOver(false);
+  };
+  const onWebDrop = async (e: DragEvent<HTMLDivElement>) => {
+    if (!web) return;
+    e.preventDefault();
+    setWebOver(false);
+    const file = e.dataTransfer?.files?.[0];
+    if (!file) return;
+    if (file.size > MAX_INVITE_FILE_BYTES) {
+      setPh({ k: "error", msg: `Invite file is too large (maximum ${MAX_INVITE_FILE_BYTES / 1024} KiB).` });
+      return;
+    }
+    try {
+      await handleInviteText(await file.text(), file.name);
+    } catch (err) {
+      setPh({ k: "error", msg: errText(err) });
+    }
+  };
 
   const runCheck = async (opts?: { prompt?: boolean; skipLocalCheck?: boolean }) => {
     const input = value.trim(); if (!input) return;
@@ -301,12 +417,20 @@ export function HubAdder({ onAdded, onPick, existing, autoFocus, onCancel, initi
     : <div className="probe-card busy" key={"s:" + f.address}><span className="spin" /><div>Reaching <span className="mono">{f.address}</span>…</div></div>);
 
   const checkBtn = <button className={"btn" + (platform === "android" ? " block" : "")} onClick={check} disabled={!value.trim() || busy}><Icon name="link" />Check</button>;
+  const importBtn = <button type="button" className={"btn" + (platform === "android" ? " block" : "")} onClick={() => void pickInvite()} disabled={busy}><Icon name="upload" />Import invite file</button>;
+  const dropActive = nativeOver || webOver;
   return (
-    <>
+    <div
+      ref={dropRef}
+      onDragOver={onWebDragOver}
+      onDragLeave={onWebDragLeave}
+      onDrop={(e) => void onWebDrop(e)}
+      style={dropActive ? { outline: "2px dashed var(--accent)", outlineOffset: 4, borderRadius: 10 } : undefined}
+    >
       <div className="field">
         <label htmlFor="hub-in">Hub address</label>
-        <div style={{ display: "flex", gap: 8 }}>
-          <label className="input" style={{ flex: 1 }}>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          <label className="input" style={{ flex: 1, minWidth: 180 }}>
             <Icon name="dns" />
             <input id="hub-in" value={value} autoFocus={autoFocus} placeholder="hub.office.lan, 10.0.0.5:7371, or hubchat://hub invite link" autoComplete="off" spellCheck={false} autoCapitalize="off" inputMode="url"
               onChange={(e) => {
@@ -318,28 +442,31 @@ export function HubAdder({ onAdded, onPick, existing, autoFocus, onCancel, initi
                   setCredUrl(inv.url);
                   setStageOpen(true);
                   setInviteFilled(true);
+                  setInviteNote(null);
                   setCredErr(null);
                 } else {
                   setValue(raw);
                   setInviteFilled(false);
+                  setInviteNote(null);
                 }
                 if (ph.k !== "checking" && ph.k !== "adding") setPh({ k: "idle" });
               }}
               onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void check(); } }} />
           </label>
           {platform === "desktop" ? checkBtn : null}
+          {platform === "desktop" ? importBtn : null}
           {platform === "desktop" && onCancel ? <button className="btn ghost" onClick={onCancel}>Cancel</button> : null}
         </div>
-        {inviteFilled ? <div className="help">Invite code filled from hub invite link — press Check to continue.</div> : null}
+        {inviteNote ? <div className="help">{inviteNote}</div> : inviteFilled ? <div className="help">Invite code filled from hub invite link — press Check to continue.</div> : null}
         {web
-          ? <div className="help">Hubchat Web reaches a hub only over HTTPS: enter its <span className="mono">https://</span> address.</div>
-          : <div className="help">No <span className="mono">http://</span>? Hubchat adds it. No port? Hubchat tries the hub's usual ports.</div>}
+          ? <div className="help">Hubchat Web reaches a hub only over HTTPS: enter its <span className="mono">https://</span> address, or import/drop a <span className="mono">.mailhub-invite</span> file.</div>
+          : <div className="help">No <span className="mono">http://</span>? Hubchat adds it. No port? Hubchat tries the hub's usual ports. Or import/drop a <span className="mono">.mailhub-invite</span> file.</div>}
       </div>
       {suggestions}
       {card}
-      {platform === "android" ? <div className="pad" style={{ marginBottom: 8 }}>{checkBtn}</div> : null}
+      {platform === "android" ? <div className="pad" style={{ marginBottom: 8, display: "flex", flexDirection: "column", gap: 8 }}>{checkBtn}{importBtn}</div> : null}
       <HubHelp ref={helpRef} open={help} onToggle={setHelp} />
       <NoteCard icon="privacy"><b>The hub can read your messages.</b> The hub's operator can read messages that pass through it; everyone on a hub is listed in its directory. Only use hubs run by people you trust.</NoteCard>
-    </>
+    </div>
   );
 }

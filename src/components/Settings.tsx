@@ -2,13 +2,15 @@
 // General (desktop), About.
 // Desktop: one modal with a nav column. Android: a list and a screen each.
 import { ownLockdownText } from "../lib/lockdown";
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type DragEvent, type ReactNode } from "react";
 import { api, type Devices, type HubStatus, type LogInfo, type Probe, type WebPushHub } from "../api";
 import { chatLink, chatLinkTarget } from "../lib/chatlink";
+import { useFileDrop } from "../lib/drop";
 import { Icon, Logo, type IconName } from "../lib/icons";
 import { bytes } from "../lib/format";
 import { scrollReport } from "../lib/followbottom";
-import { appVersion, autostart, copyText, errText, exitOnClose, openLink, scanQr } from "../lib/native";
+import { MAX_INVITE_FILE_BYTES, parseInviteFile } from "../lib/inviteFile";
+import { appVersion, autostart, baseName, copyText, errText, exitOnClose, openLink, pickInviteFile, scanQr } from "../lib/native";
 import { routeLink, startJoin } from "../lib/join";
 import { displayName, hubCls, hubStatusText, hubSummary, hubVersion } from "../lib/peers";
 import { classifyCredentialInput, parseHubInviteLink, tokenRequiredStatusText } from "../lib/secureHubs";
@@ -24,6 +26,7 @@ import { formatCode, LinkDeviceModal, type LinkTab } from "./LinkDevice";
 import { copyWords, downloadWords } from "../lib/recovery";
 import { HubAdder } from "./HubAdder";
 import { HubHelpLink } from "./HubHelp";
+import { openInviteFileDialog } from "./InviteFileModal";
 import { PictureEditor } from "./PictureEditor";
 import { Changelog } from "./Changelog";
 import { GuideBody } from "./Guide";
@@ -163,11 +166,72 @@ function Profile({ draft, onDraft }: { draft?: ProfileDraft | null; onDraft?: (d
 
 function HubTokenModal({ h, onClose }: { h: HubStatus; onClose: () => void }) {
   const platform = usePlatform();
+  const web = useWeb();
   const [val, setVal] = useState("");
   const [busy, setBusy] = useState(false);
   const [testing, setTesting] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [probe, setProbe] = useState<Probe | null>(null);
+  const [webOver, setWebOver] = useState(false);
+  const dropRef = useRef<HTMLDivElement>(null);
+
+  const importInviteRaw = async (raw: string) => {
+    if (busy) return;
+    setBusy(true); setErr(null); setProbe(null);
+    try {
+      const parsed = parseInviteFile(raw);
+      const res = await api.acceptHubInviteFile(parsed.raw, h.url);
+      await refreshState();
+      await refreshDirectory();
+      toast(res.re_enabled ? `Re-enabled ${res.hub_name} with new token` : `Updated access token for ${res.hub_name}`);
+      onClose();
+    } catch (e) { setErr(errText(e)); }
+    finally { setBusy(false); }
+  };
+
+  const importInvitePath = async (source: string) => {
+    try {
+      const raw = await api.readInviteFile(source);
+      await importInviteRaw(raw);
+    } catch (e) { setErr(errText(e)); }
+  };
+
+  const pickInvite = async () => {
+    if (busy) return;
+    try {
+      const source = await pickInviteFile(platform);
+      if (!source) return;
+      await importInvitePath(source);
+    } catch (e) { setErr(errText(e)); }
+  };
+
+  const nativeOver = useFileDrop(dropRef, !web && platform === "desktop", (paths) => {
+    if (paths[0]) void importInvitePath(paths[0]);
+  });
+
+  const onWebDragOver = (e: DragEvent<HTMLDivElement>) => {
+    if (!web) return;
+    e.preventDefault();
+    setWebOver(true);
+  };
+  const onWebDragLeave = (e: DragEvent<HTMLDivElement>) => {
+    if (!web) return;
+    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setWebOver(false);
+  };
+  const onWebDrop = async (e: DragEvent<HTMLDivElement>) => {
+    if (!web) return;
+    e.preventDefault();
+    setWebOver(false);
+    const file = e.dataTransfer?.files?.[0];
+    if (!file) return;
+    if (file.size > MAX_INVITE_FILE_BYTES) {
+      setErr(`Invite file is too large (maximum ${MAX_INVITE_FILE_BYTES / 1024} KiB).`);
+      return;
+    }
+    try {
+      await importInviteRaw(await file.text());
+    } catch (ex) { setErr(errText(ex)); }
+  };
 
   useEffect(() => {
     const k = (e: KeyboardEvent) => { if (e.key === "Escape" && !busy) { e.preventDefault(); onClose(); } };
@@ -231,12 +295,24 @@ function HubTokenModal({ h, onClose }: { h: HubStatus; onClose: () => void }) {
   };
 
   const body = (
-    <>
+    <div
+      ref={dropRef}
+      onDragOver={onWebDragOver}
+      onDragLeave={onWebDragLeave}
+      onDrop={(e) => void onWebDrop(e)}
+      style={nativeOver || webOver ? { outline: "2px dashed var(--accent)", outlineOffset: 4, borderRadius: 8 } : undefined}
+    >
       <p style={{ marginTop: 0 }}>
         <b>{h.name}</b> <span className="mono">{h.url}</span>
         {h.secure ? " · Secure hub" : " · Open hub (you can pre-stage a token before secure mode is turned on)"}
       </p>
       {h.has_token ? <div className="help" style={{ marginBottom: 8 }}>Current saved token: <span className="mono">{h.token_hint || "saved"}</span></div> : null}
+      <div style={{ marginBottom: 10 }}>
+        <button type="button" className="btn" disabled={busy} onClick={() => void pickInvite()}>
+          <Icon name="upload" />Import invite file
+        </button>
+        <div className="help" style={{ marginTop: 4 }}>Open or drop a <span className="mono">.mailhub-invite</span> file to redeem a fresh token for this hub.</div>
+      </div>
       <div className="field">
         <label htmlFor="hub-tok-in">Access token or invite code</label>
         <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
@@ -275,7 +351,7 @@ function HubTokenModal({ h, onClose }: { h: HubStatus; onClose: () => void }) {
         )
       ) : null}
       {err ? <div className="help bad" style={{ marginBottom: 8 }}>{err}</div> : null}
-    </>
+    </div>
   );
 
   const actions = (
@@ -345,6 +421,7 @@ function HubRow({ h, now, onToken, onRemove }: { h: HubStatus; now: number; onTo
 function Hubs() {
   const snap = useSnap();
   const platform = usePlatform();
+  const web = useWeb();
   const hubs = snap.state!.hubs;
   const now = useNow(hubs.some((h) => h.state === "disconnected"));
   const [adding, setAdding] = useState(false);
@@ -352,6 +429,51 @@ function Hubs() {
   const [rm, setRm] = useState<HubStatus | null>(null);
   const [unreg, setUnreg] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [webOver, setWebOver] = useState(false);
+  const hubsDropRef = useRef<HTMLDivElement>(null);
+
+  const openInviteFromPath = async (source: string) => {
+    try {
+      const raw = await api.readInviteFile(source);
+      openInviteFileDialog({ raw, name: baseName(source) });
+    } catch (e) { toast(errText(e)); }
+  };
+
+  const importInvite = async () => {
+    try {
+      const source = await pickInviteFile(platform);
+      if (!source) return;
+      await openInviteFromPath(source);
+    } catch (e) { toast(errText(e)); }
+  };
+
+  const nativeOver = useFileDrop(hubsDropRef, !web && platform === "desktop" && !adding && !tokHub, (paths) => {
+    if (paths[0]) void openInviteFromPath(paths[0]);
+  });
+
+  const onHubsWebDragOver = (e: DragEvent<HTMLDivElement>) => {
+    if (!web || adding || tokHub) return;
+    e.preventDefault();
+    setWebOver(true);
+  };
+  const onHubsWebDragLeave = (e: DragEvent<HTMLDivElement>) => {
+    if (!web) return;
+    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setWebOver(false);
+  };
+  const onHubsWebDrop = async (e: DragEvent<HTMLDivElement>) => {
+    if (!web || adding || tokHub) return;
+    e.preventDefault();
+    setWebOver(false);
+    const file = e.dataTransfer?.files?.[0];
+    if (!file) return;
+    if (file.size > MAX_INVITE_FILE_BYTES) {
+      toast(`Invite file is too large (maximum ${MAX_INVITE_FILE_BYTES / 1024} KiB).`);
+      return;
+    }
+    try {
+      openInviteFileDialog({ raw: await file.text(), name: file.name });
+    } catch (ex) { toast(errText(ex)); }
+  };
   const remove = async () => {
     if (!rm) return;
     setBusy(true);
@@ -369,15 +491,23 @@ function Hubs() {
       ) : null}
       <NoteCard icon="privacy" style={platform === "desktop" ? { marginTop: 6 } : undefined}><b>Hubs see messages in plain text.</b> The hub's operator can read messages that pass through it; everyone on a hub is listed in its directory. Only add hubs run by people you trust.</NoteCard>
       <Sec title="Your hubs">
+        <div
+          ref={hubsDropRef}
+          onDragOver={onHubsWebDragOver}
+          onDragLeave={onHubsWebDragLeave}
+          onDrop={(e) => void onHubsWebDrop(e)}
+          style={nativeOver || webOver ? { outline: "2px dashed var(--accent)", outlineOffset: 4, borderRadius: 12 } : undefined}
+        >
         <Card>
           {hubs.map((h) => platform === "android" ? <div className="card" key={h.url}><HubRow h={h} now={now} onToken={() => setTokHub(h)} onRemove={() => setRm(h)} /></div> : <HubRow key={h.url} h={h} now={now} onToken={() => setTokHub(h)} onRemove={() => setRm(h)} />)}
           {!hubs.length ? <Row t1="No hubs" t2={<>Add a hub to send and receive messages.{adding ? null : <> <HubHelpLink label="Don't have a mail hub?" /></>}</>} /> : null}
           {adding
             ? <div className={platform === "android" ? "" : "addhub"} style={platform === "android" ? { paddingTop: 12 } : undefined}><HubAdder existing={hubs.map((h) => h.url)} autoFocus onAdded={(_u, n) => { setAdding(false); toast("Added hub " + n); }} onCancel={() => setAdding(false)} /></div>
             : platform === "android"
-              ? <div className="pad" style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 8 }}><button className="btn block" onClick={() => setAdding(true)}><Icon name="add" />Add a hub</button><button className="btn block" onClick={() => void scanSetup()}><Icon name="qr" />Scan setup code</button></div>
-              : <div className="set-row"><button className="btn" onClick={() => setAdding(true)}><Icon name="add" />Add a hub</button><span className="help">You can be on several hubs at once. Your address is the same on all of them.</span></div>}
+              ? <div className="pad" style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 8 }}><button className="btn block" onClick={() => setAdding(true)}><Icon name="add" />Add a hub</button><button className="btn block" onClick={() => void importInvite()}><Icon name="upload" />Import invite file</button><button className="btn block" onClick={() => void scanSetup()}><Icon name="qr" />Scan setup code</button></div>
+              : <div className="set-row"><button className="btn" onClick={() => setAdding(true)}><Icon name="add" />Add a hub</button><button className="btn" onClick={() => void importInvite()}><Icon name="upload" />Import invite file</button><span className="help">You can be on several hubs at once, or drop a <span className="mono">.mailhub-invite</span> file here.</span></div>}
         </Card>
+        </div>
       </Sec>
       <Sec title="How sending picks a hub">
         <div className={"help" + (platform === "android" ? " pad" : "")}>When someone is on more than one of your hubs, Hubchat sends through an enabled, connected hub that lists them. Disabled hubs keep their settings and history on this device. Messages pinned to one wait until you enable it. Their address is the same everywhere.</div>
