@@ -176,3 +176,130 @@ test("VideoFullscreen.kt wraps Chromium FullScreenView in an app-owned FrameLayo
   const baseCss = fs.readFileSync(path.join(ROOT, "src/styles/base.css"), "utf8");
   assert.match(baseCss, /--safe-top:\s*max\(env\(safe-area-inset-top,\s*0px\),\s*var\(--hc-safe-top,\s*0px\)\)/);
 });
+
+test("playing embed scrolled off screen stays alive until paused or ended, then releases after debounce", async () => {
+  const { createAttMediaLifecycle, OFFSCREEN_RELEASE_MS } = await loadLifecycle();
+  const clock = fakeClock();
+  let playing = true;
+  let onScreen = true;
+  let releases = 0;
+  const lc = createAttMediaLifecycle({
+    initialInView: true,
+    initialHidden: false,
+    isFullscreen: () => false,
+    isPlaying: () => playing,
+    setOnScreen: (on: boolean) => { onScreen = on; },
+    onRelease: () => { releases++; },
+    setTimer: clock.setTimeout,
+    clearTimer: clock.clearTimeout,
+  });
+
+  // Keyboard or user scroll pushes the playing embed off screen: must stay alive.
+  lc.setInView(false);
+  clock.advance(OFFSCREEN_RELEASE_MS * 10);
+  assert.equal(releases, 0, "actively playing embed must not unload when scrolled off screen");
+  assert.equal(onScreen, true, "actively playing embed keeps onScreen true off screen");
+  assert.equal(clock.pending(), 0, "no pending release timer while playing");
+
+  // Once paused while still off screen, it releases after debounce.
+  playing = false;
+  lc.onPlaybackChange();
+  assert.equal(releases, 0, "pause off screen uses debounce window");
+  clock.advance(OFFSCREEN_RELEASE_MS);
+  assert.equal(releases, 1, "paused off-screen embed releases after debounce");
+  assert.equal(onScreen, false);
+
+  // Scrolled back into view, plays again, scrolls off screen, then ends -> releases after debounce.
+  lc.setInView(true);
+  assert.equal(onScreen, true);
+  playing = true;
+  lc.onPlaybackChange();
+  lc.setInView(false);
+  clock.advance(OFFSCREEN_RELEASE_MS * 4);
+  assert.equal(releases, 1, "second playing session stays alive off screen");
+  playing = false; // playback ended
+  lc.onPlaybackChange();
+  clock.advance(OFFSCREEN_RELEASE_MS);
+  assert.equal(releases, 2, "ended off-screen embed releases cleanly");
+  assert.equal(onScreen, false);
+});
+
+test("starting playback within off-screen debounce cancels pending unload; hidden and dispose still release immediately", async () => {
+  const { createAttMediaLifecycle, OFFSCREEN_RELEASE_MS } = await loadLifecycle();
+  const clock = fakeClock();
+  let playing = false;
+  let onScreen = true;
+  let releases = 0;
+  const lc = createAttMediaLifecycle({
+    initialInView: true,
+    initialHidden: false,
+    isFullscreen: () => false,
+    isPlaying: () => playing,
+    setOnScreen: (on: boolean) => { onScreen = on; },
+    onRelease: () => { releases++; },
+    setTimer: clock.setTimeout,
+    clearTimer: clock.clearTimeout,
+  });
+
+  // Scroll away paused, then start playing before debounce expires -> cancels unload.
+  lc.setInView(false);
+  clock.advance(OFFSCREEN_RELEASE_MS - 50);
+  playing = true;
+  lc.onPlaybackChange();
+  clock.advance(OFFSCREEN_RELEASE_MS * 4);
+  assert.equal(releases, 0, "starting playback cancels pending off-screen release");
+  assert.equal(onScreen, true);
+
+  // document.hidden still stops & releases a playing embed immediately.
+  lc.setHidden(true);
+  assert.equal(releases, 1, "document.hidden releases playing embed immediately");
+  assert.equal(onScreen, false);
+
+  // Unmount / chat switch / list trim (dispose) releases a playing embed immediately.
+  lc.setHidden(false);
+  lc.setInView(true);
+  playing = true;
+  lc.onPlaybackChange();
+  lc.setInView(false);
+  lc.dispose();
+  assert.equal(releases, 2, "dispose releases playing embed immediately");
+});
+
+test("isMediaActivelyPlaying and blurEditableForMediaControl handle playback state and stale composer focus", async () => {
+  const mod = await loadLifecycle() as Record<string, any>;
+  assert.equal(typeof mod.isMediaActivelyPlaying, "function", "isMediaActivelyPlaying must be exported");
+  assert.equal(typeof mod.blurEditableForMediaControl, "function", "blurEditableForMediaControl must be exported");
+  assert.equal(typeof mod.isSoftKeyboardOpen, "function", "isSoftKeyboardOpen must be exported");
+
+  assert.equal(mod.isMediaActivelyPlaying({ paused: false, ended: false, getAttribute: (k: string) => k === "src" ? "hcmedia://x" : null }), true);
+  assert.equal(mod.isMediaActivelyPlaying({ paused: true, ended: false, getAttribute: () => "hcmedia://x" }), false);
+  assert.equal(mod.isMediaActivelyPlaying({ paused: false, ended: true, getAttribute: () => "hcmedia://x" }), false);
+  assert.equal(mod.isMediaActivelyPlaying({ paused: false, ended: false, getAttribute: () => null, currentSrc: "" }), false);
+  assert.equal(mod.isMediaActivelyPlaying(null), false);
+
+  let blurred = 0;
+  const fakeTa = { tagName: "TEXTAREA", blur() { blurred++; } };
+  const fakeMedia = { tagName: "VIDEO", contains: (n: unknown) => n === fakeMedia };
+  const fakeDoc = { activeElement: fakeTa, body: { tagName: "BODY" }, documentElement: { tagName: "HTML", dataset: {} } };
+  assert.equal(mod.blurEditableForMediaControl(fakeMedia, fakeDoc), true);
+  assert.equal(blurred, 1);
+
+  // Non-editable activeElement (e.g. the media element itself) is left untouched.
+  const mediaDoc = { activeElement: fakeMedia, body: { tagName: "BODY" }, documentElement: { tagName: "HTML", dataset: {} } };
+  assert.equal(mod.blurEditableForMediaControl(fakeMedia, mediaDoc), false);
+});
+
+test("Android MainActivity.kt blurs stale composer textarea on IME hide and KeyboardImages.kt skips TYPE_NULL", () => {
+  const mainKt = fs.readFileSync(
+    path.join(ROOT, "src-tauri/gen/android/app/src/main/java/dev/orgtree/hubchat/MainActivity.kt"),
+    "utf8",
+  );
+  assert.match(mainKt, /dataset\.hcIme/, "MainActivity.kt must sync native Android IME visibility to dataset.hcIme");
+  assert.match(mainKt, /closest\(['"]\.composer['"]\)/, "MainActivity.kt must blur stale .composer textarea on IME visible->hidden transition");
+
+  const kbKt = fs.readFileSync(
+    path.join(ROOT, "src-tauri/gen/android/app/src/main/java/dev/orgtree/hubchat/KeyboardImages.kt"),
+    "utf8",
+  );
+  assert.match(kbKt, /InputType\.TYPE_NULL/, "KeyboardImages.kt must skip wrapping TYPE_NULL InputConnection for non-text elements");
+});
