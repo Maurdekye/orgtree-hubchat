@@ -594,18 +594,28 @@ async function run() {
     "idle-writes": async () => {
       const el = await fresh("Kim", kimLast());
       await sleep(400);
-      const tops = new Set<number>();
-      let changes = 0, events = 0, last = el.scrollTop;
+      // The opening position may be a fraction short of the browser's exact stop. Measure
+      // that approach separately so only writes from the stop itself measure idle drift.
+      const landing = { top: el.scrollTop, max: max(), gap: r2(gap()), mode: el.dataset.follow, newest: inView(kimLast()) };
+      el.scrollTop = el.scrollHeight;
+      const stop = el.scrollTop;
+      const approach = stop - landing.top;
+      check("the chat opens following at the end before the idle writes", landing.mode === "following" &&
+        landing.newest && Math.abs(landing.gap) <= 2 && approach >= 0 && approach <= 2, { landing, stop, approach });
+      const tops = new Set<number>([stop]);
+      let changes = 0, events = 0, last = stop;
       const on = () => { events++; };
       el.addEventListener("scroll", on);
       const see = () => { const t = el.scrollTop; tops.add(t); if (t !== last) { changes++; last = t; } };
       for (let i = 0; i < 1000; i++) { el.scrollTop = el.scrollHeight; see(); if (i % 40 === 39) { await frame(); see(); } }
       await frames(4); see();
       el.removeEventListener("scroll", on);
-      const mode = el.dataset.follow;
+      const idle = { landing, stop, approach, changes, events, tops: [...tops].slice(0, 6), max: max(), mode: el.dataset.follow };
       const id = await arrive(KIM, "After a thousand writes: " + line.repeat(4));
-      check("the end written 1,000 times with no input and no layout change: the position never changes, and the chat still follows", changes === 0 && mode !== "reading" && gap() <= 2 && inView(id), { changes, events, tops: [...tops].slice(0, 6), max: max(), mode, gap: r2(gap()), dpr: window.devicePixelRatio });
-      return { changes, events, tops: [...tops].slice(0, 6), max: max(), mode };
+      check("the end written 1,000 times with no input and no layout change: the position never changes, and the chat still follows",
+        changes === 0 && idle.mode === "following" && idle.max === landing.max && Math.abs(gap()) <= 2 && inView(id),
+        { ...idle, afterArrival: { max: max(), gap: r2(gap()) }, dpr: window.devicePixelRatio });
+      return idle;
     },
     // Settings > Developer > Copy scroll log (desktop): numbers and fixed words, none of this fixture's text
     "scroll-log": async () => {
