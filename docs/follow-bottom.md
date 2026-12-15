@@ -136,11 +136,17 @@ position had already moved up 25 pixels. We reproduced this by removing 25 pixel
 padding before shrinking the window. The browser clamped the position to fit the intermediate
 view. With only the final height to compare against, that looked like a reader scrolling up.
 
-In the Android layout, let `.tl-wrap` follow the available space. Size the timeline to the
-wrapper's observed height before paint. Check for reader movement just before resizing and
-let the feed measure again immediately afterwards. This way the feed sees each change in
-its scrolling area together with any movement the browser made to fit it. The order of the
-insets doesn't matter. Opening the keyboard never requests a jump to the newest message.
+### Composer resizing (2026-12-15)
+
+Each edit of a multiline draft briefly sets the text box to one line to measure its contents.
+On desktop this could move the transcript up even when typing a single character without
+adding a line. A draft growing while an attachment preview loads can have the same effect.
+
+In both layouts, including their Web versions, let `.tl-wrap` follow the available space.
+Size the timeline to the wrapper's observed height before paint. Check for reader movement
+just before resizing and let the feed measure again immediately afterwards. This way the feed
+sees each change in its scrolling area together with any movement the browser made to fit it.
+Opening the keyboard or editing a draft never requests a jump to the newest message.
 
 A resize or arrival under a finger may still need a scroll when the finger lifts. The next frame checks for
 movement first, even if no final scroll event arrives. A new touch starts its own direction history. A reversal

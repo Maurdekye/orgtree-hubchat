@@ -240,27 +240,29 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onLeaveClosed, 
   const placed = useRef(false);
   const known = useRef<Set<string>>(new Set());
   const { changed: feedChanged, open: feedOpen, restore: feedRestore } = feed;
-  // Android may change the navigation padding and the WebView height in either order, even
-  // several layouts before the first resize event. A briefly taller timeline clamps scrollTop
-  // upward. By the time the shorter box is observed that looks just like a reader scrolling up.
-  // Let .tl-wrap flex freely, but resize the scroller only to observed heights before paint.
-  // The feed sees each clamp with the height that caused it. It still owns every scroll.
+  // Measuring a multiline draft briefly shrinks the textarea to one line. Android keyboard
+  // insets can also change twice before paint. A temporarily taller timeline clamps scrollTop
+  // upward, which looks like a reader scrolling up once the timeline shrinks again.
+  // Let .tl-wrap flex freely and give the scroller only the observed heights before paint.
   useLayoutEffect(() => {
     const el = tl.current, wrap = el?.parentElement;
-    if (platform !== "android" || !el || !wrap || typeof ResizeObserver === "undefined") return;
-    const prior = el.style.flex;
+    if (!el || !wrap || typeof ResizeObserver === "undefined") return;
+    // Mobile uses a flex child. Desktop positions the same scroller absolutely.
+    const prop = platform === "android" ? "flex" : "height";
+    const prior = el.style[prop];
+    const fit = (h: number) => { el.style[prop] = (prop === "flex" ? "0 0 " : "") + h + "px"; };
     let height = wrap.getBoundingClientRect().height;
-    el.style.flex = "0 0 " + height + "px";
+    fit(height);
     const observer = new ResizeObserver(([entry]) => {
       const next = entry.contentRect.height;
       if (next === height) return;
       feedChanged(); // see any pending reader movement before a larger view can clamp it
       height = next;
-      el.style.flex = "0 0 " + height + "px";
+      fit(height);
       feedChanged();
     });
     observer.observe(wrap);
-    return () => { observer.disconnect(); el.style.flex = prior; };
+    return () => { observer.disconnect(); el.style[prop] = prior; };
   }, [platform, feedChanged]);
 
   useLayoutEffect(() => {
