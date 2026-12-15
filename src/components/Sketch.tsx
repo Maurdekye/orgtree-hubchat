@@ -16,6 +16,7 @@ import {
   useSketchEntry, type Bg, type Pt, type SketchDoc, type SketchRequest, type Stroke, type Tool,
 } from "../lib/sketch";
 import { useBackCloses } from "./HubHelp";
+import { clampView, HOME, pinchView, resetPageZoom, type View } from "./pinchmath";
 import { Modal, ModalHead, usePlatform } from "./ui";
 import "../styles/sketch.css";
 
@@ -68,6 +69,7 @@ function textWidth(text: string, size: number): number {
   return measurer.measureText(text).width;
 }
 type Handle = "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw";
+type Target = Handle | "page" | "bg";
 /** What the pointer is doing: drawing, pressing a pin (a tap edits, a drag moves it), or panning/cropping the page. */
 type Gesture =
   | { kind: "draw" }
@@ -162,6 +164,18 @@ export function Sketch({ req, onClose }: { req: SketchRequest; onClose: () => vo
   const mountedRef = useRef(true);
   const attachingRef = useRef(false);
   const attachAbortRef = useRef<AbortController | null>(null);
+  // Sketch view zoom (USER 2026-12-15 mbf02c0bbdd14): shares pinchmath.ts limits (1..6) and View state with
+  // ImageViewer. Two-finger pinch/drag zooms & pans the viewport under Pan/Crop without moving page content or
+  // scaling the WebView; resetPageZoom ensures opening/closing never leaves the app zoomed.
+  const [view, setView] = useState<View>(HOME);
+  const viewRef = useRef<View>(HOME);
+  const appliedViewRef = useRef<View>(HOME);
+  const pinchRef = useRef<{ view: View; centre: Pt; size: { w: number; h: number }; a: Pt; b: Pt } | null>(null);
+  const fitRef = useRef<{ w: number; h: number } | null>(null);
+  useEffect(() => {
+    resetPageZoom(document);
+    return () => { resetPageZoom(document); };
+  }, []);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -300,9 +314,10 @@ export function Sketch({ req, onClose }: { req: SketchRequest; onClose: () => vo
   // or touch as touch events where WebKitGTK sends them so; docs/sketches.md "Touch")
   /** A press on the page, or on a crop edge `h`: starts a gesture and says whether it follows moves (a stroke, a pan,
    *  a pin or an edge dragged), or does all there is to do (a text or pin placed, an edit finished). */
-  const begin = (e: ClientPt, h: Handle | null, prevent: () => void): boolean => {
+  const begin = (e: ClientPt, where: Target, prevent: () => void): boolean => {
     if (!pg || busy) return false;
-    if (h) { prevent(); gesture.current = { kind: "crop", handle: h, from: at(e), origin: pg }; return true; }
+    if (where === "bg") { setPick(null); return false; }
+    if (where !== "page") { prevent(); gesture.current = { kind: "crop", handle: where, from: at(e), origin: pg }; return true; }
     setPick(null);
     if (editing) { finishEdit(editing, true); return false; }
     const p = at(e);
@@ -357,32 +372,111 @@ export function Sketch({ req, onClose }: { req: SketchRequest; onClose: () => vo
       else setEditing({ index: gs.index, tool: "pin", at: old.pts[0]!, value: old.text ?? "" });
     }
   };
-  const input = useRef<SketchInput<Handle | null> | null>(null);
-  input.current ??= new SketchInput<Handle | null>({ start: () => false, move: () => {}, end: () => {} });
-  input.current.sink = { start: begin, move: extend, end: finish };
-  const down = (h: Handle | null) => (e: ReactPointerEvent) => {
-    if (h) e.stopPropagation();
-    const el = e.currentTarget, id = e.pointerId;
-    input.current!.pointerDown(e, h, () => el.setPointerCapture(id), () => e.preventDefault());
+  const cancel = () => {
+    const gs = gesture.current;
+    gesture.current = null;
+    live.current = null;
+    schedule();
+    if (!gs) return;
+    if (gs.kind === "pan" || gs.kind === "crop") {
+      setPg(gs.origin);
+      if (gs.kind === "crop") {
+        fitRef.current = { w: Math.floor(gs.origin.w * kRef.current), h: Math.floor(gs.origin.h * kRef.current) };
+      }
+    } else if (gs.kind === "pin") {
+      setMoving(null);
+    }
   };
-  const move = (e: ReactPointerEvent) => input.current!.pointerMove(e);
-  const up = (e: ReactPointerEvent) => input.current!.pointerUp(e);
+  const sheetCentre = (): Pt => {
+    const r = sheet.current?.getBoundingClientRect();
+    return r
+      ? { x: r.left + r.width / 2 - appliedViewRef.current.x, y: r.top + r.height / 2 - appliedViewRef.current.y }
+      : { x: 0, y: 0 };
+  };
+  const canPinch = () => tool === "crop" && !!pg && !busy && !editing;
+  const pinchStart = (a: ClientPt, b: ClientPt) => {
+    const sz = fitRef.current;
+    if (!sz || sz.w <= 0 || sz.h <= 0) return;
+    setPick(null);
+    setErr(null);
+    const c = sheetCentre();
+    pinchRef.current = {
+      view: clampView(viewRef.current, sz),
+      centre: c,
+      size: sz,
+      a: { x: a.clientX - c.x, y: a.clientY - c.y },
+      b: { x: b.clientX - c.x, y: b.clientY - c.y },
+    };
+  };
+  const pinchMove = (a: ClientPt, b: ClientPt) => {
+    const p = pinchRef.current;
+    if (!p) return;
+    const next = pinchView(
+      p.view,
+      p.a,
+      p.b,
+      { x: a.clientX - p.centre.x, y: a.clientY - p.centre.y },
+      { x: b.clientX - p.centre.x, y: b.clientY - p.centre.y },
+      p.size,
+    );
+    viewRef.current = next;
+    setView(next);
+  };
+  const pinchEnd = () => { pinchRef.current = null; };
+
+  const input = useRef<SketchInput<Target> | null>(null);
+  input.current ??= new SketchInput<Target>({ start: () => false, move: () => {}, end: () => {} });
+  input.current.sink = { start: begin, move: extend, end: finish, cancel, canPinch, pinchStart, pinchMove, pinchEnd };
+  useEffect(() => {
+    input.current?.resetGestures();
+  }, [tool]);
+  useEffect(() => {
+    const onWinUp = (e: PointerEvent) => {
+      if (e.pointerType === "touch") input.current?.pointerUp(e);
+    };
+    window.addEventListener("pointerup", onWinUp);
+    window.addEventListener("pointercancel", onWinUp);
+    return () => {
+      window.removeEventListener("pointerup", onWinUp);
+      window.removeEventListener("pointercancel", onWinUp);
+    };
+  }, []);
+  const down = (w: Target) => (e: ReactPointerEvent) => {
+    if (w === "bg") {
+      if (e.target instanceof Element && e.target.closest(".sk-inline")) return;
+    } else {
+      e.stopPropagation();
+    }
+    const el = e.currentTarget, id = e.pointerId;
+    input.current!.pointerDown(e, w, () => el.setPointerCapture(id), () => e.preventDefault());
+  };
+  const move = (stop: boolean) => (e: ReactPointerEvent) => { if (stop) e.stopPropagation(); input.current!.pointerMove(e); };
+  const up = (stop: boolean) => (e: ReactPointerEvent) => { if (stop) e.stopPropagation(); input.current!.pointerUp(e); };
   // touch events, for an engine that sends a finger only so (WebKitGTK); the input ignores them where touch comes as
-  // pointers. On the sheet, not passive (their default would scroll or click): the page and the crop edges take them,
-  // the rest of the sheet (the field typed in place, a pin's ×) is left alone.
+  // pointers, while two-finger touchstart/touchmove on .sk-page always cancel default so the WebView never zooms.
+  // Attached to .sk-page (not passive): page, crop handles and surrounding margin take them; .sk-inline is left alone.
   const sheet = useRef<HTMLDivElement>(null);
+  const pageRef = useRef<HTMLDivElement>(null);
   const hasPage = !!pg;
   useEffect(() => {
-    const el = sheet.current;
+    const el = pageRef.current;
     if (!el) return;
     const list = (l: TouchList): TouchIn[] => Array.from(l, (t) => ({ identifier: t.identifier, clientX: t.clientX, clientY: t.clientY }));
-    const where = (t: EventTarget | null): Handle | null | undefined => {
-      if (!(t instanceof Element)) return undefined;
-      if (t.classList.contains("sk-top")) return null;
-      return (t.closest<HTMLElement>(".sk-handle")?.dataset.handle as Handle | undefined) ?? undefined;
+    const where = (t: EventTarget | null): Target | undefined => {
+      if (!(t instanceof Element) || t.closest(".sk-inline")) return undefined;
+      if (t.classList.contains("sk-top")) return "page";
+      return (t.closest<HTMLElement>(".sk-handle")?.dataset.handle as Handle | undefined) ?? "bg";
     };
-    const start = (e: TouchEvent) => { const w = where(e.target); if (w !== undefined) input.current!.touchStart(list(e.changedTouches), w, () => e.preventDefault()); };
-    const moved = (e: TouchEvent) => input.current!.touchMove(list(e.changedTouches), () => e.preventDefault());
+    const start = (e: TouchEvent) => {
+      const w = where(e.target);
+      if (w === undefined) return;
+      if (e.touches.length >= 2 && e.cancelable) e.preventDefault();
+      input.current!.touchStart(list(e.changedTouches), w, () => { if (e.cancelable) e.preventDefault(); });
+    };
+    const moved = (e: TouchEvent) => {
+      if (e.touches.length >= 2 && e.cancelable && where(e.target) !== undefined) e.preventDefault();
+      input.current!.touchMove(list(e.changedTouches), () => { if (e.cancelable) e.preventDefault(); });
+    };
     const ended = (e: TouchEvent) => input.current!.touchEnd(list(e.changedTouches), () => { if (e.cancelable) e.preventDefault(); });
     const o: AddEventListenerOptions = { passive: false };
     el.addEventListener("touchstart", start, o); el.addEventListener("touchmove", moved, o);
@@ -447,7 +541,6 @@ export function Sketch({ req, onClose }: { req: SketchRequest; onClose: () => vo
   const canAttach = !!pg && !busy && (req.mode === "blank" || dirty || editing !== null);
 
   // the page keeps its shape inside whatever room the sheet leaves it
-  const pageRef = useRef<HTMLDivElement>(null);
   const [room, setRoom] = useState<{ w: number; h: number } | null>(null);
   useLayoutEffect(() => {
     const el = pageRef.current;
@@ -465,6 +558,15 @@ export function Sketch({ req, onClose }: { req: SketchRequest; onClose: () => vo
   const kRef = useRef(1);
   if (pg && room && gesture.current?.kind !== "crop") kRef.current = Math.max(0, Math.min(room.w / pg.w, room.h / pg.h));
   const fit = pg && room ? { w: Math.floor(pg.w * kRef.current), h: Math.floor(pg.h * kRef.current) } : null;
+  fitRef.current = fit;
+  const shownView = fit ? clampView(view, fit) : HOME;
+  useLayoutEffect(() => {
+    appliedViewRef.current = shownView;
+    viewRef.current = shownView;
+    if (shownView.scale !== view.scale || shownView.x !== view.x || shownView.y !== view.y) {
+      setView(shownView);
+    }
+  }, [shownView.scale, shownView.x, shownView.y, view.scale, view.x, view.y]);
 
   // The field typed in place (WYSIWYG, user 2026-12-07): the page draws the words as they will be committed
   // (editStroke above); this field lies exactly over them with the same font and size at this zoom, its own
@@ -495,15 +597,29 @@ export function Sketch({ req, onClose }: { req: SketchRequest; onClose: () => vo
     );
   })() : null;
   const HANDLES: Handle[] = ["nw", "n", "ne", "e", "se", "s", "sw", "w"];
+  const zoomed = shownView.scale > 1 || shownView.x !== 0 || shownView.y !== 0;
+  const sheetStyle = fit
+    ? {
+        width: fit.w,
+        height: fit.h,
+        ...(zoomed
+          ? {
+              transform: `translate(${shownView.x}px, ${shownView.y}px) scale(${shownView.scale})`,
+              ["--sk-scale" as string]: shownView.scale,
+            }
+          : {}),
+      }
+    : { visibility: "hidden" as const };
   const page = (
-    <div className="sk-page" ref={pageRef}>
+    <div className="sk-page" ref={pageRef}
+      onPointerDown={down("bg")} onPointerMove={move(false)} onPointerUp={up(false)} onPointerCancel={up(false)} onLostPointerCapture={up(false)}>
       {pg ? (
-        <div ref={sheet} className={"sk-sheet" + (tool === "crop" ? " cropping" : "")} style={fit ? { width: fit.w, height: fit.h } : { visibility: "hidden" }}>
+        <div ref={sheet} className={"sk-sheet" + (tool === "crop" ? " cropping" : "") + (zoomed ? " zoomed" : "")} style={sheetStyle}>
           <canvas ref={base} width={pg.w} height={pg.h} aria-hidden="true" />
           <canvas ref={top} width={pg.w} height={pg.h} aria-label="Sketch page" className={"sk-top" + (tool === "crop" ? " pan" : "")}
-            onPointerDown={down(null)} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onLostPointerCapture={up} />
+            onPointerDown={down("page")} onPointerMove={move(true)} onPointerUp={up(true)} onPointerCancel={up(true)} onLostPointerCapture={up(true)} />
           {tool === "crop" ? HANDLES.map((h) => <span key={h} className={"sk-handle h-" + h} data-handle={h} role="slider" aria-label={"Crop edge " + h}
-            onPointerDown={down(h)} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onLostPointerCapture={up} />) : null}
+            onPointerDown={down(h)} onPointerMove={move(true)} onPointerUp={up(true)} onPointerCancel={up(true)} onLostPointerCapture={up(true)} />) : null}
           {field}
         </div>
       ) : err ? null : <span className="spin" />}

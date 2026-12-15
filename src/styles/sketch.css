@@ -20,9 +20,9 @@
 .sk-color[aria-pressed=true], .sk-color[aria-selected=true] { box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--ink-strong); }
 .sk-color:focus-visible { outline: 2px dashed var(--accent); outline-offset: 4px; }
 
-.sk-page { flex: 1; min-width: 0; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 4px 8px 8px; }
-.sk-sheet { position: relative; flex: none; box-shadow: var(--shadow); background: #fff; }
-.sk-sheet canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.sk-page { flex: 1; min-width: 0; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 4px 8px 8px; overflow: hidden; touch-action: none; }
+.sk-sheet { position: relative; flex: none; box-shadow: var(--shadow); background: #fff; transform-origin: center; touch-action: none; }
+.sk-sheet canvas { position: absolute; inset: 0; width: 100%; height: 100%; user-select: none; -webkit-user-select: none; }
 .sk-top { touch-action: none; cursor: crosshair; }
 /* a pin's note or a text, typed where it goes */
 .sk-inline { position: absolute; transform: translateY(-50%); display: flex; align-items: center; z-index: 2; }
@@ -73,6 +73,7 @@ html[data-keyboard] .sketch-scr { top: var(--visible-top, 0); bottom: auto; heig
 .sk-handle.h-nw { left: 0; top: 0; cursor: nwse-resize; } .sk-handle.h-n { left: 50%; top: 0; cursor: ns-resize; } .sk-handle.h-ne { left: 100%; top: 0; cursor: nesw-resize; }
 .sk-handle.h-e { left: 100%; top: 50%; cursor: ew-resize; } .sk-handle.h-se { left: 100%; top: 100%; cursor: nwse-resize; } .sk-handle.h-s { left: 50%; top: 100%; cursor: ns-resize; }
 .sk-handle.h-sw { left: 0; top: 100%; cursor: nesw-resize; } .sk-handle.h-w { left: 0; top: 50%; cursor: ew-resize; }
+.sk-sheet.zoomed .sk-handle { transform: scale(calc(1 / var(--sk-scale, 1))); }
 [data-platform=android] .sk-handle { width: 22px; height: 22px; margin: -11px 0 0 -11px; }
 /* a placed pin's note field carries its delete */
 .sk-inline-del { flex: none; margin-left: 4px; width: 28px; height: 28px; border-radius: 14px; background: var(--panel); border: 1px solid var(--line); box-shadow: var(--shadow); }
@@ -81,4 +82,5 @@ html[data-keyboard] .sketch-scr { top: var(--visible-top, 0); bottom: auto; heig
 /* phones: Cancel and Attach at the bottom, as on desktop (user 14:29Z) */
 .sketch-scr .sk-foot { padding: 8px 12px 12px; }
 .sketch-scr .sk-foot { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.sk-page:has(> .cropping) { padding: 10px; } /* keep crop handles unclipped under overflow: hidden */
 [data-platform=android] .sk-page:has(> .cropping) { padding: 16px; } /* the crop handles stay on screen */

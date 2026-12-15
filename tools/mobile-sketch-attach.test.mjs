@@ -775,6 +775,7 @@ function makeEnv(opts = {}) {
     path.resolve("src/lib/optionsDraft.ts"),
     path.resolve("src/components/HubHelp.tsx"),
     path.resolve("src/components/OptionsComposer.tsx"),
+    path.resolve("src/components/pinchmath.ts"),
     path.resolve("src/components/Sketch.tsx"),
     path.resolve("src/components/Composer.tsx"),
   ]);
@@ -983,6 +984,7 @@ function makeEnv(opts = {}) {
       Promise,
       Set,
       Map,
+      WeakMap,
       WeakSet,
       Object,
       Array,

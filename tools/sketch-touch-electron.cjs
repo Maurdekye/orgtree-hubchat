@@ -77,7 +77,63 @@ app.whenReady().then(async () => {
         await sleep(16); await within(5000, dbg.sendCommand('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }), 'touchEnd');
         await sleep(150);
       };
+      // Two-finger pinch sequences in window CSS px (frames: [[[ax,ay],[bx,by]], ...], staggered landing & lift)
+      const webkitPinch = async (frames) => {
+        const w = frames.map(([a, b]) => [a.map(Math.round), b.map(Math.round)]);
+        await js(`(async()=>{const c=document.querySelector('.sk-top');const frames=${JSON.stringify(w)};
+          const T=(id,x,y)=>new Touch({identifier:id,target:c,clientX:x,clientY:y});
+          const fire=(type,all,changed)=>c.dispatchEvent(new TouchEvent(type,{bubbles:true,cancelable:true,touches:all,targetTouches:all,changedTouches:changed}));
+          const [a0,b0]=frames[0];
+          const t0a=T(0,a0[0],a0[1]); fire('touchstart',[t0a],[t0a]);
+          await new Promise(r=>setTimeout(r,16));
+          const t0b=T(0,a0[0]+2,a0[1]); fire('touchmove',[t0b],[t0b]);
+          await new Promise(r=>setTimeout(r,16));
+          const t1a=T(1,b0[0],b0[1]); fire('touchstart',[t0b,t1a],[t1a]);
+          for(const [a,b] of frames.slice(1)){
+            await new Promise(r=>setTimeout(r,16));
+            const ta=T(0,a[0],a[1]),tb=T(1,b[0],b[1]);
+            fire('touchmove',[ta,tb],[ta,tb]);
+          }
+          const [la,lb]=frames[frames.length-1];
+          await new Promise(r=>setTimeout(r,16));
+          const taL=T(0,la[0],la[1]),tbL=T(1,lb[0],lb[1]);
+          fire('touchend',[taL],[tbL]);
+          await new Promise(r=>setTimeout(r,16));
+          const taW=T(0,la[0]+6,la[1]+4);
+          fire('touchmove',[taW],[taW]);
+          await new Promise(r=>setTimeout(r,16));
+          fire('touchend',[],[taW]);
+          await new Promise(r=>setTimeout(r,30));
+          const pe=(type)=>c.dispatchEvent(new PointerEvent(type,{bubbles:true,cancelable:true,pointerId:1,pointerType:'mouse',isPrimary:true,button:0,buttons:type==='pointerdown'?1:0,clientX:la[0]+6,clientY:la[1]+4}));
+          pe('pointerdown');pe('pointerup');})()`);
+        await sleep(150);
+      };
+      const cdpPinch = async (frames) => {
+        const w = frames.map(([a, b]) => [{ x: Math.round(a[0]), y: Math.round(a[1]), id: 0 }, { x: Math.round(b[0]), y: Math.round(b[1]), id: 1 }]);
+        const [a0, b0] = w[0];
+        await within(5000, dbg.sendCommand('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [a0] }), 'pinchStart0');
+        await sleep(16);
+        const a0w = { x: a0.x + 2, y: a0.y, id: 0 };
+        await within(5000, dbg.sendCommand('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [a0w] }), 'pinchWiggle0');
+        await sleep(16);
+        await within(5000, dbg.sendCommand('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [a0w, b0] }), 'pinchStart1');
+        for (const [a, b] of w.slice(1)) {
+          await sleep(16);
+          await within(5000, dbg.sendCommand('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [a, b] }), 'pinchMove');
+        }
+        const [la, lb] = w[w.length - 1];
+        await sleep(16);
+        await within(5000, dbg.sendCommand('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [lb] }), 'pinchEnd1');
+        await sleep(16);
+        const laW = { x: la.x + 6, y: la.y + 4, id: 0 };
+        await within(5000, dbg.sendCommand('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [laW] }), 'pinchDrainMove');
+        await sleep(16);
+        await within(5000, dbg.sendCommand('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [laW] }), 'pinchEnd0');
+        await sleep(150);
+      };
       const drag = scenario === 'webkit' ? webkitDrag : cdpDrag;
+      const pinch = scenario === 'webkit' ? webkitPinch : cdpPinch;
+      const sheetView = () => js(`(()=>{const s=document.querySelector('.sk-sheet');const t=s?.style.transform||'';const tm=/translate\\(\\s*([-\\d.]+)px\\s*,\\s*([-\\d.]+)px\\s*\\)/.exec(t);const sm=/scale\\(\\s*([-\\d.]+)\\s*\\)/.exec(t);return {scale:sm?Number(sm[1]):1,x:tm?Number(tm[1]):0,y:tm?Number(tm[2]):0,vv:window.visualViewport?window.visualViewport.scale:1};})()`);
       const use = async (tool, color) => {
         if (platform === 'android') { await call('pick', 'Tool'); await sleep(120); }
         await call('tool', tool);
@@ -102,6 +158,13 @@ app.whenReady().then(async () => {
       await undo();
       const um = await pixel(mid), ue = await pixel(b);
       check('one Undo takes the whole line away, the lift point included (one stroke, no extra dot)', isWhite(um) && isWhite(ue) && !(await undoOn()), { mid: um, end: ue });
+      // Pen: two-finger pinch does NOT zoom and draws no second stroke
+      const cx0 = page.x + page.w / 2, cy0 = page.y + page.h / 2;
+      await pinch([[[cx0 - 25, cy0], [cx0 + 25, cy0]], [[cx0 - 65, cy0], [cx0 + 65, cy0]]]);
+      const penView = await sheetView();
+      check('Pen: two-finger pinch does not zoom and triggers no page zoom', penView.scale === 1 && penView.vv === 1, penView);
+      if (await undoOn()) await undo();
+      check('Pen: one Undo clears the single finger stroke after pinch attempt (no extra stroke)', !(await undoOn()));
       // the text: a tap opens exactly one field
       await use('Text', 'Red');
       const at = P(0.3, 0.3);
@@ -114,6 +177,78 @@ app.whenReady().then(async () => {
       check('Text: typed and Enter, the text is drawn in red', drawn > 20, { redPixels: drawn });
       check('Text: one step of Undo history', (await undoOn()) === true && (await js(`document.querySelectorAll('.sk-inline-in').length`)) === 0);
       await shot('text');
+      // Pan & Crop: two-finger pinch zooms around midpoint, two-finger drag pans, 1-finger pan/crop stay intact
+      await undo();
+      check('before Pan & Crop pinch: Undo is disabled', !(await undoOn()));
+      await use('Pan and crop');
+      await sleep(150);
+      page = await call('page');
+      const cx = page.x + page.w / 2, cy = page.y + page.h / 2;
+      const mx = cx + 32, my = cy - 26;
+      const canvasBefore = await js(`(()=>{const c=document.querySelector('.sk-top'),r=c.getBoundingClientRect();return {x:(${mx}-r.left)*c.width/r.width,y:(${my}-r.top)*c.height/r.height};})()`);
+      await pinch([
+        [[mx - 20, my], [mx + 20, my]],
+        [[mx - 32, my], [mx + 32, my]],
+        [[mx - 44, my], [mx + 44, my]],
+      ]);
+      const vZoom = await sheetView();
+      const canvasAfter = await js(`(()=>{const c=document.querySelector('.sk-top'),r=c.getBoundingClientRect();return {x:(${mx}-r.left)*c.width/r.width,y:(${my}-r.top)*c.height/r.height};})()`);
+      const midDriftPx = Math.hypot(
+        (canvasAfter.x - canvasBefore.x) * (page.w * vZoom.scale) / page.cw,
+        (canvasAfter.y - canvasBefore.y) * (page.h * vZoom.scale) / page.ch,
+      );
+      check('Pan & Crop: two-finger pinch zooms around pinch midpoint without stray Undo or page zoom',
+        vZoom.scale > 1.8 && vZoom.scale <= 6 && midDriftPx < 8 && !(await undoOn()) && vZoom.vv === 1,
+        { vZoom, midDriftPx, undoOn: await undoOn() });
+      await shot('pinch');
+      // Two-finger parallel drag pans the zoomed view without moving content
+      await pinch([
+        [[cx - 35, cy], [cx + 35, cy]],
+        [[cx - 10, cy + 20], [cx + 60, cy + 20]],
+      ]);
+      const vPan = await sheetView();
+      check('Pan & Crop: two-finger drag pans zoomed view without Undo or page zoom',
+        Math.abs(vPan.scale - vZoom.scale) < 0.2 && vPan.x > vZoom.x + 12 && vPan.y > vZoom.y + 10 && !(await undoOn()) && vPan.vv === 1,
+        { vZoom, vPan, undoOn: await undoOn() });
+      // Pinch shut returns cleanly to 1x HOME
+      await pinch([
+        [[cx - 70, cy], [cx + 70, cy]],
+        [[cx - 25, cy], [cx + 25, cy]],
+        [[cx - 10, cy], [cx + 10, cy]],
+      ]);
+      const vHome = await sheetView();
+      check('Pan & Crop: pinching shut returns cleanly to 1x HOME with no page zoom',
+        vHome.scale === 1 && vHome.x === 0 && vHome.y === 0 && vHome.vv === 1 && !(await undoOn()),
+        vHome);
+      // One-finger drag under Pan & Crop still pans content (enables Undo) and crop handle still shrinks page
+      page = await call('page');
+      await drag(line(P(0.45, 0.45), P(0.55, 0.55), 5));
+      check('Pan & Crop: one-finger drag still pans content and enables Undo', await undoOn());
+      await undo();
+      const w0 = (await call('pageSize')).w;
+      const eh = await js(`(()=>{const r=document.querySelector('.sk-handle.h-e').getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2};})()`);
+      if (scenario === 'webkit') {
+        await js(`(async()=>{const h=document.querySelector('.sk-handle.h-e');const x0=${eh.x},y0=${eh.y};
+          const T=(x,y)=>new Touch({identifier:0,target:h,clientX:x,clientY:y});
+          const f=(t,x,y,d)=>{const k=T(x,y);h.dispatchEvent(new TouchEvent(t,{bubbles:true,cancelable:true,touches:d?[k]:[],targetTouches:d?[k]:[],changedTouches:[k]}));};
+          f('touchstart',x0,y0,true);
+          for(let i=1;i<=6;i++){await new Promise(r=>setTimeout(r,16));f('touchmove',x0-i*8,y0,true);}
+          await new Promise(r=>setTimeout(r,16));f('touchend',x0-48,y0,false);})()`);
+        await sleep(150);
+      } else {
+        await within(5000, dbg.sendCommand('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: Math.round(eh.x), y: Math.round(eh.y), id: 0 }] }), 'cropStart');
+        for (let i = 1; i <= 6; i++) {
+          await sleep(16);
+          await within(5000, dbg.sendCommand('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: Math.round(eh.x - i * 8), y: Math.round(eh.y), id: 0 }] }), 'cropMove');
+        }
+        await sleep(16);
+        await within(5000, dbg.sendCommand('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }), 'cropEnd');
+        await sleep(150);
+      }
+      const w1 = (await call('pageSize')).w;
+      check('Pan & Crop: one-finger east crop handle drag still shrinks page width', w1 < w0 - 20, { w0, w1 });
+      await undo();
+      check('Pan & Crop: Undo restores cropped page width', (await call('pageSize')).w === w0);
       sess = { main: sessionOf(process.pid), renderer: sessionOf(win.webContents.getOSProcessId()) };
       check('runs in Session 0 (main and renderer)', sess.main === 0 && sess.renderer === 0, sess);
       check('no page error', !(await js('window.sketchFixtureError || null')));

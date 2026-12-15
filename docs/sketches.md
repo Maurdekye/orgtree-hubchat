@@ -37,8 +37,11 @@ hubchat-take-in-itamar-s-sketch-sketch-on-it-fea; approved "keep Attach").
   line. People see the pins and notes drawn in the picture.
 - A sketch opened again (Edit sketch) comes back as the steps that drew it (user 2026-12-07 mc8d6a4c101d3): every shape,
   text and pin is one Undo step, newest first, and Redo puts them back; Undo is disabled at the blank page.
-- Pan/Crop: the handles grow or shrink the page (100..2000 px a side); dragging inside moves all content, the
-  picture included.
+- Pan/Crop: one-finger handle drags grow or shrink the page (100..2000 px a side) and one-finger dragging inside
+  moves all content, the picture included. On touch devices (user 2026-12-15 mbf02c0bbdd14), a two-finger pinch under
+  Pan/Crop zooms the sketch view around the pinch midpoint (and two-finger drag pans it), reusing `pinchmath.ts`
+  (`1×..6×`, clamped to the sheet bounds) and `resetPageZoom` so the WebView/page never zooms; switching to another tool
+  keeps the zoomed view for detail work.
 - **Attach** puts the PNG in the message box (and, for a picture from a message, a reply to it; never text);
   the user sends as with any attachment. The sheet closes only once the box took it. Attach is guarded by a
   synchronous re-entry ref, commits any active in-place pin/text edit synchronously before export, releases each
@@ -78,8 +81,11 @@ hubchat-take-in-itamar-s-sketch-sketch-on-it-fea; approved "keep Attach").
   where it lifted (WebKit r279944). So the sheet also listens to touch events (not passive, default cancelled) on the
   page and the crop edges; once a touch-type pointer was seen they are ignored (Chromium sends both, pointer first);
   while a touch is down every pointer event is ignored, and so is a mouse press within 600 ms and 12 px of the last
-  touch. One contact at a time. Pointer capture is asked for, never relied on (a throw is ignored). Pressure and
-  `buttons` are never read.
+  touch. Drawing and editing tools take one contact at a time (a second finger starts no stroke and triggers no pinch);
+  under Pan/Crop, a second touch finger cancels any uncommitted one-finger pan/crop and enters two-finger pinch-zoom,
+  draining remaining contacts on lift so no stray pan occurs, while `.sk-page` keeps `touch-action: none` and cancels
+  multi-touch defaults to prevent page/WebView zoom. Pointer capture is asked for, never relied on (a throw is ignored).
+  Pressure and `buttons` are never read.
 - Drawing keeps one points array per stroke (sub-pixel points dropped, tenths kept) on a live canvas above the
   committed page; the page redraws only when it changes.
 
@@ -87,7 +93,10 @@ hubchat-take-in-itamar-s-sketch-sketch-on-it-fea; approved "keep Attach").
 
 - `node --test tools/sketch.test.ts`: the rules, crafted PNGs included (CI: build-linux).
 - `node --test tools/sketch-input.test.ts`: which input makes a gesture, from each engine's exact sequences
-  (WebKitGTK touch, Chromium touch, pen, mouse; CI: build-linux). Nothing here runs WebKitGTK itself.
+  (WebKitGTK touch, Chromium touch, Pan/Crop two-finger pinch, pen, mouse; CI: build-linux). Nothing here runs WebKitGTK itself.
+- `node --test tools/sketch-crop-pinch.test.mjs`: mounted headless tests of Pan/Crop two-finger pinch-zoom around
+  midpoint, two-finger pan, zoom limits (`1×..6×`), preserved 1-finger crop/pan, unchanged Pen tool, and page/WebView
+  zoom protection.
 - `node --test tools/mobile-sketch-attach.test.mjs`: headless real-module lifecycle tests for mobile/desktop Sketch
   Attach (bounded `savePasted` and `toBlob` timeouts, late-completion isolation, rapid double-tap guard, per-request
   `SketchHost` isolation, Android `openSketch` `popstate` double-tap/fallback, Android vs desktop composer focus, and
@@ -101,4 +110,4 @@ hubchat-take-in-itamar-s-sketch-sketch-on-it-fea; approved "keep Attach").
 
 ## Not done
 
-- No eraser and no pinch-zoom while drawing (deferred by the user).
+- No eraser and no pinch-zoom while drawing (other tools stay unchanged; pinch-zoom is available under Pan/Crop).
