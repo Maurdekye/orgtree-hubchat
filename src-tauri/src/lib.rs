@@ -45,6 +45,8 @@ mod taskbar;
 mod taskbar_dot;
 #[cfg(windows)]
 mod windows_icon;
+#[cfg(any(windows, test))]
+mod fullscreen_restore;
 #[cfg(windows)]
 mod jumplist;
 #[cfg(windows)]
@@ -506,6 +508,8 @@ mod desktop {
     /// it reads nothing, isn't in use, and the desktop notifies again.
     pub fn hide(app: &AppHandle) {
         if let Some(w) = app.get_webview_window("main") {
+            #[cfg(windows)]
+            crate::fullscreen_restore::on_before_hide(app, &w);
             let _ = w.hide();
             let _ = w.as_ref().hide();
         }
@@ -513,10 +517,14 @@ mod desktop {
 
     pub fn show(app: &AppHandle) {
         if let Some(w) = app.get_webview_window("main") {
+            #[cfg(windows)]
+            crate::fullscreen_restore::on_before_show(app);
             let _ = w.unminimize();
             // the page first: a window shown around a hidden page is blank
             let _ = w.as_ref().show();
             let _ = w.show();
+            #[cfg(windows)]
+            crate::fullscreen_restore::apply_deferred_after_show(app, &w);
             let _ = w.set_focus();
             #[cfg(windows)]
             crate::tray_recent::window_shown(app);
@@ -579,6 +587,15 @@ pub fn run() {
         .on_window_event(|w, ev| {
             // Auxiliary menus must never take the main window's Exit on close path.
             if w.label() != "main" { return; }
+            #[cfg(windows)]
+            if matches!(
+                ev,
+                tauri::WindowEvent::Moved(_)
+                    | tauri::WindowEvent::Resized(_)
+                    | tauri::WindowEvent::ScaleFactorChanged { .. }
+            ) {
+                fullscreen_restore::on_window_geometry_event(w);
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = ev {
                 api.prevent_close();
                 // Exit on close (the tray, Settings › General) quits as Quit
@@ -789,6 +806,9 @@ pub fn run() {
                     // (the system's error text stays out of the log: docs/logging.md)
                     if windows_icon::install(&window).is_err() {
                         tracing::warn!("could not set native window icons");
+                    }
+                    if fullscreen_restore::install(&window).is_err() {
+                        tracing::warn!("could not install fullscreen window-restore handler");
                     }
                 }
                 let downloads = app

@@ -1960,6 +1960,7 @@ dependencies = [
  "tracing-log",
  "tracing-subscriber",
  "url",
+ "webview2-com",
  "windows",
  "windows-sys 0.60.2",
  "winreg",

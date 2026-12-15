@@ -120,7 +120,15 @@ Since 1.5.0 (docket hubchat-linux-appimage-inline-video-audio-doesn-t, user
   element into a fullscreen window. `src/lib/media.ts` registers, before any
   component, the Escape handler that leaves a fullscreen player and stops the
   key there; a key that follows the WebView's own exit within 300 ms is held
-  back too.
+  back too. On Windows, `src-tauri/src/fullscreen_restore.rs` hooks WebView2's
+  `ContainsFullScreenElementChanged` (plus `on_window_event` and tray
+  `hide`/`show`) to capture the window's exact physical outer rect, properly
+  sized `WINDOWPLACEMENT`, maximized state, monitor, and DPI before `tao`
+  mutates the window, and restores that exact state on exit (Esc, embed exit,
+  or close-to-tray), working around `tao 0.37.1`'s `WINDOWPLACEMENT::default()`
+  (`length = 0`) and `SetWindowPlacement` resets on snapped/maximized/multi-DPI
+  windows. Hubchat Android (`VideoFullscreen.kt` overlay) and Hubchat Web (no
+  inline video player) do not share this path.
 - **Android**: wry's chrome client refuses a page's fullscreen (its
   `onShowCustomView` hides the view at once). `FullscreenChromeClient`
   (`src-tauri/gen/android/.../VideoFullscreen.kt`) hosts Chromium's custom view
