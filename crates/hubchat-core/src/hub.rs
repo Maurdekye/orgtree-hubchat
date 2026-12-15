@@ -1055,9 +1055,17 @@ impl HubClient {
             if let Some(l) = label.map(str::trim).filter(|l| !l.is_empty()) {
                 body["label"] = serde_json::Value::String(l.to_owned());
             }
-            // Deliberately do NOT attach X-Hub-Token or X-Org-Auth on redeem.
-            let resp = match self
-                .http
+            // Deliberately do NOT attach X-Hub-Token or X-Org-Auth on redeem,
+            // and never follow HTTP redirects (which could forward the bearer invite).
+            #[cfg(not(target_arch = "wasm32"))]
+            let http = crate::tls::http()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(10))
+                .build()
+                .map_err(Error::from)?;
+            #[cfg(target_arch = "wasm32")]
+            let http = &self.http;
+            let resp = match http
                 .post(self.addr.join("/api/tokens/redeem"))
                 .json(&body)
                 .timeout(Duration::from_secs(20))
@@ -1072,6 +1080,13 @@ impl HubClient {
                 }
             };
             let status = resp.status().as_u16();
+            if resp.status().is_redirection() {
+                let err = Error::Invalid(
+                    "Hub redirected the invite request; redirects are not allowed when redeeming an invite.".into(),
+                );
+                wire.failed(&err);
+                return Err(err);
+            }
             let answer: Result<RedeemedToken> = async { Ok(check(resp).await?.json::<RedeemedToken>().await?) }.await;
             wire.answered(status, &answer);
             answer

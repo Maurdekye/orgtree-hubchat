@@ -852,6 +852,87 @@ impl Engine {
         Ok(addr)
     }
 
+    /// Parse, verify, redeem, and join a `.mailhub-invite` file in one step.
+    ///
+    /// Returns `(result, minted_token)` so the shell can persist the token to the
+    /// platform secret store. Never mutates existing saved hubs or tokens on error.
+    pub async fn accept_hub_invite_file(
+        self: &Arc<Self>,
+        raw: &str,
+        hub_address: Option<&str>,
+        allow_http: bool,
+    ) -> Result<(crate::invite_file::AcceptInviteFileResult, String)> {
+        let file = crate::invite_file::InviteFile::parse(raw)?;
+        let (addr, health) = crate::invite_file::resolve_invite_hub(
+            &file,
+            hub_address,
+            allow_http,
+            Duration::from_secs(20),
+        )
+        .await?;
+        let norm = addr.to_string();
+        let device_label = {
+            let (_, dname) = self.device();
+            let trimmed = dname.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_owned())
+            }
+        };
+        let redeemed = match HubClient::new(addr.clone())
+            .redeem_invite(&file.invite, device_label.as_deref())
+            .await
+        {
+            Ok(r) => r,
+            Err(Error::Hub { status, detail }) if matches!(status, 401 | 403 | 404) => {
+                let low = detail.to_ascii_lowercase();
+                if low.contains("not found") || low.contains("unknown") || low.contains("invalid") {
+                    return Err(Error::Invalid(format!(
+                        "{} refused this invite (wrong hub or unknown invite — the invite was not spent).",
+                        health.name
+                    )));
+                }
+                return Err(Error::Invalid(format!(
+                    "{} refused this invite: {detail}",
+                    health.name
+                )));
+            }
+            Err(Error::Hub { status, detail }) if matches!(status, 409 | 410) => {
+                return Err(Error::Invalid(format!(
+                    "{} could not redeem this invite: {detail}",
+                    health.name
+                )));
+            }
+            Err(e) => return Err(e),
+        };
+
+        let existing = self.store.hubs()?;
+        let already_connected = existing.iter().any(|h| h.url == norm);
+        let was_disabled = already_connected && !self.store.hub_enabled(&norm)?;
+
+        // Update live token + clear webpush.said.<url> + wake TokenRequired before spawning.
+        self.set_hub_token(&norm, Some(redeemed.token.clone()))?;
+        if !already_connected {
+            self.add_hub(&norm)?;
+        } else if was_disabled {
+            self.set_hub_enabled(&norm, true)?;
+        }
+
+        let res = crate::invite_file::AcceptInviteFileResult {
+            url: norm,
+            hub_name: health.name,
+            hub_id: health.hub_id,
+            token_id: redeemed.id,
+            kind: redeemed.kind,
+            label: redeemed.label,
+            token_hint: redeemed.token_hint,
+            already_connected,
+            re_enabled: was_disabled,
+        };
+        Ok((res, redeemed.token))
+    }
+
     /// Remove a hub; with `unregister` also take our address off it.
     pub async fn remove_hub(&self, url: &str, unregister: bool) -> Result<()> {
         let rt = self.hubs.lock().unwrap().remove(url);

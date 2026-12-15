@@ -12,6 +12,7 @@ pub mod hub;
 pub mod hub_threads;
 pub mod hub_v2;
 pub mod identity;
+pub mod invite_file;
 pub mod kinds;
 pub mod link;
 pub mod local_net;
