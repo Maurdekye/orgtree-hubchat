@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key>
+      <string>Mail hub invite</string>
+      <key>CFBundleTypeRole</key>
+      <string>Viewer</string>
+      <key>LSHandlerRank</key>
+      <string>Alternate</string>
+      <key>CFBundleTypeExtensions</key>
+      <array>
+        <string>mailhub-invite</string>
+      </array>
+      <key>LSItemContentTypes</key>
+      <array>
+        <string>dev.orgtree.mailhub-invite</string>
+      </array>
+    </dict>
+  </array>
+  <key>UTImportedTypeDeclarations</key>
+  <array>
+    <dict>
+      <key>UTTypeIdentifier</key>
+      <string>dev.orgtree.mailhub-invite</string>
+      <key>UTTypeDescription</key>
+      <string>Mail hub invite file</string>
+      <key>UTTypeConformsTo</key>
+      <array>
+        <string>public.json</string>
+        <string>public.text</string>
+      </array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key>
+        <array>
+          <string>mailhub-invite</string>
+        </array>
+        <key>public.mime-type</key>
+        <array>
+          <string>application/vnd.orgtree.mailhub-invite+json</string>
+        </array>
+      </dict>
+    </dict>
+  </array>
+</dict>
+</plist>

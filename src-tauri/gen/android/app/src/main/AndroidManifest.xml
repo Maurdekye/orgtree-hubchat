@@ -58,6 +58,30 @@
                 <!-- Orgtree's setup QR: hubchat://setup?v=1&hub=...&code=... -->
                 <data android:scheme="hubchat" android:host="setup" />
             </intent-filter>
+            <!-- Open .mailhub-invite files via Android Open With (does not force default) -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" android:mimeType="application/vnd.orgtree.mailhub-invite+json" />
+                <data android:scheme="file" android:mimeType="application/vnd.orgtree.mailhub-invite+json" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" android:host="*" android:pathPattern=".*\\.mailhub-invite" android:mimeType="*/*" />
+                <data android:scheme="file" android:host="*" android:pathPattern=".*\\.mailhub-invite" android:mimeType="*/*" />
+            </intent-filter>
+            <!-- Share a .mailhub-invite file into Hubchat from Files, Downloads, or messaging apps -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/vnd.orgtree.mailhub-invite+json" />
+                <data android:mimeType="application/json" />
+                <data android:mimeType="application/octet-stream" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
         </activity>
 
         <service

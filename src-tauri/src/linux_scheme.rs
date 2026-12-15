@@ -29,6 +29,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const LINK_ENTRY: &str = "dev.orgtree.hubchat.link.desktop";
 pub const LINK_MIME: &str = "x-scheme-handler/hubchat";
+pub const INVITE_ENTRY: &str = "dev.orgtree.hubchat.invite.desktop";
+pub const INVITE_MIME: &str = "application/vnd.orgtree.mailhub-invite+json";
+pub const INVITE_MIME_XML: &str = "orgtree-mailhub-invite.xml";
 pub const APP_ENTRY: &str = "dev.orgtree.hubchat.desktop";
 pub const APP_ICON_NAME: &str = "dev.orgtree.hubchat";
 const APP_ICON_PNG: &[u8] = include_bytes!("../icons/128x128.png");
@@ -253,6 +256,28 @@ pub fn link_entry_text(exec: &str, version: &str) -> String {
     let ver = clean_version(version);
     format!(
         "[Desktop Entry]\nType=Application\nName=Hubchat link\nNoDisplay=true\nExec={exec}\nMimeType={LINK_MIME};\nX-Hubchat-Version={ver}\n"
+    )
+}
+
+/// Full text of `dev.orgtree.hubchat.invite.desktop` (Open With entry for `.mailhub-invite`).
+pub fn invite_entry_text(exec: &str, version: &str) -> String {
+    let ver = clean_version(version);
+    format!(
+        "[Desktop Entry]\nType=Application\nName=Hubchat\nComment=Open a mail hub invite in Hubchat\nNoDisplay=true\nExec={exec}\nIcon={APP_ICON_NAME}\nMimeType={INVITE_MIME};\nX-Hubchat-Version={ver}\n"
+    )
+}
+
+/// Shared-mime-info XML package defining `.mailhub-invite` (`application/vnd.orgtree.mailhub-invite+json`).
+pub fn invite_mime_xml_text() -> &'static str {
+    concat!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
+        "<mime-info xmlns=\"http://www.freedesktop.org/standards/shared-mime-info\">\n",
+        "  <mime-type type=\"application/vnd.orgtree.mailhub-invite+json\">\n",
+        "    <comment>Orgtree mail hub invite file</comment>\n",
+        "    <sub-class-of type=\"application/json\"/>\n",
+        "    <glob pattern=\"*.mailhub-invite\"/>\n",
+        "  </mime-type>\n",
+        "</mime-info>\n",
     )
 }
 
@@ -841,6 +866,77 @@ pub fn register_in_with(
     })
 }
 
+/// Register `.mailhub-invite` under Linux "Open with" (`dev.orgtree.hubchat.invite.desktop`
+/// + shared-mime-info XML) without touching `mimeapps.list` `[Default Applications]`.
+pub fn register_invite_in_with(
+    inputs: &Inputs<'_>,
+    is_executable_file: impl Fn(&Path) -> bool,
+) -> std::io::Result<EntryStatus> {
+    if inputs.identifier.ends_with(".test") {
+        return Ok(EntryStatus::Skipped);
+    }
+    let Some(home) = inputs.account_home.filter(|p| !p.as_os_str().is_empty()) else {
+        return Ok(EntryStatus::Skipped);
+    };
+    if let Some(env_home) = inputs.env_home.filter(|s| !s.is_empty()) {
+        if !same_folder(Path::new(env_home), home) {
+            return Ok(EntryStatus::Skipped);
+        }
+    }
+
+    let owned_appimage = own_appimage(inputs.exec_path, inputs.appimage, inputs.appdir);
+    let extracted = owned_appimage.is_some_and(|(_, ext)| ext);
+    let exec = if let Some(arg) = inputs
+        .launcher
+        .filter(|s| !s.is_empty())
+        .and_then(|launcher| {
+            let arg = desktop_exec_arg(launcher)?;
+            is_executable_file(Path::new(launcher)).then_some(arg)
+        })
+    {
+        if extracted {
+            format!("env APPIMAGE_EXTRACT_AND_RUN=1 NO_CLEANUP=1 {arg} %f")
+        } else {
+            format!("env NO_CLEANUP=1 {arg} %f")
+        }
+    } else if let Some((program, ext)) = owned_appimage {
+        let Some(arg) = desktop_exec_arg(program) else {
+            return Ok(EntryStatus::Skipped);
+        };
+        if ext {
+            format!("env APPIMAGE_EXTRACT_AND_RUN=1 NO_CLEANUP=1 {arg} %f")
+        } else {
+            format!("{arg} %f")
+        }
+    } else {
+        let Some(arg) = desktop_exec_arg(inputs.exec_path) else {
+            return Ok(EntryStatus::Skipped);
+        };
+        format!("{arg} %f")
+    };
+
+    let data_home = xdg_dir(inputs.xdg_data_home, home.join(".local").join("share"));
+    let entry_path = data_home.join("applications").join(INVITE_ENTRY);
+    let text = invite_entry_text(&exec, inputs.version);
+    let entry_current = std::fs::read(&entry_path).is_ok_and(|bytes| bytes == text.as_bytes());
+    if !entry_current {
+        write_atomic(&entry_path, &text)?;
+    }
+
+    let mime_path = data_home.join("mime").join("packages").join(INVITE_MIME_XML);
+    let xml = invite_mime_xml_text();
+    let xml_current = std::fs::read(&mime_path).is_ok_and(|bytes| bytes == xml.as_bytes());
+    if !xml_current {
+        write_atomic(&mime_path, xml)?;
+    }
+
+    Ok(if entry_current && xml_current {
+        EntryStatus::Current
+    } else {
+        EntryStatus::Written
+    })
+}
+
 fn install_icon_if_missing(data_home: &Path) -> IconStatus {
     let icon_path = data_home
         .join("icons")
@@ -1059,6 +1155,24 @@ pub fn register(app: &tauri::AppHandle) {
         },
         Err(_) => {
             tracing::warn!("could not register Hubchat desktop entry");
+        }
+    }
+    match register_invite_in_with(&inputs, is_executable_regular_file) {
+        Ok(EntryStatus::Written) => {
+            tracing::info!("registered .mailhub-invite Open With handler");
+            if let Some(ref h) = home {
+                let data_home = xdg_dir(xdg_data_home.as_deref(), h.join(".local").join("share"));
+                let _ = std::process::Command::new("update-mime-database")
+                    .arg(data_home.join("mime"))
+                    .status();
+                let _ = std::process::Command::new("update-desktop-database")
+                    .arg(data_home.join("applications"))
+                    .status();
+            }
+        }
+        Ok(EntryStatus::Current | EntryStatus::Skipped) => {}
+        Err(_) => {
+            tracing::warn!("could not register .mailhub-invite Open With handler");
         }
     }
 }
@@ -2010,5 +2124,27 @@ mod tests {
         recover_displaced_entry(&disp2, &dest2, our_bytes);
         assert_eq!(std::fs::read(&dest2).unwrap(), manual_v2);
         assert_eq!(std::fs::read(&disp2).unwrap(), manual_v1);
+    }
+
+    #[test]
+    fn invite_file_registration_writes_desktop_and_mime_without_touching_mimeapps() {
+        let h = TestHome::new("invite-open-with");
+        let mut inp = h.inputs();
+        inp.exec_path = "/usr/bin/hubchat";
+        inp.appimage = None;
+        inp.appdir = None;
+        let first = register_invite_in_with(&inp, |_| false).unwrap();
+        assert_eq!(first, EntryStatus::Written);
+        let second = register_invite_in_with(&inp, |_| false).unwrap();
+        assert_eq!(second, EntryStatus::Current);
+        let entry = std::fs::read_to_string(h.apps.join(INVITE_ENTRY)).unwrap();
+        assert!(entry.contains(&format!("MimeType={INVITE_MIME};")), "{entry}");
+        assert!(entry.contains("Exec=/usr/bin/hubchat %f"), "{entry}");
+        let xml = std::fs::read_to_string(
+            h.dir.join(".local").join("share").join("mime").join("packages").join(INVITE_MIME_XML),
+        )
+        .unwrap();
+        assert!(xml.contains("*.mailhub-invite"), "{xml}");
+        assert!(!h.mime.exists(), "must never touch mimeapps.list defaults for .mailhub-invite");
     }
 }
