@@ -26,7 +26,7 @@ const sessionOf = (pid) => { try { return Number(execFileSync("powershell", ["-N
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // the steps whose outcome depends on how positions round
-const SCALED = ["return-short", "placeholder", "wheel-notch", "tiny-touch", "past-the-end", "no-input-up", "nudge-while-typing", "idle-writes", "android-keyboard"];
+const SCALED = ["composer-resize", "return-short", "placeholder", "wheel-notch", "tiny-touch", "past-the-end", "no-input-up", "nudge-while-typing", "idle-writes", "android-keyboard"];
 // What the source before the fix (integ/hubchat-1.7.2 a7185a1) fails: measured there on 2026-12-09, at every scale
 // a check runs at. The other checks pass there too and are guards: every never-sticky check, the real wheel and the
 // real finger, the reader's row under a late picture and an older page, and the short chat's older page (the old

@@ -92,6 +92,7 @@ async function run() {
     onEvent: async (f: (e: unknown) => void) => { emit = f; return () => {}; },
     openDm: async () => {}, draft: async () => "", setDraft: async () => {}, draftAnswers: async () => ({ replies: [], picks: {} }), setupStatus: async () => null, composing: async () => {},
     markRead: async (peer: string) => { if (!unread[peer]) return; unread[peer] = 0; chats[peer] = chats[peer]!.map((m) => ({ ...m, seen: true })); emit?.({ type: "chat", peer }); },
+    filePreview: async () => { await gates.get("draft-preview")?.wait; return tall.slice(0); },
     sendRoute: async () => ({ pinned: null, automatic: HUB, next: HUB, hubs: [] }),
     send: async (m: { id: string; peer: string; body: string }) => { chats[m.peer]!.push(mk(m.peer, m.id, true, m.body)); if (m.peer === QUT) asking = false; emit?.({ type: "chat", peer: m.peer }); },
     loadOlder: async (peer: string) => { if (peer === SHR && olderLeft) { olderAsked = true; await new Promise<void>((r) => { olderOpen = r; }); olderLeft = false; } return { added: 0, more: [], unreachable: [] }; },
@@ -159,10 +160,13 @@ async function run() {
     else { wheel(dir * 100); await moved(to); }
     await frames(3);
   };
-  const type = async (text: string) => {
+  const draft = async (text: string) => {
     const ta = document.querySelector<HTMLTextAreaElement>(".composer textarea")!;
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(ta, text);
     ta.dispatchEvent(new Event("input", { bubbles: true })); await frames(3);
+  };
+  const type = async (text: string) => {
+    await draft(text);
     document.querySelector<HTMLButtonElement>(".sendbtn")!.click(); await frames(6); await sleep(120);
   };
   await until(() => !!row("Kim"), WAIT);
@@ -188,6 +192,64 @@ async function run() {
 
   const steps: Record<string, () => Promise<unknown>> = {
     // ---------------------------------------------------------------------------------- follow must hold
+    "composer-resize": async () => {
+      const el = await fresh("Kim", kimLast());
+      const ta = document.querySelector<HTMLTextAreaElement>(".composer textarea")!;
+      ta.focus({ preventScroll: true });
+      const start = el.clientHeight;
+      const results: Record<string, unknown> = {};
+      const pinned = async (name: string, resized: boolean) => {
+        const state = { height: el.clientHeight, gap: r2(gap()), mode: el.dataset.follow, newest: inView(kimLast()) };
+        results[name] = state;
+        const ok = resized && state.mode === "following" && Math.abs(state.gap) <= 2 && state.newest;
+        check("composer follows through " + name, ok, state);
+        // A failure in one edit must not cause every later case to fail too.
+        if (!ok) { document.querySelector<HTMLButtonElement>(".tl-wrap .jump")!.click(); await frames(3); }
+      };
+      const attach = async () => {
+        const release = gate("draft-preview");
+        const ev = new Event("paste", { bubbles: true, cancelable: true });
+        Object.defineProperty(ev, "clipboardData", { value: { types: ["Files"], files: [new File([tall], "draft.png", { type: "image/png" })] } });
+        ta.dispatchEvent(ev);
+        if (!await until(() => !!document.querySelector(".attrow .attthumb .ph"), WAIT)) throw Error("no pending draft thumbnail");
+        await frames(3);
+        return async () => {
+          release();
+          if (!await until(() => !!document.querySelector<HTMLImageElement>(".attrow .attthumb img")?.naturalWidth, WAIT)) throw Error("draft thumbnail did not load");
+          await frames(3);
+        };
+      };
+      const remove = async () => { document.querySelector<HTMLButtonElement>('.attrow .attthumb button[title="Remove"]')!.click(); await frames(3); };
+      await draft("one\ntwo");
+      const two = el.clientHeight;
+      await pinned("a second line", two < start);
+      await draft("one\ntwo!");
+      await pinned("an edit at the same multiline height", el.clientHeight === two);
+      const preview = await attach();
+      const strip = el.clientHeight;
+      await pinned("adding an attachment", strip < two);
+      await draft("one\ntwo!\nthree");
+      await pinned("another line while the preview loads", el.clientHeight < strip);
+      await preview();
+      await pinned("a late thumbnail", el.clientHeight < strip);
+      await draft("another line\n".repeat(18));
+      await pinned("a draft past the height limit", ta.scrollHeight > ta.clientHeight);
+      const capped = el.clientHeight;
+      await remove();
+      await pinned("removing the attachment", el.clientHeight > capped);
+      await draft("");
+      await pinned("clearing the draft", el.clientHeight === start);
+      await go(max() - 260); await settled(el);
+      const top = el.scrollTop;
+      const stay = (name: string) => check("composer keeps the reading position " + name, el.dataset.follow === "reading" && Math.abs(el.scrollTop - top) <= 1, { top, now: el.scrollTop, mode: el.dataset.follow });
+      await draft("one\ntwo\nthree"); await draft("one\ntwo\nthree\nfour");
+      stay("while typing");
+      const late = await attach();
+      stay("with an attachment");
+      await late(); await remove(); await draft("");
+      stay("after the preview and clearing");
+      return results;
+    },
     "return-short": async () => {
       const out: Record<string, unknown> = {};
       // 1.5: a device pixel or two at every scale (the old rule followed again only under 1 px)
@@ -560,7 +622,7 @@ async function run() {
       return { chars: text.length, lines: rep.log?.length ?? 0 };
     },
   };
-  const order = ["return-short", "open-unread-short", "open-on-question", "send-after-jump", "placeholder", "typing-ends-under-a-tap", "touch-on-a-row-that-goes", "older-while-following", "fits-up",
+  const order = ["composer-resize", "return-short", "open-unread-short", "open-on-question", "send-after-jump", "placeholder", "typing-ends-under-a-tap", "touch-on-a-row-that-goes", "older-while-following", "fits-up",
     "wheel-notch", "tiny-touch", "past-the-end", "slow-drag", "wobble", ...(platform === "desktop" ? ["scrollbar", "lost-release"] : []), "no-input-up", "nudge-while-typing", "jump-in-the-last-screen", ...(platform === "desktop" ? ["keyboard-steps"] : []), "picture-above-a-reader", "older-page-while-reading", "idle-writes",
     ...(platform === "desktop" ? ["scroll-log"] : ["android-keyboard"])];
   // the driver's own part: it moves the view with the browser's real wheel scrolling between these
