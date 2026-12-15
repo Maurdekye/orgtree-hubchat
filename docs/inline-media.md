@@ -17,8 +17,11 @@ day.
 - **Audio** (MP3, WAV, Ogg, M4A, AAC, FLAC): its player is shown on render, like
   a video's (user 2026-11-10; this replaces the **Play audio** button), with its
   native control row, paused. Only its own controls play it.
-- Scrolled away, the window hidden, or the chat changed, a player lets go of
-  its file and comes back paused. It never plays on its own.
+- Scrolled away while paused/ended, hidden, switched to another chat, or
+  trimmed far away (`TRIM_AT` -> `TRIM_KEEP`), a player lets go of its file and
+  comes back paused (never autoplaying). While actively playing, scrolling or
+  pushing a player off screen keeps it mounted and playing until paused, ended,
+  hidden, or unmounted.
 - The file row stays below the player: Download, Open, Show in folder and
   progress, as for any file.
 - Past 256 MiB, a format this device can't play, or a file that won't play:
@@ -149,10 +152,16 @@ Since 1.5.0 (docket hubchat-linux-appimage-inline-video-audio-doesn-t, user
   against the wry that `Cargo.lock` pins: re-run it when wry changes.
 - `AttMedia` (`src/components/AttMedia.tsx`, `src/lib/attMediaLifecycle.ts`)
   checks both `fullscreenElement` and `webkitFullscreenElement` dynamically,
-  debounces transient off-screen `!inView` transitions (250 ms) so fullscreen
-  viewport/insets shifts never strip `src`, keeps `document.hidden` and unmount
-  release immediate, and exits fullscreen cleanly before hiding on media error.
-- On Android a player's controls start no swipe-to-reply or long-press.
+  keeps actively playing embeds alive when scrolled or pushed off screen until
+  paused/ended, debounces transient off-screen `!inView` transitions (250 ms)
+  so fullscreen viewport/insets shifts never strip `src`, keeps `document.hidden`
+  and unmount release immediate, clears stale editable/composer focus on media
+  control taps (without mid-press layout shift while a soft keyboard is open),
+  and exits fullscreen cleanly before hiding on media error.
+- On Android a player's controls and `.att-media` card start no swipe-to-reply,
+  selection toggle, or long-press; `MainActivity.followKeyboard` syncs
+  `dataset.hcIme` and blurs `.composer textarea` on IME dismissal, and
+  `KeyboardImages.wrap` skips `InputType.TYPE_NULL` non-text connections.
 
 ## Proof
 

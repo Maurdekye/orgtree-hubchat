@@ -714,7 +714,7 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
     // Wide touch screens (iPad / touch desktop Web): long-press opens bubble menu with quick emoji strip.
     if (platform !== "desktop" || e.pointerType !== "touch") return;
     const t = targetElement(e.target);
-    if (!t || t.closest("button, a, video, audio")) return;
+    if (!t || t.closest("button, a, video, audio") || (t.closest(".att-media") && !t.closest(".att-file"))) return;
     clearTouchLp();
     const x = e.clientX, y = e.clientY, pointerId = e.pointerId;
     const target = e.currentTarget;

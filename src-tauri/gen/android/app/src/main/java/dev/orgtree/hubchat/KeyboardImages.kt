@@ -1,6 +1,7 @@
 package dev.orgtree.hubchat
 
 import android.os.Build
+import android.text.InputType
 import android.util.Base64
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
@@ -26,7 +27,7 @@ object KeyboardImages {
 
   @JvmStatic
   fun wrap(view: WebView, attrs: EditorInfo, ic: InputConnection?): InputConnection? {
-    if (ic == null) return null
+    if (ic == null || attrs.inputType == InputType.TYPE_NULL) return ic
     EditorInfoCompat.setContentMimeTypes(attrs, TYPES)
     return InputConnectionCompat.createWrapper(ic, attrs) { info, flags, _ -> receive(view, info, flags) }
   }

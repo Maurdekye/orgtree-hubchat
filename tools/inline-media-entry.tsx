@@ -133,13 +133,16 @@ async function run() {
       check("and the chat stays open", header() === "Pat", header());
       return state(v);
     },
-    // desktop: letting go when scrolled away, hidden, or the chat changes; never playing again on its own
+    // desktop: keeping a playing video alive when scrolled away until paused/hidden/chat changes; never playing again on its own
     "stop-scroll": async () => {
       const v = videoOf("vid"), was = await playing(v);
       const list = scroller(cardOf("vid"));
       if (list) list.scrollTop = 0;
       await sleep(600);
-      check("scrolled away, a playing video lets go of its file", was && !v!.getAttribute("src") && v!.paused, state(v));
+      check("scrolled away while playing, a video keeps playing instead of unloading", was && !!v!.getAttribute("src") && !v!.paused, state(v));
+      v!.pause();
+      await sleep(450);
+      check("paused while scrolled away, a video lets go of its file", !v!.getAttribute("src") && v!.paused, state(v));
       centre(cardOf("vid"));
       const back = await firstFrame(videoOf("vid"));
       await sleep(800);

@@ -690,8 +690,8 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onLeaveClosed, 
     onPointerDown: (e: React.PointerEvent) => {
       const t = e.target as HTMLElement;
       const msg = t.closest(".msg") as HTMLElement | null;
-      // a player's controls (inline video and audio) are no swipe or long-press either
-      if (!msg || t.closest("button, a, .att-file, .quote, video, audio")) return;
+      // a player's controls and card (inline video and audio) are no swipe or long-press either
+      if (!msg || t.closest("button, a, .att-file, .quote, .att-media, video, audio")) return;
       const id = msg.dataset.id!;
       // a long-press on a picture opens its menu instead (MessageView); a swipe from it still replies
       const pic = !!t.closest(".att-img");
@@ -710,7 +710,7 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onLeaveClosed, 
     onClick: (e: React.MouseEvent) => {
       // the click that ends a long-press (or a swipe) is not a tap
       if (suppressClick.current) { suppressClick.current = false; return; }
-      if (!sel.length || (e.target as HTMLElement).closest("button, a, video, audio")) return;
+      if (!sel.length || (e.target as HTMLElement).closest("button, a, .att-media, video, audio")) return;
       const msg = (e.target as HTMLElement).closest(".msg") as HTMLElement | null;
       const m = msg ? byId.get(msg.dataset.id!) : undefined;
       if (m) toggleSel(m);

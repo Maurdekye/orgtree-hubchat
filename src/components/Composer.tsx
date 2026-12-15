@@ -243,8 +243,8 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
     setAtts(preparation.retainedDraft?.attachments ?? []); setErr(null);
     clearPreparation(peer);
     onSent(preparation.message);
-    ta.current?.focus();
-  }, [preparation, peer, onSent]);
+    if (platform !== "android" || document.activeElement === ta.current) ta.current?.focus();
+  }, [preparation, peer, onSent, platform]);
 
   useLayoutEffect(() => {
     const t = ta.current; if (!t) return;
@@ -654,7 +654,7 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
     noteDraft(peer, "");
     submitOutgoing(message);
     onSent(message);
-    ta.current?.focus();
+    if (platform !== "android" || document.activeElement === ta.current) ta.current?.focus();
   };
   // A discarded failed message restores into an EMPTY box only (`overwrite: false`).
   // An unsent message restores its full state (text, attachments, replies, question picks)

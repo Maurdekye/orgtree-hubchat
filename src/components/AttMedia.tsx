@@ -7,7 +7,15 @@
 // Open and progress. The bytes come through hcmedia (lib/media.ts), never a download.
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api, type Attachment, type Message } from "../api";
-import { createAttMediaLifecycle, exitMediaFullscreen, isElementFullscreen } from "../lib/attMediaLifecycle";
+import {
+  blurEditableForMediaControl,
+  createAttMediaLifecycle,
+  exitMediaFullscreen,
+  isElementFullscreen,
+  isMediaActivelyPlaying,
+  isSoftKeyboardOpen,
+  type AttMediaLifecycle,
+} from "../lib/attMediaLifecycle";
 import { MEDIA_MAX_BYTES, NOT_SUPPORTED, TOO_BIG, UNAVAILABLE, mediaFormat } from "../lib/media";
 
 export function AttMedia({ a, m, fallback }: { a: Attachment; m: Message; fallback: ReactNode }) {
@@ -18,6 +26,7 @@ export function AttMedia({ a, m, fallback }: { a: Attachment; m: Message; fallba
   const [error, setError] = useState("");
   const [onScreen, setOnScreen] = useState(typeof IntersectionObserver === "undefined");
   const element = useRef<HTMLMediaElement | null>(null), card = useRef<HTMLDivElement>(null);
+  const lifecycleRef = useRef<AttMediaLifecycle | null>(null);
   const version = useRef(0);
   const release = (media = element.current) => {
     version.current++;
@@ -27,11 +36,13 @@ export function AttMedia({ a, m, fallback }: { a: Attachment; m: Message; fallba
     const lifecycle = createAttMediaLifecycle({
       initialInView: typeof IntersectionObserver === "undefined",
       initialHidden: document.hidden,
-      // Dynamic ref lookup: a player in fullscreen stays alive whatever its card reports.
+      // Dynamic ref lookup: a player in fullscreen or actively playing stays alive even off screen.
       isFullscreen: () => isElementFullscreen(element.current, card.current),
+      isPlaying: () => isMediaActivelyPlaying(element.current),
       setOnScreen,
       onRelease: () => release(),
     });
+    lifecycleRef.current = lifecycle;
     const observer = typeof IntersectionObserver === "undefined" ? null : new IntersectionObserver((entries) => {
       const latest = entries[entries.length - 1];
       if (latest) lifecycle.setInView(latest.isIntersecting);
@@ -43,6 +54,7 @@ export function AttMedia({ a, m, fallback }: { a: Attachment; m: Message; fallba
     document.addEventListener("fullscreenchange", onFullscreen);
     document.addEventListener("webkitfullscreenchange", onFullscreen);
     return () => {
+      lifecycleRef.current = null;
       lifecycle.dispose(); observer?.disconnect();
       document.removeEventListener("visibilitychange", visibility);
       document.removeEventListener("fullscreenchange", onFullscreen);
@@ -60,6 +72,21 @@ export function AttMedia({ a, m, fallback }: { a: Attachment; m: Message; fallba
     return () => release(media);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [onScreen]);
+  // Clear stale composer focus before Android GestureTap when the keyboard is closed (no layout shift);
+  // if the keyboard is already open, wait until click/play lands so the controls do not jump under the tap.
+  const onMediaPress = () => {
+    if (!isSoftKeyboardOpen()) blurEditableForMediaControl(element.current);
+  };
+  const onMediaCommit = () => {
+    blurEditableForMediaControl(element.current);
+  };
+  const onPlaybackChange = () => {
+    lifecycleRef.current?.onPlaybackChange();
+  };
+  const onPlay = () => {
+    blurEditableForMediaControl(element.current);
+    lifecycleRef.current?.onPlaybackChange();
+  };
   const fail = () => {
     const media = element.current;
     // Ignore stale error events after release() already stripped src.
@@ -69,11 +96,21 @@ export function AttMedia({ a, m, fallback }: { a: Attachment; m: Message; fallba
     setError(UNAVAILABLE);
   };
   const player = !tooBig && !!src && !!format;
+  const mediaHandlers = {
+    onTouchStartCapture: onMediaPress,
+    onPointerDownCapture: onMediaPress,
+    onClickCapture: onMediaCommit,
+    onPlay,
+    onPlaying: onPlaybackChange,
+    onPause: onPlaybackChange,
+    onEnded: onPlaybackChange,
+    onError: fail,
+  };
   return (
     <div ref={card} className={"att-media " + kind} data-att={a.local_id}>
       {player ? (kind === "video"
-        ? <video ref={(n) => { element.current = n; }} controls preload="metadata" playsInline hidden={!!error} aria-label={a.name} onError={fail} />
-        : <audio ref={(n) => { element.current = n; }} controls preload="metadata" hidden={!!error} aria-label={a.name} onError={fail} />) : null}
+        ? <video ref={(n) => { element.current = n; }} controls preload="metadata" playsInline hidden={!!error} aria-label={a.name} {...mediaHandlers} />
+        : <audio ref={(n) => { element.current = n; }} controls preload="metadata" hidden={!!error} aria-label={a.name} {...mediaHandlers} />) : null}
       {fallback}
       {error || tooBig ? <span className="att-note" role="status">{tooBig ? TOO_BIG : error}</span> : null}
     </div>

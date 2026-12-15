@@ -77,12 +77,29 @@ class MainActivity : TauriActivity() {
   // shrinks to the space above it (header kept, composer on the keyboard).
   // While it's up, the page is told there is no navigation bar below it (the
   // keyboard covers that), so it adds no bottom inset of its own.
+  // Sync IME visibility to `dataset.hcIme` and clear stale `.composer textarea`
+  // focus when Android dismisses the keyboard so tapping inline audio/video
+  // controls later does not re-open the soft keyboard on GestureTap.
+  private var imeVisible = false
+
   private fun followKeyboard() {
     val frame = findViewById<View>(android.R.id.content)
     ViewCompat.setOnApplyWindowInsetsListener(frame) { v, insets ->
       val ime = WindowInsetsCompat.Type.ime()
       val kb = if (insets.isVisible(ime)) insets.getInsets(ime).bottom else 0
+      val wasImeVisible = imeVisible
+      imeVisible = kb > 0
       if (v.paddingBottom != kb) v.setPadding(0, 0, 0, kb)
+      if (wasImeVisible != imeVisible) {
+        val js = if (imeVisible) {
+          "document.documentElement&&(document.documentElement.dataset.hcIme='1');"
+        } else {
+          "document.documentElement&&delete document.documentElement.dataset.hcIme;" +
+            "(function(){var a=document.activeElement;" +
+            "if(a&&a.tagName==='TEXTAREA'&&a.closest&&a.closest('.composer'))a.blur();})();"
+        }
+        findWebView(window.decorView)?.evaluateJavascript(js, null)
+      }
       if (kb == 0) insets else {
         val b = WindowInsetsCompat.Builder(insets).setInsets(ime, Insets.NONE)
         for (t in intArrayOf(WindowInsetsCompat.Type.navigationBars(), WindowInsetsCompat.Type.tappableElement(),
