@@ -19,6 +19,7 @@ import "katex/contrib/copy-tex";
 import { mathBlockStart, mathInlineStart, mathToken, type MathToken } from "./math";
 import { resolveMentionTarget } from "./mentions";
 import { CALLOUT_LABEL, calloutAt, calloutStart, highlightAt, highlightStart, spanAt, spanClassName, spanStart, type Callout } from "./rich";
+import { feedChipHtml, parseFeedToken } from "./feedRefs";
 import { chipHtml, nextOref, nodeChip, nodeNameAtStart, NO_OREF_CONTEXT, orefAtStart, parseOref, tokenChip, type OrefContext } from "./orgtreeRefs";
 
 // The message being rendered: what its Orgtree mention chips may do (lib/orgtreeRefs.ts).
@@ -171,8 +172,8 @@ const marked = new Marked({
     start: (s: string) => nextOref(s),
     tokenizer(src: string) {
       const ref = orefAtStart(src);
-      // a feed mention (lib/feedRefs.ts) is not an Orgtree chip: it stays text until its own chip draws it
-      if (ref?.kind === "feed") return undefined;
+      // a feed mention (lib/feedRefs.ts): its own chip, which FeedMention.tsx draws once the core has answered
+      if (ref?.kind === "feed") { const t = parseFeedToken(ref.token); return t ? { type: "oref", raw: ref.token, html: feedChipHtml(t) } : undefined; }
       return ref ? { type: "oref", raw: ref.token, html: chipHtml(tokenChip(ref, orefCtx)) } : undefined;
     },
     renderer: (t: Tokens.Generic) => String(t.html),

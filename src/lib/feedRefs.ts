@@ -71,3 +71,46 @@ export function hashTrigger(text: string, caret: number): { start: number; end: 
   if (endsInCode(before.slice(0, at))) return null;
   return { start: at, end, query };
 }
+
+// ---------------------------------------------------------------- the chip
+
+/** The hover's words for a mention that can't open, when the core gives none (the shared fixture's `_reasons`;
+ *  K18 for the first two, the lead accepted the third). */
+export const FEED_REASONS = {
+  no_hub: "not on a hub you're connected to",
+  ambiguous: "matches more than one of your hubs",
+  missing: "no feed with that name on your hubs",
+} as const;
+
+/** What the core says about a mention (B1's `FeedRef` in api.ts, the fields a chip reads). */
+export interface FeedRefView {
+  status: "found" | "missing" | "gone" | "unreachable" | "ambiguous";
+  key: string | null;
+  hub: string | null;
+  name: string | null;
+  reason: string | null;
+}
+
+/** md()'s markup for a feed token: an Orgtree chip's link (`a.oref`, so the sanitizer keeps its `data-oref`, which
+ *  the grammar reads) with the class `fref`, showing the token as written. The chip's mark and name are placed
+ *  over it after each render (FeedMention.tsx); the token stays the link's text, so a copy is the mention. */
+export function feedChipHtml(t: FeedToken): string {
+  const esc = t.token.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
+  return '<a class="oref fref" data-oref="' + esc + '">' + esc + "</a>";
+}
+
+/** What a feed chip shows (design 5.5). Null until the core answered: the mention stays as written, as a contact
+ *  mention does before any directory arrived. `text`: the display name, else `#slug`; `initialsOf`: what the small
+ *  hexagon's letters come from (the name, else the slug); `title`: the hover, `#slug`, the hub and "Open feed", or
+ *  for a feed that can't open the reason; `open`: a click opens it (inspected, never subscribed). */
+export function feedChipView(t: FeedToken, ref: FeedRefView | undefined, hubName: (url: string | null) => string):
+  { open: boolean; text: string; initialsOf: string; title: string; key: string | null; hub: string | null; slug: string } | null {
+  if (!ref) return null;
+  const open = ref.status === "found" && !!ref.key && !!ref.hub;
+  const text = ref.name || "#" + t.slug;
+  const why = ref.status === "ambiguous" ? FEED_REASONS.ambiguous : ref.status === "unreachable" ? FEED_REASONS.no_hub : FEED_REASONS.missing;
+  return {
+    open, text, initialsOf: ref.name || t.slug, key: ref.key, hub: ref.hub, slug: t.slug,
+    title: open ? ["#" + t.slug, "via " + hubName(ref.hub), "Open feed"].join("\n") : ref.reason || why,
+  };
+}
