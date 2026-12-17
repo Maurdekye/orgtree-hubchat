@@ -3,7 +3,8 @@
 // until you write.
 import { useEffect, useState } from "react";
 import { api, type Contact, type FeedHit, type FeedSearch, type Resolved } from "../api";
-import { feedCreateView, newChatFeeds } from "../lib/feedList";
+import { FEED_NAME_MAX, FEED_NAME_TOO_LONG, feedCreateView, newChatFeeds } from "../lib/feedList";
+import { feedOpenFailText } from "../lib/feedRefs";
 import { useFeedPicture } from "../lib/pictures";
 import { errText } from "../lib/native";
 import { toast } from "../lib/toast";
@@ -71,14 +72,14 @@ function FeedHitRow({ h, hub, onOpen }: { h: FeedHit; hub: string; onOpen: () =>
  *  are connected to that support feeds, set to the first; a plain label for one), the warning line naming it, Cancel
  *  and Create. Create looks the slug up on that hub first: one that exists is offered to open instead; otherwise the
  *  empty feed opens there (`openFeed` with create and the name: the first post creates it, with the name). */
-function FeedCreateStep({ initial, onCancel, onOpenFeed }: { initial: string; onCancel: () => void; onOpenFeed?: (key: string) => void }) {
+function FeedCreateStep({ initial, taken: found, onCancel, onOpenFeed }: { initial: string; /** the feeds New chat found: the Hub starts on one without this slug (K34) */ taken: readonly FeedHit[]; onCancel: () => void; onOpenFeed?: (key: string) => void }) {
   const platform = usePlatform();
   const hubs = useSnap().state?.hubs || [];
   const [name, setName] = useState(initial);
   const [chosen, setChosen] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [taken, setTaken] = useState<{ hub: string; slug: string; name: string } | null>(null);
-  const v = feedCreateView(name, hubs, chosen);
+  const v = feedCreateView(name, hubs, chosen, found);
   useEffect(() => {
     const k = (e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); onCancel(); } };
     window.addEventListener("keydown", k);
@@ -107,9 +108,9 @@ function FeedCreateStep({ initial, onCancel, onOpenFeed }: { initial: string; on
     <>
       <div className="field">
         <label className="lbl" htmlFor="fc-name">Name</label>
-        <label className="input"><input id="fc-name" autoFocus value={name} onChange={(e) => setName(e.target.value)} autoComplete="off" spellCheck={false}
+        <label className="input"><input id="fc-name" autoFocus value={name} maxLength={FEED_NAME_MAX} onChange={(e) => setName(e.target.value)} autoComplete="off" spellCheck={false}
           onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void create(); } }} /></label>
-        {v.hint ? <div className={"help" + (v.slug ? "" : " bad")}>{v.slug ? <>Its id will be <span className="mono">#{v.slug}</span>. The id never changes; the name can.</> : v.hint}</div> : null}
+        {v.hint ? <div className={"help" + (v.slug && v.hint !== FEED_NAME_TOO_LONG ? "" : " bad")}>{v.slug && v.hint !== FEED_NAME_TOO_LONG ? <>Its id will be <span className="mono">#{v.slug}</span>. The id never changes; the name can.</> : v.hint}</div> : null}
       </div>
       <div className="field">
         <label className="lbl" htmlFor="fc-hub">Hub</label>
@@ -152,7 +153,7 @@ function FeedResults({ q, onOpenFeed }: { q: string; onOpenFeed?: (key: string) 
   const hubName = (url: string) => hubs.find((h) => h.url === url)?.name ?? url;
   const open = (h: FeedHit) => void api.openFeed(h.hub, h.slug).then((res) => {
     if (res.result === "opened") onOpenFeed?.(res.feed.key);
-    else toast(res.result === "unavailable" ? res.reason : "#" + h.slug + " isn't on " + hubName(h.hub) + " any more.");
+    else toast(res.result === "missing" ? "#" + h.slug + " isn't on " + hubName(h.hub) + " any more." : feedOpenFailText(res));
   }, (e) => toast(errText(e)));
   if (!found && !view.create) return null;
   const c = view.create;
@@ -166,7 +167,7 @@ function FeedResults({ q, onOpenFeed }: { q: string; onOpenFeed?: (key: string) 
           <span className="nc-feed-add"><Icon name="add" /></span><div className="t"><div className="t1">{c.label}</div>{c.off ? <div className="t2">{c.off}</div> : null}</div>
         </button>
       ) : null}
-      {creating !== null ? <FeedCreateStep initial={creating} onCancel={() => setCreating(null)} onOpenFeed={onOpenFeed} /> : null}
+      {creating !== null ? <FeedCreateStep initial={creating} taken={found?.hits ?? []} onCancel={() => setCreating(null)} onOpenFeed={onOpenFeed} /> : null}
     </>
   );
 }

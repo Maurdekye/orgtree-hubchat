@@ -27,35 +27,62 @@ export function feedRowView(f: Feed, name: (address: string) => string): { name:
 
 /** Why no feed can be created now: none of your hubs is connected with feed support. */
 export const FEED_CREATE_NO_HUB = "None of your connected hubs supports feeds.";
-/** The hubs a feed can be created on: connected (so enabled) and with the `feeds` feature, in the hubs' own order. */
-export function feedHubs<H extends { state: string; features?: readonly string[] | null }>(hubs: readonly H[]): H[] {
-  return hubs.filter((h) => h.state === "connected" && (h.features || []).includes("feeds"));
+/** A feed's display name is one line of at most this many characters (design 4.1; the profile's name fields). */
+export const FEED_NAME_MAX = 48;
+/** Why a longer name can't be confirmed: the core's words (B4's set-name). */
+export const FEED_NAME_TOO_LONG = "A feed's name is one line of up to 48 characters.";
+
+type FeedHubLike = { url: string; state: string; features?: readonly string[] | null; hub_id?: string | null };
+/** A hub id as the hub and the core may write it: no hyphens, lowercase. */
+const idOf = (id: string) => id.replace(/-/g, "").toLowerCase();
+/** Whether a found feed is on this hub: by the hub's id once it has said it (one hub under two URLs is one hub, K20),
+ *  else by its URL. */
+const onHub = (f: { hub: string; hub_id?: string | null }, h: FeedHubLike) => (h.hub_id && f.hub_id ? idOf(h.hub_id) === idOf(f.hub_id) : f.hub === h.url);
+
+/** The hubs a feed can be created on: connected (so enabled) and with the `feeds` feature, in the hubs' own order; a
+ *  hub saved under two URLs once, under its first such URL (K20, K34). */
+export function feedHubs<H extends FeedHubLike>(hubs: readonly H[]): H[] {
+  const seen = new Set<string>();
+  return hubs.filter((h) => {
+    if (h.state !== "connected" || !(h.features || []).includes("feeds")) return false;
+    const id = h.hub_id ? "id:" + idOf(h.hub_id) : "url:" + h.url;
+    if (seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  });
 }
 
 /** New chat's feed part for what was typed: the feeds found (B1's `findFeeds`: yours first, then the others on your
- *  hubs) and, when none of them has the slug the text becomes, one "Create #slug…" entry (off, with the reason, when
- *  no hub can take a feed). A leading `#` is the slug's mark, not part of the name. */
-export function newChatFeeds<T extends { slug: string }>(typed: string, hits: readonly T[], hubs: readonly { state: string; features?: readonly string[] | null }[]):
+ *  hubs) and one "Create #slug…" entry while at least one hub with feeds has no feed of the slug the text becomes
+ *  (K34: two hubs can each have a #build); off, with the reason, when no hub can take a feed. A leading `#` is the
+ *  slug's mark, not part of the name. */
+export function newChatFeeds<T extends { slug: string; hub: string; hub_id?: string | null }>(typed: string, hits: readonly T[], hubs: readonly FeedHubLike[]):
   { slug: string; hits: readonly T[]; create: { label: string; slug: string; name: string; off: string | null } | null } {
   const name = typed.trim().replace(/^#/, "");
   const slug = slugify(name);
-  const create = slug && !hits.some((h) => h.slug === slug)
-    ? { label: "Create #" + slug + "…", slug, name, off: feedHubs(hubs).length ? null : FEED_CREATE_NO_HUB } : null;
+  const list = feedHubs(hubs);
+  const free = list.some((h) => !hits.some((f) => f.slug === slug && onHub(f, h)));
+  const create = slug && (free || !list.length)
+    ? { label: "Create #" + slug + "…", slug, name, off: list.length ? null : FEED_CREATE_NO_HUB } : null;
   return { slug, hits, create };
 }
 
 /** The create step: the name typed, the slug it gets and the hint under the field, the hub (a dropdown when there are
- *  several hubs with feeds, set to the first; a plain label for one), the warning line naming it, and whether Create
- *  is on. `name`: the display name to send, null when it is the slug itself (the feed then shows `#slug`). */
-export function feedCreateView<H extends { url: string; name: string; state: string; features?: readonly string[] | null }>(typed: string, hubs: readonly H[], chosen: string | null):
+ *  several hubs with feeds; a plain label for one), the warning line naming it, and whether Create is on. The hub is
+ *  the one chosen, else the first that has no feed of this slug among `taken` (the feeds New chat found), else the
+ *  first (K34); one that has it stays in the list, and Create then offers to open it. `name`: the display name to
+ *  send, null when it is the slug itself (the feed then shows `#slug`). A name longer than FEED_NAME_MAX characters
+ *  (it can come from the search box, which has no limit) can't be confirmed. */
+export function feedCreateView<H extends FeedHubLike & { name: string }>(typed: string, hubs: readonly H[], chosen: string | null, taken: readonly { slug: string; hub: string; hub_id?: string | null }[] = []):
   { slug: string; hint: string; name: string | null; pick: boolean; hubs: H[]; hub: H | null; warning: string; can: boolean } {
   const list = feedHubs(hubs);
-  const hub = list.find((h) => h.url === chosen) ?? list[0] ?? null;
   const text = typed.trim(), slug = slugify(text);
-  const hint = slug ? "Its id will be #" + slug + ". The id never changes; the name can." : text ? DRAFT_UNUSABLE : "";
+  const hub = list.find((h) => h.url === chosen) ?? list.find((h) => !taken.some((f) => f.slug === slug && onHub(f, h))) ?? list[0] ?? null;
+  const long = [...text].length > FEED_NAME_MAX;
+  const hint = long ? FEED_NAME_TOO_LONG : slug ? "Its id will be #" + slug + ". The id never changes; the name can." : text ? DRAFT_UNUSABLE : "";
   return {
     slug, hint, name: text && text !== slug ? text : null, pick: list.length > 1, hubs: list, hub,
     warning: hub ? "Everyone on " + hub.name + " can read and post, including future members." : FEED_CREATE_NO_HUB,
-    can: !!slug && !!hub,
+    can: !!slug && !!hub && !long,
   };
 }
