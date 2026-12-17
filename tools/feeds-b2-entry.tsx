@@ -294,6 +294,7 @@ async function run() {
     await type("@d");
     const mixed = items();
     check("a plain @ lists feeds among everything else", mixed.some((i) => i.dataset.mentionFeed === DESIGN_FEED.key) && list()?.getAttribute("aria-label") === "Mention a contact", mixed.map((i) => i.textContent));
+    check("K36: a plain @ lists the feeds of your list and asks no hub", !calls.includes("find:d") && !mixed.some((i) => i.dataset.mentionFeed === "#" + HA + "/design-review"), { calls, items: mixed.map((i) => i.dataset.mentionFeed) });
     await type("@net:d");
     check("@net: stays addresses only", !items().some((i) => i.dataset.mentionFeed), items().map((i) => i.textContent));
     for (const t of ["# ", "## Title", "issue#12", "example.org/page#top", "\\#sho", "`#sho"]) {

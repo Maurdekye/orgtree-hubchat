@@ -49,3 +49,15 @@ test("a pick inserts the full mention, then a space; what is sent is always the 
   const f = feedMentionToken("x @feed:sh and more", 10)!;
   assert.deepEqual(completeFeedMention("x @feed:sh and more", f, "@feed:aaaaaaaa/shop-app"), { text: "x @feed:aaaaaaaa/shop-app and more", caret: 25 });
 });
+
+// ---------------------------------------------------------------- K36: a plain @ asks no hub
+test("K36: a plain @ lists the feeds of your list and asks no hub; @feed: and # search the hubs too", async () => {
+  const mod = await import("../src/lib/feedRefs.ts") as unknown as { feedListQueries?: (feedTok: { query: string } | null, plain: string | null) => { query: string | null; search: string | null } };
+  assert.equal(typeof mod.feedListQueries, "function", "feedRefs.ts says which query lists feeds and which one asks the hubs");
+  const q = mod.feedListQueries!;
+  assert.deepEqual(q(null, "sho"), { query: "sho", search: null }, "plain @: your own feeds only, no findFeeds");
+  assert.deepEqual(q({ query: "sho" }, null), { query: "sho", search: "sho" }, "@feed: or #: your own first, then the hubs");
+  assert.deepEqual(q(null, null), { query: null, search: null }, "no list");
+  // a plain @ still lists a matching feed of your list, with nothing found on the hubs
+  assert.deepEqual(rankFeedMentions(own, null, "sho").map((f) => f.slug), ["shop-app"]);
+});
