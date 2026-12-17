@@ -293,6 +293,16 @@ pub enum ReadAnswer {
     ScopeChanged,
 }
 
+/// What a `read_state` request came to (P7): a page; the feed isn't there
+/// (404); removed (410); or start again (409 `revision` or `scope`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum ReadStateAnswer {
+    Page(FeedReadState),
+    Missing,
+    Gone,
+    Restart,
+}
+
 /// What a delivery request came to (A4): a page; the feed isn't there (404);
 /// removed by the operator (410); or the cursor or `rev` belongs to no current
 /// subscription (409, K4: unsubscribed, or subscribed anew).
@@ -472,6 +482,29 @@ impl crate::HubClient {
             410 => Ok(DeliveryAnswer::Gone),
             409 => Ok(DeliveryAnswer::Stale),
             _ if a.ok() => a.json().map(DeliveryAnswer::Page),
+            _ => Err(a.error()),
+        }
+    }
+
+    /// `GET /api/feeds/read_state` (P7): the account's exact read marks, a
+    /// page of runs at a time (`after`: the last page's `next`). It marks
+    /// nothing and needs no subscription. A 409 (the marks changed between
+    /// pages, or a wrongly bound cursor) means start again.
+    pub async fn feed_read_state(&self, me: &crate::Identity, hub_id: &str, feed_id: &str, after: Option<&str>, limit: Option<u32>) -> crate::Result<ReadStateAnswer> {
+        let limit = limit.map(|l| l.to_string());
+        let mut q = vec![("feed_id", feed_id)];
+        if let Some(a) = after {
+            q.push(("after", a));
+        }
+        if let Some(l) = limit.as_deref() {
+            q.push(("limit", l));
+        }
+        let a = self.feed_request(me, hub_id, "/api/feeds/read_state", &q, None, None).await?;
+        match a.status {
+            404 => Ok(ReadStateAnswer::Missing),
+            410 => Ok(ReadStateAnswer::Gone),
+            409 => Ok(ReadStateAnswer::Restart),
+            _ if a.ok() => a.json().map(ReadStateAnswer::Page),
             _ => Err(a.error()),
         }
     }

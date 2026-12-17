@@ -2274,6 +2274,7 @@ mod open_tests {
         let (url, hub) = mock_hub(vec![
             (200, json!({ "changes": [delivered_change(5), delivered_change(6)], "cursor": "M1", "more": false, "reset": false, "truncated": false })),
             (200, visit("p6")),
+            (200, json!({ "read_rev": "2", "read_through": "5", "runs": [], "next": null })),
         ])
         .await;
         attach_hub(&e, &url, true);
@@ -2282,9 +2283,65 @@ mod open_tests {
         e.feeds_on_connect(&url).await;
         let seen = hub.await.unwrap();
         assert!(seen[1].line.starts_with("POST /api/feeds/mark_read "));
+        assert!(seen[2].line.starts_with("GET /api/feeds/read_state?"), "the marks of other devices (P7): {}", seen[2].line);
+        assert_eq!(e.feeds().unwrap()[0].unread, 1, "5 was read on another device; 6 is unread");
         assert_eq!(seen[1].body["ids"], json!(["p4"]));
         assert_eq!(seqs_of(&e, &key), ["4", "5", "6"]);
         assert_eq!(incoming(&host), [("p6".to_string(), 2, true)]);
+        e.shutdown();
+    }
+
+    // ---- read_state (P7: the read marks of the account's other devices)
+
+    /// P7's own case: prefix 4, runs 9 to 10 and 13 to 14, a page at a time;
+    /// another device marks 5 to 8 between the pages, so the second page is
+    /// 409 `revision`: start again. The marks are kept only after the last
+    /// page: 11 and 12 stay unread.
+    #[tokio::test]
+    async fn read_state_pages_restart_on_a_changed_revision_and_apply_only_after_the_last_page() {
+        let (e, _host) = rec_engine();
+        let (url, hub) = mock_hub(vec![
+            (200, json!({ "read_rev": "3", "read_through": "4", "runs": [["9", "10"]], "next": "R1" })),
+            (409, json!({ "code": "feed_conflict", "reason": "revision", "rev": "4", "detail": "marks changed" })),
+            (200, json!({ "read_rev": "4", "read_through": "10", "runs": [["13", "14"]], "next": null })),
+        ])
+        .await;
+        attach_hub(&e, &url, true);
+        let delivered: Vec<serde_json::Value> = (1..=14).map(delivered).collect();
+        let key = subscribed(&e, &url, &delivered);
+        e.sync_read_state(ID, "build").await.unwrap();
+        let seen = hub.await.unwrap();
+        assert!(seen[0].line.starts_with("GET /api/feeds/read_state?"), "{}", seen[0].line);
+        assert!(seen[1].line.contains("after=R1"), "{}", seen[1].line);
+        assert!(!seen[2].line.contains("after="), "started again: {}", seen[2].line);
+        let unread: Vec<String> = e.feed_timeline(&key).unwrap().posts.into_iter().filter(|p| p.unread).map(|p| p.seq).collect();
+        assert_eq!(unread, ["11", "12"]);
+        assert_eq!(e.feeds().unwrap()[0].unread, 2);
+        e.shutdown();
+    }
+
+    /// P7: a `state` hint whose `read_rev` moved fetches the marks; one that
+    /// didn't asks nothing more.
+    #[tokio::test]
+    async fn a_state_hint_with_a_moved_read_rev_fetches_the_marks() {
+        let (e, _host) = rec_engine();
+        let mut moved = head(true, "subscribe", "2", "3");
+        moved["feed"]["state"]["read_rev"] = json!("7");
+        let (url, hub) = mock_hub(vec![
+            (200, moved.clone()),
+            (200, json!({ "read_rev": "7", "read_through": "2", "runs": [], "next": null })),
+            (200, moved),
+        ])
+        .await;
+        attach_hub(&e, &url, true);
+        let key = subscribed(&e, &url, &[delivered(1), delivered(2), delivered(3)]);
+        e.store.restart_delivery(ID, "build", false).unwrap();
+        e.store.hear_delivery_page(ID, "build", &serde_json::from_value(json!({ "changes": [], "cursor": "M1" })).unwrap(), &e.me().address()).unwrap();
+        e.hear_feed_news(&url, &news(json!([{ "feed_id": "build", "type": "state" }]), false)).await;
+        e.hear_feed_news(&url, &news(json!([{ "feed_id": "build", "type": "state" }]), false)).await;
+        assert_eq!(hub.await.unwrap().len(), 3, "the second hint: resolve only");
+        let unread: Vec<String> = e.feed_timeline(&key).unwrap().posts.into_iter().filter(|p| p.unread).map(|p| p.seq).collect();
+        assert_eq!(unread, ["3"]);
         e.shutdown();
     }
 }

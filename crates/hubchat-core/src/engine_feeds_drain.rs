@@ -4,8 +4,13 @@
 //! per drain for the new posts of others. Delivery marks nothing read (P5).
 
 use super::{Engine, Event};
-use crate::hub_feeds::{DeliveryAnswer, FeedNews, Resolved};
+use crate::hub_feeds::{DeliveryAnswer, FeedNews, ReadStateAnswer, Resolved};
 use crate::Result;
+
+/// The most `read_state` pages one fetch reads (100 runs each), and how many
+/// times it starts again after the marks changed between pages.
+const READ_STATE_PAGES: usize = 50;
+const READ_STATE_TRIES: usize = 3;
 
 /// The most delivery pages one drain reads (50 changes each by default); the
 /// next hint or connect goes on from the stored cursor.
@@ -162,6 +167,10 @@ impl Engine {
             Resolved::Found(h) => {
                 self.store().hear_feed_head(url, hub_id, &h)?;
                 self.host.event(Event::Feeds);
+                let read_rev = h.feed.state.as_ref().map(|s| s.read_rev.clone());
+                if read_rev.is_some() && read_rev != self.store().feed_read_rev(hub_id, slug)? {
+                    self.sync_read_state(hub_id, slug).await?;
+                }
                 match self.store().feed_window(hub_id, slug, &self.me().address())? {
                     Some(w) if !w.subscribed && w.delivery_cursor.is_some() => self.store().restart_delivery(hub_id, slug, false)?,
                     Some(w) if w.subscribed && w.delivery_cursor.is_none() => self.drain_feed(hub_id, slug, false).await?,
@@ -187,7 +196,18 @@ impl Engine {
             }
             let r = self.send_feed_marks(&hub_id, &slug).await;
             self.feed_news_failed("marks", &hub_id, &slug, r);
+            // the marks other devices made while this one was away (P7)
+            let r = self.sync_read_state(&hub_id, &slug).await;
+            self.feed_news_failed("read state", &hub_id, &slug, r);
         }
+    }
+
+    /// P7: the account's exact read marks, every page, kept only after the
+    /// last one with its revision; a 409 (they changed between pages) starts
+    /// again, at most `READ_STATE_TRIES` times.
+    pub(crate) async fn sync_read_state(&self, hub_id: &str, slug: &str) -> Result<()> {
+        let _ = crate::engine::engine_feeds::not_built;
+        Ok(())
     }
 
     /// The operator removed the feed (410): kept read-only, said once.

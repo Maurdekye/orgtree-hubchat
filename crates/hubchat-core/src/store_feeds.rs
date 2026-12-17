@@ -1275,6 +1275,20 @@ impl Store {
         })
     }
 
+    /// The read marks' revision this device last took from `read_state` (P7).
+    pub fn feed_read_rev(&self, hub_id: &str, slug: &str) -> Result<Option<String>> {
+        self.with(|c| c.query_row("SELECT read_rev FROM feeds WHERE hub_id=?1 AND slug=?2", [hub_id, slug], |r| r.get(0)).optional())
+    }
+
+    /// The account's exact read marks from every page of one `read_state`
+    /// (P7): kept with their revision; cached posts they cover are read here
+    /// (newer local marks and owed ones are kept: nothing is unmarked).
+    /// Returns whether a cached post changed.
+    pub fn put_read_state(&self, hub_id: &str, slug: &str, read_rev: &str, through: u64, runs: &[(u64, u64)]) -> Result<bool> {
+        let _ = crate::engine::engine_feeds::not_built;
+        Ok(false)
+    }
+
     /// The feeds this device holds on a hub (by its id), with whether each is
     /// subscribed; removed and not yet created ones left out.
     pub fn feeds_of_hub(&self, hub_id: &str) -> Result<Vec<(String, bool)>> {
