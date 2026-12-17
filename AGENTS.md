@@ -49,7 +49,9 @@
   read and subscribe) is stored in `feed_ops` BEFORE the request and ended only after its answer is
   stored (A1). A `read` marks what it returns: read only pages shown or about to be shown; delivered
   posts are marked by `feedShown` (owed in `feed_marks_owed`, 100 ids a request, sent on connect too;
-  a removed or uncached post owes none, by trigger). The window (K45): the newest page is read when
+  a removed or uncached post owes none, by trigger). What the window shows (`feed_timeline`, `feedOpen` too) is the cached
+  posts, then the outbox's (`feed_outbox_posts`), each file with its download (`feed_download_status`); every
+  reply, an outbox one too, quotes from the table (`quote_replies`), also a post below the floor. The window (K45): the newest page is read when
   resolve's change position isn't the one kept (`read_changes`), never by the head; every ordinary page
   is the hub's word for its range (`drop_unreturned`); a newest page that joins is followed by one page
   for the window's posts below it, and the window starts again when it doesn't reach them or holds a
@@ -65,7 +67,11 @@
   (`feed_news_due`, by feed and kind) and is tried again at later sync answers on the
   reactions' ladder. A connect asks no `read_state` (a `state` hint whose `read_rev` moved does). A `list` request
   whose answer never came keeps its feed in the list and goes again on connect with its key (a created
-  feed: `list_created_feed`); Remove from list ends it. A new table joins `WIPE_FEEDS` and
+  feed: `list_created_feed`); Remove from list ends it. The recent lists (K20, K53): the tray, the Jump List and Android's shortcuts take the list's
+  feeds among the chats by time (`merge_recent`; `recent_feeds`, `shortcut_rows`), kind `feed`, named as the
+  window names them; only subscribed feeds' unread lights the dots and joins the taskbar's count; a feed row
+  launches `owned_feed_link` (the feed link with the owner), never a chat link; a row's picture is
+  `recent_picture` / `recent_picture_fetch` (a feed's the one `feedPicture` keeps per identity). A new table joins `WIPE_FEEDS` and
   `forget_hub`. [decided: user via feeds design rev 14 5.1-5.3, contract A1-A4/A6, clarifications K4,
   K5, K13, K16, K28, K35, K40, K45-K48, P4, P5, P7; verified: store_feeds.rs and engine_feeds.rs tests]
 - 2026-12-17: Feeds' write path (Mail hub 2.11.0 `feeds`; docs/feeds-write-path.md).
