@@ -3312,7 +3312,7 @@ mod store_tray;
 #[path = "store_read_sync.rs"]
 mod store_read_sync;
 pub use store_read_sync::Unloaded;
-pub use store_tray::TrayChat;
+pub use store_tray::{merge_recent, RecentFeed, TrayChat};
 #[path = "store_shortcuts.rs"]
 mod store_shortcuts;
 pub use store_shortcuts::ShortcutContact;

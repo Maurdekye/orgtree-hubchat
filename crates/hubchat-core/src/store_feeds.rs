@@ -1904,6 +1904,39 @@ mod tests {
         assert_eq!(s.feeds(ME).unwrap()[0].unread, 0);
     }
 
+    /// K20: the list's feeds are rows of the tray, the Jump List and the shortcuts, by name or `#slug`; only
+    /// a subscribed feed counts, never our own posts; the totals add subscribed feeds' unread only.
+    #[test]
+    fn the_lists_feeds_are_recent_rows_and_only_subscribed_ones_count() {
+        let s = store();
+        s.hear_feed(HUB, ID, &feed("build", "subscribe", true)).unwrap();
+        let mut notes = feed("notes", "off", true);
+        notes.name = Some("Release notes".into());
+        s.hear_feed(HUB, ID, &notes).unwrap();
+        s.hear_feed(HUB, ID, &feed("away", "off", false)).unwrap();
+        s.put_posts(ID, "build", &[post("build", 1, ORG, None), post("build", 2, ME, None), post("build", 3, ORG, None)], Came::Delivery, ME).unwrap();
+        s.put_posts(ID, "notes", &[post("notes", 4, ORG, Some(false))], Came::Delivery, ME).unwrap();
+        let rows = s.recent_feeds(ME).unwrap();
+        let got: Vec<_> = rows.iter().map(|r| (r.key.as_str(), r.name.as_str(), r.unread, r.at.as_deref())).collect();
+        let build = feed_key(ID, "build");
+        let nk = feed_key(ID, "notes");
+        assert_eq!(got, [
+            (build.as_str(), "#build", 2, Some("2026-12-17T10:03:00.000Z")),
+            (nk.as_str(), "Release notes", 0, Some("2026-12-17T09:00:00.000Z")),
+        ], "the unlisted, unsubscribed one isn't a row");
+        assert_eq!(rows.iter().map(|r| r.unread).sum::<u64>(), 2, "the totals (tray_recent sums the rows): the inspected feed's unread post counts nothing");
+        // the shortcut rows: chats and feeds by time, the limit after the merge
+        s.with(|c| {
+            c.execute("INSERT INTO messages(id,peer,outgoing,body,kind,state,created_at,seen)
+                VALUES('m1','pat.4d5e6f',0,'','message','received','2026-12-17T09:30:00.000Z',1)", [])?;
+            Ok(())
+        })
+        .unwrap();
+        let rows = s.shortcut_rows(true, Some(2), ME).unwrap();
+        assert_eq!(rows.iter().map(|r| r.peer.as_str()).collect::<Vec<_>>(), [build.as_str(), "pat.4d5e6f"]);
+        assert_eq!(rows[0].name, "#build");
+    }
+
     #[test]
     fn a_subscribed_row_sorts_by_its_newest_post_and_an_inspected_one_by_your_last_visit() {
         let s = store();

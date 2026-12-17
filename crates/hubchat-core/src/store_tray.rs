@@ -5,6 +5,37 @@ use super::*;
 pub struct TrayChat {
     pub peer: String,
     pub unread: u64,
+    /// Its newest message, either direction (RFC 3339): where it stands among the feeds (`merge_recent`).
+    pub at: String,
+}
+
+/// A feed of the list as a row of the recent lists: the tray, the Jump List and Android's shortcuts (K20).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RecentFeed {
+    /// The feed key (`#<hub_id>/<slug>`), the row's `peer`.
+    pub key: String,
+    /// The display name, or `#slug`.
+    pub name: String,
+    /// Subscribed feeds only: an inspected feed is a row that counts nothing (K20).
+    pub unread: u64,
+    /// `Feed::sort_at`: a subscribed feed's newest post, an inspected one's last visit.
+    pub at: Option<String>,
+}
+
+/// Chats and the list's feeds in one recent order, newest first (K20): a chat by its newest message, a feed by
+/// its `sort_at`, on the one RFC 3339 clock. A feed with no time goes after every timed row; on a tie a chat
+/// goes first, and each side keeps its own order.
+pub fn merge_recent<T>(chats: Vec<(String, T)>, feeds: Vec<(Option<String>, T)>) -> Vec<T> {
+    let _ = feeds;
+    chats.into_iter().map(|(_, t)| t).collect()
+}
+
+impl Store {
+    /// The list's feeds as recent rows (K20). `me`: our own address (own posts are never unread).
+    pub fn recent_feeds(&self, me: &str) -> Result<Vec<RecentFeed>> {
+        let _ = me;
+        Ok(vec![])
+    }
 }
 
 impl Store {
@@ -20,9 +51,10 @@ impl Store {
             let mut q = c.prepare(&format!("SELECT contact, SUM(CASE WHEN outgoing=0 AND seen=0 AND {} THEN 1 ELSE 0 END)
                 + (SELECT COALESCE(SUM(old_unread),0) FROM history_marks h
                     WHERE (h.peer=m.contact OR substr(h.peer,1,length(m.contact)+1)=m.contact||'/') AND {})
+                , MAX(created_at)
                 FROM messages m WHERE NOT EXISTS(SELECT 1 FROM closed_dms d WHERE d.peer=m.contact)
                 GROUP BY contact ORDER BY MAX(created_at) DESC, contact ASC", counted("m.peer"), counted("h.peer")))?;
-            let rows = q.query_map([], |r| Ok(TrayChat { peer: r.get(0)?, unread: r.get::<_, i64>(1)?.max(0) as u64 }))?
+            let rows = q.query_map([], |r| Ok(TrayChat { peer: r.get(0)?, unread: r.get::<_, i64>(1)?.max(0) as u64, at: r.get(2)? }))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             Ok((rows, any))
         })
@@ -32,6 +64,23 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// K20: chats and feeds in one order by time; a feed with no time last; a chat first on a tie.
+    #[test]
+    fn chats_and_feeds_merge_by_time_newest_first() {
+        let chats = vec![("2026-12-17T10:03:00.000Z".to_string(), "c3"), ("2026-12-17T10:01:00.000Z".to_string(), "c1")];
+        let feeds = vec![
+            (Some("2026-12-17T10:02:00.000Z".to_string()), "f2"),
+            (None, "fnone"),
+            (Some("2026-12-17T10:01:00.000Z".to_string()), "f1"),
+            (Some("2026-12-17T10:04:00.000Z".to_string()), "f4"),
+        ];
+        assert_eq!(merge_recent(chats, feeds), ["f4", "c3", "f2", "c1", "f1", "fnone"]);
+        // a time at another precision is the same clock
+        let chats = vec![("2026-12-17T10:00:00Z".to_string(), "c")];
+        let feeds = vec![(Some("2026-12-17T10:00:00.500Z".to_string()), "f")];
+        assert_eq!(merge_recent(chats, feeds), ["f", "c"]);
+    }
 
     #[test]
     fn recent_chat_order_ignores_direction_and_receipt_activity_and_counts_all_unread() {

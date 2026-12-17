@@ -8,6 +8,14 @@ pub struct ShortcutContact {
 }
 
 impl Store {
+    /// The Jump List's and Android's rows (K20): the chats of `shortcut_contacts` and the list's feeds
+    /// (`peer` the feed key, `name` its display name or `#slug`) in one order by time (`merge_recent`),
+    /// at most `limit` after the merge.
+    pub fn shortcut_rows(&self, open_only: bool, limit: Option<u32>, me: &str) -> Result<Vec<ShortcutContact>> {
+        let _ = me;
+        self.shortcut_contacts(open_only, limit)
+    }
+
     pub fn shortcut_contacts(&self, open_only: bool, limit: Option<u32>) -> Result<Vec<ShortcutContact>> {
         self.with(|c| {
             // one entry per contact: a thread's mail counts for its contact
