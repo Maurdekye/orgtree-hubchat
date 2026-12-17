@@ -2435,6 +2435,37 @@ mod open_tests {
         e.shutdown();
     }
 
+    /// Lead m002448dbbe7e item 4: a 409 (the cursor's scope changed) kills
+    /// every cursor of the feed, the skipped stretches' too. No dead Show line
+    /// stays: the stretches end on that path, and the posts below them leave
+    /// the window and the cache, so they can't rejoin it as if they were next
+    /// to the posts above. The next load starts from the newest page (A3).
+    #[tokio::test]
+    async fn a_409_on_show_ends_the_skipped_stretches_and_the_posts_below_them_leave() {
+        let e = test_engine();
+        let (url, hub) = mock_hub(vec![
+            (200, json!({ "posts": pages([(8, false), (9, false), (10, false)]), "more": 7, "more_unread": 2, "before_cursor": "B8" })),
+            (409, json!({ "code": "feed_conflict", "reason": "scope", "detail": "the cursor's scope changed" })),
+        ])
+        .await;
+        attach_hub(&e, &url, true);
+        let key = listed(&e, &url);
+        let me = e.me().address();
+        e.store.put_newest_page(ID, "build", &rp(pages([(20, true), (21, true)]), 19, 5, Some("B20"), Some("U10")), &me).unwrap();
+        e.feed_load_unread(&key).await.unwrap();
+        assert_eq!(skipped_above(&e, &key), ["20"]);
+        let err = e.feed_show_skipped(&key, "p20").await.unwrap_err();
+        assert!(matches!(err, Error::Refused(_)), "{err:?}");
+        hub.await.unwrap();
+        assert!(skipped_above(&e, &key).is_empty(), "no dead Show line");
+        assert!(e.store.feed_gaps(ID, "build").unwrap().is_empty(), "the stretches ended");
+        assert_eq!(seqs_of(&e, &key), ["20", "21"], "8 to 10 left: they were below the stretch");
+        assert!(e.store.feed_post_place(ID, "build", "p9").unwrap().is_none(), "out of the cache too");
+        let w = e.store.feed_window(ID, "build", &me).unwrap().unwrap();
+        assert!(!w.edge_known && w.edge_cursor.is_none(), "the next load starts from the newest page");
+        e.shutdown();
+    }
+
     /// The jump button: the next unread block a page at a time (at most 256
     /// posts a press), landing on its oldest unread post; everything loaded
     /// is read.
