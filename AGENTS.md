@@ -10,14 +10,14 @@
   a client kind string ("feed" can be a custom kind). Badge: crossed bell `bell_off` in a hollow ring while
   inspecting, bell on an `--ink` disc once subscribed; neutral greys only. Mentions: `@feed:<8-32
   hex>/<slug>` or bare `@feed:<slug>` is one more kind of orgtreeRefs' grammar (one scanner, one boundary
-  rule); `lib/feedRefs.ts` splits it, finds the `#` trigger, ranks the composer's feed list and writes the
+  rule); `lib/feedRefs.ts` splits it, finds the `#` trigger, ranks the composer's feed list (a plain `@` lists only the feeds of your list and asks no hub, K36; `@feed:` and `#` search the hubs too) and writes the
   plain-text fallback. md() writes a feed token as `a.oref.fref` (the sanitizer is unchanged);
   FeedMention.tsx draws the chip after render from the core's `feedRefs` (no UI cache): pointed ends at
   120 degrees, the outline with NO fill when it can't open (K23). The cases are the feeds team's shared
   fixture, `tools/feed-mention-fixture.json`, pinned byte for byte by Orgtree and the hubtool too: change it
   only through the feeds lead. List: `chatList` takes `feeds` and sorts them by the core's `Feed.sort_at`;
   an inspected feed's row never carries a count. [decided: user via feeds design rev 14 5.1/5.2/5.4/5.5,
-  clarifications K18, K23, K24; verified: tools/feed-shape.test.ts, feed-mentions.test.ts,
+  clarifications K18, K23, K24, K34, K36; verified: tools/feed-shape.test.ts, feed-mentions.test.ts,
   feed-chip.test.ts, feeds-list.test.ts, feeds-newchat.test.ts, feeds-composer.test.ts,
   tools/proof-feeds-b2.mjs]
 - 2026-11-29: A person's profile, newest per field, on every device
