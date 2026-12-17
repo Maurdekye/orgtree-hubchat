@@ -28,7 +28,7 @@ import { MARK_READ_LABEL, markChatRead } from "../lib/markread";
 import { REFETCH_LABEL, refetchChat } from "../lib/refetch";
 import { Conversation } from "./Conversation";
 import { FeedView } from "./FeedView";
-import { FeedInfo } from "./FeedInfo";
+import { FeedInfo, feedActions } from "./FeedInfo";
 import { isFeedKey } from "../lib/feedkey";
 import { Directory } from "./Directory";
 import { ForwardTo } from "./ForwardTo";
@@ -145,6 +145,24 @@ function MsgInfoScreen({ id, peer, back, onShowReply }: { id: string; peer: stri
           <div style={{ padding: "14px 12px 4px" }}><MessageView m={m} first peerName={displayName(c, contact)} peerKind={kindOf(c)} quoted={undefined} hover={false} mentionOpen={false} onReply={noop} onInfo={noop} onDelete={noop} onJump={noop} onOpenAddr={noop} /></div>
           <MessageInfoBody m={m} onShowReply={onShowReply} />
         </> : <div className="empty">This message is no longer on this device.</div>}
+      </div>
+    </>
+  );
+}
+
+/** An open feed's ⋮ menu (Feeds B3): Feed info, then the header entries of the list's feed menu (Copy mention,
+ *  Remove from list), on the chat menu's sheet. */
+export function FeedMenu({ feedKey, onInfo, onClose, onRemoved }: { feedKey: string; onInfo: () => void; onClose: () => void; onRemoved: () => void }) {
+  const snap = useSnap();
+  const f = snap.feeds.find((x) => x.key === feedKey) ?? null;
+  const acts = f ? feedActions(f, onRemoved).filter((a) => a.id !== "link") : [];
+  return (
+    <>
+      <div className="sheet-scrim" onClick={onClose} />
+      <div className="sheet" role="menu" aria-label="Feed menu">
+        <div className="grip" />
+        <button className="mi" role="menuitem" onClick={onInfo}><Icon name="info" />Feed info</button>
+        {acts.map((a) => <button key={a.id} className={"mi" + (a.bad ? " bad" : "")} role="menuitem" onClick={() => { onClose(); a.run(); }}><Icon name={a.icon} />{a.label}</button>)}
       </div>
     </>
   );
@@ -471,6 +489,7 @@ export function Android() {
         return (
           <Shell dir={dir} k={"conv:" + p}>
             <FeedView key={p} feedKey={p} reading={fg} onBack={back} onOpenAddr={openChat} onContactInfo={openContactInfo} onFeedInfo={contact} onMenu={() => openMenu(p)} showPost={fileJump?.peer === p ? fileJump : null} />
+            {menu === p ? <FeedMenu feedKey={p} onInfo={() => { closeMenu(); contact(); }} onClose={closeMenu} onRemoved={back} /> : null}
           </Shell>
         );
       }

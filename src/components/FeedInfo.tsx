@@ -4,7 +4,7 @@
 // panel beside the feed (as Contact info); Android: the screen over it. Laid out as ContactInfo is (UX symmetry).
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { api, type Contact, type Feed, type FeedFilesPage, type FeedSubscribers, type Message } from "../api";
-import { Icon } from "../lib/icons";
+import { Icon, type IconName } from "../lib/icons";
 import { closeMenu } from "../lib/ctxmenu";
 import { copyText, errText } from "../lib/native";
 import { fullWhen } from "../lib/format";
@@ -16,6 +16,20 @@ import { postMessage } from "../lib/feedpost";
 import { ContactFile } from "./ContactFile";
 import { ContactRow } from "./Directory";
 import { usePlatform } from "./ui";
+
+/** A feed's own actions, for the info panel and Android's feed menu: Copy link, Copy mention, Remove from list (asks
+ *  first when subscribed; `removed` runs once it is out of the list). Stand-ins until the list's shared feed entries
+ *  (piece B2) are on the team branch: then these come from there. */
+export function feedActions(f: Feed, removed: () => void): { id: "link" | "mention" | "remove"; label: string; icon: IconName; bad?: boolean; run: () => void }[] {
+  return [
+    { id: "link", label: "Copy link", icon: "link", run: () => void copyText(f.link, "Link copied") },
+    { id: "mention", label: "Copy mention", icon: "copy", run: () => void copyText(f.mention, "Mention copied") },
+    { id: "remove", label: "Remove from list", icon: "delete", bad: true, run: () => {
+      if (f.state === "subscribed" && !window.confirm("Remove " + feedTitle(f) + " from your list? This also unsubscribes you, on all your devices.")) return;
+      api.feedRemoveFromList(f.key).then(removed, (e) => toast(errText(e)));
+    } },
+  ];
+}
 
 /** "Changed by <name> · <when>" under the name or the picture; nothing when it was never set. */
 function changedLine(by: string | null, at: string | null, nameOf: (a: string) => string): string | null {
@@ -71,12 +85,6 @@ export function FeedInfo({ feedKey: key, onClose, onContactInfo, onShowPost }: {
   };
 
   if (!f) return null;
-  const copyMention = () => void copyText(f.mention, "Mention copied");
-  const copyLink = () => void copyText(f.link, "Link copied");
-  const remove = () => {
-    if (f.state === "subscribed" && !window.confirm("Remove " + feedTitle(f) + " from your list? This also unsubscribes you, on all your devices.")) return;
-    api.feedRemoveFromList(key).then(onClose, (e) => toast(errText(e)));
-  };
   const subRows = (subs.key === key ? subs.page?.rows : null) ?? [];
   const count = subs.key === key ? subs.page?.count ?? null : null;
   const contactOf = (a: string): Contact => snap.byAddr.get(a) ?? ({ address: a, kind: "person", org_name: "", username: "", blurb: "", online: false, busy: false, last_seen: null, hubs: [f.hub], picture: null } as unknown as Contact);
@@ -136,9 +144,7 @@ export function FeedInfo({ feedKey: key, onClose, onContactInfo, onShowPost }: {
         {!files.error && files.key === key && files.page && !fileRows.length ? note("No files yet") : null}
       </div>
       <div className="info-sec feed-acts">
-        <button className="btn sm" onClick={copyLink}><Icon name="link" />Copy link</button>
-        <button className="btn sm" onClick={copyMention}><Icon name="copy" />Copy mention</button>
-        <button className="btn sm bad" onClick={remove}><Icon name="delete" />Remove from list</button>
+        {feedActions(f, onClose).map((a) => <button key={a.id} className={"btn sm" + (a.bad ? " bad" : "")} onClick={a.run}><Icon name={a.icon} />{a.label}</button>)}
       </div>
     </>
   );
