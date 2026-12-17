@@ -270,6 +270,15 @@ impl Engine {
         self.state_end(hub_id, slug, end)
     }
 
+    /// A first post created the feed (B4's receipt, also `created: false`):
+    /// it goes in the list as inspected on every device of the account
+    /// (`state` listed, K28). The retry key is stored first (A1) and keeps
+    /// the feed listed here until an answer comes; a failure is logged, and
+    /// the owed request goes again on connect with its key and arguments.
+    pub(crate) async fn list_created_feed(&self, hub_id: &str, slug: &str) {
+        let _ = (hub_id, slug);
+    }
+
     /// A `state` change that found no feed: refused with the window's words
     /// (a removed one is kept read-only first).
     fn state_end(&self, hub_id: &str, slug: &str, end: StateEnd) -> Result<()> {
@@ -2048,6 +2057,63 @@ mod open_tests {
         let seen = hub.await.unwrap();
         assert_eq!(seen.len(), 1, "the gone feed asked nothing");
         assert!(seen[0].line.starts_with("POST /api/feeds/state "));
+        e.shutdown();
+    }
+
+    // ---- lead m002448dbbe7e (hand-in 2b)
+
+    /// Item 2: a feed a first post created goes in the list through `state`;
+    /// when that call fails, its owed key keeps the feed listed, and the
+    /// request goes again on connect with the same key and arguments (A1).
+    #[tokio::test]
+    async fn a_created_feed_stays_listed_when_its_state_call_fails_and_the_owed_key_goes_again_on_connect() {
+        let e = test_engine();
+        let (url, hub) = mock_hub(vec![
+            (500, json!({ "code": "internal", "detail": "boom" })),
+            (200, json!({ "feed_id": "build", "mode": "off", "listed": true, "rev": "1", "duplicate": false })),
+        ])
+        .await;
+        attach_hub(&e, &url, true);
+        e.store.pending_feed(&url, ID, "build", Some("Build updates")).unwrap();
+        e.store.feed_created_for_test(ID, "build");
+        e.list_created_feed(ID, "build").await;
+        assert_eq!(e.feeds().unwrap().len(), 1, "its owed key keeps it listed");
+        assert_eq!(e.store.feed_ops_held().unwrap(), 1);
+        e.feeds_on_connect(&url).await;
+        let seen = hub.await.unwrap();
+        assert_eq!(seen.len(), 2, "one failed try, one on connect");
+        for s in &seen {
+            assert!(s.line.starts_with("POST /api/feeds/state "), "{}", s.line);
+        }
+        assert_eq!(seen[0].body["op"], seen[1].body["op"], "the same request (A1)");
+        assert_eq!((seen[1].body["if_rev"].as_str(), seen[1].body["listed"].as_bool(), seen[1].body.get("mode")), (Some("0"), Some(true), None));
+        assert_eq!(e.store.feed_ops_held().unwrap(), 0, "the answer came: its key goes");
+        let f = e.feeds().unwrap();
+        assert_eq!((f.len(), f[0].listed), (1, true));
+        e.shutdown();
+    }
+
+    /// Item 2: Remove from list ends an owed `list`: the feed leaves the
+    /// list, and nothing lists it again on connect.
+    #[tokio::test]
+    async fn removing_a_created_feed_from_the_list_ends_its_owed_list_request() {
+        let e = test_engine();
+        let (url, hub) = mock_hub(vec![
+            (500, json!({ "code": "internal", "detail": "boom" })),
+            (200, json!({ "feed_id": "build", "mode": "off", "listed": false, "rev": "1", "duplicate": false })),
+        ])
+        .await;
+        attach_hub(&e, &url, true);
+        e.store.pending_feed(&url, ID, "build", Some("Build updates")).unwrap();
+        e.store.feed_created_for_test(ID, "build");
+        e.list_created_feed(ID, "build").await;
+        e.feed_remove_from_list(&format!("#{ID}/build")).await.unwrap();
+        let seen = hub.await.unwrap();
+        assert_eq!(seen[1].body["listed"].as_bool(), Some(false), "{}", seen[1].line);
+        assert_eq!(e.store.feed_ops_held().unwrap(), 0, "no list request is owed any more");
+        assert!(e.store.owed_lists(ID).unwrap().is_empty());
+        e.feeds_on_connect(&url).await;
+        assert!(e.feeds().unwrap().is_empty(), "out of the list");
         e.shutdown();
     }
 

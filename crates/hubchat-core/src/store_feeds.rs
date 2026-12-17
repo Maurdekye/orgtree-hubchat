@@ -1090,6 +1090,21 @@ impl Store {
             .unwrap();
     }
 
+    /// Tests: the row as a first post's receipt leaves it (B4's
+    /// `feed_post_sent`): created on the hub, not in the list yet.
+    #[cfg(test)]
+    pub(crate) fn feed_created_for_test(&self, hub_id: &str, slug: &str) {
+        self.with(|c| c.execute("UPDATE feeds SET pending_create=0, pending_name=NULL, head=1 WHERE hub_id=?1 AND slug=?2", [hub_id, slug]))
+            .unwrap();
+    }
+
+    /// The `list` requests of a hub's feeds whose answer never came (A1):
+    /// (slug, the `if_rev` they were sent with).
+    pub(crate) fn owed_lists(&self, hub_id: &str) -> Result<Vec<(String, String)>> {
+        let _ = hub_id;
+        Ok(vec![])
+    }
+
     /// Tests: every due feed news work is due now.
     #[cfg(test)]
     pub(crate) fn feed_work_due_now_for_test(&self) {
