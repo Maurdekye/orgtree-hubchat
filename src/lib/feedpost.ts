@@ -33,14 +33,16 @@ export function postMessage(p: FeedPost, hub: string): Message {
   };
 }
 
-const made = new WeakMap<FeedPost, { hub: string; m: Message }>();
-/** The loaded posts' messages by id. The same post object gives the same message, so memoized rows don't re-render. */
-export function postsById(posts: readonly FeedPost[], hub: string): Map<string, Message> {
+const made = new WeakMap<Message, { hub: string; json: string }>();
+/** The loaded posts' messages by id. A post that is the same as in `prev` (the last answer's messages; a re-read of the
+ *  window hands out new objects) keeps its message, so memoized rows don't re-render. */
+export function postsById(posts: readonly FeedPost[], hub: string, prev?: ReadonlyMap<string, Message>): Map<string, Message> {
   const out = new Map<string, Message>();
   for (const p of posts) {
-    let e = made.get(p);
-    if (!e || e.hub !== hub) { e = { hub, m: postMessage(p, hub) }; made.set(p, e); }
-    out.set(p.id, e.m);
+    const json = JSON.stringify(p), old = prev?.get(p.id), had = old && made.get(old);
+    const m = old && had && had.hub === hub && had.json === json ? old : postMessage(p, hub);
+    if (m !== old) made.set(m, { hub, json });
+    out.set(p.id, m);
   }
   return out;
 }
