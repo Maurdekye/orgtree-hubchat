@@ -7,7 +7,10 @@
   and "Post removed", K24) and Composer (a `feed` prop). The timeline's scrollTop stays the follow-bottom
   module's alone. The rules are pure in `lib/feedview.ts` (runs, the divider's load under itself, the up jump,
   the texts). `api.feedOpen` means "the reader is looking now" and marks what it reads: call it only while the
-  window is read (the layouts' `reading`), once per return, never at a restore behind other windows (K35).
+  window is read (the layouts' `reading`), once per return, never at a restore behind other windows (K35),
+  and once more when the hub takes an own post (queued or sending, then out of the outbox) while the window is
+  read, in a feed you don't subscribe to (K52: the receipt itself reads nothing). A failed own post's Delete is
+  `feedDiscardPost`; its sentence goes to a toast. A message without a string key is a chat's in attops.
   The chat's file components call through `lib/attops.ts` by the message's key, so a feed's files use the
   same components (a chat's key makes exactly the calls it made before). FeedInfo reads the subscribers (a hub
   call) on open and on your own state's changes only, never per feed event; its files are local. Feed and
