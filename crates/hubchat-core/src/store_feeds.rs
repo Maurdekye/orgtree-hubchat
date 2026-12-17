@@ -483,8 +483,9 @@ impl Store {
     /// below `before` (a post's seq, the last page's `next`). Removed posts
     /// are left out.
     pub fn feed_files_page(&self, hub_id: &str, slug: &str, me: &str, before: Option<i64>) -> Result<(Vec<FeedPost>, Option<String>)> {
-        let _ = crate::engine::engine_feeds::not_built;
-        Ok((vec![], None))
+        let posts = self.feed_posts_scoped(hub_id, slug, me, Some(before.unwrap_or(i64::MAX)))?;
+        let next = (posts.len() == FILES_PAGE).then(|| posts.last().map(|p| p.seq.clone())).flatten();
+        Ok((posts, next))
     }
 
     /// The window's posts (`files_before` None), or a `feedFiles` page.

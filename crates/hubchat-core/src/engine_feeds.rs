@@ -911,15 +911,39 @@ impl Engine {
     /// reader. A changed roster (409) is refused with the window's words, so
     /// the panel starts again from the first page.
     pub async fn feed_subscribers(&self, key: &str, after: Option<&str>) -> Result<FeedSubscribers> {
-        let _ = crate::engine::engine_feeds::not_built;
-        Err(not_built("hc_feed_subscribers"))
+        let (hub_id, slug, w) = self.feed_parts(key)?;
+        if w.pending_create {
+            return Ok(FeedSubscribers::default());
+        }
+        let client = self.feed_client(hub_id, slug)?;
+        match client.feed_subscribers(self.me(), hub_id, slug, after, None).await? {
+            SubscribersAnswer::Page(p) => Ok(FeedSubscribers {
+                rows: p.items.into_iter().map(|s| FeedSubscriberRow { address: s.from, author_ref: s.author_ref }).collect(),
+                count: p.count,
+                next: p.next,
+            }),
+            SubscribersAnswer::Restart => Err(Error::Refused(SCOPE_WORDS.into())),
+            SubscribersAnswer::Missing => Err(Error::Refused(MISSING_WORDS.into())),
+            SubscribersAnswer::Gone => {
+                self.gone(hub_id, slug)?;
+                self.host.event(crate::engine::Event::FeedGone { key: key.into() });
+                Err(Error::Refused(GONE_WORDS.into()))
+            }
+        }
     }
 
     /// `feedFiles`: this device's stored posts with files, newest first; no
     /// hub call, marks nothing (`before`: the last page's `next`).
     pub fn feed_files(&self, key: &str, before: Option<&str>) -> Result<FeedFilesPage> {
-        let _ = crate::engine::engine_feeds::not_built;
-        Err(not_built("hc_feed_files"))
+        let Some((hub_id, slug)) = crate::store::feed_of(key) else {
+            return Err(Error::Invalid(format!("not a feed key: {key}")));
+        };
+        let before = match before {
+            Some(b) => Some(b.parse::<i64>().map_err(|_| Error::Invalid(format!("hc_feed_files: `before` is not a page cursor: {b}")))?),
+            None => None,
+        };
+        let (posts, next) = self.store().feed_files_page(hub_id, slug, &self.me().address(), before)?;
+        Ok(FeedFilesPage { posts, next })
     }
 
     /// `feedUnsubscribe`: the feed stays in the list, inspected (`state`
