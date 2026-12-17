@@ -194,7 +194,8 @@ pub enum Came {
 pub struct PutPosts {
     /// Posts new to this device.
     pub added: u64,
-    /// Of the posts a read returned: those that were unread before it.
+    /// Of the posts new to this device that a read returned: those that were
+    /// unread before it (api.ts `FeedLoaded.were_unread`).
     pub were_unread: u64,
 }
 
@@ -754,7 +755,8 @@ fn put_posts_in(tx: &rusqlite::Transaction, hub_id: &str, slug: &str, posts: &[H
             // P5: a delivered post carries the account's read state at that moment
             Came::Delivery => (own || was_read_here || p.read == Some(true), false),
         };
-        if came == Came::Read && was_unread {
+        // api.ts `FeedLoaded`: of the posts new here, those unread before the read
+        if came == Came::Read && was_unread && had.is_none() {
             did.were_unread += 1;
         }
         let reactions = serde_json::to_string(&p.reactions).unwrap_or_else(|_| "[]".into());
@@ -1181,7 +1183,7 @@ mod tests {
             unread_cursor: Some("U2".into()),
         };
         let did = s.put_newest_page(ID, "build", &page, ME).unwrap();
-        assert_eq!((did.restarted, did.put.added, did.put.were_unread), (false, 1, 3));
+        assert_eq!((did.restarted, did.put.added, did.put.were_unread), (false, 1, 0), "5 to 7 were here already; 4 was read");
         let shown: Vec<String> = s.feed_posts(ID, "build", ME).unwrap().into_iter().map(|p| p.seq).collect();
         assert_eq!(shown, ["4", "5", "6", "7"], "the floor came down to the page");
         let w = s.feed_window(ID, "build", ME).unwrap().unwrap();
