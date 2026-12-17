@@ -1121,8 +1121,10 @@ export const makeApi = ({ invoke, listen, mediaUrl }: Transport) => ({
   feedSend: (post: NewFeedPost) => invoke<void>("hc_feed_send", { post }),
   feedRetry: (key: string, id: string) => invoke<void>("hc_feed_retry", { key, id }),
   /** Discard an own post that is queued or failed, with its staged files (as a chat's failed message is deleted;
-   *  lead m2410c4608014). A post already on the hub is removed with feedRemovePost instead. */
-  feedDiscardPost: (key: string, id: string) => invoke<void>("hc_feed_discard_post", { key, id }),
+   *  lead m2410c4608014). A post already on the hub is removed with feedRemovePost instead. Answers null, or a note
+   *  for the window to show (a toast) when a try went out unanswered: the post may already be on the hub (B4,
+   *  lead me1ec753324dd). */
+  feedDiscardPost: (key: string, id: string) => invoke<string | null>("hc_feed_discard_post", { key, id }),
   /** "Remove for everyone" on an own post. */
   feedRemovePost: (key: string, id: string) => invoke<void>("hc_feed_remove_post", { key, id }),
   feedReact: (key: string, id: string, emoji: string, op: "add" | "remove") => invoke<void>("hc_feed_react", { key, id, emoji, op }),
