@@ -1287,7 +1287,14 @@ impl Store {
                         let text = serde_json::to_string(r).unwrap_or_else(|_| "[]".into());
                         did.changed |= tx.execute("UPDATE feed_posts SET reactions=?4 WHERE hub_id=?1 AND slug=?2 AND id=?3 AND removed=0", params![hub_id, slug, post_id, text])? > 0;
                     }
-                    FeedChange::Name { .. } | FeedChange::Picture { .. } => did.meta = true,
+                    FeedChange::Name { .. } | FeedChange::Picture { at: None, .. } => did.meta = true,
+                    // only the picture's time moves here; feedPicture (B4) asks the hub for the rest
+                    FeedChange::Picture { at: Some(at), .. } => {
+                        did.pictured |= tx.execute(
+                            "UPDATE feeds SET picture_at=?3 WHERE hub_id=?1 AND slug=?2 AND (picture_at IS NULL OR picture_at < ?3)",
+                            params![hub_id, slug, at],
+                        )? > 0;
+                    }
                     // another feed's change, a reactions change without its list, or a kind this build doesn't know
                     _ => {}
                 }

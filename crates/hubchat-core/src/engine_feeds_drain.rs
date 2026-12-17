@@ -46,6 +46,7 @@ impl Engine {
                     alerts.extend(did.alerts);
                     changed |= did.changed;
                     meta |= did.meta;
+                    changed |= did.pictured;
                     if did.reset {
                         full = true;
                         continue;
