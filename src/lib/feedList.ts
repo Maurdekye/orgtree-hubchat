@@ -28,7 +28,7 @@ export function feedRowView(f: Feed, name: (address: string) => string): { name:
 // ---------------------------------------------------------------- New chat (design 5.2, mockup section 6)
 
 /** Why no feed can be created now: none of your hubs is connected with feed support. */
-export const FEED_CREATE_NO_HUB = "None of your connected hubs supports feeds.";
+export const FEED_CREATE_NO_HUB = "None of your connected hubs has feeds yet (they need Mail hub 2.11.0 or later).";
 /** A feed's display name is one line of at most this many characters (design 4.1; the profile's name fields). */
 export const FEED_NAME_MAX = 48;
 /** Why a longer name can't be confirmed: the core's words (B4's set-name). */
