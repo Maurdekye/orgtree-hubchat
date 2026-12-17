@@ -7,6 +7,7 @@ import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
@@ -21,10 +22,28 @@ internal object LauncherAvatar {
     val canvas = Canvas(bitmap)
     val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     val isSystem = contact.kind == "system"
+    // a feed's row (Mail hub feeds): the list's flat hexagon, lib/hexagon.ts via the generated recipe
+    val isFeed = contact.kind == "feed"
     val bounds = RectF(0f, 0f, 128f, 128f)
     val sysRadius = 128f * 0.10f
+    val hex = Path().apply {
+      val k = 128f / 100f
+      val at = LauncherAvatarRecipe.hexPoints
+      moveTo(at[0] * k, at[1] * k)
+      for (i in 2 until at.size step 2) lineTo(at[i] * k, at[i + 1] * k)
+      close()
+    }
     fun drawShape(p: Paint) {
-      if (isSystem) canvas.drawRoundRect(bounds, sysRadius, sysRadius, p)
+      if (isFeed) {
+        // filled AND stroked with round joins, as the client's SVG mask: the stroke rounds the corners
+        val style = p.style
+        p.style = Paint.Style.FILL_AND_STROKE
+        p.strokeWidth = LauncherAvatarRecipe.hexStroke * 128f / 100f
+        p.strokeJoin = Paint.Join.ROUND
+        canvas.drawPath(hex, p)
+        p.style = style
+      }
+      else if (isSystem) canvas.drawRoundRect(bounds, sysRadius, sysRadius, p)
       else canvas.drawCircle(64f, 64f, 64f, p)
     }
     val profile = decode(contact.png)
