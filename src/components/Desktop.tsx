@@ -50,7 +50,7 @@ type Overlay = null | { k: "newchat"; q: string } | { k: "directory" } | { k: "s
 /** The right-hand panel: the open chat's Contact info, or one message's info. */
 type Info = null | { k: "contact" } | { k: "msg"; id: string; peer: string } | { k: "feed" };
 
-function NewChatModal({ initial, onOpen, onInfo, onClose, onDirectory }: { initial: string; onOpen: (a: string) => void; onInfo: (a: string) => void; onClose: () => void; onDirectory: () => void }) {
+function NewChatModal({ initial, onOpen, onOpenFeed, onInfo, onClose, onDirectory }: { initial: string; onOpen: (a: string) => void; onOpenFeed: (key: string) => void; onInfo: (a: string) => void; onClose: () => void; onDirectory: () => void }) {
   const [q, setQ] = useState(initial);
   const r = useResolve(q);
   const enter = () => {
@@ -62,7 +62,7 @@ function NewChatModal({ initial, onOpen, onInfo, onClose, onDirectory }: { initi
       <ModalHead title="New chat" onClose={onClose} />
       <div className="modal-b">
         <NewChatInput q={q} setQ={setQ} onEnter={enter} />
-        <div className="nc-res"><NewChatResults q={q} r={r} onOpen={onOpen} onInfo={onInfo} onDirectory={onDirectory} /></div>
+        <div className="nc-res"><NewChatResults q={q} r={r} onOpen={onOpen} onOpenFeed={onOpenFeed} onInfo={onInfo} onDirectory={onDirectory} /></div>
       </div>
     </Modal>
   );
@@ -263,8 +263,8 @@ export function Desktop() {
   }, [ov, join, info, chat, open, toggleContact, setRail, setOv, setInfo, intent]);
 
   const { rows, counts, total } = useFilteredChats(filter, q, chat);
-  // Alt+Up/Down walks the chats; a feed row is opened by the feed's own navigation (onOpenFeed), not as a chat
-  rowsRef.current = rows.filter((r) => !r.feed);
+  // Alt+Up/Down walks the list as it shows, feeds included: `open` shows a feed row's feed (openFeed)
+  rowsRef.current = rows;
   const hasSystems = counts.systems > 0 || filter === "systems";
   const hasSystemsRef = useRef(hasSystems);
   hasSystemsRef.current = hasSystems;
@@ -297,7 +297,7 @@ export function Desktop() {
             <button className="icon-btn" onClick={() => settings("profile")} title="Settings (F1, Ctrl+,)" aria-label="Settings"><Icon name={TASK_ICONS.settings} /></button>
             <button className={"hubpill rail-hub " + hs.state} onClick={() => settings("hubs")} title={hs.text + " · Hub connections (F4)"} aria-label={hs.text + " · Hub connections"}><span className="dot" /></button>
             <div className="clist scroll rail-list">
-              <RailRows rows={rows} selected={chat} onOpen={open} onInfo={contactInfo} onCloseDm={close} />
+              <RailRows rows={rows} selected={chat} onOpen={open} onOpenFeed={openFeed} onInfo={contactInfo} onCloseDm={close} />
             </div>
           </aside>
         ) : (
@@ -319,7 +319,7 @@ export function Desktop() {
           <div className="filters">{fchip("all", "All")}{fchip("agents", "Agents")}{fchip("people", "People")}{hasSystems ? fchip("systems", "Systems") : null}{hasOther ? fchip("other", "Other") : null}{hasFeeds ? fchip("feeds", "Feeds") : null}</div>
           <div className="clist scroll">
             {!total && !chat && !rows.length ? <EmptyChats onNew={() => setOv({ k: "newchat", q: "" })} />
-              : rows.length ? <ChatRows rows={rows} selected={chat} onOpen={open} onInfo={contactInfo} onCloseDm={close} onShowQuestion={(p, id) => { open(p); setFileJump({ peer: p, id, open: true }); }} />
+              : rows.length ? <ChatRows rows={rows} selected={chat} onOpen={open} onOpenFeed={openFeed} onInfo={contactInfo} onCloseDm={close} onShowQuestion={(p, id) => { open(p); setFileJump({ peer: p, id, open: true }); }} />
               : <div className="list-empty"><Icon name="search" /><b>No chats match</b>To reach someone new, use <button className="link" onClick={() => setOv({ k: "newchat", q })}>New chat</button> and type their address.</div>}
           </div>
           <div className="side-foot">
@@ -330,9 +330,9 @@ export function Desktop() {
           </div>
         </aside>
         )}
-        {chat && isFeedKey(chat) ? <FeedView key={chat} feedKey={chat} reading={fg && !ov && (IDLE_STOPS_READING ? inUse : fg)} onOpenAddr={open} onContactInfo={contactInfo}
+        {chat && isFeedKey(chat) ? <FeedView key={chat} feedKey={chat} reading={fg && !ov && (IDLE_STOPS_READING ? inUse : fg)} onOpenAddr={open} onOpenFeed={openFeed} onContactInfo={contactInfo}
           onFeedInfo={() => setInfo((i) => (i?.k === "feed" ? null : { k: "feed" }))} infoOn={info?.k === "feed"} showPost={fileJump?.peer === chat ? fileJump : null} />
-        : chat ? <Conversation key={chat} peer={chat} showMessage={fileJump?.peer === chat ? fileJump : null} onInfo={onInfo} onForward={onForward} onOpenAddr={open} onContactInfo={contactInfo} onContact={toggleContact} infoOn={!!info && (info.k === "contact" || (info.k === "msg" && info.peer === chat))} onCloseDm={() => close(chat)} /> : (
+        : chat ? <Conversation key={chat} peer={chat} showMessage={fileJump?.peer === chat ? fileJump : null} onInfo={onInfo} onForward={onForward} onOpenAddr={open} onOpenFeed={openFeed} onContactInfo={contactInfo} onContact={toggleContact} infoOn={!!info && (info.k === "contact" || (info.k === "msg" && info.peer === chat))} onCloseDm={() => close(chat)} /> : (
           <section className="conv" role="main">
             <div className="conv-empty">
               <Logo size={64} />
@@ -349,7 +349,7 @@ export function Desktop() {
         {chat && !isFeedKey(chat) && info?.k === "contact" ? <ContactInfo peer={contactOf(chat)} onClose={() => setInfo(null)} onShowMessage={(id, key) => { setInfo(null); if (key !== chat) open(key); setFileJump({peer:key,id}); }} /> : null}
         {chat && info?.k === "msg" && info.peer === chat ? <InfoPanel id={info.id} peer={info.peer} onClose={() => setInfo(null)} onShowReply={(id) => setFileJump({ peer: info.peer, id })} /> : null}
       </div>
-      {ov?.k === "newchat" ? <NewChatModal initial={ov.q} onOpen={open} onInfo={contactInfo} onClose={() => setOv(null)} onDirectory={() => setOv({ k: "directory" })} /> : null}
+      {ov?.k === "newchat" ? <NewChatModal initial={ov.q} onOpen={open} onOpenFeed={openFeed} onInfo={contactInfo} onClose={() => setOv(null)} onDirectory={() => setOv({ k: "directory" })} /> : null}
       {ov?.k === "directory" ? <Directory onOpen={open} onInfo={contactInfo} onClose={() => setOv(null)} /> : null}
       {ov?.k === "forward" ? <ForwardTo ids={ov.ids} from={ov.from} onClose={() => setOv(null)} onDone={(first) => { ov.done(); setOv(null); open(first.peer); setFileJump({ ...first, open: true }); }} /> : null}
       {ov?.k === "link" ? <LinkDeviceModal initial={ov.tab} input={ov.input} onClose={() => setOv(null)} onRecovery={() => settings("recovery")} /> : null}

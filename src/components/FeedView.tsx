@@ -41,6 +41,8 @@ interface Props {
   onBack?: () => void;
   /** Open a chat: "Message privately", an address in a post. */
   onOpenAddr: (key: string) => void;
+  /** a feed mention chip in a post: show that feed (the core call was the chip's; B2's openFeedChip) */
+  onOpenFeed: (key: string) => void;
   /** Open that address's Contact info (desktop panel, Android screen). */
   onContactInfo?: (address: string) => void;
   /** The feed's info: desktop toggles its panel, Android opens its screen. */
@@ -53,7 +55,7 @@ interface Props {
   showPost?: { id: string } | null;
 }
 
-export function FeedView({ feedKey: key, reading, onBack, onOpenAddr, onContactInfo, onFeedInfo, infoOn, onMenu, showPost }: Props) {
+export function FeedView({ feedKey: key, reading, onBack, onOpenAddr, onOpenFeed, onContactInfo, onFeedInfo, infoOn, onMenu, showPost }: Props) {
   const platform = usePlatform();
   const snap = useSnap();
   const hubs = snap.state?.hubs || [];
@@ -282,7 +284,7 @@ export function FeedView({ feedKey: key, reading, onBack, onOpenAddr, onContactI
       const c = getSnap().byAddr.get(p.from);
       out.push(
         <MessageView key={p.id} m={m} first={r.first} peerName={p.outgoing ? "You" : nameOf(p.from)} peerKind={kindOf(c)} quoted={quotes.get(p.id)} hover={platform === "desktop"}
-          reactCtx={reactCtx} feed={bubbleOf(p, m)} onReply={reply} onReact={canAct ? react : undefined} onDelete={noDelete} onJump={jump} onOpenAddr={onOpenAddr} onContactInfo={onContactInfo} />,
+          reactCtx={reactCtx} feed={bubbleOf(p, m)} onReply={reply} onReact={canAct ? react : undefined} onDelete={noDelete} onJump={jump} onOpenAddr={onOpenAddr} onOpenFeed={onOpenFeed} onContactInfo={onContactInfo} />,
       );
     }
   }

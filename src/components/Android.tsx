@@ -111,7 +111,7 @@ export function Chats({ go, close, showQuestion }: { go: (s: Scr) => void; close
       <div className="fchips">{f("all", "All")}{f("agents", "Agents")}{f("people", "People")}{hasSystems ? f("systems", "Systems") : null}{hasOther ? f("other", "Other") : null}{hasFeeds ? f("feeds", "Feeds") : null}</div>
       <div className="scr-body" role="main">
         {!total && !rows.length ? <EmptyChats onNew={() => go({ s: "newchat" })} />
-          : rows.length ? <><ChatRows rows={rows} selected={null} onOpen={(p) => go({ s: "conv", p })} onInfo={(p) => go({ s: "info", p })} onCloseDm={close} onShowQuestion={showQuestion} /><div style={{ height: 90 }} /></>
+          : rows.length ? <><ChatRows rows={rows} selected={null} onOpen={(p) => go({ s: "conv", p })} onOpenFeed={(k) => go({ s: "conv", p: k })} onInfo={(p) => go({ s: "info", p })} onCloseDm={close} onShowQuestion={showQuestion} /><div style={{ height: 90 }} /></>
           : <div className="empty"><b>No chats match</b>To reach someone new, use New chat and type their address.</div>}
       </div>
       {drafting ? null : <button className="fab" onClick={() => go({ s: "newchat" })} aria-label="New chat"><Icon name="new_chat" />New chat</button>}
@@ -126,7 +126,7 @@ function NewChatScreen({ back, open, dir }: { back: () => void; open: (a: string
     <>
       <div className="appbar flat"><button className="icon-btn" onClick={back} aria-label="Back"><Icon name="back" /></button><div className="title">New chat</div></div>
       <NewChatInput q={q} setQ={setQ} onEnter={() => { if (r?.exact) open(r.exact.address); }} />
-      <div className="scr-body"><NewChatResults q={q} r={r} onOpen={open} onDirectory={dir} /></div>
+      <div className="scr-body"><NewChatResults q={q} r={r} onOpen={open} onOpenFeed={open} onDirectory={dir} /></div>
     </>
   );
 }
@@ -496,14 +496,14 @@ export function Android() {
       if (isFeedKey(p)) {
         return (
           <Shell dir={dir} k={"conv:" + p}>
-            <FeedView key={p} feedKey={p} reading={fg} onBack={back} onOpenAddr={openChat} onContactInfo={openContactInfo} onFeedInfo={contact} onMenu={() => openMenu(p)} showPost={fileJump?.peer === p ? fileJump : null} />
+            <FeedView key={p} feedKey={p} reading={fg} onBack={back} onOpenAddr={openChat} onOpenFeed={openChat} onContactInfo={openContactInfo} onFeedInfo={contact} onMenu={() => openMenu(p)} showPost={fileJump?.peer === p ? fileJump : null} />
             {menu === p ? <FeedMenu feedKey={p} onInfo={() => { closeMenu(); contact(); }} onClose={closeMenu} onRemoved={back} /> : null}
           </Shell>
         );
       }
       return (
         <Shell dir={dir} k={"conv:" + p}>
-          <Conversation key={p} peer={p} showMessage={fileJump?.peer === p ? fileJump : null} onBack={back} onInfo={onInfo} onOpenAddr={openChat} onContactInfo={openContactInfo} onLeaveClosed={leaveClosed} onContact={contact} onMenu={() => openMenu(p)} onForward={onForward} />
+          <Conversation key={p} peer={p} showMessage={fileJump?.peer === p ? fileJump : null} onBack={back} onInfo={onInfo} onOpenAddr={openChat} onOpenFeed={openChat} onContactInfo={openContactInfo} onLeaveClosed={leaveClosed} onContact={contact} onMenu={() => openMenu(p)} onForward={onForward} />
           {menu === p ? <ConvMenu peer={p} onContact={contact} onClose={closeMenu} onCloseDm={() => close(p)} /> : null}
         </Shell>
       );
