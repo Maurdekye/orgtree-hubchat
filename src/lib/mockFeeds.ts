@@ -104,6 +104,9 @@ export function mockFeeds(ctx: MockFeedsContext) {
   const pictures = new Map<string, PictureRecord | null>();
 
   const officeStatus = () => ctx.hubs().find((h) => h.url === office);
+  // model rev 5: `hub` is a saved URL or a full hub id; an id goes through the first connected URL reporting it with feeds
+  const routeOf = (hub: string): string | null =>
+    hub.includes("://") ? hub : ctx.hubs().find((h) => h.hub_id === hub && h.state === "connected" && h.features.includes("feeds"))?.url ?? null;
   const usable = (hub: string): string | null => {
     const h = ctx.hubs().find((x) => x.url === hub);
     if (!h) return "That hub isn't one of yours.";
@@ -229,14 +232,19 @@ export function mockFeeds(ctx: MockFeedsContext) {
         .map((f) => { const r = feedRow(f); return { key: r.key, hub: r.hub, hub_id: r.hub_id, slug: r.slug, name: r.name, picture: r.picture, listed: f.listed, state: r.state, mention: r.mention }; });
       return { hits, unavailable: [] };
     },
-    resolveFeed: async (hub, slug): Promise<FeedOpened> => {
+    resolveFeed: async (hubOrId, slug): Promise<FeedOpened> => {
+      const hub = routeOf(hubOrId);
+      if (!hub) return { result: "unavailable", reason: "That feed's hub isn't connected on this device." };
       const why = on ? usable(hub) : "This hub has no feeds (it needs Mail hub 2.11.0 or later).";
       if (why) return { result: "unavailable", reason: why };
       const f = feeds.get(slug);
       if (!f) return { result: "missing" };
       return f.gone ? { result: "gone" } : { result: "opened", feed: feedRow(f) };
     },
-    openFeed: async (hub, slug, create = false, name: string | null = null): Promise<FeedOpened> => {
+    openFeed: async (hubOrId, slug, create = false, name: string | null = null): Promise<FeedOpened> => {
+      if (create && !hubOrId.includes("://")) throw "A feed link can't create a feed.";
+      const hub = routeOf(hubOrId);
+      if (!hub) return { result: "unavailable", reason: "That feed's hub isn't connected on this device." };
       if (!validFeedSlug(slug)) throw "A feed's name is lowercase letters and digits in groups joined by single hyphens, up to 64.";
       const why = on ? usable(hub) : "This hub has no feeds (it needs Mail hub 2.11.0 or later).";
       if (why) return { result: "unavailable", reason: why };

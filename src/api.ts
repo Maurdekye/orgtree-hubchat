@@ -1061,12 +1061,16 @@ export const makeApi = ({ invoke, listen, mediaUrl }: Transport) => ({
   /** Search every hub of ours with feeds by slug or display-name prefix (K12); `q` empty: each hub's first page. */
   findFeeds: (q: string) => invoke<FeedSearch>("hc_find_feeds", { q }),
   /** Look a slug up on one hub without adding it to the list (the create step's "open that feed instead"). Creates nothing. */
+  /** `hub` (model rev 5): a saved URL (`HubStatus.url`) or a full hub id (a feed link, K19; the web route and a
+   *  notification's tap call the same). For an id the core picks the first enabled saved URL that is connected and
+   *  reported that id with `feeds`; none: `unavailable` with the reason. An id never connects and never creates. */
   resolveFeed: (hub: string, slug: string) => invoke<FeedOpened>("hc_resolve_feed", { hub, slug }),
   /** Open a feed (New chat, a chip, a link): it joins the list as inspected on all your devices, never subscribed.
    *  `create`: the create step's Confirm; a slug that doesn't exist opens as `pending_create`, nothing goes to the hub.
    *  `name`: the create step's Name (model rev 4). Kept with the pending feed's draft and shown as its `Feed.name`; the
    *  first post sends it with `create_if_missing`. Dropped when that send answers `created: false` (someone else made the
-   *  feed first: the hub's name shows). Empty or equal to the slug: no name. Ignored without `create`. */
+   *  feed first: the hub's name shows). Empty or equal to the slug: no name. Ignored without `create`.
+   *  `hub`: a saved URL or a full hub id, as for `resolveFeed` (rev 5). `create` with a hub id is refused. */
   openFeed: (hub: string, slug: string, create = false, name: string | null = null) =>
     invoke<FeedOpened>("hc_open_feed", { hub, slug, create, name }),
   /** Resolve mention chips in one batch (`via`: the hub URL that carried the message, for the bare `@feed:<slug>`). Cached
