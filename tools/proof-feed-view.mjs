@@ -10,8 +10,21 @@ if(process.env.HUBCHAT_JOB_CONTAINED!=='1'||!/^(?:C:[\\/]orgtree-build|S:[\\/]or
 if(fs.existsSync(out))throw Error('The output folder must be new: '+out);
 const deps=createRequire(path.join(process.env.HUBCHAT_DEPENDENCY_ROOT,'package.json')),dom=createRequire(path.join(process.env.HUBCHAT_DOM_DEPENDENCY_ROOT,'package.json'));
 fs.mkdirSync(out,{recursive:true});
+// typing-renders counts the post rows and the sender lines that render (window.__renders) and, for a row whose memo
+// missed, the props that changed (window.__memoMiss, as proof-long-chat does); the product source is otherwise as it is
+function countRenders(src){
+ const count=(what)=>`{ const w = window as any; w.__renders = w.__renders ?? { row: 0, sender: 0 }; w.__renders.${what}++; }\n`;
+ const marks=[
+  ['export const MessageView = memo(function MessageView(','const __diff = (f: any) => memo(f, (x: any, y: any) => { let same = true; for (const k of new Set([...Object.keys(x), ...Object.keys(y)])) if (x[k] !== y[k]) { same = false; const w = window as any; (w.__memoMiss ??= {})[k] = ((w.__memoMiss[k] ?? 0) + 1); } return same; });\nexport const MessageView = __diff(function MessageView('],
+  ['onContactInfo, closed = false, feed }: Props) {\n','onContactInfo, closed = false, feed }: Props) {\n'+count('row')],
+ ];
+ let s=src.replace(/^(function SenderLine\(.*\) \{\n)/m,(m)=>m+count('sender'));
+ if(s===src)throw Error('SenderLine not found');
+ for(const [x,y] of marks){if(s.split(x).length!==2)throw Error('MessageView mark not found: '+x.slice(0,40));s=s.replace(x,()=>y);}
+ return{contents:s,loader:'tsx'};
+}
 fs.writeFileSync(out+'/result.json',JSON.stringify({passed:false,status:'not executed'}));
-try{await dom('esbuild').build({entryPoints:[repo+'/tools/feed-view-entry.tsx'],outfile:out+'/entry.js',bundle:true,platform:'browser',format:'iife',jsx:'automatic',loader:{'.md':'text','.svg':'text','.png':'dataurl','.woff2':'file','.woff':'file','.ttf':'file'},plugins:[{name:'existing-dependencies',setup(b){b.onResolve({filter:/^[^./][^:]*/},a=>{if(a.kind==='url-token')return undefined;const n=a.path==='qrcode'?'qrcode/lib/browser.js':a.path;try{return{path:deps.resolve(n)};}catch{return{path:dom.resolve(n)};}});}}]});}finally{dom('esbuild').stop();}
+try{await dom('esbuild').build({entryPoints:[repo+'/tools/feed-view-entry.tsx'],outfile:out+'/entry.js',bundle:true,platform:'browser',format:'iife',jsx:'automatic',loader:{'.md':'text','.svg':'text','.png':'dataurl','.woff2':'file','.woff':'file','.ttf':'file'},plugins:[{name:'existing-dependencies',setup(b){b.onLoad({filter:/MessageView\.tsx$/},a=>countRenders(fs.readFileSync(a.path,'utf8')));b.onResolve({filter:/^[^./][^:]*/},a=>{if(a.kind==='url-token')return undefined;const n=a.path==='qrcode'?'qrcode/lib/browser.js':a.path;try{return{path:deps.resolve(n)};}catch{return{path:dom.resolve(n)};}});}}]});}finally{dom('esbuild').stop();}
 for(const platform of ['desktop','android']){
  const names=['tokens.css','base.css','app.css',...(platform==='desktop'?['desktop.css','app-desktop.css']:['mobile.css','app-mobile.css'])];
  fs.writeFileSync(out+'/'+platform+'.css',names.map(n=>fs.readFileSync(repo+'/src/styles/'+n,'utf8')).join('\n'));

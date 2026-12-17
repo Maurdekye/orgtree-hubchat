@@ -470,6 +470,45 @@ async function run() {
         deliver?.({ type: "feed", key: key("shop-app") }); await settle();
       }
     },
+    "typing-renders": async () => {
+      // typing in a feed's box renders no post row and no sender line again (as a chat's since the user's ruling of
+      // 2026-11-23); a contact's new name still reaches the sender line. Counted by the build's hook (proof-feed-view.mjs)
+      type W = { __renders?: { row: number; sender: number }; __memoMiss?: Record<string, number> };
+      const w = window as unknown as W;
+      const take = () => { const r = { ...(w.__renders ?? { row: 0, sender: 0 }) }, miss = { ...(w.__memoMiss ?? {}) }; w.__renders = { row: 0, sender: 0 }; w.__memoMiss = {}; return { ...r, miss }; };
+      await open("shop-app");
+      const ta = view()?.querySelector<HTMLTextAreaElement>("textarea");
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+      const shown = { rows: view()?.querySelectorAll(".msg").length ?? 0, senders: view()?.querySelectorAll(".msg-by").length ?? 0 };
+      take();
+      ta?.focus();
+      for (let i = 0; i < 6; i++) {
+        ta?.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }));
+        if (ta) setter.call(ta, ta.value + "a");
+        ta?.dispatchEvent(new Event("input", { bubbles: true }));
+        ta?.dispatchEvent(new KeyboardEvent("keyup", { key: "a", bubbles: true }));
+        await frame(); await sleep(30);
+      }
+      await settle();
+      const typed = take();
+      check("typing in a feed's box changes its draft", ta?.value === "aaaaaa", ta?.value);
+      check("typing in a feed renders no post row again", shown.rows > 0 && typed.row === 0, { shown, typed });
+      check("typing in a feed renders no sender line again", shown.senders > 0 && typed.sender === 0, { shown, typed });
+      // a contact's new name still shows on its sender line
+      const realDir = api.directory, MAYA = "maya.e71f2b";
+      api.directory = async () => (await realDir()).map((c) => (c.address === MAYA ? { ...c, username: "Maya Renamed", org_name: "" } : c));
+      const names = () => [...(view()?.querySelectorAll<HTMLElement>(".msg-by b") ?? [])].map((b) => b.textContent ?? "");
+      try {
+        deliver?.({ type: "directory" });
+        await until(() => names().includes("Maya Renamed"), 3000);
+        check("a contact's new name still shows on its sender line", names().includes("Maya Renamed") && !names().includes("Maya Lin"), names());
+      } finally {
+        api.directory = realDir; deliver?.({ type: "directory" });
+        if (ta) { setter.call(ta, ""); ta.dispatchEvent(new Event("input", { bubbles: true })); }
+        await settle();
+      }
+      return { shown, typed };
+    },
     "discard-failed-post": async () => {
       // a failed own post's Delete drops it through the core (feedDiscardPost); a sentence the core answers (a try went
       // out unanswered) is shown as a toast
