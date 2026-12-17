@@ -6,7 +6,7 @@
 //! The hub's wire types are in `crate::hub_feeds`.
 use super::*;
 
-use crate::hub_feeds::{FeedReadPage, HubFeed, HubFeedPost, HubFeedReaction};
+use crate::hub_feeds::{FeedChange, FeedDeliveryPage, FeedReadPage, HubFeed, HubFeedPost, HubFeedReaction};
 use crate::pictures::PictureMeta;
 
 /// A feed's key: `#<hub_id>/<slug>`. A client address never holds `#`, so a
@@ -612,6 +612,32 @@ pub struct FeedWindow {
     pub unread_cursor: Option<String>,
     /// The lowest post of the page that set the older edge.
     pub edge_lo: Option<i64>,
+    /// Delivery's cursor for the subscription ("": start at its boundary).
+    pub delivery_cursor: Option<String>,
+}
+
+/// A new post of someone else that delivery brought (K33: it may notify).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FeedAlert {
+    pub post_id: String,
+    pub from: String,
+    pub preview: String,
+    pub seq: u64,
+}
+
+/// What one delivery page did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DeliveryPut {
+    /// The new posts that may notify, in page order.
+    pub alerts: Vec<FeedAlert>,
+    /// Posts, removals or reactions changed what the window shows.
+    pub changed: bool,
+    /// The name or picture changed: resolve the feed again.
+    pub meta: bool,
+    /// The page was a reset: start again with the empty cursor at once (K40).
+    pub reset: bool,
+    /// The rebuild ended and this many cached posts it didn't show again left.
+    pub reconciled: u64,
 }
 
 /// What putting the newest page did.
@@ -636,7 +662,7 @@ impl Store {
                             pending_create, gone,
                             (SELECT MIN(seq) FROM feed_posts p WHERE p.hub_id=f.hub_id AND p.slug=f.slug),
                             (SELECT MAX(seq) FROM feed_posts p WHERE p.hub_id=f.hub_id AND p.slug=f.slug),
-                            edge_cursor, mode='subscribe', rev, head, edge_lo, read_changes
+                            edge_cursor, mode='subscribe', rev, head, edge_lo, read_changes, delivery_cursor
                        FROM feeds f WHERE hub_id=?1 AND slug=?2",
                     [hub_id, slug],
                     |r| {
@@ -656,11 +682,12 @@ impl Store {
                             r.get::<_, Option<i64>>(12)?,
                             r.get::<_, Option<i64>>(13)?,
                             r.get::<_, Option<String>>(14)?,
+                            r.get::<_, Option<String>>(15)?,
                         ))
                     },
                 )
                 .optional()?;
-            let Some((floor, more, more_unread, unread_cursor, delivering, pending_create, gone, lowest, top, edge_cursor, subscribed, rev, head, edge_lo, read_changes)) = row else {
+            let Some((floor, more, more_unread, unread_cursor, delivering, pending_create, gone, lowest, top, edge_cursor, subscribed, rev, head, edge_lo, read_changes, delivery_cursor)) = row else {
                 return Ok(None);
             };
             let floor = floor.unwrap_or(0);
@@ -690,6 +717,7 @@ impl Store {
                 read_changes,
                 unread_cursor,
                 edge_lo,
+                delivery_cursor,
             }))
         })
     }
@@ -1168,6 +1196,20 @@ impl Store {
             )
             .map(|_| ())
         })
+    }
+
+    /// One delivery page (A4), in one transaction with its cursor ("Persist
+    /// cache and pending deliveries before advancing the cursor"): posts
+    /// (marking nothing, P5), removals, reactions (P4); a changed name or
+    /// picture says so (`meta`: resolve again). A reset (K5, K40) starts again
+    /// with the empty cursor; when the rebuild that follows reaches its end
+    /// (`more: false`), a cached post above the subscription's start that it
+    /// didn't show again was withdrawn, expired or is hidden now and leaves
+    /// the cache. `alerts`: the new posts of others above the start and the
+    /// last alert, which may notify (K33; never our own, K6).
+    pub fn hear_delivery_page(&self, hub_id: &str, slug: &str, page: &FeedDeliveryPage, me: &str) -> Result<DeliveryPut> {
+        let _ = crate::engine::engine_feeds::not_built;
+        Ok(DeliveryPut::default())
     }
 
     /// A read cursor's scope changed (409, A3): the older edge is unknown
@@ -1862,5 +1904,74 @@ mod tests {
         s.heard_feed_state(ID, "build", false, false, "9").unwrap();
         assert_eq!(count(&s, "SELECT COUNT(*) FROM feed_files WHERE post_id='p5'"), 0, "out of the list: the kept file row goes");
         assert_eq!(count(&s, "SELECT COUNT(*) FROM feed_pending_reactions WHERE post_id='p5'"), 0);
+    }
+
+    fn delivery(changes: serde_json::Value, cursor: &str, more: bool, reset: bool) -> crate::hub_feeds::FeedDeliveryPage {
+        serde_json::from_value(serde_json::json!({ "changes": changes, "cursor": cursor, "more": more, "reset": reset, "truncated": false })).unwrap()
+    }
+    fn change_post(seq: u64, from: &str) -> serde_json::Value {
+        let p = post("build", seq, from, Some(false));
+        serde_json::json!({ "type": "post", "post": {
+            "id": p.id, "feed_id": "build", "seq": seq.to_string(), "from": from, "author_ref": "u1", "at": p.at, "body": p.body,
+            "files": [], "reactions": [], "read": false } })
+    }
+
+    /// A delivery page is stored in one transaction with its cursor (A4:
+    /// "Persist cache and pending deliveries before advancing the cursor"):
+    /// posts, removals and reactions. New posts of others above the
+    /// subscription's start and the last alert may notify; own posts never (K33, K6).
+    #[test]
+    fn a_delivery_page_is_stored_with_its_cursor_and_says_which_new_posts_may_notify() {
+        let s = store();
+        s.hear_feed(HUB, ID, &feed("build", "subscribe", true)).unwrap();
+        s.put_posts(ID, "build", &[post("build", 3, ORG, Some(true))], Came::Read, ME).unwrap();
+        let page = delivery(
+            serde_json::json!([
+                change_post(4, ORG),
+                change_post(5, ME),
+                { "type": "removed", "post": { "id": "p3", "feed_id": "build", "seq": "3" } },
+                { "type": "reactions", "post_id": "p4", "reactions": [{ "emoji": "x", "count": 1, "actors": [ME] }] },
+                { "type": "name", "at": "2026-12-17T12:00:00Z" },
+                { "type": "something_new" },
+            ]),
+            "M9",
+            false,
+            false,
+        );
+        let did = s.hear_delivery_page(ID, "build", &page, ME).unwrap();
+        assert_eq!(did.alerts.iter().map(|a| a.post_id.as_str()).collect::<Vec<_>>(), ["p4"], "never our own post");
+        assert!(did.meta, "the name changed: the feed is resolved again");
+        let posts = s.feed_posts(ID, "build", ME).unwrap();
+        let shown: Vec<(&str, bool, bool)> = posts.iter().map(|p| (p.id.as_str(), p.removed, p.unread)).collect();
+        assert_eq!(shown, [("p3", true, false), ("p4", false, true), ("p5", false, false)]);
+        assert!(posts[1].reactions[0].mine);
+        let w = s.feed_window(ID, "build", ME).unwrap().unwrap();
+        assert!(w.delivering, "the cursor is kept");
+        // the same posts again (a retry, a rebuild) notify nothing more
+        assert!(s.hear_delivery_page(ID, "build", &delivery(serde_json::json!([change_post(4, ORG)]), "M10", false, false), ME).unwrap().alerts.is_empty());
+    }
+
+    /// K40: a reset starts again with the empty cursor; the rebuild is
+    /// followed to its end, then a cached post above the subscription's start
+    /// that it didn't show again leaves the cache. Nothing it replays notifies again.
+    #[test]
+    fn a_reset_rebuilds_and_then_a_cached_post_it_did_not_show_again_leaves() {
+        let s = store();
+        s.hear_feed(HUB, ID, &feed("build", "subscribe", true)).unwrap();
+        s.with(|c| c.execute("UPDATE feeds SET start=4 WHERE hub_id=?1", [ID])).unwrap();
+        s.put_posts(ID, "build", &[post("build", 2, ORG, Some(true))], Came::Read, ME).unwrap();
+        let first = delivery(serde_json::json!([change_post(5, ORG), change_post(6, ORG), change_post(7, ORG)]), "M3", false, false);
+        assert_eq!(s.hear_delivery_page(ID, "build", &first, ME).unwrap().alerts.len(), 3);
+        let did = s.hear_delivery_page(ID, "build", &delivery(serde_json::json!([]), "", true, true), ME).unwrap();
+        assert!(did.reset);
+        let w = s.feed_window(ID, "build", ME).unwrap().unwrap();
+        assert_eq!(w.delivery_cursor.as_deref(), Some(""), "start again with the empty cursor");
+        let rebuilt = s.hear_delivery_page(ID, "build", &delivery(serde_json::json!([change_post(5, ORG)]), "R1", true, false), ME).unwrap();
+        assert_eq!(rebuilt.reconciled, 0, "the rebuild isn't over");
+        let end = s.hear_delivery_page(ID, "build", &delivery(serde_json::json!([change_post(7, ORG)]), "M8", false, false), ME).unwrap();
+        assert_eq!(end.reconciled, 1, "6 wasn't shown again");
+        assert!(rebuilt.alerts.is_empty() && end.alerts.is_empty(), "already announced");
+        let seqs: Vec<String> = s.feed_posts(ID, "build", ME).unwrap().into_iter().map(|p| p.seq).collect();
+        assert_eq!(seqs, ["2", "5", "7"], "2 lies at or below the start: a rebuild doesn't cover it");
     }
 }

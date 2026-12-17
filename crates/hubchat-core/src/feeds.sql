@@ -79,6 +79,8 @@ CREATE TABLE feed_posts (
   -- a long post's whole text once feedBody fetched it (P1); put_posts leaves
   -- it alone, a removal clears it
   full_body   TEXT,
+  -- delivery's rebuild after a reset (K40) showed it again
+  rebuilt     INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (hub_id, slug, id),
   FOREIGN KEY (hub_id, slug) REFERENCES feeds(hub_id, slug) ON DELETE CASCADE
 );
