@@ -172,8 +172,19 @@ impl Engine {
     /// (the create step's "open that feed instead"). Creates nothing; a found
     /// feed's row is kept on this device, unlisted, as the hub told it.
     pub async fn resolve_feed(&self, hub: &str, slug: &str) -> Result<FeedOpened> {
-        let _ = (hub, slug);
-        Err(not_built("hc_resolve_feed"))
+        check_slug(slug)?;
+        let (url, client, hub_id) = match self.feed_target(hub)? {
+            Target::Unavailable(reason) => return Ok(FeedOpened::Unavailable { reason }),
+            Target::Route { url, client, hub_id } => (url, client, hub_id),
+        };
+        match client.resolve_feed(self.me(), &hub_id, slug).await? {
+            Resolved::Missing => Ok(FeedOpened::Missing),
+            Resolved::Gone => self.gone(&hub_id, slug),
+            Resolved::Found(h) => {
+                self.store().hear_feed_head(&url, &hub_id, &h)?;
+                self.opened(&hub_id, slug)
+            }
+        }
     }
 
     /// `openFeed` (New chat, a chip, a link): the feed joins the list as
@@ -183,8 +194,34 @@ impl Engine {
     /// to the hub until the first post (K20, model rev 4). A hub id (a link)
     /// never creates: `create` with one is refused (model rev 5).
     pub async fn open_feed(&self, hub: &str, slug: &str, create: bool, name: Option<&str>) -> Result<FeedOpened> {
-        let _ = (hub, slug, create, name);
-        Err(not_built("hc_open_feed"))
+        if create && !hub.contains("://") {
+            return Err(Error::Refused(LINK_CANT_CREATE.into()));
+        }
+        check_slug(slug)?;
+        let name = if create { create_name(name, slug)? } else { None };
+        let (url, client, hub_id) = match self.feed_target(hub)? {
+            Target::Unavailable(reason) => return Ok(FeedOpened::Unavailable { reason }),
+            Target::Route { url, client, hub_id } => (url, client, hub_id),
+        };
+        match client.resolve_feed(self.me(), &hub_id, slug).await? {
+            Resolved::Missing if create => {
+                self.store().pending_feed(&url, &hub_id, slug, name)?;
+                self.opened(&hub_id, slug)
+            }
+            Resolved::Missing => Ok(FeedOpened::Missing),
+            Resolved::Gone => self.gone(&hub_id, slug),
+            Resolved::Found(h) => {
+                self.store().hear_feed_head(&url, &hub_id, &h)?;
+                let st = h.feed.state.clone();
+                let listed = st.as_ref().is_some_and(|s| s.listed || s.mode == "subscribe");
+                if !listed {
+                    let rev = st.map(|s| s.rev).unwrap_or_else(|| "0".into());
+                    self.list_feed(&client, &hub_id, slug, rev).await?;
+                }
+                self.host.event(crate::engine::Event::Feeds);
+                self.opened(&hub_id, slug)
+            }
+        }
     }
 
     /// Put an inspected feed on the account's list (`state` with `listed`,
