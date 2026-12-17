@@ -4,7 +4,8 @@
 - 2026-12-17: The open feed (Hubchat 1.9.0, Mail hub feeds; B3). `FeedView.tsx` is a SIBLING of
   `Conversation.tsx`, not a mode of it: both take `Timeline.tsx` (the fit, the jump button, the day and divider
   rows), MessageView (a post drawn as a message through `lib/feedpost.ts`; a `feed` prop adds the sender line
-  and "Post removed", K24) and Composer (a `feed` prop). The timeline's scrollTop stays the follow-bottom
+  and "Post removed", K24) and Composer (a `feed` prop). A keystroke renders no row: FeedView's rows are a `useMemo` (as Conversation's msgRows,
+  user 2026-11-23) and SenderLine reads only `useContact`/`useHubs`, never `useSnap`. The timeline's scrollTop stays the follow-bottom
   module's alone. The rules are pure in `lib/feedview.ts` (runs, the divider's load under itself, the up jump,
   the texts). `api.feedOpen` means "the reader is looking now" and marks what it reads: call it only while the
   window is read (the layouts' `reading`), once per return, never at a restore behind other windows (K35),
