@@ -9,7 +9,7 @@
 // URL parameters: ?feeds=0 (office has no feeds), ?feedgone=build (the operator removed #build), ?feedlive=1 (a post
 // in #shop-app every 40 s).
 import type { Api, Feed, FeedFile, FeedLoaded, FeedOpened, FeedPost, FeedRef, FeedTimeline, HcEvent, HubStatus, PictureRecord } from "../api";
-import { feedKey, feedLink, feedMention, feedOf, validFeedSlug } from "./feedkey";
+import { feedKey, feedLink, feedMention, feedOf, validFeedSlug } from "./feedkey.ts";
 
 export const MOCK_FEEDS_HUB_ID = "96f6f426-1c2b-4d5e-9f00-7a1b2c3d4e5f";
 const PAGE = 32, MAX = 256;
