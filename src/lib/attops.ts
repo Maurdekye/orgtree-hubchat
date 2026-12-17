@@ -53,10 +53,10 @@ const onScreen = (m: Message): Promise<void> => new Promise((go) => {
   w.push(go);
 });
 
-/** A picture's bytes for its preview. A feed's waits for its post to be on screen; its call is coming (K24,
- *  `feedFilePreview`): until then it fails and the file's card shows in its place. */
+/** A picture's bytes for its preview. A feed's waits for its post to be on screen, then comes through
+ *  `feedFilePreview`, the chat call's twin (K24). */
 export const attPreview = (m: Message, a: Attachment): Promise<ArrayBuffer> =>
-  inFeed(m) ? onScreen(m).then(() => Promise.reject(new Error("Feeds: a picture's preview isn't built yet."))) : api.attachmentPreview(m.id, a.local_id);
+  inFeed(m) ? onScreen(m).then(() => api.feedFilePreview(m.peer, m.id, a.local_id)) : api.attachmentPreview(m.id, a.local_id);
 
 /** Call `f` when the chat (or feed) the message is in changes. */
 export const attOnChange = (m: Message, f: () => void): (() => void) => (inFeed(m) ? onFeedChange(m.peer, f) : onChatChange(m.peer, f));
