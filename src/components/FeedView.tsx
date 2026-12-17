@@ -325,7 +325,7 @@ export function FeedView({ feedKey: key, reading, onBack, onOpenAddr, onContactI
           <div className="who" onClick={onFeedInfo} role="button" tabIndex={0} title="Feed info" onKeyDown={pressKeys(onFeedInfo)}>
             {avatar}
             <div className="t">
-              <span className="n"><span className="ell">{title}</span></span>
+              <span className="n"><span className="ell">{title}</span>{f?.name ? <span className="slug">#{f.slug}</span> : null}</span>
               <span className="s">{status}{hubLabel ? " · via " + hubLabel : ""}</span>
             </div>
           </div>
