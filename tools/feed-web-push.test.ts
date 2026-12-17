@@ -27,7 +27,7 @@ test("a feed whose unread posts were read closes its hf-<slug> notification", ()
   const first = feedTagsToClose(new Map(), [feed("h", "shop-app", 3)], 1);
   assert.deepEqual(first.tags, [], "nothing read yet");
   const read = feedTagsToClose(first.next, [feed("h", "shop-app", 0)], 1);
-  assert.deepEqual(read.tags, ["hf-shop-app"]);
+  assert.deepEqual(read.tags, ["hf-shop-app", "hf-many"], "its only subscribed feed read: hf-many too; a chat is unread, so hc-new stays");
   const again = feedTagsToClose(read.next, [feed("h", "shop-app", 0)], 1);
   assert.deepEqual(again.tags, [], "only when it drops to 0, not on every later change");
 });

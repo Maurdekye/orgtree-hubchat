@@ -59,7 +59,7 @@ test("'N unread since you last looked' stands above the oldest loaded post that 
 });
 
 test("the line is left out where the divider already stands right above the same post (lead question mae83a950a7a1, option A)", () => {
-  const rows = feedRows({ unread_behind: 68, posts: [post({ at: at(12, 31), was_unread: true }), post({ at: at(12, 40), was_unread: true })] });
+  const rows = feedRows({ unread_behind: 68, posts: [post({ at: at(12, 31), was_unread: true }), post({ at: at(12, 34), was_unread: true })] });
   assert.deepEqual(kinds(rows), ["divider", "day", "P", "p"]);
 });
 
