@@ -15,7 +15,7 @@ import { api, type Contact, type Feed, type FeedRef, type HubStatus, type Messag
 import { mockApi } from "../src/lib/mock";
 import { FEED_REASONS } from "../src/lib/feedRefs";
 
-declare global { interface Window { feedsB2Result?: { platform: string; view: string; checks: { name: string; ok: boolean; detail?: unknown }[]; calls: string[] }; feedsB2Error?: string; feedsB2WantTab?: boolean } }
+declare global { interface Window { feedsB2Result?: { platform: string; view: string; checks: { name: string; ok: boolean; detail?: unknown }[]; calls: string[] }; feedsB2Error?: string; feedsB2WantForce?: boolean } }
 const settle = () => new Promise<void>((r) => setTimeout(r, 70));
 const settled = async (n = 4) => { for (let i = 0; i < n; i++) await settle(); };
 
@@ -175,17 +175,18 @@ async function run() {
     check("tapping a chip that can't open says why once, as a sentence", JSON.stringify(toasts()) === JSON.stringify(["No feed with that name on your hubs."]) && !calls.some((c) => c.startsWith("openFeed:")), { toasts: toasts(), calls });
   } else if (platform === "desktop" && view === "chip-focus") {
     const shop = chip(SHOP);
-    // as a keyboard focuses it: a script's focus() is not :focus-visible here, so the element just before the chip in
-    // the tab order takes focus and the runner presses Tab once in this offscreen window (feeds-b2-electron.cjs)
-    const tabbable = [...document.querySelectorAll<HTMLElement>("a[href], button, input, textarea, select, [tabindex]")].filter((e) => e.tabIndex >= 0 && !(e as HTMLButtonElement).disabled && e.getClientRects().length > 0);
-    const before = shop ? tabbable[tabbable.indexOf(shop) - 1] : undefined;
-    before?.focus();
-    window.feedsB2WantTab = true;
-    for (let i = 0; i < 100 && document.activeElement !== shop; i++) await settle();
-    window.feedsB2WantTab = false;
+    // as a keyboard focuses it. An offscreen window in Session 0 never holds the OS focus, so neither a script's
+    // focus() nor a real Tab makes the chip :focus-visible there: the chip takes focus by script, and the runner forces
+    // its :focus and :focus-visible states through DevTools (CSS.forcePseudoState; feeds-b2-electron.cjs), in this window
+    // only. The check reads what the browser computes under that state.
+    shop?.focus();
+    shop?.setAttribute("data-b2-force", "");
+    window.feedsB2WantForce = true;
+    for (let i = 0; i < 100 && !(shop && getComputedStyle(shop).outlineStyle === "none" && getComputedStyle(shop).backgroundColor === cssVar("--accent")); i++) await settle();
+    window.feedsB2WantForce = false;
     await settled(2);
     const s = shop && getComputedStyle(shop), inner = shop && getComputedStyle(shop, "::before");
-    check("a focused chip: the focus ring follows its pointed outline, in the accent (an outline would be cut by the clip)", !!shop && document.activeElement === shop && shop.matches(":focus-visible") && s!.outlineStyle === "none" && s!.backgroundColor === cssVar("--accent") && inner!.top === "2px",
+    check("a focused chip: the focus ring follows its pointed outline, in the accent (an outline would be cut by the clip)", !!shop && document.activeElement === shop && s!.outlineStyle === "none" && s!.backgroundColor === cssVar("--accent") && inner!.top === "2px",
       s && { active: document.activeElement === shop, visible: shop!.matches(":focus-visible"), outline: s.outlineStyle, bg: s.backgroundColor, inset: inner!.top });
     // left focused for the capture
   } else if (platform === "desktop" && view === "previews") {

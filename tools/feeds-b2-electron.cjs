@@ -1,7 +1,7 @@
 // Offscreen Electron for tools/proof-feeds-b2.mjs: each view loads the mounted fixture (tools/feeds-b2-entry.tsx),
 // collects its checks, and (green) captures it, in dark and light. Muted, every permission (clipboard included)
 // denied, http(s) blocked, input only to these offscreen windows. Records the Windows session of this process and of
-// each renderer (both must be Session 0). The one key press (chip-focus asks for a Tab) goes to that offscreen window. HUBCHAT_PROOF_PHASE=red expects exactly the failures listed for the source
+// each renderer (both must be Session 0). chip-focus's forced focus state (DevTools) applies to that offscreen window only. HUBCHAT_PROOF_PHASE=red expects exactly the failures listed for the source
 // before the piece under test (HUBCHAT_PROOF_RED names which list).
 const fs=require('node:fs'),path=require('node:path'),{execFileSync}=require('node:child_process');const{app,BrowserWindow,session}=require('electron');
 const out=process.env.HUBCHAT_RENDERER_OUT,red=process.env.HUBCHAT_PROOF_PHASE==='red',redSet=process.env.HUBCHAT_PROOF_RED||'';
@@ -192,8 +192,9 @@ app.whenReady().then(async()=>{
     win.webContents.setAudioMuted(true);
     const query={platform,view,theme};for(const kv of extra.split('&').filter(Boolean)){const [k,v]=kv.split('=');query[k]=v;}
     await win.loadFile(path.join(out,platform+'.html'),{query});
-    // a view that asks for a key press (chip-focus): one Tab, as input to this offscreen window only
-    let tabs=0;const tabber=setInterval(async()=>{try{if(tabs<3&&win&&!win.isDestroyed()&&await win.webContents.executeJavaScript('window.feedsB2WantTab===true')){tabs++;win.webContents.focus();win.webContents.sendInputEvent({type:'keyDown',keyCode:'Tab'});win.webContents.sendInputEvent({type:'keyUp',keyCode:'Tab'});}}catch{}},150);
+    // a view that asks for a forced focus state (chip-focus): DevTools forces :focus and :focus-visible on its marked element,
+    // in this offscreen window only (it never holds the OS focus, so no key press makes an element :focus-visible here)
+    let forced=0;const forcer=setInterval(async()=>{try{if(forced===0&&win&&!win.isDestroyed()&&await win.webContents.executeJavaScript('window.feedsB2WantForce===true')){forced=1;const d=win.webContents.debugger;d.attach('1.3');await d.sendCommand('DOM.enable');await d.sendCommand('CSS.enable');const {root}=await d.sendCommand('DOM.getDocument');const {nodeId}=await d.sendCommand('DOM.querySelector',{nodeId:root.nodeId,selector:'[data-b2-force]'});await d.sendCommand('CSS.forcePseudoState',{nodeId,forcedPseudoClasses:['focus','focus-visible']});forced=2;}}catch(e){forced=-1;console.error('forcePseudoState: '+(e&&e.message));}},150);
     const r=await win.webContents.executeJavaScript(`(async()=>{
      document.documentElement.className='theme-'+${JSON.stringify(theme)};
      const deadline=performance.now()+25000;
@@ -201,7 +202,7 @@ app.whenReady().then(async()=>{
      await document.fonts.ready;await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));await new Promise(r=>setTimeout(r,120));
      return window.feedsB2Result;
     })()`);
-    clearInterval(tabber);r.tabs=tabs;
+    clearInterval(forcer);r.forced=forced;
     r.theme=theme;r.session={main:sessionOf(process.pid),renderer:sessionOf(win.webContents.getOSProcessId())};
     const key=platform+'/'+view,failed=r.checks.filter(c=>!c.ok).map(c=>c.name).sort();
     r.verdict=red?JSON.stringify(failed)===JSON.stringify([...((expectedRed[redSet]||{})[key]||[])].sort()):failed.length===0;
