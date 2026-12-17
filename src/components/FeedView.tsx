@@ -65,14 +65,15 @@ export function FeedView({ feedKey: key, reading, onBack, onOpenAddr, onContactI
   const title = f ? feedTitle(f) : "";
   const me = snap.state?.me?.address ?? null;
 
-  // the window opened, or came back to the front: the core reads the newest page when it isn't current (that read
-  // marks what it returns), as a chat re-reads on focus
-  useEffect(() => { void api.feedOpen(key).catch((e) => toast(errText(e))); }, [key]);
+  // K35: feedOpen means "the reader is looking at this feed now" (the core reads the newest page when its copy isn't
+  // current, a read that marks what it returns, and records the visit): only while the window is read, once when the
+  // feed opens read or when reading first starts, and again on each return to reading; never in a window nobody reads
+  const wasReading = useRef(false);
+  useEffect(() => { wasReading.current = false; }, [key]);
   useEffect(() => {
-    const back = () => { void api.feedOpen(key).catch(() => {}); };
-    window.addEventListener("focus", back);
-    return () => window.removeEventListener("focus", back);
-  }, [key]);
+    if (reading && !wasReading.current) void api.feedOpen(key).catch((e) => toast(errText(e)));
+    wasReading.current = reading;
+  }, [key, reading]);
 
   // each post's message; one that didn't change keeps its object across re-reads, so its row doesn't re-render
   const lastMsgs = useRef<Map<string, Message> | undefined>(undefined);
