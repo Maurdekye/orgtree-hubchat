@@ -1457,4 +1457,38 @@ mod tests {
         assert!(s.put_newest_page(ID, "build", &page(newest, 39, 0, Some("B40")), ME).unwrap().restarted);
         assert!(s.owed_feed_marks(ID, "build", 100).unwrap().is_empty(), "a post no longer cached");
     }
+
+    /// The rule agreed with B4 (m69cbc936fd7d) for a post that leaves the
+    /// cache (it isn't removed on the hub): its file rows go, except one with
+    /// a running download or a finished local copy; its failed-file notices
+    /// go, except one still owed (K30); its pending reactions stay (they hold
+    /// their retry keys). When the feed leaves the list, what was kept for
+    /// posts no longer cached goes too.
+    #[test]
+    fn a_post_leaving_the_cache_keeps_only_a_local_copy_an_owed_notice_and_its_pending_reactions() {
+        let s = store();
+        s.hear_feed(HUB, ID, &feed("build", "off", true)).unwrap();
+        s.put_posts(ID, "build", &[post("build", 5, ORG, Some(true))], Came::Read, ME).unwrap();
+        s.with(|c| {
+            c.execute_batch(&format!(
+                "DELETE FROM feed_files WHERE post_id='p5';
+                 INSERT INTO feed_files(local_id, hub_id, slug, post_id, position, name, bytes, state) VALUES('f-plain', '{ID}', 'build', 'p5', 0, 'a.txt', 1, 'remote');
+                 INSERT INTO feed_files(local_id, hub_id, slug, post_id, position, name, bytes, state, local_path) VALUES('f-saved', '{ID}', 'build', 'p5', 1, 'b.txt', 1, 'done', 'C:/x/b.txt');
+                 INSERT INTO feed_transfer_failures(hub_id, slug, post_id, pending, delivered) VALUES('{ID}', 'build', 'p5', 1, 0);
+                 INSERT INTO feed_pending_reactions(hub_id, slug, post_id, emoji, op, op_key) VALUES('{ID}', 'build', 'p5', 'x', 'add', 'k1');"
+            ))
+        })
+        .unwrap();
+        let count = |s: &Store, sql: &str| -> i64 { s.with(|c| c.query_row(sql, [], |r| r.get(0))).unwrap() };
+        let newest: Vec<HubFeedPost> = (40..=43).map(|n| post("build", n, ORG, Some(true))).collect();
+        assert!(s.put_newest_page(ID, "build", &page(newest, 39, 0, Some("B40")), ME).unwrap().restarted);
+        assert_eq!(count(&s, "SELECT COUNT(*) FROM feed_posts WHERE id='p5'"), 0, "5 left the cache");
+        let kept: Vec<String> = s.with(|c| c.prepare("SELECT local_id FROM feed_files WHERE post_id='p5' ORDER BY local_id")?.query_map([], |r| r.get(0))?.collect()).unwrap();
+        assert_eq!(kept, ["f-saved"], "a finished local copy stays");
+        assert_eq!(count(&s, "SELECT COUNT(*) FROM feed_transfer_failures WHERE post_id='p5'"), 1, "the owed notice stays");
+        assert_eq!(count(&s, "SELECT COUNT(*) FROM feed_pending_reactions WHERE post_id='p5'"), 1, "the pending reaction stays");
+        s.heard_feed_state(ID, "build", false, false, "9").unwrap();
+        assert_eq!(count(&s, "SELECT COUNT(*) FROM feed_files WHERE post_id='p5'"), 0, "out of the list: the kept file row goes");
+        assert_eq!(count(&s, "SELECT COUNT(*) FROM feed_pending_reactions WHERE post_id='p5'"), 0);
+    }
 }
