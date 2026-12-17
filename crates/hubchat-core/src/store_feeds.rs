@@ -608,6 +608,10 @@ pub struct FeedWindow {
     pub rev: String,
     /// resolve's change position at the last newest read (K45).
     pub read_changes: Option<String>,
+    /// The older edge's `unread_cursor` (A3): the next unread posts aren't right behind.
+    pub unread_cursor: Option<String>,
+    /// The lowest post of the page that set the older edge.
+    pub edge_lo: Option<i64>,
 }
 
 /// What putting the newest page did.
@@ -684,6 +688,8 @@ impl Store {
                 subscribed,
                 rev,
                 read_changes,
+                unread_cursor,
+                edge_lo,
             }))
         })
     }
@@ -980,6 +986,81 @@ impl Store {
     pub(crate) fn with_gap_for_test(&self, hub_id: &str, slug: &str, above: i64, floor: i64, cursor: &str) {
         self.with(|c| c.execute("INSERT INTO feed_gaps(hub_id, slug, above, floor, cursor) VALUES(?1, ?2, ?3, ?4, ?5)", params![hub_id, slug, above, floor, cursor]))
             .unwrap();
+    }
+
+    /// The divider and the jump from the store: when cached posts below the
+    /// floor hold an unread one (delivered, not shown yet), the window comes
+    /// down to the oldest unread post of the newest such run (at most `cap`
+    /// posts of it). Returns how many posts joined the window and that post;
+    /// None when no cached post below the floor is unread.
+    pub fn feed_restore_unread(&self, hub_id: &str, slug: &str, me: &str, cap: usize) -> Result<Option<(u64, String)>> {
+        let _ = crate::engine::engine_feeds::not_built;
+        Ok(None)
+    }
+
+    /// Before the divider or a jump reads from the hub: every trimmed post
+    /// comes back first (they lie between the window and the older edge).
+    /// Returns how many joined the window.
+    pub fn feed_restore_all(&self, hub_id: &str, slug: &str) -> Result<u64> {
+        let _ = crate::engine::engine_feeds::not_built;
+        Ok(0)
+    }
+
+    /// A page the divider or a jump read (it marked them): as an older page,
+    /// and with `skipped` (the older edge's `before_cursor`, when the read went
+    /// through `unread_cursor`) the read posts between it and the window stay
+    /// behind a dashed line: a skipped stretch below the window's oldest post,
+    /// filled later from that cursor (design 5.3, contract A3).
+    pub fn put_unread_page(&self, hub_id: &str, slug: &str, page: &FeedReadPage, me: &str, skipped: Option<&str>) -> Result<PutPosts> {
+        let _ = crate::engine::engine_feeds::not_built;
+        Ok(PutPosts::default())
+    }
+
+    /// The skipped stretch whose dashed line stands above post `above_id`:
+    /// (its upper post's seq, the newest seq of the stretch below it, the
+    /// cursor that fills it).
+    pub fn feed_gap_of(&self, hub_id: &str, slug: &str, above_id: &str) -> Result<Option<(i64, i64, String)>> {
+        let _ = crate::engine::engine_feeds::not_built;
+        Ok(None)
+    }
+
+    /// Every skipped stretch of a feed, the newest first.
+    pub fn feed_gaps(&self, hub_id: &str, slug: &str) -> Result<Vec<(i64, i64, String)>> {
+        let _ = crate::engine::engine_feeds::not_built;
+        Ok(vec![])
+    }
+
+    /// A page that fills the skipped stretch below post `above` (it marked
+    /// them; they had been read). The stretch is filled when the page reaches
+    /// the stretch below it or the start; otherwise its line moves down to the
+    /// page's oldest post, with the page's cursor. Returns what was put and,
+    /// unless filled, the stretch's new (above, cursor).
+    pub fn put_gap_page(&self, hub_id: &str, slug: &str, above: i64, page: &FeedReadPage, me: &str) -> Result<(PutPosts, Option<(i64, String)>)> {
+        let _ = crate::engine::engine_feeds::not_built;
+        Ok((PutPosts::default(), None))
+    }
+
+    /// Where a cached post is: its seq, and whether the window shows it
+    /// (at or above the floor). None: not cached.
+    pub fn feed_post_place(&self, hub_id: &str, slug: &str, id: &str) -> Result<Option<(i64, bool)>> {
+        let _ = crate::engine::engine_feeds::not_built;
+        Ok(None)
+    }
+
+    /// The window comes down to `seq` (a trimmed post revealed). Returns how
+    /// many posts joined it.
+    pub fn feed_lower_floor(&self, hub_id: &str, slug: &str, seq: i64) -> Result<u64> {
+        let _ = crate::engine::engine_feeds::not_built;
+        Ok(0)
+    }
+
+    /// K47: subscribe's page never carries `unread_cursor`. When it ended at
+    /// the same post as the window's older edge, the cursor that edge had
+    /// stays valid (A3: "Ordinary read marks and new posts do not invalidate
+    /// the boundary") and is kept.
+    pub fn keep_edge_unread_cursor(&self, hub_id: &str, slug: &str, cursor: &str, edge_lo: i64) -> Result<()> {
+        let _ = crate::engine::engine_feeds::not_built;
+        Ok(())
     }
 
     /// A read cursor's scope changed (409, A3): the older edge is unknown

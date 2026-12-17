@@ -75,6 +75,11 @@ impl Engine {
             "hc_feed_timeline" => Ok(json!(self.feed_timeline(text("key")?)?)),
             "hc_feed_open" => Ok(json!(self.feed_open(text("key")?)?)),
             "hc_feed_load_older" => Ok(json!(self.feed_load_older(text("key")?).await?)),
+            "hc_feed_load_unread" => Ok(json!(self.feed_load_unread(text("key")?).await?)),
+            "hc_feed_jump" => Ok(json!(self.feed_jump(text("key")?).await?)),
+            "hc_feed_show_skipped" => Ok(json!(self.feed_show_skipped(text("key")?, text("above")?).await?)),
+            "hc_feed_reveal" => Ok(json!(self.feed_reveal(text("key")?, text("id")?).await?)),
+            "hc_feed_subscribe" => Ok(json!(self.feed_subscribe(text("key")?).await?)),
             "hc_feed_trim" => {
                 let keep = _args.get("keep").and_then(Value::as_u64).ok_or_else(|| Error::Invalid(format!("{cmd}: `keep` is missing")))?;
                 self.feed_trim(text("key")?, keep as usize).map(|()| Value::Null)
@@ -488,17 +493,25 @@ impl Engine {
         let did = self.store().put_newest_page(hub_id, slug, &page, &me)?;
         self.store().feed_op_done(&op)?;
         let mut put = did.put;
-        if let (true, Some(cursor)) = (did.below > 0, page.before_cursor.as_deref()) {
-            let above = page.posts.iter().filter(|p| p.feed_id == slug).map(|p| p.seq as i64).min().unwrap_or(0);
-            let limit = did.below.min(max.unwrap_or(PAGE as u32) as u64) as u32;
-            let (again, op) = self.read_page(client, hub_id, slug, Some(cursor), Some(limit), "again").await?;
-            let p = self.store().put_reread_page(hub_id, slug, &again, above, &me)?;
-            self.store().feed_op_done(&op)?;
-            put.added += p.added;
-            put.were_unread += p.were_unread;
-        }
+        let p = self.read_below(client, hub_id, slug, &page, did.below, max).await?;
+        put.added += p.added;
+        put.were_unread += p.were_unread;
         self.store().set_read_changes(hub_id, slug, changes)?;
         Ok((did.restarted, put))
+    }
+
+    /// K45: a newest page that joined the window is followed by one page for
+    /// the `below` posts the window holds under it (at most the hub's `max`).
+    async fn read_below(&self, client: &crate::HubClient, hub_id: &str, slug: &str, page: &FeedReadPage, below: u64, max: Option<u32>) -> Result<crate::store::PutPosts> {
+        let (Some(cursor), true) = (page.before_cursor.as_deref(), below > 0) else {
+            return Ok(crate::store::PutPosts::default());
+        };
+        let above = page.posts.iter().filter(|p| p.feed_id == slug).map(|p| p.seq as i64).min().unwrap_or(0);
+        let limit = below.min(max.unwrap_or(PAGE as u32) as u64) as u32;
+        let (again, op) = self.read_page(client, hub_id, slug, Some(cursor), Some(limit), "again").await?;
+        let put = self.store().put_reread_page(hub_id, slug, &again, above, &self.me().address())?;
+        self.store().feed_op_done(&op)?;
+        Ok(put)
     }
 
     /// K48: a subscribed feed's older edge, from `subscribe` with `limit: 0`
@@ -682,6 +695,60 @@ impl Engine {
         Ok(FeedLoaded { added: put.added, were_unread: put.were_unread, land: None })
     }
 
+    /// `feedLoadUnread`: the divider. The next page of unread posts under it:
+    /// cached unread posts below the floor first; then one ordinary read
+    /// through the older edge's `unread_cursor` (read posts between stay
+    /// behind a dashed line) or its `before_cursor`. Marks what it loads.
+    pub async fn feed_load_unread(&self, key: &str) -> Result<FeedLoaded> {
+        let _ = crate::engine::engine_feeds::not_built;
+        Err(not_built("hc_feed_load_unread"))
+    }
+
+    /// `feedJump`: the jump button. The next unread block, a page at a time,
+    /// at most `JUMP` posts a press; `land` is its oldest unread post loaded.
+    /// Everything it loads is read (A8 3).
+    pub async fn feed_jump(&self, key: &str) -> Result<FeedLoaded> {
+        let _ = crate::engine::engine_feeds::not_built;
+        Err(not_built("hc_feed_jump"))
+    }
+
+    async fn load_unread(&self, key: &str, jump: bool) -> Result<FeedLoaded> {
+        let _ = crate::engine::engine_feeds::not_built;
+        Err(not_built("hc_feed_load_unread"))
+    }
+
+    /// `feedShowSkipped`: "Earlier posts you've read · Show" above post
+    /// `above`: ordinary pages from the kept cursor until they reach the
+    /// stretch below (contract A3), at most `FILL_PAGES` a press; the line
+    /// moves down with what is left. Marks what it loads (all read before).
+    pub async fn feed_show_skipped(&self, key: &str, above: &str) -> Result<FeedLoaded> {
+        let _ = crate::engine::engine_feeds::not_built;
+        Err(not_built("hc_feed_show_skipped"))
+    }
+
+    /// `feedReveal`: a quote's target that isn't loaded. Loaded: land on it.
+    /// Trimmed: the window comes down to it. Otherwise the skipped stretches,
+    /// newest first, then older pages from the edge, at most `REVEAL_PAGES`
+    /// reads in all; `land` is the post once loaded, else null. Marks what
+    /// it loads.
+    pub async fn feed_reveal(&self, key: &str, id: &str) -> Result<FeedLoaded> {
+        let _ = crate::engine::engine_feeds::not_built;
+        Err(not_built("hc_feed_reveal"))
+    }
+
+    /// `feedSubscribe` (K47): `subscribe` with `unread_only: false`, `limit`
+    /// 32: the newest page up to H, so nothing falls between the window and
+    /// the first delivered post; the window's `unread_cursor` stays when the
+    /// page ended at its older edge. Then `resolve` for the state and the
+    /// start (A4), and, with unread posts behind, the divider's load once: the
+    /// newest unread block comes in behind its dashed line. If that second
+    /// step fails the subscription stands and the divider is there to tap.
+    /// `land` is null: the reader's place stays.
+    pub async fn feed_subscribe(&self, key: &str) -> Result<FeedLoaded> {
+        let _ = crate::engine::engine_feeds::not_built;
+        Err(not_built("hc_feed_subscribe"))
+    }
+
     /// `feedUnsubscribe`: the feed stays in the list, inspected (`state`
     /// `mode: off`, K28). Delivery's cursor goes with the subscription (K4).
     pub async fn feed_unsubscribe(&self, key: &str) -> Result<()> {
@@ -744,6 +811,33 @@ enum StateEnd {
 
 /// A page the window loads (design 5.3: 32 posts).
 const PAGE: usize = 32;
+/// The most a jump loads in one press (design 5.3: 256 posts).
+const JUMP: usize = 256;
+/// The most reads one jump makes (a page can be short: the hub's size bound).
+const JUMP_PAGES: usize = 16;
+/// The most reads one "Show" of a skipped stretch makes; the line moves down with the rest.
+const FILL_PAGES: usize = 8;
+/// The most reads one `feedReveal` makes looking for a quoted post.
+const REVEAL_PAGES: usize = 8;
+
+/// The top of the unread block a jump is loading, walking down from the
+/// newest post it loaded: the oldest unread post reached before a read one
+/// (own posts don't break a block), and whether a read one was reached.
+fn block_top(loaded: &mut [(u64, String, Option<bool>, bool)]) -> (Option<String>, bool) {
+    loaded.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut land = None;
+    for (_, id, read, own) in loaded.iter() {
+        if *own {
+            continue;
+        }
+        if *read == Some(false) {
+            land = Some(id.clone());
+        } else {
+            return (land, true);
+        }
+    }
+    (land, false)
+}
 
 /// What one load did (api.ts `FeedLoaded`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -1669,6 +1763,144 @@ mod open_tests {
         let lines: Vec<String> = hub.await.unwrap().iter().map(|s| s.line.split_whitespace().nth(1).unwrap_or("").split('?').next().unwrap_or("").to_owned()).collect();
         assert_eq!(lines, ["/api/feeds/resolve", "/api/feeds/mark_read"].map(|l| l.to_owned()));
         assert_eq!(e.store.feed_window(ID, "build", &e.me().address()).unwrap().unwrap().rev, "3", "the hub's state was applied");
+        e.shutdown();
+    }
+
+    // ---- feedLoadUnread, feedJump, feedShowSkipped, feedReveal and feedSubscribe (design 5.3; contract A3; K47)
+
+    fn rp(posts: Vec<serde_json::Value>, more: u64, more_unread: u64, before: Option<&str>, unread: Option<&str>) -> crate::hub_feeds::FeedReadPage {
+        serde_json::from_value(json!({ "posts": posts, "more": more, "more_unread": more_unread, "before_cursor": before, "unread_cursor": unread })).unwrap()
+    }
+
+    fn pages(posts: impl IntoIterator<Item = (u64, bool)>) -> Vec<serde_json::Value> {
+        posts.into_iter().map(|(n, read)| page_post(n, read)).collect()
+    }
+
+    fn skipped_above(e: &Engine, key: &str) -> Vec<String> {
+        e.feed_timeline(key).unwrap().posts.iter().filter(|p| p.skipped_above).map(|p| p.seq.clone()).collect()
+    }
+
+    /// The divider: one ordinary read through `unread_cursor` (the next
+    /// unread posts aren't right behind); the read posts between stay behind
+    /// the dashed line, which `feedShowSkipped` fills from the kept cursor.
+    #[tokio::test]
+    async fn the_divider_skips_read_posts_behind_a_dashed_line_and_show_fills_them() {
+        let e = test_engine();
+        let (url, hub) = mock_hub(vec![
+            (200, json!({ "posts": pages([(8, false), (9, false), (10, false)]), "more": 7, "more_unread": 2, "before_cursor": "B8" })),
+            (200, json!({ "posts": pages((11..=19).map(|n| (n, true))), "more": 10, "more_unread": 2, "before_cursor": "B11" })),
+        ])
+        .await;
+        attach_hub(&e, &url, true);
+        let key = listed(&e, &url);
+        let me = e.me().address();
+        e.store.put_newest_page(ID, "build", &rp(pages([(20, true), (21, true)]), 19, 5, Some("B20"), Some("U10")), &me).unwrap();
+        let t = e.feed_timeline(&key).unwrap();
+        assert_eq!((t.unread_behind, t.unread_skips), (5, true));
+        assert_eq!(e.feed_load_unread(&key).await.unwrap(), FeedLoaded { added: 3, were_unread: 3, land: None });
+        assert_eq!(seqs_of(&e, &key), ["8", "9", "10", "20", "21"]);
+        assert_eq!(skipped_above(&e, &key), ["20"], "the dashed line stands above 20");
+        let t = e.feed_timeline(&key).unwrap();
+        assert_eq!((t.unread_behind, t.unread_skips), (2, false), "the divider moves up with what is left");
+        assert_eq!(e.feed_show_skipped(&key, "p20").await.unwrap().added, 9);
+        assert_eq!(seqs_of(&e, &key), (8..=21).map(|n| n.to_string()).collect::<Vec<_>>());
+        assert!(skipped_above(&e, &key).is_empty(), "the stretch is filled: 11 follows 10");
+        let seen = hub.await.unwrap();
+        let cursors: Vec<_> = seen.iter().map(|s| s.body["cursor"].clone()).collect();
+        assert_eq!(cursors, [json!("U10"), json!("B20")]);
+        assert_eq!(e.store.feed_ops_held().unwrap(), 0);
+        e.shutdown();
+    }
+
+    /// The jump button: the next unread block a page at a time (at most 256
+    /// posts a press), landing on its oldest unread post; everything loaded
+    /// is read.
+    #[tokio::test]
+    async fn a_jump_loads_the_unread_block_page_by_page_and_lands_on_its_top() {
+        let e = test_engine();
+        let (url, hub) = mock_hub(vec![
+            (200, json!({ "posts": pages((8..=39).map(|n| (n, false))), "more": 7, "more_unread": 6, "before_cursor": "B8" })),
+            (200, json!({ "posts": pages([(1, false), (2, false), (3, false), (4, true), (5, false), (6, false), (7, false)]), "more": 0, "more_unread": 0 })),
+        ])
+        .await;
+        attach_hub(&e, &url, true);
+        let key = listed(&e, &url);
+        e.store.put_newest_page(ID, "build", &rp(pages([(40, true), (41, true)]), 39, 38, Some("B40"), None), &e.me().address()).unwrap();
+        let did = e.feed_jump(&key).await.unwrap();
+        assert_eq!(did, FeedLoaded { added: 39, were_unread: 38, land: Some("p5".into()) }, "the block runs from 39 down to 5; 4 was read");
+        let seen = hub.await.unwrap();
+        assert_eq!(seen.iter().map(|s| s.body["cursor"].clone()).collect::<Vec<_>>(), [json!("B40"), json!("B8")]);
+        assert_eq!(e.feed_timeline(&key).unwrap().unread_behind, 0);
+        e.shutdown();
+    }
+
+    /// A quote's target that isn't loaded: a trimmed post comes back from
+    /// the store; another is paged in from the older edge until it is there.
+    #[tokio::test]
+    async fn revealing_a_quoted_post_pages_back_until_it_is_loaded_and_a_trimmed_one_comes_from_the_store() {
+        let e = test_engine();
+        let (url, hub) = mock_hub(vec![(200, json!({ "posts": pages((12..=19).map(|n| (n, true))), "more": 11, "more_unread": 0, "before_cursor": "B12" }))]).await;
+        attach_hub(&e, &url, true);
+        let key = listed(&e, &url);
+        e.store.put_newest_page(ID, "build", &rp(pages([(20, true), (21, true)]), 19, 0, Some("B20"), None), &e.me().address()).unwrap();
+        assert_eq!(e.feed_reveal(&key, "p15").await.unwrap(), FeedLoaded { added: 8, were_unread: 0, land: Some("p15".into()) });
+        e.feed_trim(&key, 2).unwrap();
+        assert_eq!(e.feed_reveal(&key, "p13").await.unwrap(), FeedLoaded { added: 7, were_unread: 0, land: Some("p13".into()) }, "from the store");
+        assert_eq!(seqs_of(&e, &key), (13..=21).map(|n| n.to_string()).collect::<Vec<_>>());
+        assert_eq!(e.feed_reveal(&key, "p21").await.unwrap().land.as_deref(), Some("p21"), "loaded already");
+        assert_eq!(hub.await.unwrap().len(), 1);
+        e.shutdown();
+    }
+
+    /// K47: subscribe with `unread_only: false` (the newest page up to H, so
+    /// nothing falls between the window and delivery), then the divider's
+    /// load once: the newest unread block comes in behind one dashed line.
+    /// The window's `unread_cursor` is kept though the subscribe answer has none.
+    #[tokio::test]
+    async fn subscribing_brings_the_newest_page_then_the_first_unread_block_behind_a_dashed_line() {
+        let e = test_engine();
+        let (url, hub) = mock_hub(vec![
+            (200, json!({ "posts": pages([(20, true), (21, true), (22, false)]), "more": 19, "more_unread": 3, "before_cursor": "B20" })),
+            (200, head(true, "subscribe", "3", "22")),
+            (200, json!({ "posts": pages([(10, false), (11, false), (12, false)]), "more": 9, "more_unread": 0, "before_cursor": "B10" })),
+        ])
+        .await;
+        attach_hub(&e, &url, true);
+        let key = listed(&e, &url);
+        e.store.put_newest_page(ID, "build", &rp(pages([(20, true), (21, true)]), 19, 3, Some("B20"), Some("U12")), &e.me().address()).unwrap();
+        let did = e.feed_subscribe(&key).await.unwrap();
+        assert_eq!(did, FeedLoaded { added: 4, were_unread: 4, land: None }, "22 arrived since the last read; 10 to 12 behind the window");
+        let seen = hub.await.unwrap();
+        assert!(seen[0].line.starts_with("POST /api/feeds/subscribe "), "{}", seen[0].line);
+        assert_eq!(seen[0].body, json!({ "hub_id": ID, "feed_id": "build", "unread_only": false, "limit": 32 }));
+        assert!(seen[0].headers.contains("idempotency-key:"));
+        assert!(seen[1].line.starts_with("GET /api/feeds/resolve?"), "the state and the start come from resolve (A4)");
+        assert_eq!(seen[2].body["cursor"], json!("U12"));
+        assert_eq!(seqs_of(&e, &key), ["10", "11", "12", "20", "21", "22"]);
+        assert_eq!(skipped_above(&e, &key), ["20"]);
+        assert_eq!(e.feeds().unwrap()[0].state, "subscribed");
+        e.shutdown();
+    }
+
+    /// K47: when the divider's load fails, the subscription stands and the
+    /// divider is there to tap.
+    #[tokio::test]
+    async fn a_failed_second_step_leaves_the_feed_subscribed_with_its_divider() {
+        let e = test_engine();
+        let (url, hub) = mock_hub(vec![
+            (200, json!({ "posts": pages([(20, true), (21, true)]), "more": 19, "more_unread": 3, "before_cursor": "B20" })),
+            (200, head(true, "subscribe", "3", "21")),
+            (503, json!({ "code": "hub_busy", "detail": "busy" })),
+        ])
+        .await;
+        attach_hub(&e, &url, true);
+        let key = listed(&e, &url);
+        e.store.put_newest_page(ID, "build", &rp(pages([(20, true), (21, true)]), 19, 3, Some("B20"), Some("U12")), &e.me().address()).unwrap();
+        assert_eq!(e.feed_subscribe(&key).await.unwrap(), FeedLoaded::default());
+        assert_eq!(hub.await.unwrap().len(), 3);
+        assert_eq!(e.feeds().unwrap()[0].state, "subscribed");
+        let t = e.feed_timeline(&key).unwrap();
+        assert_eq!((t.unread_behind, t.unread_skips), (3, true));
         e.shutdown();
     }
 }
