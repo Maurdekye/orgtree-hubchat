@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api, type PictureCrop, type Thread } from "../api";
 import { Icon } from "../lib/icons";
 import { errText } from "../lib/native";
@@ -12,12 +12,14 @@ import { Modal, ModalHead, ThreadMark, usePlatform } from "./ui";
 
 const MAX_INPUT_BYTES = 5 * 1024 * 1024;
 
-export function ThreadPictureModal({ thread, onClose }: { thread: Thread; onClose: () => void }) {
-  const snap = useSnap();
+/** The picture editor of a thread and of a feed (one editor, UX symmetry): the current mark, a file chosen and its square
+ *  crop, Save and Remove. `save` stores the picture (data and crop) or clears it (null) and answers the toast's words;
+ *  `resetKey` starts it afresh for another target; `off` says why it can't change now. */
+export function PictureModal({ resetKey, kind, name, mark, hasPic, help, off, save, onClose }: {
+  resetKey: string; kind: "thread" | "feed"; name: string; mark: ReactNode; hasPic: boolean; help: string; off: string | null;
+  save: (data: string | null, crop?: PictureCrop) => Promise<string>; onClose: () => void;
+}) {
   const platform = usePlatform();
-  const owner = snap.state?.me?.address ?? null;
-  const hubs = snap.state?.hubs || [];
-  const off = threadPictureWhyNot(thread, hubs);
   const [selected, setSelected] = useState<{ data: string; preview: string; width: number; height: number } | null>(null);
   const [crop, setCrop] = useState<PictureCrop>({ x: 0.5, y: 0.5, size: 1 });
   const [busy, setBusy] = useState(false);
@@ -32,7 +34,7 @@ export function ThreadPictureModal({ thread, onClose }: { thread: Thread; onClos
     setError("");
     setBusy(false);
     return () => { intent.current++; };
-  }, [thread.key, thread.of]);
+  }, [resetKey]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -80,11 +82,9 @@ export function ThreadPictureModal({ thread, onClose }: { thread: Thread; onClos
     setBusy(true);
     setError("");
     try {
-      const rec = await api.setThreadPicture(thread.contact, thread.thread, thread.of, remove ? null : selected!.data, remove ? undefined : crop);
-      seedThreadPicture(owner, thread.contact, thread.thread, thread.of, rec);
-      await refreshThreads();
+      const said = await save(remove ? null : selected!.data, remove ? undefined : crop);
       if (request === intent.current) {
-        toast(remove ? "Thread picture removed" : "Thread picture saved");
+        toast(said);
         onClose();
       }
     } catch (e) {
@@ -94,22 +94,22 @@ export function ThreadPictureModal({ thread, onClose }: { thread: Thread; onClos
     }
   };
 
-  const hasPic = !!thread.picture?.sha256;
+  const title = kind === "thread" ? "Thread picture" : "Feed picture";
   const side = selected ? Math.min(selected.width, selected.height) * crop.size : 1;
   const body = (
     <div className="tpic-body">
       <div className="tpic-head-row">
-        <span className={"tpic-current" + (hasPic ? " has-pic" : "")}><ThreadMark t={thread} size="modal" /></span>
+        <span className={"tpic-current" + (hasPic ? " has-pic" : "")}>{mark}</span>
         <div className="tpic-meta">
-          <div className="tpic-name">{thread.thread}</div>
-          <div className="help">Static PNG, JPEG or WebP · up to 5 MiB and 16 megapixels. Visible to both sides of this thread.</div>
+          <div className="tpic-name">{name}</div>
+          <div className="help">{help}</div>
         </div>
       </div>
       <input
         ref={fileInput}
         type="file"
         hidden
-        aria-label="Choose thread picture"
+        aria-label={"Choose " + kind + " picture"}
         accept="image/png,image/jpeg,image/webp"
         disabled={busy || !!off}
         onChange={(e) => { void choose(e.currentTarget.files?.[0]); e.currentTarget.value = ""; }}
@@ -120,7 +120,7 @@ export function ThreadPictureModal({ thread, onClose }: { thread: Thread; onClos
           <SquareCrop key={selected.preview} src={selected.preview} width={selected.width} height={selected.height} value={crop} onChange={setCrop} disabled={busy} />
           <div className="tpic-preview-box" aria-label="Square crop preview">
             <img
-              alt="Selected thread picture crop"
+              alt={"Selected " + kind + " picture crop"}
               src={selected.preview}
               style={{
                 position: "absolute",
@@ -161,7 +161,7 @@ export function ThreadPictureModal({ thread, onClose }: { thread: Thread; onClos
       <>
         <div className="sheet-scrim" onClick={() => { if (!busy) onClose(); }} />
         <div className="dialog tpic-dialog" role="dialog" aria-modal="true" aria-labelledby="tpic-title">
-          <h4 id="tpic-title">{hasPic ? "Thread picture" : "Set thread picture"}</h4>
+          <h4 id="tpic-title">{hasPic ? title : "Set " + kind + " picture"}</h4>
           {body}
         </div>
       </>
@@ -169,9 +169,26 @@ export function ThreadPictureModal({ thread, onClose }: { thread: Thread; onClos
   }
   return (
     <Modal onClose={() => { if (!busy) onClose(); }} className="tpic-modal">
-      <ModalHead title={hasPic ? "Thread picture" : "Set thread picture"} onClose={busy ? undefined : onClose} />
+      <ModalHead title={hasPic ? title : "Set " + kind + " picture"} onClose={busy ? undefined : onClose} />
       <div className="modal-b">{body}</div>
     </Modal>
+  );
+}
+
+export function ThreadPictureModal({ thread, onClose }: { thread: Thread; onClose: () => void }) {
+  const snap = useSnap();
+  const owner = snap.state?.me?.address ?? null;
+  const hubs = snap.state?.hubs || [];
+  return (
+    <PictureModal resetKey={JSON.stringify([thread.key, thread.of])} kind="thread" name={thread.thread} mark={<ThreadMark t={thread} size="modal" />}
+      hasPic={!!thread.picture?.sha256} help="Static PNG, JPEG or WebP · up to 5 MiB and 16 megapixels. Visible to both sides of this thread."
+      off={threadPictureWhyNot(thread, hubs)} onClose={onClose}
+      save={async (data, crop) => {
+        const rec = await api.setThreadPicture(thread.contact, thread.thread, thread.of, data, crop);
+        seedThreadPicture(owner, thread.contact, thread.thread, thread.of, rec);
+        await refreshThreads();
+        return data === null ? "Thread picture removed" : "Thread picture saved";
+      }} />
   );
 }
 
