@@ -5,6 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { FEED_REASONS, feedChipHtml, feedChipView, parseFeedToken } from "../src/lib/feedRefs.ts";
+import * as feedRefs from "../src/lib/feedRefs.ts";
 import { HEX_MASK_URL } from "../src/lib/hexagon.ts";
 
 const read = (p: string) => readFileSync(new URL("../" + p, import.meta.url), "utf8").replace(/\r\n/g, "\n");
@@ -35,13 +36,13 @@ test("before the core answered there is no chip: the mention stays as written", 
   assert.equal(feedChipView(tok, undefined, hubName), null);
 });
 
-test("a feed that opens: its display name, else #slug; hover #slug, the hub, Open feed", () => {
+test("a feed that opens: its display name, else #slug; hover on one line, as every chip's: #slug · via the hub · Open feed", () => {
   const named = feedChipView(tok, ref({ name: "Shop app" }), hubName)!;
-  assert.deepEqual(named, { open: true, text: "Shop app", initialsOf: "Shop app", title: "#shop-app\nvia Studio\nOpen feed", key: ref({}).key, hub: "https://studio.example", slug: "shop-app" });
+  assert.deepEqual(named, { open: true, text: "Shop app", initialsOf: "Shop app", title: "#shop-app · via Studio · Open feed", key: ref({}).key, hub: "https://studio.example", slug: "shop-app" });
   const plain = feedChipView(tok, ref({}), hubName)!;
   assert.equal(plain.text, "#shop-app");
   assert.equal(plain.initialsOf, "shop-app", "initials come from the slug when there is no name");
-  assert.equal(plain.title, "#shop-app\nvia Studio\nOpen feed");
+  assert.equal(plain.title, "#shop-app · via Studio · Open feed");
 });
 
 test("a feed that can't open: muted, the reason on hover, opens nothing", () => {
@@ -100,9 +101,10 @@ test("the chip's outline: a stretched hexagon whose points have the hexagon's ow
   assert.equal(decl(outOffIn, "background"), "var(--out-dim)");
   assert.equal(decl(on, "cursor"), "pointer");
   assert.equal(decl(off, "cursor"), "default");
-  // the existing chip rules it must outweigh come before it in the file
-  const at = (sel: string) => css.indexOf(sel + " {");
-  for (const older of [".bubble a.oref.on", ".msg.out .bubble a.oref.on", ".msg.out .bubble a.oref"]) assert.ok(at(older) >= 0 && at(older) < css.indexOf(".bubble a.oref.fref.on"), older);
+  // in an outgoing bubble an open chip keeps the feed tint: the contact chip's `.msg.out .bubble a.oref.on` (color:
+  // inherit) is more specific than `.bubble a.oref.fref.on`, so the outgoing chip has its own rule (the mounted proof,
+  // tools/feeds-b2-entry.tsx, reads the computed colour)
+  assert.equal(decl(rules(css, ".msg.out .bubble a.oref.fref.on"), "color"), "var(--k-feed)");
 });
 
 test("inside the chip: the small hexagon avatar at text size, the name drawn by CSS, the token kept for copying", () => {
@@ -149,4 +151,15 @@ test("a click on a chip whose feed was removed meanwhile says so, in the core's 
   assert.equal(feedOpenFailText({ result: "gone" }), "This feed was removed by the hub's operator.", "not the missing words");
   assert.equal(feedOpenFailText({ result: "missing" }), FEED_REASONS.missing);
   assert.equal(feedOpenFailText({ result: "unavailable", reason: "The hub is offline." }), "The hub is offline.");
+});
+
+test("a reason shown as a toast is a sentence, as for contacts; the hover keeps the fixture's words", () => {
+  const toastText = (feedRefs as Record<string, unknown>).feedToastText as ((s: string) => string) | undefined;
+  assert.equal(typeof toastText, "function", "feedRefs.ts exports feedToastText");
+  assert.equal(toastText!(FEED_REASONS.missing), "No feed with that name on your hubs.");
+  assert.equal(toastText!(FEED_REASONS.no_hub), "Not on a hub you're connected to.");
+  assert.equal(toastText!(FEED_REASONS.ambiguous), "Matches more than one of your hubs.");
+  assert.equal(toastText!(FEED_REASONS.gone), FEED_REASONS.gone, "already a sentence");
+  assert.equal(toastText!("That feed's hub isn't connected on this device."), "That feed's hub isn't connected on this device.");
+  assert.equal(FEED_REASONS.missing, fixture._reasons.missing, "the fixture's words stay");
 });

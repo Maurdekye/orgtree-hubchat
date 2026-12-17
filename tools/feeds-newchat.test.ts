@@ -112,3 +112,7 @@ test("K34: the Name takes at most 48 characters; a longer text from the search b
   const { FEED_NAME_MAX } = await import("../src/lib/feedList.ts") as { FEED_NAME_MAX?: number };
   assert.equal(FEED_NAME_MAX, 48, "the input's maxLength comes from it");
 });
+
+test("the words when no connected hub has feeds", () => {
+  assert.equal(FEED_CREATE_NO_HUB, "None of your connected hubs has feeds yet (they need Mail hub 2.11.0 or later).");
+});

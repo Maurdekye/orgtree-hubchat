@@ -10,9 +10,10 @@ app.commandLine.appendSwitch('mute-audio');app.disableHardwareAcceleration();app
 app.on('window-all-closed',()=>{});
 const sessionOf=pid=>{try{return Number(execFileSync('powershell',['-NoProfile','-NonInteractive','-Command',`(Get-Process -Id ${pid}).SessionId`],{encoding:'utf8',windowsHide:true}).trim());}catch{return null;}};
 // [platform, view, extra query]
-const all=[['desktop','chip',''],['desktop','chip-menu',''],['desktop','chip-pending','hold=1'],['android','chip-tap',''],
+const all=[['desktop','chip',''],['desktop','chip-menu',''],['desktop','chip-pending','hold=1'],['desktop','chip-focus',''],['desktop','previews',''],['android','chip-tap',''],
  ['desktop','list',''],['desktop','list-remove',''],['desktop','rows',''],['desktop','rail',''],['android','list',''],
  ['desktop','newchat',''],['desktop','newchat-taken','q=design'],['desktop','newchat-one','onehub=1'],['android','newchat',''],
+ ['desktop','newchat-step',''],['desktop','newchat-step-one','onehub=1'],['android','newchat-step',''],['desktop','newchat-found','q=design'],['android','newchat-found','q=design'],
  ['desktop','composer',''],['android','composer','']];
 const views=only.length?all.filter(([p,v])=>only.includes(p+'/'+v)):all;
 // What the source before each piece fails, view by view (and nothing else).
@@ -127,6 +128,40 @@ const expectedRed={
    "the warning line names the chosen hub",
   ],
  },
+ // the lead's follow-ups (m6911df84c2bd) before their fixes: predicted, replaced by the observed set after the red run
+ followups:{
+  'desktop/chip':[
+   "a sent message's open chip shows its name in the feed tint, as a received one's",
+   "only the messages with feed mentions listen for the core's answers",
+   "the hover: #slug, via the hub, Open feed",
+  ],
+  'desktop/chip-focus':[
+   "a focused chip: the focus ring follows its pointed outline, in the accent (an outline would be cut by the clip)",
+  ],
+  'desktop/previews':[
+   "a reply's quote shows a feed mention as its name",
+   "message info lists a reply with its feed mention as a name",
+   "the reply banner shows a feed mention as its name",
+   "the forward summary shows a feed mention as its name",
+  ],
+  'android/chip-tap':[
+   "tapping a chip that can't open says why once, as a sentence",
+  ],
+  'desktop/list':[
+   "a feed row's preview is flat text, as a chat row's: no Markdown source",
+   "the last post as sender: text",
+  ],
+  'android/list':[
+   "a feed row's preview is flat text, as a chat row's: no Markdown source",
+   "the last post as sender: text",
+  ],
+  'desktop/list-remove':[
+   "its Remove is the danger button, as Remove hub's",
+  ],
+  'desktop/newchat-one':[
+   "Open it, when the feed doesn't open after all, says why",
+  ],
+ },
  // before the composer's feed list (Composer.tsx): observed at dca36c3 (+ edd17c2 d7fc2a3)
  composer:{
   'desktop/composer':[
@@ -145,7 +180,7 @@ const expectedRed={
   ],
  },
 };
-const shots={'desktop/chip':'desktop-chip','desktop/chip-menu':'desktop-chip-menu','android/chip-tap':'android-chip-tap','desktop/list':'desktop-list','desktop/list-remove':'desktop-list-remove','desktop/rail':'desktop-rail','android/list':'android-list','desktop/newchat-one':'desktop-newchat-taken','android/newchat':'android-newchat','desktop/composer':'desktop-composer','android/composer':'android-composer'};
+const shots={'desktop/chip':'desktop-chip','desktop/chip-focus':'desktop-chip-focus','desktop/previews':'desktop-previews','desktop/newchat-step':'desktop-newchat-step','desktop/newchat-step-one':'desktop-newchat-step-one','android/newchat-step':'android-newchat-step','desktop/newchat-found':'desktop-newchat-found','android/newchat-found':'android-newchat-found','desktop/chip-menu':'desktop-chip-menu','android/chip-tap':'android-chip-tap','desktop/list':'desktop-list','desktop/list-remove':'desktop-list-remove','desktop/rail':'desktop-rail','android/list':'android-list','desktop/newchat-one':'desktop-newchat-taken','android/newchat':'android-newchat','desktop/composer':'desktop-composer','android/composer':'android-composer'};
 app.whenReady().then(async()=>{
  session.defaultSession.setPermissionRequestHandler((_w,_p,cb)=>cb(false));session.defaultSession.setPermissionCheckHandler(()=>false);
  session.defaultSession.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*']},(_,cb)=>cb({cancel:true}));
@@ -170,7 +205,7 @@ app.whenReady().then(async()=>{
     if(!red&&shots[key]){
      win.webContents.invalidate();await new Promise(r=>setTimeout(r,250));
      fs.writeFileSync(path.join(out,shots[key]+'-'+theme+'.png'),(await win.webContents.capturePage()).toPNG());
-     if(platform==='desktop'&&view==='chip'){
+     if(platform==='desktop'&&(view==='chip'||view==='chip-focus')){
       win.webContents.setZoomFactor(2);await new Promise(r=>setTimeout(r,400));win.webContents.invalidate();await new Promise(r=>setTimeout(r,250));
       const b=await win.webContents.executeJavaScript(`(()=>{const e=document.querySelector('.msg.in .bubble');if(!e)return null;e.scrollIntoView({block:'center'});const r=e.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height,zoom:devicePixelRatio}})()`);
       await new Promise(r=>setTimeout(r,250));

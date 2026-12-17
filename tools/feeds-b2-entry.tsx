@@ -1,12 +1,14 @@
 // Mounted App, synthetic API only: Feeds B2 (Hubchat 1.9.0, Mail hub feeds; design rev 14 sections 5.1, 5.2, 5.4,
 // 5.5). No native calls, files or network; the feed calls are answered here, deterministically.
 // ?platform=desktop|android
-// ?view= desktop: chip | chip-menu | chip-pending | list | list-remove | rows | rail | newchat | newchat-taken | newchat-one | composer ; android: chip-tap | list | newchat | composer
+// ?view= desktop: chip | chip-menu | chip-pending | chip-focus | previews | list | list-remove | rows | rail | newchat | newchat-taken | newchat-one | newchat-step | newchat-step-one | newchat-found | composer ;
+//   android: chip-tap | list | newchat | newchat-step | newchat-found | composer
 import { createRoot } from "react-dom/client";
 import { ChatRows } from "../src/components/ChatList";
 import { CtxMenu } from "../src/components/CtxMenu";
 import { NewChatResults } from "../src/components/NewChat";
-import { PlatformCtx } from "../src/components/ui";
+import { PlatformCtx, Toasts } from "../src/components/ui";
+import * as feedMention from "../src/components/FeedMention";
 import { chatList } from "../src/lib/threads";
 import App from "../src/App";
 import { api, type Contact, type Feed, type FeedRef, type HubStatus, type Message } from "../src/api";
@@ -21,6 +23,7 @@ const A = "wss://studio.invalid", B = "wss://lab.invalid";
 const HA = "96f6f426-1c2b-4a5d-9e8f-0123456789ab", HB = "3e7a9b10-55aa-4c1d-8b2e-fedcba987654";
 const ME = "scratch.abcdef", PAT = "pat.1a2b3c", BOB = "bob.222222";
 const SHOP = "@feed:96f6f426/shop-app", NOTES = "@feed:96f6f426/release-notes", MISSING = "@feed:96f6f426/no-such-feed", AMBIG = "@feed:96f6f4261/build", BARE = "@feed:design-review";
+const UNAVAILABLE = "That feed's hub isn't connected on this device.";
 const INCOMING = `Tracked in ${SHOP}, notes in ${NOTES}. Not here: ${MISSING} and ${AMBIG}. Bare: ${BARE}. Text: #release-notes and issue#12. Code: \`${SHOP}\`.`;
 
 async function run() {
@@ -39,7 +42,8 @@ async function run() {
   const hubs: HubStatus[] = [hub(A, "Studio", HA), params.get("onehub") === "1" ? { ...hub(B, "Lab", HB), features: ["v2"] } : hub(B, "Lab", HB)];
   const message = (peer: string, i: number, body: string, outgoing: boolean): Message => ({ id: peer + "-" + i, peer, outgoing, hub: A, body, kind: null, reply_to: null,
     created_at: new Date(1700000000000 + i * 60000).toISOString(), sent_at: null, received_at: null, state: outgoing ? "delivered" : "received", fetched_at: null, delivered_at: null, read_at: null, error: null, attachments: [] } as Message);
-  const chat = (peer: string): Message[] => peer === PAT ? [message(PAT, 0, INCOMING, false), message(PAT, 1, `See ${SHOP}.`, true)] : [];
+  const chat = (peer: string): Message[] => peer === PAT ? [message(PAT, 0, INCOMING, false), message(PAT, 1, "Lunch at noon?", false),
+    { ...message(PAT, 2, `Agreed, ${NOTES} first.`, true), reply_to: PAT + "-0" }, message(PAT, 3, `See ${SHOP}.`, true)] : [];
   const refAnswer = (mention: string): FeedRef => {
     const found = (slug: string, name: string | null): FeedRef => ({ mention, status: "found", key: "#" + HA + "/" + slug, hub: A, name, picture: null, reason: null });
     if (mention === SHOP) return found("shop-app", "Shop app");
@@ -52,7 +56,7 @@ async function run() {
   const feed = (slug: string, o: Partial<Feed>): Feed => ({ key: "#" + HA + "/" + slug, hub: A, hub_id: HA, slug, name: null, name_by: null, name_at: null, picture: null, picture_by: null, picture_at: null,
     state: "inspecting", listed: true, unread: 0, sort_at: null, last: null, mention: "@feed:96f6f426/" + slug, link: "hubchat://feed?hub=" + HA + "&feed=" + slug, pending_create: false, gone: false, unavailable: null, ...o } as Feed);
   const PIC = { picture_owner: null, revision: "r1", sha256: "feed-pic", width: 64, height: 64, bytes: 100 };
-  const SHOP_FEED = feed("shop-app", { name: "Shop app", state: "subscribed", unread: 3, sort_at: T(30), last: { post_id: "p3", from: BOB, preview: "Receipts done", files: 0, at: T(30), removed: false, outgoing: false } });
+  const SHOP_FEED = feed("shop-app", { name: "Shop app", state: "subscribed", unread: 3, sort_at: T(30), last: { post_id: "p3", from: BOB, preview: "Receipts **done**", files: 0, at: T(30), removed: false, outgoing: false } });
   const DESIGN_FEED = feed("design", { name: "Design", state: "subscribed", unread: 0, sort_at: T(20), picture: PIC as Feed["picture"], last: { post_id: "p2", from: ME, preview: "", files: 2, at: T(20), removed: false, outgoing: true } });
   const NOTES_FEED = feed("release-notes", { state: "inspecting", unread: 0, sort_at: T(-30), last: { post_id: "p1", from: "docs.x.123456", preview: "4.13.0 notes are up", files: 0, at: T(-31), removed: false, outgoing: false } });
   const FEEDS = params.get("nofeeds") === "1" ? [] : [SHOP_FEED, DESIGN_FEED, NOTES_FEED];
@@ -65,7 +69,8 @@ async function run() {
     directory: async () => directory,
     chats: async () => [{ peer: PAT, last: chat(PAT).at(-1), unread: 0, needs_answer: 0 }, { peer: BOB, last: { ...message(BOB, -10, "Older", false) }, unread: 0, needs_answer: 0 }],
     chat: async (p: string) => chat(p),
-    message: async () => null, picture: async () => null,
+    message: async (id: string) => chat(PAT).find((m) => m.id === id) ?? null, picture: async () => null,
+    replies: async (peer: string, id: string) => chat(peer).filter((m) => m.reply_to === id),
     transfers: async () => ({ rows: [], next: null }), onEvent: async () => () => {},
     openDm: async (p: string) => { calls.push("open:" + p); }, markRead: async () => {}, draft: async () => "", setDraft: async () => {}, draftAnswers: async () => ({ replies: [], picks: {} }),
     setupStatus: async () => null, sendRoute: async () => ({ pinned: null, automatic: A, next: A, hubs: [] }),
@@ -77,7 +82,8 @@ async function run() {
       if (hold) await new Promise<void>((r) => { held.push(r); });
       return refs.map((r) => refAnswer(r.mention));
     },
-    openFeed: async (hubUrl: string, slug: string, create = false, name: string | null = null) => { calls.push("openFeed:" + hubUrl + "/" + slug + (create ? ":create:" + name : "")); return { result: "opened", feed: { key: "#" + (hubUrl === B ? HB : HA) + "/" + slug } }; },
+    openFeed: async (hubUrl: string, slug: string, create = false, name: string | null = null) => { calls.push("openFeed:" + hubUrl + "/" + slug + (create ? ":create:" + name : ""));
+      if (slug === "taken-name" && !create) return { result: "unavailable", reason: UNAVAILABLE }; return { result: "opened", feed: { key: "#" + (hubUrl === B ? HB : HA) + "/" + slug } }; },
     feedSubscribe: async () => { calls.push("subscribe"); return { added: 0, were_unread: 0 }; },
     findFeeds: async (q: string) => {
       calls.push("find:" + q);
@@ -97,7 +103,7 @@ async function run() {
     root.render(<PlatformCtx.Provider value="desktop"><div className="side"><div className="clist"><ChatRows rows={rows} selected={null} onOpen={(k) => calls.push("onOpen:" + k)} onOpenFeed={(k) => calls.push("onOpenFeed:" + k)} /></div></div><CtxMenu /></PlatformCtx.Provider>);
   } else if (view.startsWith("newchat")) {
     const q = params.get("q") ?? "Shop app";
-    root.render(<PlatformCtx.Provider value={platform}><div className="modal"><div className="modal-b"><div className="nc-res"><NewChatResults q={q} r={null} onOpen={(a) => calls.push("onOpen:" + a)} onDirectory={() => {}} onOpenFeed={(k) => calls.push("onOpenFeed:" + k)} /></div></div></div></PlatformCtx.Provider>);
+    root.render(<PlatformCtx.Provider value={platform}><div className="modal"><div className="modal-b"><div className="nc-res"><NewChatResults q={q} r={null} onOpen={(a) => calls.push("onOpen:" + a)} onDirectory={() => {}} onOpenFeed={(k) => calls.push("onOpenFeed:" + k)} /></div></div></div><Toasts /></PlatformCtx.Provider>);
     // the store's hubs (the results read them from the snapshot)
     const { refreshAll } = await import("../src/lib/store");
     await refreshAll();
@@ -105,7 +111,7 @@ async function run() {
   await settled(2);
   const click = async (e: Element | null | undefined) => { (e as HTMLElement | null | undefined)?.click(); await settled(2); };
   const row = (name: string) => [...document.querySelectorAll(".crow")].find((e) => e.querySelector(".crow-name")?.textContent === name);
-  if (view.startsWith("chip") || view === "composer") { await click(row("Pat")); await settled(4); } else await settled(4);
+  if (view.startsWith("chip") || view === "composer" || view === "previews") { await click(row("Pat")); await settled(4); } else await settled(4);
 
   const chip = (token: string, dir = "in") => document.querySelector<HTMLElement>(`.msg.${dir} .mtext a.fref[data-oref="${token}"]`);
   const shown = (a: HTMLElement | null) => { const n = a?.querySelector(".fname"); return n ? getComputedStyle(n, "::before").content : null; };
@@ -124,7 +130,7 @@ async function run() {
     check("a feed with no display name shows #slug, letters from the slug", !!notes?.classList.contains("on") && shown(notes) === '"#release-notes"' && letters(notes) === '"RN"', notes?.outerHTML);
     check("a bare @feed:<slug> resolves on the message's hub and shows as a chip", !!bare?.classList.contains("on") && shown(bare) === '"Design review"', bare?.outerHTML);
     check("the token stays the link's text, out of sight", hiddenToken(shop, SHOP) && hiddenToken(notes, NOTES), shop?.outerHTML);
-    check("the hover: #slug, via the hub, Open feed", shop?.title === "#shop-app\nvia Studio\nOpen feed", shop?.title);
+    check("the hover: #slug, via the hub, Open feed", shop?.title === "#shop-app · via Studio · Open feed", shop?.title);
     const s = shop && getComputedStyle(shop);
     check("the chip has pointed ends (a hexagonal clip) and the feed tint", !!s && /polygon\(/.test(s.clipPath) && s.backgroundColor === cssVar("--k-feed") && s.color === cssVar("--k-feed"), s && { clip: s.clipPath, bg: s.backgroundColor });
     const fav = shop?.querySelector<HTMLElement>(".fav"), f = fav && getComputedStyle(fav);
@@ -135,6 +141,11 @@ async function run() {
       && missing.title === FEED_REASONS.missing && shown(missing) === '"#no-such-feed"' && getComputedStyle(missing).cursor !== "pointer", missing?.outerHTML);
     check("an ambiguous hub part says so on hover", !!ambig?.classList.contains("off") && ambig.title === FEED_REASONS.ambiguous, ambig?.outerHTML);
     check("a sent message's mention is a chip too", !!chip(SHOP, "out")?.classList.contains("on"), chip(SHOP, "out")?.outerHTML);
+    const outChip = chip(SHOP, "out");
+    check("a sent message's open chip shows its name in the feed tint, as a received one's", !!outChip && getComputedStyle(outChip).color === cssVar("--k-feed") && getComputedStyle(outChip).color === getComputedStyle(shop!).color, outChip && [getComputedStyle(outChip).color, cssVar("--k-feed")]);
+    const msgs = [...document.querySelectorAll(".msg")], withTokens = msgs.filter((m) => m.querySelector("a.fref")).length;
+    const listeners = (feedMention as Record<string, unknown>).feedMentionListeners as (() => number) | undefined;
+    check("only the messages with feed mentions listen for the core's answers", withTokens > 0 && withTokens < msgs.length && listeners?.() === withTokens, { listeners: listeners?.(), withTokens, messages: msgs.length });
     const code = [...document.querySelectorAll(".msg.in .mtext code")].find((c) => c.textContent === SHOP);
     check("a mention in code stays code", !!code && !code.querySelector("a"), code?.outerHTML);
     const text = [...document.querySelectorAll(".msg.in .mtext")].map((e) => e.innerHTML).join("");
@@ -161,7 +172,31 @@ async function run() {
     check("a feed chip shows on the phone", !!chip(SHOP)?.classList.contains("on") && shown(chip(SHOP)) === '"Shop app"', chip(SHOP)?.outerHTML);
     await click(chip(MISSING));
     // left showing for the capture
-    check("tapping a chip that can't open says why once", JSON.stringify(toasts()) === JSON.stringify([FEED_REASONS.missing]) && !calls.some((c) => c.startsWith("openFeed:")), { toasts: toasts(), calls });
+    check("tapping a chip that can't open says why once, as a sentence", JSON.stringify(toasts()) === JSON.stringify(["No feed with that name on your hubs."]) && !calls.some((c) => c.startsWith("openFeed:")), { toasts: toasts(), calls });
+  } else if (platform === "desktop" && view === "chip-focus") {
+    const shop = chip(SHOP);
+    shop?.focus(); await settled(2);
+    const s = shop && getComputedStyle(shop), inner = shop && getComputedStyle(shop, "::before");
+    check("a focused chip: the focus ring follows its pointed outline, in the accent (an outline would be cut by the clip)", !!shop && document.activeElement === shop && shop.matches(":focus-visible") && s!.outlineStyle === "none" && s!.backgroundColor === cssVar("--accent") && inner!.top === "2px",
+      s && { active: document.activeElement === shop, visible: shop!.matches(":focus-visible"), outline: s.outlineStyle, bg: s.backgroundColor, inset: inner!.top });
+    // left focused for the capture
+  } else if (platform === "desktop" && view === "previews") {
+    // design 5.5: wherever a message shows as plain text, a feed mention is its name (else #slug)
+    const LEAD = "Tracked in Shop app, notes in #release-notes.";
+    const quote = document.querySelector<HTMLElement>(".msg.out .quote .q-txt");
+    check("a reply's quote shows a feed mention as its name", !!quote && (quote.textContent ?? "").startsWith(LEAD) && !(quote.textContent ?? "").includes("@feed:"), quote?.textContent);
+    const first = document.querySelector<HTMLElement>(".msg.in .bubble");
+    const pick = async (label: string) => { await rightClick(first); const b = [...document.querySelectorAll<HTMLElement>(".pop.ctx .mi")].find((e) => (e.textContent ?? "").startsWith(label)); if (b) b.click(); else await closeMenu(); await settled(4); return !!b; };
+    const info = await pick("Message info");
+    const rep = document.querySelector<HTMLElement>("[data-replies-info] .q-txt");
+    check("message info lists a reply with its feed mention as a name", info && !!rep && rep.textContent === "Agreed, #release-notes first.", { info, text: rep?.textContent });
+    await closeMenu();
+    const reply = await pick("Reply");
+    const banner = document.querySelector<HTMLElement>(".rb-txt");
+    check("the reply banner shows a feed mention as its name", reply && !!banner && (banner.textContent ?? "").startsWith(LEAD) && !(banner.textContent ?? "").includes("@feed:"), { reply, text: banner?.textContent });
+    const fwd = await pick("Forward");
+    const what = document.querySelector<HTMLElement>(".fwd-what");
+    check("the forward summary shows a feed mention as its name", fwd && !!what && (what.textContent ?? "").includes("Pat: " + LEAD.slice(0, 30)) && !(what.textContent ?? "").includes("@feed:"), { fwd, text: what?.textContent });
   } else if (platform === "desktop" && view === "chip-pending") {
     const shop = chip(SHOP);
     check("before the core answers, a mention stays as written", !!shop && !shop.classList.contains("on") && !shop.classList.contains("off") && (shop.textContent ?? "").trim() === SHOP && shop.getBoundingClientRect().width > 60, shop?.outerHTML);
@@ -194,6 +229,7 @@ async function run() {
     check("the name, else #slug", shop?.querySelector(".crow-name")?.textContent === "Shop app" && notes?.querySelector(".crow-name")?.textContent === "#release-notes");
     const prev = (row: HTMLElement | null) => [row?.querySelector(".crow-prev .you")?.textContent ?? null, row?.querySelector(".crow-prev .t")?.textContent ?? null];
     check("the last post as sender: text", JSON.stringify([prev(shop), prev(notes)]) === JSON.stringify([["Bob:", "Receipts done"], ["docs.x.123456:", "4.13.0 notes are up"]]), [prev(shop), prev(notes)]);
+    check("a feed row's preview is flat text, as a chat row's: no Markdown source", prev(shop)[1] === "Receipts done" && !(shop?.querySelector(".crow-prev")?.textContent ?? "").includes("*"), prev(shop));
     check("your own post of files: You: 2 files", JSON.stringify(prev(design)) === JSON.stringify(["You:", "2 files"]), prev(design));
     const img = design?.querySelector<HTMLImageElement>(".av.k-feed img");
     check("a picture is cropped to the hexagon", !!img && /svg/.test(getComputedStyle(img).maskImage || getComputedStyle(img).webkitMaskImage || ""), design?.querySelector(".av")?.outerHTML.slice(0, 300));
@@ -221,6 +257,8 @@ async function run() {
     [...document.querySelectorAll<HTMLElement>(".pop.ctx .mi")].find((b) => b.textContent === "Remove from list")?.click(); await settled(3);
     const dlg = document.querySelector<HTMLElement>(".modal.confirm");
     check("removing a subscribed feed asks first, because it also unsubscribes", !!dlg && !calls.includes("remove:" + SHOP_FEED.key) && /unsubscribe/i.test(dlg.textContent ?? ""), dlg?.textContent);
+    const ok = [...(dlg?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((b) => b.textContent === "Remove");
+    check("its Remove is the danger button, as Remove hub's", !!ok?.classList.contains("danger"), ok?.outerHTML);
     // left open for the capture
   } else if (platform === "desktop" && view === "rows") {
     await click(frow(SHOP_FEED.key));
@@ -244,12 +282,26 @@ async function run() {
   const hits = () => [...document.querySelectorAll<HTMLElement>(".nc-feed")];
   const createRow = () => document.querySelector<HTMLElement>(".nc-feed-create");
   const step = () => document.querySelector<HTMLElement>(".feed-create");
-  if (view === "newchat") {
+  if (view === "newchat" || view === "newchat-step" || view === "newchat-step-one") {
     check("New chat lists the feeds found under their own heading", secs().includes("Feeds") && calls.includes("find:Shop app"), { secs: secs(), calls });
     check("a slug no feed has gives one Create #slug… entry", createRow()?.textContent?.includes("Create #shop-app\u2026") && !(createRow() as HTMLButtonElement | null)?.disabled, createRow()?.outerHTML);
     await click(createRow());
     const st = step();
     check("Create opens the create step", !!st && /Create a feed/.test(st.textContent ?? ""), st?.outerHTML.slice(0, 200));
+    if (view === "newchat-step-one") {
+      check("one hub with feeds: the step names it as a label", !!st && !st.querySelector("select") && (st.textContent ?? "").includes("Studio") && (st.textContent ?? "").includes("Everyone on Studio can read and post, including future members."), st?.textContent);
+    }
+  }
+  if (view === "newchat-step") {
+    const sel = step()?.querySelector<HTMLSelectElement>("select");
+    check("several hubs with feeds: the step's Hub dropdown", !!sel && [...sel.options].map((o) => o.textContent).join(",") === "Studio,Lab", sel && [...sel.options].map((o) => o.textContent));
+    // left open for the capture
+  } else if (view === "newchat-found") {
+    check("the feeds found, under their heading", secs().includes("Feeds") && hits().some((h) => (h.textContent ?? "").includes("Design review")) && hits().some((h) => (h.textContent ?? "").includes("#design")), { secs: secs(), hits: hits().map((h) => h.textContent) });
+    // left showing for the capture
+  }
+  if (view === "newchat") {
+    const st = step();
     const nameIn = st?.querySelector<HTMLInputElement>("input");
     check("the name field holds what was typed, with the slug under it", nameIn?.value === "Shop app" && (st?.textContent ?? "").includes("Its id will be #shop-app. The id never changes; the name can."), st?.textContent);
     const sel = st?.querySelector<HTMLSelectElement>("select");
@@ -281,11 +333,10 @@ async function run() {
     await settled(3);
     const offer = step();
     check("a slug that exists on the chosen hub: the step offers to open that feed instead", !!offer && (offer.textContent ?? "").includes("#taken-name") && !calls.some((c) => c.includes(":create")) && [...offer.querySelectorAll("button")].some((b) => b.textContent === "Open it"), { calls, text: offer?.textContent });
+    await click([...(offer?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((b) => b.textContent === "Open it"));
+    await settled(3);
+    check("Open it, when the feed doesn't open after all, says why", calls.includes("openFeed:" + A + "/taken-name") && !calls.some((c) => c.startsWith("onOpenFeed:")) && JSON.stringify(toasts()) === JSON.stringify([UNAVAILABLE]), { calls, toasts: toasts() });
     // left open for the capture
-  } else if (platform === "android" && view === "newchat") {
-    check("the phone's New chat lists feeds and the Create entry", secs().includes("Feeds") && !!createRow(), secs());
-    await click(createRow());
-    check("the phone's create step", !!step() && !!step()?.querySelector("select"), step()?.outerHTML.slice(0, 200));
   }
   if (view === "composer") {
     const box = document.querySelector<HTMLTextAreaElement>(".composer textarea");
