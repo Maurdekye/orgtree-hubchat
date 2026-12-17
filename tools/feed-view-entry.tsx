@@ -66,7 +66,7 @@ async function run() {
       await open("shop-app");
       const n2 = text(".conv-head .n2, .appbar .s") ?? "";
       const btn = view()?.querySelector<HTMLElement>(".feed-sub");
-      check("header: the display name, the slug beside it on desktop, and the Feed chip there", text(".conv-head .name, .appbar .n") === "Shop app" && (platform === "android" || (text(".slug") === "#shop-app" && text(".chip.k-feed") === "Feed")), { name: text(".conv-head .name, .appbar .n"), slug: text(".slug") });
+      check("header: the display name with the slug beside it (mockup 3 and 7 D), and the Feed chip on desktop", text(".conv-head .name, .appbar .n .ell") === "Shop app" && text(".slug") === "#shop-app" && (platform === "android" || text(".chip.k-feed") === "Feed"), { name: text(".conv-head .name, .appbar .n .ell"), slug: text(".slug") });
       check("header: 'Subscribed' with the hub", n2.startsWith("Subscribed") && n2.includes("office"), n2);
       check("a subscribed feed's button is the outlined 'Subscribed' with a tick", !!btn && btn.textContent === "Subscribed" && !btn.classList.contains("primary"), btn?.outerHTML);
       return n2;
