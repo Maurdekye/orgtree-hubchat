@@ -712,6 +712,27 @@ mod tests {
     }
 
     #[test]
+    fn an_own_post_stored_from_its_send_receipt_takes_its_author_ref_from_the_hub_copy_once() {
+        // the write path stores an accepted own post before the hub returns it, without author_ref (A3's receipt has none)
+        let s = store();
+        s.hear_feed(HUB, ID, &feed("build", "off", true)).unwrap();
+        s.with(|c| {
+            c.execute(
+                "INSERT INTO feed_posts(hub_id, slug, id, seq, sender, author_ref, at, body, read) VALUES(?1, 'build', 'p1', 1, ?2, '', '2026-12-17T10:01:00.000Z', 'post 1', 1)",
+                rusqlite::params![ID, ME],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        s.put_posts(ID, "build", &[post("build", 1, ME, Some(true))], Came::Read, ME).unwrap();
+        assert_eq!(s.feed_posts(ID, "build", ME).unwrap()[0].author_ref, "u1");
+        let mut again = post("build", 1, ME, Some(true));
+        again.author_ref = "u2".into();
+        s.put_posts(ID, "build", &[again], Came::Read, ME).unwrap();
+        assert_eq!(s.feed_posts(ID, "build", ME).unwrap()[0].author_ref, "u1", "a filled author_ref never changes");
+    }
+
+    #[test]
     fn a_removed_post_keeps_its_line_without_text_and_a_later_copy_does_not_bring_it_back() {
         let s = store();
         s.hear_feed(HUB, ID, &feed("build", "subscribe", true)).unwrap();
