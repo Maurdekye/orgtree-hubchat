@@ -73,6 +73,26 @@ export function Avatar({ kind, name, size, pres, presTitle, address, picture, lo
   );
 }
 
+/** A feed's state, as its badge shows it (Mail hub feeds; B1's `FeedState`). */
+export type FeedBadgeState = "inspecting" | "subscribed";
+/** What a feed's badge says on hover: the words of the feed's header line (design 5.3). */
+export const FEED_BADGE_TITLE: Record<FeedBadgeState, string> = { inspecting: "Inspecting · no notifications", subscribed: "Subscribed" };
+
+/** A feed's avatar (design 5.4): the flat hexagon (`.av.k-feed`, lib/hexagon.ts) with its picture cropped to it or
+ *  the initials of its display name, else of its slug; in place of the status dot its state badge (5.1): a crossed
+ *  bell in a hollow ring while you only inspect, a bell on a solid disc once subscribed. `state` null: no badge (a
+ *  mention chip, New chat's search hits). `src`: the picture's data, from the feed picture hook. */
+export function FeedAvatar({ name, slug, size, src, state }: { name: string | null | undefined; slug: string; size: number; src?: string | null; state?: FeedBadgeState | null }) {
+  const fallback = avatarFallback("person", name || slug, true);
+  const [failed, setFailed] = useState<string | null>(null);
+  return (
+    <span className={"av s" + size + " " + fallback.cls}>
+      {src && src !== failed ? <img src={src} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} onError={() => setFailed(src)} /> : fallback.text}
+      {state ? <i className={"fst " + (state === "subscribed" ? "sub" : "inspect")} title={FEED_BADGE_TITLE[state]}><Icon name={state === "subscribed" ? "bell" : "bell_off"} /></i> : null}
+    </span>
+  );
+}
+
 /** Avatar for an address, with presence from the directory. */
 export function PeerAvatar({ address, c, hubs, size, withPres = true, dm = false, thread }: { address: string; c: Contact | undefined; hubs: HubStatus[]; size: number; withPres?: boolean; /** their DM or Contact info: a block shows (dmPresence) */ dm?: boolean; thread?: Thread }) {
   const p = dm ? dmPresence(c, hubs, thread) : presence(c, hubs, thread);

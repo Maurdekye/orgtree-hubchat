@@ -130,6 +130,13 @@ input:focus-visible, textarea:focus-visible { outline: none; }
 .av.k-chat { background: var(--k-chat-bg); color: var(--k-chat); }
 .av.k-system { border-radius: 10%; background: var(--k-system-bg); color: var(--k-system); }
 .av.k-custom { background: var(--k-custom-bg); color: var(--k-custom); }
+/* a feed (Mail hub feeds, design 5.4): a hexagon lying flat, lib/hexagon.ts (the mockup's own polygon and rounding
+   stroke; the same URL is in traymenu.css, tools/feed-shape.test.ts holds both to it). The tinted hexagon is a layer
+   of its own behind the letters, and a picture is cut by the same mask: the box itself is never masked, so the state
+   badge (.fst) stays whole outside the shape, at the lower right. */
+.av.k-feed { border-radius: 0; background: none; color: var(--k-feed); isolation: isolate; }
+.av.k-feed::after { content: ""; position: absolute; inset: 0; z-index: -1; background: var(--k-feed-bg); -webkit-mask-image: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20100%20100%22%3E%3Cpolygon%20points%3D%227%2C50%2028.5%2C12%2071.5%2C12%2093%2C50%2071.5%2C88%2028.5%2C88%22%20fill%3D%22%23000%22%20stroke%3D%22%23000%22%20stroke-width%3D%2210%22%20stroke-linejoin%3D%22round%22%2F%3E%3C%2Fsvg%3E"); mask-image: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20100%20100%22%3E%3Cpolygon%20points%3D%227%2C50%2028.5%2C12%2071.5%2C12%2093%2C50%2071.5%2C88%2028.5%2C88%22%20fill%3D%22%23000%22%20stroke%3D%22%23000%22%20stroke-width%3D%2210%22%20stroke-linejoin%3D%22round%22%2F%3E%3C%2Fsvg%3E"); -webkit-mask-size: 100% 100%; mask-size: 100% 100%; -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat; -webkit-mask-position: center; mask-position: center; }
+.av.k-feed img { -webkit-mask-image: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20100%20100%22%3E%3Cpolygon%20points%3D%227%2C50%2028.5%2C12%2071.5%2C12%2093%2C50%2071.5%2C88%2028.5%2C88%22%20fill%3D%22%23000%22%20stroke%3D%22%23000%22%20stroke-width%3D%2210%22%20stroke-linejoin%3D%22round%22%2F%3E%3C%2Fsvg%3E"); mask-image: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20100%20100%22%3E%3Cpolygon%20points%3D%227%2C50%2028.5%2C12%2071.5%2C12%2093%2C50%2071.5%2C88%2028.5%2C88%22%20fill%3D%22%23000%22%20stroke%3D%22%23000%22%20stroke-width%3D%2210%22%20stroke-linejoin%3D%22round%22%2F%3E%3C%2Fsvg%3E"); -webkit-mask-size: 100% 100%; mask-size: 100% 100%; -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat; -webkit-mask-position: center; mask-position: center; }
 .av .ic { width: 55%; height: 55%; }
 .av.s24 { width: 24px; height: 24px; font-size: 10px; }
 .av.s32 { width: 32px; height: 32px; font-size: 12.5px; }
@@ -145,6 +152,25 @@ input:focus-visible, textarea:focus-visible { outline: none; }
 .pres { position: absolute; right: -2px; bottom: -2px; width: 13px; height: 13px; border-radius: 50%; box-shadow: 0 0 0 2.5px var(--ring, var(--side)); }
 .av.s24 .pres, .av.s32 .pres { width: 10px; height: 10px; right: -2px; bottom: -2px; box-shadow: 0 0 0 2px var(--ring, var(--side)); }
 .av.s72 .pres, .av.s96 .pres { width: 18px; height: 18px; right: 2px; bottom: 2px; box-shadow: 0 0 0 3px var(--ring, var(--side)); }
+/* a feed's state badge in place of the dot (design 5.1, mockup section 2): crossed bell while you only inspect, a
+   hollow ring like the offline one; bell once subscribed, a solid disc like the online dot. Neutral greys, never the
+   accent (the unread count's) colour; hollow against solid is what still tells them apart at 24 px. A little larger
+   than the dot so the glyph reads. Sizes as the dot's: 24 and 32 px small, 72 and 96 px large. */
+.fst { position: absolute; right: -4px; bottom: -4px; width: 17px; height: 17px; border-radius: 50%; display: grid; place-items: center; box-sizing: border-box; box-shadow: 0 0 0 2.5px var(--ring, var(--side)); }
+.av .fst .ic { width: 12px; height: 12px; }
+.fst.inspect { background: var(--ring, var(--side)); border: 1.5px solid var(--faint); }
+.fst.inspect .ic { fill: var(--dim); }
+.av .fst.inspect .ic { width: 11px; height: 11px; }
+.fst.sub { background: var(--ink); }
+.fst.sub .ic { fill: var(--ring, var(--side)); }
+.av.s24 .fst, .av.s32 .fst { width: 12px; height: 12px; right: -3px; bottom: -3px; box-shadow: 0 0 0 2px var(--ring, var(--side)); }
+.av.s24 .fst .ic, .av.s32 .fst .ic { width: 9px; height: 9px; }
+.av.s24 .fst.inspect, .av.s32 .fst.inspect { border-width: 1px; }
+.av.s24 .fst.inspect .ic, .av.s32 .fst.inspect .ic { width: 8px; height: 8px; }
+.av.s72 .fst, .av.s96 .fst { width: 30px; height: 30px; right: 0; bottom: 0; }
+.av.s72 .fst .ic, .av.s96 .fst .ic { width: 20px; height: 20px; }
+.av.s72 .fst.inspect, .av.s96 .fst.inspect { border-width: 2px; }
+.av.s72 .fst.inspect .ic, .av.s96 .fst.inspect .ic { width: 19px; height: 19px; }
 .pres.p-online { background: var(--ok); }
 .pres.p-busy { background: var(--busy); }
 .pres.p-dnd { background: var(--dnd); }

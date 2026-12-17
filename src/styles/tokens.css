@@ -45,6 +45,7 @@
   --k-system: #4fd1c5; --k-system-bg: rgba(79, 209, 197, .17);
   --k-custom: #c09cf7; --k-custom-bg: rgba(192, 156, 247, .18);
   --k-me: #f2c2b0; --k-me-bg: #6b3a2c;
+  --k-feed: #f28fb1; --k-feed-bg: #4a2a37;   /* a feed's hexagon (Mail hub feeds, design 5.4): rose, opaque */
   --shadow: 0 2px 8px rgba(0, 0, 0, .36);
   --shadow-lg: 0 16px 48px rgba(0, 0, 0, .55);
   --scrim: rgba(0, 0, 0, .5);
@@ -91,6 +92,7 @@
   --k-system: #0f766e; --k-system-bg: rgba(15, 118, 110, .13);
   --k-custom: #6e44b5; --k-custom-bg: rgba(110, 68, 181, .13);
   --k-me: #7a3420; --k-me-bg: #f3c9b8;
+  --k-feed: #a8325e; --k-feed-bg: #f3d3df;
   --shadow: 0 2px 8px rgba(0, 0, 0, .14);
   --shadow-lg: 0 16px 48px rgba(0, 0, 0, .18);
   --scrim: rgba(20, 24, 30, .32);
