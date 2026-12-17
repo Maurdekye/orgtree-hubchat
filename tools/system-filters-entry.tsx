@@ -107,6 +107,8 @@ installApi({
   directory: async () => CONTACTS,
   chats: async () => CHATS,
   threads: async () => [],
+  // the five chat buckets only: the mock's sample feeds (Mail hub feeds) would add rows and a sixth chip, Feeds
+  feeds: async () => [],
   localOrgtreeOrgs: async () => [],
   orgtreeLinks: async () => false,
   onEvent: async () => () => {},
