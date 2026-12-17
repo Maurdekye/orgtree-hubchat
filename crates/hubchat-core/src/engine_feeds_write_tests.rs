@@ -938,3 +938,119 @@ async fn a_download_whose_hub_stops_sending_ends_on_the_idle_bound_and_keeps_wha
     hub.abort();
 }
 
+
+// ------------------------------------------------------------ the picture's bytes (feedPicture)
+
+fn one_px_png() -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut enc = png::Encoder::new(&mut bytes, 1, 1);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.write_header().unwrap().write_image_data(&[42, 128, 220, 255]).unwrap();
+    bytes
+}
+
+/// The hub's `GET /api/feeds/picture` answer (A2 FeedPicture; K29).
+fn picture_answer(revision: &str, at: &str, by: Option<&str>, png: Option<&[u8]>) -> Answer {
+    use base64::Engine as _;
+    Answer::Json(
+        200,
+        json!({
+            "revision": revision, "at": at, "by": by,
+            "sha256": png.map(sha), "width": if png.is_some() { 1 } else { 0 }, "height": if png.is_some() { 1 } else { 0 },
+            "bytes": png.map_or("0".to_string(), |p| p.len().to_string()),
+            "data": png.map(|p| base64::engine::general_purpose::STANDARD.encode(p)),
+        }),
+    )
+}
+
+/// The list's word on the feed: listed, and when its picture last changed.
+fn listed_with_picture_at(s: &Store, at: &str) {
+    let f: HubFeed = serde_json::from_value(json!({"id": "build", "picture_at": at, "state": {"mode": "off", "listed": true, "rev": "1"}})).unwrap();
+    s.hear_feed(URL, HUB_ID, &f).unwrap();
+}
+
+#[tokio::test]
+async fn a_feed_picture_is_fetched_once_and_kept_until_the_feed_says_it_changed() {
+    let (e, s, _cap, me) = setup();
+    let png = one_px_png();
+    let rev1 = "00000000000000000001-1234567890abcdef1234567890abcdef";
+    let rev2 = "00000000000000000002-1234567890abcdef1234567890abcdef";
+    listed_with_picture_at(&s, "2026-12-17T11:30:00.000Z");
+    let (base, hub) = fake_hub(vec![
+        picture_answer(rev1, "2026-12-17T11:30:00.000Z", Some("team.123abc"), Some(&png)),
+        picture_answer(rev2, "2026-12-17T11:40:00.000Z", Some("team.123abc"), None),
+    ])
+    .await;
+    attach(&e, base);
+    let got = e.feed_write_call("hc_feed_picture", &json!({"key": key()})).await.unwrap();
+    assert_eq!((got["revision"].as_str(), got["sha256"].as_str()), (Some(rev1), Some(sha(&png).as_str())));
+    assert!(got["data"].is_string(), "the bytes");
+    let row = s.feeds(&me).unwrap().into_iter().find(|f| f.key == key()).unwrap();
+    assert_eq!(row.picture.as_ref().map(|p| p.revision.as_str()), Some(rev1), "the feed carries what was fetched, so the window asks for it");
+    assert_eq!((row.picture_by.as_deref(), row.picture_at.as_deref()), (Some("team.123abc"), Some("2026-12-17T11:30:00.000Z")));
+    let again = e.feed_write_call("hc_feed_picture", &json!({"key": key()})).await.unwrap();
+    assert_eq!(again, got, "served from the cache, no second request");
+    // the list says the picture changed since: it is asked again (a clear)
+    listed_with_picture_at(&s, "2026-12-17T11:40:00.000Z");
+    let cleared = e.feed_write_call("hc_feed_picture", &json!({"key": key()})).await.unwrap();
+    assert_eq!(cleared, Value::Null, "a clear: no picture");
+    let row = s.feeds(&me).unwrap().into_iter().find(|f| f.key == key()).unwrap();
+    assert_eq!(row.picture.as_ref().map(|p| (p.revision.as_str(), p.sha256.is_none())), Some((rev2, true)), "the clear's record (K29)");
+    assert_eq!(e.feed_write_call("hc_feed_picture", &json!({"key": key()})).await.unwrap(), Value::Null, "kept: no third request");
+    let seen = hub.await.unwrap();
+    assert_eq!(seen.len(), 2);
+    assert!(seen[0].0.starts_with("GET /api/feeds/picture?"), "{}", seen[0].0);
+    assert!(seen[0].0.contains("feed_id=build") && seen[0].0.contains(&format!("hub_id={HUB_ID}")), "{}", seen[0].0);
+}
+
+#[tokio::test]
+async fn a_feed_picture_whose_bytes_dont_match_is_refused_and_not_kept() {
+    let (e, s, _cap, _me) = setup();
+    let png = one_px_png();
+    let rev1 = "00000000000000000001-1234567890abcdef1234567890abcdef";
+    listed_with_picture_at(&s, "2026-12-17T11:30:00.000Z");
+    let mut bad = picture_answer(rev1, "2026-12-17T11:30:00.000Z", Some("team.123abc"), Some(&png));
+    if let Answer::Json(_, v) = &mut bad {
+        v["sha256"] = json!(sha(b"something else"));
+    }
+    let (base, hub) = fake_hub(vec![bad, picture_answer(rev1, "2026-12-17T11:30:00.000Z", Some("team.123abc"), Some(&png))]).await;
+    attach(&e, base);
+    assert!(e.feed_write_call("hc_feed_picture", &json!({"key": key()})).await.is_err(), "bytes that don't match their digest");
+    let got = e.feed_write_call("hc_feed_picture", &json!({"key": key()})).await.unwrap();
+    assert_eq!(got["sha256"].as_str(), Some(sha(&png).as_str()), "asked again, nothing was kept");
+    assert_eq!(hub.await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_feed_not_in_the_list_has_its_picture_fetched() {
+    let (e, _s, _cap, _me) = setup();
+    let png = one_px_png();
+    let rev1 = "00000000000000000001-1234567890abcdef1234567890abcdef";
+    let (base, hub) = fake_hub(vec![picture_answer(rev1, "2026-12-17T11:30:00.000Z", None, Some(&png))]).await;
+    attach(&e, base);
+    let other = feed_key(HUB_ID, "other");
+    let got = e.feed_write_call("hc_feed_picture", &json!({"key": other})).await.unwrap();
+    assert_eq!(got["revision"].as_str(), Some(rev1));
+    let seen = hub.await.unwrap();
+    assert!(seen[0].0.contains("feed_id=other"), "{}", seen[0].0);
+}
+
+#[tokio::test]
+async fn a_picture_set_here_is_served_without_asking_the_hub() {
+    use base64::Engine as _;
+    let (e, s, _cap, me) = setup();
+    listed_with_picture_at(&s, "2026-12-17T11:00:00.000Z");
+    let rev1 = "00000000000000000001-1234567890abcdef1234567890abcdef";
+    let (base, hub) = fake_hub(vec![Answer::Json(
+        200,
+        json!({"feed_id": "build", "revision": rev1, "at": "2026-12-17T11:30:00.000Z", "by": me.clone(), "duplicate": false}),
+    )])
+    .await;
+    attach(&e, base);
+    let input = base64::engine::general_purpose::STANDARD.encode(one_px_png());
+    let set = e.feed_set_picture(&key(), Some(input), None).await.unwrap();
+    let got = e.feed_write_call("hc_feed_picture", &json!({"key": key()})).await.unwrap();
+    assert_eq!((got["revision"].as_str(), got["data"].as_str()), (Some(rev1), set.data.as_deref()));
+    assert_eq!(hub.await.unwrap().len(), 1, "only the set went to the hub");
+}
