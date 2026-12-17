@@ -46,7 +46,32 @@ export function feedTagsToClose(prev: ReadonlyMap<string, number>, feeds: readon
   return { tags, next };
 }
 
-// ---- a feed link (K19): not built yet
-export const FEED_LINK_TEXT = { missing: "", gone: "", bad: "" };
-export function feedLinkTarget(_link: string): { hubId: string; slug: string } | "bad" | null { return null; }
-export function feedOpenFailText(_res: { result: "missing" | "gone" } | { result: "unavailable"; reason: string }): string { return ""; }
+// ---- a feed link (K19, K33)
+
+/** What a link or a tapped notification says when its feed can't open (lead question m100088ab8558, option A until
+ *  answered): a toast, as a chat link's. `unavailable` says the core's own reason. */
+export const FEED_LINK_TEXT = {
+  missing: "That feed isn't on your hubs.",
+  gone: "That feed was removed by its hub's operator.",
+  bad: "That feed link doesn't name a feed.",
+} as const;
+
+const FEED_LINK = /^hubchat:\/\/feed\/?(\?|#|$)/i;
+
+/** A feed link's feed: `hubchat://feed?hub=<hub_id>&feed=<slug>` (feedkey.ts `feedLink`). "bad": a feed link that names no
+ *  valid feed; null: not a feed link. */
+export function feedLinkTarget(link: string): { hubId: string; slug: string } | "bad" | null {
+  const t = link.trim();
+  if (!FEED_LINK.test(t)) return null;
+  try {
+    const u = new URL(t);
+    const hubId = u.searchParams.get("hub") ?? "", slug = u.searchParams.get("feed") ?? "";
+    const f = feedOf(feedKey(hubId, slug));
+    return f && f.hubId === hubId && f.slug === slug ? f : "bad";
+  } catch { return "bad"; }
+}
+
+/** The toast for an `openFeed` answer that opened nothing. */
+export function feedOpenFailText(res: { result: "missing" | "gone" } | { result: "unavailable"; reason: string }): string {
+  return res.result === "unavailable" ? res.reason : FEED_LINK_TEXT[res.result];
+}
