@@ -236,6 +236,9 @@ impl Engine {
         // chips that couldn't be resolved may resolve now
         self.forget_feed_refs(None);
         let Ok((Some(hub_id), true, _)) = self.store().hub_feeds(url) else { return };
+        // a created or opened feed whose `list` answer never came (A1)
+        let r = self.send_owed_lists(&hub_id).await;
+        self.feed_news_failed("list", &hub_id, "", r);
         for (slug, subscribed) in self.store().feeds_of_hub(&hub_id).unwrap_or_default() {
             if subscribed {
                 self.feed_work(url, &hub_id, &slug, "catch_up").await;

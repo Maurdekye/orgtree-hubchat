@@ -314,7 +314,8 @@ impl Store {
             feed_rows(
                 c,
                 "listed=1 OR mode='subscribe'
-                      OR (pending_create=1 AND EXISTS(SELECT 1 FROM feed_outbox o WHERE o.hub_id=f.hub_id AND o.slug=f.slug))",
+                      OR (pending_create=1 AND EXISTS(SELECT 1 FROM feed_outbox o WHERE o.hub_id=f.hub_id AND o.slug=f.slug))
+                      OR EXISTS(SELECT 1 FROM feed_ops o WHERE o.hub_id=f.hub_id AND o.slug=f.slug AND o.kind='list')",
                 &[],
                 me,
             )
@@ -673,6 +674,10 @@ pub struct DeliveryPut {
     /// The rebuild ended and this many cached posts it didn't show again left.
     pub reconciled: u64,
 }
+
+/// The stored arguments of a `list` request (`state` listed, K28) before
+/// its `if_rev`: the engine's `state_args(false, Some(true), rev)`.
+pub(crate) const LIST_ARGS: &str = "listed ";
 
 /// A page of the info panel's files (`feedFiles`).
 pub const FILES_PAGE: usize = 50;
@@ -1101,8 +1106,18 @@ impl Store {
     /// The `list` requests of a hub's feeds whose answer never came (A1):
     /// (slug, the `if_rev` they were sent with).
     pub(crate) fn owed_lists(&self, hub_id: &str) -> Result<Vec<(String, String)>> {
-        let _ = hub_id;
-        Ok(vec![])
+        let rows: Vec<(String, String)> = self.with(|c| {
+            c.prepare("SELECT slug, args FROM feed_ops WHERE hub_id=?1 AND kind='list' ORDER BY slug")?
+                .query_map([hub_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect()
+        })?;
+        Ok(rows.into_iter().filter_map(|(slug, args)| Some((slug, args.strip_prefix(LIST_ARGS)?.to_owned()))).collect())
+    }
+
+    /// Remove from list: a `list` request still owed for the feed is ended
+    /// (it would put the feed back in the list on connect).
+    pub(crate) fn drop_owed_list(&self, hub_id: &str, slug: &str) -> Result<()> {
+        self.with(|c| c.execute("DELETE FROM feed_ops WHERE hub_id=?1 AND slug=?2 AND kind='list'", [hub_id, slug]).map(|_| ()))
     }
 
     /// Tests: every due feed news work is due now.

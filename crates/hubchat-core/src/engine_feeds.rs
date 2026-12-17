@@ -275,8 +275,44 @@ impl Engine {
     /// (`state` listed, K28). The retry key is stored first (A1) and keeps
     /// the feed listed here until an answer comes; a failure is logged, and
     /// the owed request goes again on connect with its key and arguments.
+    // B4's `feed_listed_after_create` calls it (its stub until the write
+    // seat's next hand-in)
+    #[allow(dead_code)]
     pub(crate) async fn list_created_feed(&self, hub_id: &str, slug: &str) {
-        let _ = (hub_id, slug);
+        let r = async {
+            let rev = self.store().feed_window(hub_id, slug, &self.me().address())?.map(|w| w.rev).unwrap_or_else(|| "0".into());
+            // owed before anything can fail: the feed stays listed here
+            let fresh = uuid::Uuid::new_v4().simple().to_string();
+            self.store().feed_op(hub_id, slug, "list", &state_args(false, Some(true), &rev), &fresh, &crate::engine::now())?;
+            let client = self.feed_client(hub_id, slug)?;
+            self.list_feed(&client, hub_id, slug, rev).await
+        }
+        .await;
+        if let Err(e) = r {
+            crate::diag::failure(&format!("listing the created feed {} (owed for the next connect)", crate::diag::tag("feed", &crate::store::feed_key(hub_id, slug))), &e);
+        }
+        self.host.event(crate::engine::Event::Feeds);
+    }
+
+    /// On connect: every `list` request of the hub whose answer never came
+    /// goes again with its stored key and arguments (A1).
+    pub(crate) async fn send_owed_lists(&self, hub_id: &str) -> Result<()> {
+        let owed = self.store().owed_lists(hub_id)?;
+        if owed.is_empty() {
+            return Ok(());
+        }
+        for (slug, rev) in owed {
+            let r = async {
+                let client = self.feed_client(hub_id, &slug)?;
+                self.list_feed(&client, hub_id, &slug, rev).await
+            }
+            .await;
+            if let Err(e) = r {
+                crate::diag::failure(&format!("an owed list request of {}", crate::diag::tag("feed", &crate::store::feed_key(hub_id, &slug))), &e);
+            }
+        }
+        self.host.event(crate::engine::Event::Feeds);
+        Ok(())
     }
 
     /// A `state` change that found no feed: refused with the window's words
@@ -299,8 +335,7 @@ impl Engine {
     async fn put_feed_state(&self, client: &crate::HubClient, hub_id: &str, slug: &str, kind: &str, off: bool, listed: Option<bool>, mut rev: String) -> Result<StateEnd> {
         for _ in 0..2 {
             let fresh = uuid::Uuid::new_v4().simple().to_string();
-            let args = format!("{}{} {rev}", if off { "off " } else { "" }, match listed { Some(true) => "listed", Some(false) => "unlisted", None => "" });
-            let op = self.store().feed_op(hub_id, slug, kind, &args, &fresh, &crate::engine::now())?;
+            let op = self.store().feed_op(hub_id, slug, kind, &state_args(off, listed, &rev), &fresh, &crate::engine::now())?;
             match client.set_feed_state(self.me(), hub_id, slug, &op, &rev, off, listed).await? {
                 StateAnswer::Changed(r) => {
                     self.store().heard_feed_state(hub_id, slug, r.mode == "subscribe", r.listed, &r.rev)?;
@@ -1157,6 +1192,8 @@ impl Engine {
         if w.pending_create && !w.gone {
             return Ok(());
         }
+        // an owed `list` would put it back on connect
+        self.store().drop_owed_list(hub_id, slug)?;
         let end = if w.gone {
             StateEnd::Gone
         } else {
@@ -1176,6 +1213,12 @@ impl Engine {
 /// moved, and no edge subscribe goes until the next open.
 fn still_subscribed(h: &crate::hub_feeds::FeedHead, held: Option<&str>) -> bool {
     h.feed.state.as_ref().is_some_and(|s| s.mode == "subscribe" && Some(s.rev.as_str()) == held)
+}
+
+/// The stored arguments of a `state` request (its retry key is reused only
+/// for the same ones): `[off ]listed|unlisted| <if_rev>`.
+fn state_args(off: bool, listed: Option<bool>, rev: &str) -> String {
+    format!("{}{} {rev}", if off { "off " } else { "" }, match listed { Some(true) => "listed", Some(false) => "unlisted", None => "" })
 }
 
 /// How a `state` change ended: applied, or there is no feed to change.
