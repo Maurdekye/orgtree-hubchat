@@ -1,0 +1,785 @@
+//! The write path's send and retry key (B4; contract A1, A3; model rev 4).
+//! A loopback fake hub: no real hub, account or network.
+use super::*;
+use crate::hub::{HubAddress, Profile};
+use crate::hub_feeds::HubFeed;
+use crate::hub_feeds_write::FeedSent;
+use crate::store::{Store, FEED_NO_ANSWER, FEED_RETRY_HORIZON_MS};
+use crate::engine::Host;
+use crate::Identity;
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use crate::store::NewAttachment;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+const HUB_ID: &str = "96f6f426-1c2b-4d5e-9f00-7a1b2c3d4e5f";
+const URL: &str = "http://hub-a:7370";
+
+/// The test's platform: events kept, files opened from a temporary folder.
+struct Capture(Mutex<Vec<Event>>, tempfile::TempDir);
+impl Host for Capture {
+    fn event(&self, ev: Event) {
+        self.0.lock().unwrap().push(ev);
+    }
+    fn open_source(&self, source: &str) -> std::io::Result<std::fs::File> {
+        std::fs::File::open(source)
+    }
+    fn download_dir(&self) -> PathBuf {
+        self.1.path().to_path_buf()
+    }
+}
+
+/// A file to post, written in the test's folder.
+fn picked(cap: &Capture, name: &str, bytes: &[u8]) -> NewAttachment {
+    let path = cap.1.path().join(name);
+    std::fs::write(&path, bytes).unwrap();
+    NewAttachment { name: name.into(), bytes: bytes.len() as u64, source: path.to_string_lossy().into_owned() }
+}
+
+fn sha(b: &[u8]) -> String {
+    hex::encode(Sha256::digest(b))
+}
+
+fn setup() -> (Arc<Engine>, Arc<Store>, Arc<Capture>, String) {
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    let me = Identity::generate("alice").unwrap();
+    let addr = me.address();
+    store.set_meta("identity.address", &addr).unwrap();
+    let cap = Arc::new(Capture(Mutex::new(Vec::new()), tempfile::tempdir().unwrap()));
+    let eng = Engine::new(store.clone(), me, Profile::default(), cap.clone());
+    store.add_hub(URL, "2026-12-17T10:00:00Z").unwrap();
+    store.set_hub_feeds(URL, Some(HUB_ID), true, Some(256)).unwrap();
+    let f: HubFeed = serde_json::from_value(json!({"id": "build"})).unwrap();
+    store.hear_feed(URL, HUB_ID, &f).unwrap();
+    (eng, store, cap, addr)
+}
+
+fn key() -> String {
+    feed_key(HUB_ID, "build")
+}
+
+fn post(id: &str, body: &str) -> NewFeedPost {
+    NewFeedPost { id: id.into(), key: key(), body: body.into(), reply_to: None, attachments: vec![] }
+}
+
+fn valid_op(op: &str) -> bool {
+    (1..=64).contains(&op.len()) && op.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// What the fake hub does with one request: answer it (JSON, or a head and
+/// body as written), or hang up without answering.
+enum Answer {
+    Json(u16, Value),
+    Raw(String, Vec<u8>),
+    HangUp,
+}
+
+/// A fake hub on a loopback port: one connection per answer, in order. It
+/// returns each request's request line, its body as JSON (null when it isn't),
+/// its raw body and its header lines.
+async fn fake_hub(answers: Vec<Answer>) -> (HubClient, tokio::task::JoinHandle<Vec<(String, Value, Vec<u8>, Vec<String>)>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client = HubClient::new(HubAddress::parse(&listener.local_addr().unwrap().to_string()).unwrap());
+    let task = tokio::spawn(async move {
+        let mut seen = Vec::new();
+        for a in answers {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                let mut b = [0u8];
+                s.read_exact(&mut b).await.unwrap();
+                head.push(b[0]);
+            }
+            let head = String::from_utf8(head).unwrap();
+            let len = head
+                .lines()
+                .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap()))
+                .unwrap_or(0);
+            let mut body = vec![0u8; len];
+            s.read_exact(&mut body).await.unwrap();
+            let headers: Vec<String> = head.lines().skip(1).filter(|l| !l.is_empty()).map(str::to_owned).collect();
+            seen.push((head.lines().next().unwrap().to_owned(), serde_json::from_slice(&body).unwrap_or(Value::Null), body, headers));
+            match a {
+                Answer::HangUp => drop(s),
+                Answer::Raw(head, body) => {
+                    s.write_all(head.as_bytes()).await.unwrap();
+                    s.write_all(&body).await.unwrap();
+                }
+                Answer::Json(status, v) => {
+                    let b = v.to_string();
+                    let msg = format!("HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len());
+                    s.write_all(msg.as_bytes()).await.unwrap();
+                }
+            }
+        }
+        seen
+    });
+    (client, task)
+}
+
+fn route(c: HubClient) -> (String, HubClient, u64) {
+    (URL.to_owned(), c, 0)
+}
+
+fn receipt(created: bool) -> Value {
+    json!({"feed_id": "build", "post_id": "p9", "seq": "9", "at": "2026-12-17T11:10:00.000Z", "created": created, "duplicate": false, "unread": 3})
+}
+
+#[tokio::test]
+async fn a_post_is_stored_with_its_key_before_anything_goes_and_shows_as_pending() {
+    let (e, s, cap, me) = setup();
+    e.feed_send(post("c1", "Ready")).await.unwrap();
+    let o = s.feed_outbox_post("c1").unwrap().expect("queued");
+    assert!(valid_op(&o.op), "a stored retry key: {}", o.op);
+    assert_eq!((o.state.as_str(), o.create_if_missing, o.name.as_deref()), ("queued", false, None));
+    // a second press is the same post, with the same key
+    e.feed_send(post("c1", "Ready")).await.unwrap();
+    assert_eq!(s.feed_outbox_post("c1").unwrap().unwrap().op, o.op);
+    let shown = s.feed_outbox_posts(HUB_ID, "build", &me).unwrap();
+    assert_eq!(shown.len(), 1);
+    assert_eq!((shown[0].state.as_deref(), shown[0].outgoing, shown[0].body.as_str()), (Some("queued"), true, "Ready"));
+    assert!(cap.0.lock().unwrap().iter().any(|ev| matches!(ev, Event::Feed { key: k, .. } if *k == key())));
+}
+
+#[tokio::test]
+async fn a_lost_answer_is_resent_with_the_same_key_and_arguments() {
+    let (e, s, _cap, me) = setup();
+    let (client, hub) = fake_hub(vec![Answer::HangUp, Answer::Json(200, receipt(false))]).await;
+    e.feed_send(NewFeedPost { reply_to: Some("p8".into()), ..post("c1", "Ready") }).await.unwrap();
+    let op = s.feed_outbox_post("c1").unwrap().unwrap().op;
+    e.send_feed_post("c1", route(client.clone())).await.unwrap();
+    let o = s.feed_outbox_post("c1").unwrap().expect("still queued after a lost answer");
+    assert_eq!((o.state.as_str(), o.op.as_str(), o.tries), ("queued", op.as_str(), 1));
+    assert!(o.next_at > 0, "it waits before the next try");
+    e.send_feed_post("c1", route(client)).await.unwrap();
+    assert!(s.feed_outbox_post("c1").unwrap().is_none(), "the hub took it");
+    let seen = hub.await.unwrap();
+    assert_eq!(seen.len(), 2);
+    assert!(seen[0].0.starts_with("POST /api/feeds/send "), "{}", seen[0].0);
+    assert_eq!(seen[0].1, seen[1].1, "the retry is the same request");
+    assert_eq!(seen[0].1, json!({"hub_id": HUB_ID, "feed_id": "build", "op": op, "body": "Ready", "reply_to": "p8"}));
+    let cached = s.feed_posts(HUB_ID, "build", &me).unwrap();
+    let p = cached.iter().find(|p| p.id == "p9").expect("the accepted post is cached under the hub's id");
+    assert_eq!((p.seq.as_str(), p.outgoing, p.unread, p.state.as_deref()), ("9", true, false, None));
+}
+
+#[tokio::test]
+async fn an_operation_conflict_fails_the_post_and_its_retry_keeps_the_key() {
+    let (e, s, _cap, _me) = setup();
+    let conflict = json!({"code": "feed_conflict", "reason": "operation", "detail": "this op was already used for a different request"});
+    let (client, hub) = fake_hub(vec![Answer::Json(409, conflict), Answer::Json(200, receipt(false))]).await;
+    e.feed_send(post("c1", "Ready")).await.unwrap();
+    let op = s.feed_outbox_post("c1").unwrap().unwrap().op;
+    e.send_feed_post("c1", route(client.clone())).await.unwrap();
+    let o = s.feed_outbox_post("c1").unwrap().unwrap();
+    assert_eq!((o.state.as_str(), o.op.as_str()), ("failed", op.as_str()));
+    assert!(o.error.as_deref().is_some_and(|w| w.contains("key")), "{:?}", o.error);
+    // only the user's retry sends it again, with the same key
+    assert!(s.feed_send_heads(i64::MAX).unwrap().is_empty(), "a failed post is not sent by itself");
+    e.feed_retry(&key(), "c1").unwrap();
+    let o = s.feed_outbox_post("c1").unwrap().unwrap();
+    assert_eq!((o.state.as_str(), o.op.as_str(), o.error.as_deref()), ("queued", op.as_str(), None));
+    e.send_feed_post("c1", route(client)).await.unwrap();
+    let seen = hub.await.unwrap();
+    assert_eq!(seen[0].1["op"], seen[1].1["op"]);
+    assert_eq!(seen[1].1["op"], json!(op));
+}
+
+#[tokio::test]
+async fn a_refusal_fails_the_post_with_the_hubs_words() {
+    let (e, s, _cap, _me) = setup();
+    let (client, _hub) = fake_hub(vec![Answer::Json(404, json!({"code": "feed_not_found", "detail": "reply_to names no post of this feed you can see"}))]).await;
+    e.feed_send(post("c1", "Ready")).await.unwrap();
+    e.send_feed_post("c1", route(client)).await.unwrap();
+    let o = s.feed_outbox_post("c1").unwrap().unwrap();
+    assert_eq!((o.state.as_str(), o.error.as_deref()), ("failed", Some("reply_to names no post of this feed you can see")));
+    assert!(e.feed_retry(&key(), "nope").is_err(), "only a failed post of ours");
+}
+
+#[tokio::test]
+async fn a_pending_feeds_post_creates_it_with_the_name_and_the_receipt_clears_pending() {
+    let (e, s, _cap, _me) = setup();
+    s.feed_test_pending(HUB_ID, "build", Some("Build updates")).unwrap();
+    let (client, hub) = fake_hub(vec![Answer::Json(200, receipt(true))]).await;
+    e.feed_send(post("c1", "Starting")).await.unwrap();
+    let o = s.feed_outbox_post("c1").unwrap().unwrap();
+    assert_eq!((o.create_if_missing, o.name.as_deref()), (true, Some("Build updates")));
+    e.send_feed_post("c1", route(client)).await.unwrap();
+    let seen = hub.await.unwrap();
+    assert_eq!(seen[0].1["create_if_missing"], json!(true));
+    assert_eq!(seen[0].1["name"], json!("Build updates"));
+    assert_eq!(s.feed_test_pending_flags(HUB_ID, "build").unwrap(), (false, None));
+}
+
+#[tokio::test]
+async fn a_hub_without_feeds_refuses_the_post_here_and_stores_nothing() {
+    let (e, s, _cap, _me) = setup();
+    s.set_hub_feeds(URL, Some(HUB_ID), false, None).unwrap();
+    assert!(e.feed_send(post("c1", "Ready")).await.is_err());
+    assert!(s.feed_outbox_post("c1").unwrap().is_none());
+}
+
+#[tokio::test]
+async fn the_bridge_sends_and_retries() {
+    let (e, s, _cap, _me) = setup();
+    e.feed_call("hc_feed_send", &json!({"post": {"id": "c1", "key": key(), "body": "Ready", "reply_to": null, "attachments": []}}))
+        .await
+        .unwrap();
+    assert!(s.feed_outbox_post("c1").unwrap().is_some());
+    s.feed_post_failed("c1", "x").unwrap();
+    e.feed_call("hc_feed_retry", &json!({"key": key(), "id": "c1"})).await.unwrap();
+    assert_eq!(s.feed_outbox_post("c1").unwrap().unwrap().state, "queued");
+}
+
+#[test]
+fn one_feeds_posts_go_in_order_and_an_answer_that_never_came_ends_after_seven_days() {
+    let (_e, s, _cap, _me) = setup();
+    s.queue_feed_post(HUB_ID, "build", "c1", "one", None, "2026-12-17T10:00:00.000Z").unwrap();
+    s.queue_feed_post(HUB_ID, "build", "c2", "two", None, "2026-12-17T10:00:01.000Z").unwrap();
+    let heads: Vec<String> = s.feed_send_heads(i64::MAX).unwrap().into_iter().map(|o| o.id).collect();
+    assert_eq!(heads, ["c1"], "the second waits for the first");
+    let t0 = humantime::parse_rfc3339("2026-12-17T10:00:00Z").unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    s.feed_post_later("c1", t0 + 1000).unwrap();
+    assert!(s.feed_send_heads(t0 + 1000).unwrap().is_empty(), "c1 waits, and c2 behind it");
+    s.feed_post_later("c1", t0 + FEED_RETRY_HORIZON_MS).unwrap();
+    let o = s.feed_outbox_post("c1").unwrap().unwrap();
+    assert_eq!((o.state.as_str(), o.error.as_deref()), ("failed", Some(FEED_NO_ANSWER)));
+    let heads: Vec<String> = s.feed_send_heads(i64::MAX).unwrap().into_iter().map(|o| o.id).collect();
+    assert_eq!(heads, ["c2"]);
+}
+
+#[test]
+fn a_receipt_delivery_already_brought_keeps_delivery_s_copy() {
+    let (_e, s, _cap, me) = setup();
+    let o = s.queue_feed_post(HUB_ID, "build", "c1", "Ready", None, "2026-12-17T10:00:00.000Z").unwrap();
+    let sent: FeedSent = serde_json::from_value(receipt(false)).unwrap();
+    s.feed_post_sent(&o, &sent, &me).unwrap();
+    s.feed_post_sent(&o, &sent, &me).unwrap();
+    assert!(s.feed_outbox_post("c1").unwrap().is_none());
+    assert_eq!(s.feed_posts(HUB_ID, "build", &me).unwrap().iter().filter(|p| p.id == "p9").count(), 1);
+}
+
+// ------------------------------------------------------------ files and long posts
+
+fn uploaded(id: &str, name: &str, bytes: &[u8]) -> Answer {
+    Answer::Json(
+        200,
+        json!({"file": {"id": id, "name": name, "bytes": bytes.len().to_string(), "mime": null, "sha256": sha(bytes)},
+               "expires_at": "2099-12-24T11:00:00.000Z", "duplicate": false}),
+    )
+}
+
+/// A request line's query, as pairs.
+fn query(line: &str) -> Vec<(String, String)> {
+    let target = line.split(' ').nth(1).unwrap();
+    let url = url::Url::parse(&format!("http://x{target}")).unwrap();
+    url.query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())).collect()
+}
+
+fn q<'a>(pairs: &'a [(String, String)], k: &str) -> Option<&'a str> {
+    pairs.iter().find(|(a, _)| a == k).map(|(_, v)| v.as_str())
+}
+
+#[tokio::test]
+async fn a_posts_files_go_up_for_the_feed_and_the_post_names_them_in_order() {
+    let (e, s, cap, me) = setup();
+    let a = picked(&cap, "a.txt", b"abc");
+    let b = picked(&cap, "b.png", b"0123456789");
+    let (client, hub) = fake_hub(vec![uploaded("f1", "a.txt", b"abc"), uploaded("f2", "b.png", b"0123456789"), Answer::Json(200, receipt(false))]).await;
+    e.feed_send(NewFeedPost { attachments: vec![a.clone(), b], ..post("c1", "two files") }).await.unwrap();
+    let pending = s.feed_outbox_posts(HUB_ID, "build", &me).unwrap();
+    assert_eq!(pending[0].files.iter().map(|f| (f.name.as_str(), f.state.as_str())).collect::<Vec<_>>(), [("a.txt", "pending"), ("b.png", "pending")]);
+    assert_eq!(pending[0].files[0].source.as_deref(), Some(a.source.as_str()), "shown from where it was picked");
+    // the source can change now: what goes up is the private copy
+    std::fs::write(&a.source, b"XYZ").unwrap();
+    e.send_feed_post("c1", route(client)).await.unwrap();
+    let seen = hub.await.unwrap();
+    assert_eq!(seen.len(), 3);
+    assert!(seen[0].0.starts_with("POST /api/feeds/files?"), "{}", seen[0].0);
+    let q0 = query(&seen[0].0);
+    assert_eq!(
+        (q(&q0, "hub_id"), q(&q0, "feed_id"), q(&q0, "name"), q(&q0, "bytes"), q(&q0, "sha256"), q(&q0, "create_if_missing")),
+        (Some(HUB_ID), Some("build"), Some("a.txt"), Some("3"), Some(sha(b"abc").as_str()), None)
+    );
+    assert!(q(&q0, "op").is_some_and(valid_op));
+    assert_ne!(q(&q0, "op"), q(&query(&seen[1].0), "op"), "each upload has its own key");
+    assert_eq!(seen[0].2, b"abc", "the raw bytes of the copy made at Send");
+    assert_eq!(seen[2].1["files"], json!(["f1", "f2"]));
+    assert!(s.feed_outbox_post("c1").unwrap().is_none());
+    let p = s.feed_posts(HUB_ID, "build", &me).unwrap().into_iter().find(|p| p.id == "p9").unwrap();
+    assert_eq!(p.files.iter().map(|f| f.id.as_deref()).collect::<Vec<_>>(), [Some("f1"), Some("f2")]);
+    assert!(cap.0.lock().unwrap().iter().any(|ev| matches!(ev, Event::FeedTransfer { upload: true, feed, .. } if *feed == key())));
+}
+
+#[tokio::test]
+async fn a_lost_upload_answer_is_resent_with_the_same_upload_key() {
+    let (e, s, cap, _me) = setup();
+    let a = picked(&cap, "a.txt", b"abc");
+    let (client, hub) = fake_hub(vec![Answer::HangUp, uploaded("f1", "a.txt", b"abc"), Answer::Json(200, receipt(false))]).await;
+    e.feed_send(NewFeedPost { attachments: vec![a], ..post("c1", "") }).await.unwrap();
+    e.send_feed_post("c1", route(client.clone())).await.unwrap();
+    assert_eq!(s.feed_outbox_post("c1").unwrap().unwrap().state, "queued");
+    e.send_feed_post("c1", route(client)).await.unwrap();
+    let seen = hub.await.unwrap();
+    assert_eq!(seen[0].0, seen[1].0, "the same upload again: the same query, the same key");
+    assert_eq!(seen[2].1["files"], json!(["f1"]));
+    assert!(seen[2].1.get("body").is_none(), "a file-only post sends no text");
+}
+
+#[tokio::test]
+async fn a_long_text_goes_up_as_the_body_part() {
+    let (e, _s, _cap, _me) = setup();
+    let long = "x".repeat(70 * 1024);
+    let (client, hub) = fake_hub(vec![uploaded("t1", "post.txt", long.as_bytes()), Answer::Json(200, receipt(false))]).await;
+    e.feed_send(post("c1", &long)).await.unwrap();
+    e.send_feed_post("c1", route(client)).await.unwrap();
+    let seen = hub.await.unwrap();
+    let q0 = query(&seen[0].0);
+    assert_eq!((q(&q0, "bytes"), q(&q0, "sha256")), (Some("71680"), Some(sha(long.as_bytes()).as_str())));
+    assert_eq!(seen[0].2.len(), long.len());
+    assert_eq!(seen[1].1["body_part"], json!("t1"));
+    assert!(seen[1].1.get("body").is_none(), "body or body_part, never both");
+}
+
+#[tokio::test]
+async fn a_first_posts_files_are_staged_for_the_feed_it_creates() {
+    let (e, s, cap, _me) = setup();
+    s.feed_test_pending(HUB_ID, "build", None).unwrap();
+    let a = picked(&cap, "a.txt", b"abc");
+    let (client, hub) = fake_hub(vec![uploaded("f1", "a.txt", b"abc"), Answer::Json(200, receipt(true))]).await;
+    e.feed_send(NewFeedPost { attachments: vec![a], ..post("c1", "first") }).await.unwrap();
+    e.send_feed_post("c1", route(client)).await.unwrap();
+    let seen = hub.await.unwrap();
+    assert_eq!(q(&query(&seen[0].0), "create_if_missing"), Some("true"));
+    assert_eq!(seen[1].1["create_if_missing"], json!(true));
+}
+
+#[tokio::test]
+async fn an_upload_the_hub_dropped_goes_up_again_and_the_post_keeps_its_key() {
+    let (e, s, cap, _me) = setup();
+    let a = picked(&cap, "a.txt", b"abc");
+    let gone = json!({"code": "feed_gone", "detail": "the staged upload expired"});
+    let (client, hub) = fake_hub(vec![
+        uploaded("f1", "a.txt", b"abc"),
+        Answer::Json(410, gone),
+        uploaded("f2", "a.txt", b"abc"),
+        Answer::Json(200, receipt(false)),
+    ])
+    .await;
+    e.feed_send(NewFeedPost { attachments: vec![a], ..post("c1", "x") }).await.unwrap();
+    e.send_feed_post("c1", route(client.clone())).await.unwrap();
+    assert_eq!(s.feed_outbox_post("c1").unwrap().unwrap().state, "queued", "not failed: the file goes up again");
+    e.send_feed_post("c1", route(client)).await.unwrap();
+    let seen = hub.await.unwrap();
+    assert_ne!(q(&query(&seen[0].0), "op"), q(&query(&seen[2].0), "op"), "a new upload, a new key");
+    assert_eq!(seen[1].1["op"], seen[3].1["op"], "the post keeps its key");
+    assert_eq!((seen[1].1["files"].clone(), seen[3].1["files"].clone()), (json!(["f1"]), json!(["f2"])));
+    assert!(s.feed_outbox_post("c1").unwrap().is_none());
+}
+
+#[tokio::test]
+async fn a_post_larger_than_the_hubs_limit_fails_here() {
+    let (e, s, cap, _me) = setup();
+    let a = picked(&cap, "a.txt", b"abcdef");
+    let (client, hub) = fake_hub(vec![]).await;
+    e.feed_send(NewFeedPost { attachments: vec![a], ..post("c1", "") }).await.unwrap();
+    e.send_feed_post("c1", (URL.to_owned(), client, 4)).await.unwrap();
+    let o = s.feed_outbox_post("c1").unwrap().unwrap();
+    assert_eq!(o.state, "failed");
+    assert!(o.error.unwrap().contains("limit of 4 bytes"));
+    assert!(hub.await.unwrap().is_empty(), "nothing went to the hub");
+}
+
+#[tokio::test]
+async fn cancelling_an_upload_fails_the_post_and_retry_sends_it_again() {
+    let (e, s, cap, me) = setup();
+    let a = picked(&cap, "a.txt", b"abc");
+    e.feed_send(NewFeedPost { attachments: vec![a], ..post("c1", "x") }).await.unwrap();
+    let lid = s.feed_outbox_posts(HUB_ID, "build", &me).unwrap()[0].files[0].local_id.clone();
+    e.feed_call("hc_feed_cancel_transfer", &json!({"key": key(), "id": "c1", "file": lid})).await.unwrap();
+    let p = &s.feed_outbox_posts(HUB_ID, "build", &me).unwrap()[0];
+    assert_eq!((p.state.as_deref(), p.files[0].state.as_str()), (Some("failed"), "cancelled"));
+    e.feed_retry(&key(), "c1").unwrap();
+    let p = &s.feed_outbox_posts(HUB_ID, "build", &me).unwrap()[0];
+    assert_eq!((p.state.as_deref(), p.files[0].state.as_str()), (Some("queued"), "pending"));
+}
+
+#[tokio::test]
+async fn a_queued_posts_private_copies_are_kept_until_the_hub_has_the_post() {
+    let (e, s, cap, _me) = setup();
+    let a = picked(&cap, "a.txt", b"abc");
+    e.feed_send(NewFeedPost { attachments: vec![a], ..post("c1", "x") }).await.unwrap();
+    let staged = {
+        let root = cap.1.path().join(".hubchat-outbox");
+        let dir = std::fs::read_dir(&root).unwrap().next().unwrap().unwrap().path();
+        std::fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path().to_string_lossy().into_owned()
+    };
+    assert!(s.staging_in_use(&staged).unwrap(), "the chat's sweeper leaves a queued feed post's copy alone");
+    let dir = std::path::Path::new(&staged).parent().unwrap();
+    assert!(s.staging_directory_referenced(&format!("{}{}", dir.display(), std::path::MAIN_SEPARATOR)).unwrap());
+    let (client, hub) = fake_hub(vec![uploaded("f1", "a.txt", b"abc"), Answer::Json(200, receipt(false))]).await;
+    e.send_feed_post("c1", route(client)).await.unwrap();
+    hub.await.unwrap();
+    assert!(!s.staging_in_use(&staged).unwrap());
+    assert!(s.staging_due(i64::MAX).unwrap().contains(&staged), "the copy is collected once the post is on the hub");
+}
+
+// ------------------------------------------------------------ reactions, removal, name, picture
+
+/// A post of the feed, cached here as delivery brings it.
+fn cached(s: &Store, me: &str, id: &str, seq: u64, from: &str, reactions: Value) {
+    let p: crate::hub_feeds::HubFeedPost = serde_json::from_value(json!({
+        "id": id, "feed_id": "build", "seq": seq.to_string(), "from": from, "author_ref": "u1",
+        "at": "2026-12-17T11:10:00.000Z", "body": "Ready", "files": [], "reactions": reactions
+    }))
+    .unwrap();
+    s.put_posts(HUB_ID, "build", &[p], crate::store::Came::Delivery, me).unwrap();
+}
+
+/// Make the fake hub a connected saved hub that reports our hub id with feeds,
+/// so `feed_route` picks it (as engine_pictures.rs's tests do).
+fn attach(e: &Engine, base: HubClient) -> HubClient {
+    let stop = CancelFlag::default();
+    let client = base.bind_stop(stop.clone());
+    let url = client.address().to_string();
+    e.store.add_hub(&url, "2026-12-17T10:00:00Z").unwrap();
+    e.store.set_hub_feeds(&url, Some(HUB_ID), true, Some(256)).unwrap();
+    e.hubs.lock().unwrap().insert(
+        url.clone(),
+        super::super::HubRuntime {
+            client: client.clone(),
+            stop,
+            retry_now: Arc::new(tokio::sync::Notify::new()),
+            kick: Arc::new(tokio::sync::Notify::new()),
+            fill: Arc::new(tokio::sync::Notify::new()),
+            status: super::super::HubStatus {
+                url,
+                name: "feed-proof".into(),
+                state: super::super::HubState::Connected,
+                error: None,
+                retry_at_ms: None,
+                max_attachment_bytes: 1_000_000,
+                features: vec!["feeds".into()],
+                version: None,
+                answered_ms: None,
+                waiting_since_ms: None,
+                translation: None,
+                clock_offset_ms: None,
+                supports_reactions_cached: false,
+                secure: false,
+                has_token: false,
+                token_hint: None,
+                token_error: None,
+            },
+        },
+    );
+    client
+}
+
+#[tokio::test]
+async fn a_reaction_is_pending_until_the_hub_takes_it_and_its_answer_is_kept() {
+    let (e, s, _cap, me) = setup();
+    cached(&s, &me, "p9", 9, "bob.222222", json!([]));
+    e.feed_react(&key(), "p9", "👍", "add").unwrap();
+    assert_eq!(s.feed_pending_reactions(HUB_ID, "build").unwrap().len(), 1);
+    let theirs = json!([{"emoji": "👍", "count": 1, "actors": [me.clone()]}]);
+    let (client, hub) = fake_hub(vec![Answer::HangUp, Answer::Json(200, json!({"post_id": "p9", "changed": true, "reactions": theirs, "duplicate": false}))]).await;
+    e.drain_feed_controls(HUB_ID, route(client.clone())).await.unwrap();
+    assert_eq!(s.feed_pending_reactions(HUB_ID, "build").unwrap().len(), 1, "no answer: still pending");
+    s.feed_test_due_now().unwrap();
+    e.drain_feed_controls(HUB_ID, route(client)).await.unwrap();
+    let seen = hub.await.unwrap();
+    assert!(seen[0].0.starts_with("POST /api/feeds/reactions "));
+    assert_eq!(seen[0].1, seen[1].1, "resent with the same key");
+    assert_eq!((seen[0].1["action"].clone(), seen[0].1["emoji"].clone(), seen[0].1["post_id"].clone()), (json!("add"), json!("👍"), json!("p9")));
+    assert!(seen[0].1["op"].as_str().is_some_and(valid_op));
+    assert!(s.feed_pending_reactions(HUB_ID, "build").unwrap().is_empty());
+    let p = s.feed_posts(HUB_ID, "build", &me).unwrap().into_iter().find(|p| p.id == "p9").unwrap();
+    assert!(p.reactions[0].mine && p.reactions[0].count == 1);
+}
+
+#[tokio::test]
+async fn undoing_a_reaction_never_sent_cancels_it_and_one_maybe_sent_is_replaced_with_a_new_key() {
+    let (e, s, _cap, me) = setup();
+    cached(&s, &me, "p9", 9, "bob.222222", json!([]));
+    e.feed_react(&key(), "p9", "👍", "add").unwrap();
+    e.feed_react(&key(), "p9", "👍", "remove").unwrap();
+    assert!(s.feed_pending_reactions(HUB_ID, "build").unwrap().is_empty(), "never sent: nothing to undo");
+    e.feed_react(&key(), "p9", "👍", "add").unwrap();
+    let first = s.feed_reactions_due(HUB_ID, i64::MAX).unwrap().remove(0);
+    s.feed_reaction_attempt(&first).unwrap();
+    e.feed_react(&key(), "p9", "👍", "remove").unwrap();
+    let now = s.feed_reactions_due(HUB_ID, i64::MAX).unwrap().remove(0);
+    assert_eq!(now.op, "remove");
+    assert_ne!(now.op_key, first.op_key, "another request, another key");
+    assert!(e.feed_react(&key(), "p9", "not an emoji", "add").is_err());
+}
+
+#[tokio::test]
+async fn removing_an_own_post_shows_it_removed_and_the_removal_keeps_its_key() {
+    let (e, s, _cap, me) = setup();
+    cached(&s, &me, "p9", 9, &me, json!([]));
+    cached(&s, &me, "p10", 10, "bob.222222", json!([]));
+    assert!(e.feed_remove_post(&key(), "p10").is_err(), "only your own posts");
+    e.feed_remove_post(&key(), "p9").unwrap();
+    let p = s.feed_posts(HUB_ID, "build", &me).unwrap().into_iter().find(|p| p.id == "p9").unwrap();
+    assert!(p.removed && p.body.is_empty(), "\"Post removed\" at once");
+    let (client, hub) = fake_hub(vec![
+        Answer::Json(503, json!({"code": "feed_unavailable", "detail": "busy"})),
+        Answer::Json(200, json!({"feed_id": "build", "post_id": "p9", "removed": true, "duplicate": false})),
+    ])
+    .await;
+    e.drain_feed_controls(HUB_ID, route(client.clone())).await.unwrap();
+    s.feed_test_due_now().unwrap();
+    e.drain_feed_controls(HUB_ID, route(client)).await.unwrap();
+    let seen = hub.await.unwrap();
+    assert!(seen[0].0.starts_with("POST /api/feeds/remove "));
+    assert_eq!(seen[0].1, seen[1].1);
+    assert_eq!(seen[1].1["post_id"], json!("p9"));
+    assert!(s.feed_ops_due(HUB_ID, "remove", i64::MAX).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn removing_a_post_not_on_the_hub_yet_takes_it_out_of_the_queue() {
+    let (e, s, _cap, me) = setup();
+    e.feed_send(post("c1", "oops")).await.unwrap();
+    e.feed_remove_post(&key(), "c1").unwrap();
+    assert!(s.feed_outbox_post("c1").unwrap().is_none());
+    assert!(s.feed_outbox_posts(HUB_ID, "build", &me).unwrap().is_empty());
+    assert!(s.feed_ops_due(HUB_ID, "remove", i64::MAX).unwrap().is_empty(), "nothing to tell the hub");
+}
+
+#[tokio::test]
+async fn a_failed_or_queued_post_is_discarded_with_its_files_and_nothing_else_is() {
+    let (e, s, cap, me) = setup();
+    let a = picked(&cap, "a.txt", b"abc");
+    e.feed_send(NewFeedPost { attachments: vec![a], ..post("c1", "oops") }).await.unwrap();
+    e.feed_send(post("c2", "in flight")).await.unwrap();
+    assert!(s.feed_post_start("c2").unwrap());
+    assert!(e.feed_write_call("hc_feed_discard_post", &json!({"key": key(), "id": "c2"})).await.is_err(), "being sent: wait for its answer");
+    assert!(e.feed_discard_post(&key(), "p9").is_err(), "not in the queue: nothing is touched");
+    assert!(s.staging_due(i64::MAX).unwrap().is_empty());
+    e.feed_write_call("hc_feed_discard_post", &json!({"key": key(), "id": "c1"})).await.unwrap();
+    assert!(s.feed_outbox_post("c1").unwrap().is_none());
+    assert_eq!(s.feed_outbox_posts(HUB_ID, "build", &me).unwrap().len(), 1, "c2 stays");
+    assert_eq!(s.staging_due(i64::MAX).unwrap().len(), 1, "its private copy goes to the staging sweep");
+    assert!(s.feed_ops_due(HUB_ID, "remove", i64::MAX).unwrap().is_empty(), "nothing to tell the hub");
+}
+
+#[tokio::test]
+async fn a_name_is_set_and_cleared_with_who_and_when_and_an_unanswered_try_keeps_its_key() {
+    let (e, s, _cap, me) = setup();
+    let (base, hub) = fake_hub(vec![
+        Answer::HangUp,
+        Answer::Json(200, json!({"feed_id": "build", "name": "Build updates", "by": me.clone(), "at": "2026-12-17T11:00:00.000Z", "duplicate": false})),
+        Answer::Json(200, json!({"feed_id": "build", "name": null, "by": me.clone(), "at": "2026-12-17T11:05:00.000Z", "duplicate": false})),
+    ])
+    .await;
+    attach(&e, base);
+    assert!(e.feed_set_name(&key(), Some("Build updates")).await.is_err(), "no answer: the window hears it");
+    e.feed_set_name(&key(), Some("  Build updates ")).await.unwrap();
+    let f = s.feed_test_name(HUB_ID, "build").unwrap();
+    assert_eq!((f.0.as_deref(), f.1.as_deref(), f.2.as_deref()), (Some("Build updates"), Some(me.as_str()), Some("2026-12-17T11:00:00.000Z")));
+    e.feed_set_name(&key(), None).await.unwrap();
+    let seen = hub.await.unwrap();
+    assert!(seen[0].0.starts_with("POST /api/feeds/name "));
+    assert_eq!(seen[0].1, seen[1].1, "the same name again: the same key");
+    assert_eq!(seen[1].1["name"], json!("Build updates"));
+    assert_eq!(seen[2].1["name"], Value::Null, "a clear is an explicit null (K10)");
+    assert!(seen[2].1.as_object().unwrap().contains_key("name"));
+    assert_ne!(seen[2].1["op"], seen[1].1["op"]);
+    let f = s.feed_test_name(HUB_ID, "build").unwrap();
+    assert_eq!((f.0, f.1.as_deref()), (None, Some(me.as_str())), "a clear keeps who made it (K29 as corrected)");
+}
+
+#[tokio::test]
+async fn a_pending_feeds_name_changes_here_and_its_picture_waits_for_the_first_post() {
+    let (e, s, _cap, _me) = setup();
+    s.feed_test_pending(HUB_ID, "build", Some("Build")).unwrap();
+    e.feed_set_name(&key(), Some("Build updates")).await.unwrap();
+    assert_eq!(s.feed_test_pending_flags(HUB_ID, "build").unwrap(), (true, Some("Build updates".into())));
+    assert!(e.feed_set_picture(&key(), None, None).await.is_err());
+}
+
+#[tokio::test]
+async fn a_picture_is_set_as_a_png_and_cleared_with_a_revision() {
+    use base64::Engine as _;
+    let (e, _s, _cap, me) = setup();
+    let mut png = Vec::new();
+    {
+        let mut p = png::Encoder::new(&mut png, 2, 2);
+        p.set_color(png::ColorType::Rgba);
+        p.set_depth(png::BitDepth::Eight);
+        p.write_header().unwrap().write_image_data(&[200; 16]).unwrap();
+    }
+    let input = base64::engine::general_purpose::STANDARD.encode(&png);
+    let rev1 = "00000000000000000001-1234567890abcdef1234567890abcdef";
+    let rev2 = "00000000000000000002-1234567890abcdef1234567890abcdef";
+    let (base, hub) = fake_hub(vec![
+        Answer::Json(200, json!({"feed_id": "build", "revision": rev1, "at": "2026-12-17T11:30:00.000Z", "by": me.clone(), "duplicate": false})),
+        Answer::Json(200, json!({"feed_id": "build", "revision": rev2, "at": "2026-12-17T11:31:00.000Z", "by": me.clone(), "duplicate": false})),
+    ])
+    .await;
+    attach(&e, base);
+    let set = e.feed_set_picture(&key(), Some(input), None).await.unwrap();
+    assert_eq!(set.meta.revision, rev1);
+    assert!(set.meta.sha256.is_some() && set.data.is_some());
+    let cleared = e.feed_set_picture(&key(), None, None).await.unwrap();
+    assert_eq!((cleared.meta.revision.as_str(), cleared.data.is_none()), (rev2, true));
+    let seen = hub.await.unwrap();
+    assert!(seen[0].0.starts_with("POST /api/feeds/picture "));
+    let sent = base64::engine::general_purpose::STANDARD.decode(seen[0].1["data"].as_str().unwrap()).unwrap();
+    assert!(sent.starts_with(b"\x89PNG"), "the hub gets a PNG");
+    assert_eq!(seen[1].1["data"], Value::Null);
+    assert!(seen[1].1.as_object().unwrap().contains_key("data"), "a clear is an explicit null (K10)");
+}
+
+// ------------------------------------------------------------ bodies, downloads, previews, media, notices
+
+/// A file answer as the hub gives it (A5): the size and digest headers, a
+/// whole body (200) or a range of it (206).
+fn file_answer(all: &[u8], from: usize) -> Answer {
+    let part = &all[from..];
+    let mut head = if from == 0 {
+        "HTTP/1.1 200 OK\r\n".to_string()
+    } else {
+        format!("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {from}-{}/{}\r\n", all.len() - 1, all.len())
+    };
+    head.push_str(&format!(
+        "Content-Type: application/octet-stream\r\nX-Feed-File-Size: {}\r\nX-Feed-File-SHA256: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        all.len(),
+        sha(all),
+        part.len()
+    ));
+    Answer::Raw(head, part.to_vec())
+}
+
+/// A post with one file, cached as delivery brings it.
+fn cached_with_file(s: &Store, me: &str, id: &str, from: &str, name: &str, bytes: &[u8]) -> String {
+    let p: crate::hub_feeds::HubFeedPost = serde_json::from_value(json!({
+        "id": id, "feed_id": "build", "seq": "9", "from": from, "author_ref": "u1", "at": "2026-12-17T11:10:00.000Z",
+        "body": "", "files": [{"id": "f1", "name": name, "bytes": bytes.len().to_string(), "mime": null, "sha256": sha(bytes)}], "reactions": []
+    }))
+    .unwrap();
+    s.put_posts(HUB_ID, "build", &[p], crate::store::Came::Delivery, me).unwrap();
+    s.feed_posts(HUB_ID, "build", me).unwrap().into_iter().find(|p| p.id == id).unwrap().files[0].local_id.clone()
+}
+
+#[tokio::test]
+async fn a_long_posts_whole_text_is_fetched_once_and_kept() {
+    let (e, s, _cap, me) = setup();
+    let long = "é".repeat(40_000);
+    let p: crate::hub_feeds::HubFeedPost = serde_json::from_value(json!({
+        "id": "p9", "feed_id": "build", "seq": "9", "from": "bob.222222", "author_ref": "u1", "at": "2026-12-17T11:10:00.000Z",
+        "body": "é".repeat(20_000), "body_bytes": long.len().to_string(), "files": [], "reactions": []
+    }))
+    .unwrap();
+    s.put_posts(HUB_ID, "build", &[p], crate::store::Came::Delivery, &me).unwrap();
+    cached(&s, &me, "p10", 10, "bob.222222", json!([]));
+    assert_eq!(e.feed_body(&key(), "p10").await.unwrap(), "Ready", "a short post's text is here already");
+    let (base, hub) = fake_hub(vec![file_answer(long.as_bytes(), 0)]).await;
+    attach(&e, base);
+    assert_eq!(e.feed_body(&key(), "p9").await.unwrap(), long);
+    assert_eq!(e.feed_body(&key(), "p9").await.unwrap(), long, "kept: asked once");
+    let seen = hub.await.unwrap();
+    assert_eq!(seen.len(), 1);
+    assert!(seen[0].0.starts_with("GET /api/feeds/body?"));
+    let q0 = query(&seen[0].0);
+    assert_eq!((q(&q0, "hub_id"), q(&q0, "feed_id"), q(&q0, "post_id")), (Some(HUB_ID), Some("build"), Some("p9")));
+}
+
+#[tokio::test]
+async fn a_download_resumes_with_a_range_checks_the_digest_and_saves_the_file() {
+    let (e, s, cap, me) = setup();
+    let data: Vec<u8> = (0..300u32).map(|i| (i % 251) as u8).collect();
+    let lid = cached_with_file(&s, &me, "p9", "bob.222222", "plan.pdf", &data);
+    e.feed_download(&key(), "p9", &lid, false).unwrap();
+    let job = s.feed_downloads_due(i64::MAX).unwrap().remove(0);
+    // 100 bytes were saved by an earlier try
+    std::fs::create_dir_all(std::path::Path::new(&job.partial).parent().unwrap()).unwrap();
+    std::fs::write(&job.partial, &data[..100]).unwrap();
+    s.feed_test_download_saved(&lid, 100).unwrap();
+    let job = s.feed_downloads_due(i64::MAX).unwrap().remove(0);
+    let (client, hub) = fake_hub(vec![file_answer(&data, 100)]).await;
+    e.run_feed_download(job, route(client)).await.unwrap();
+    let seen = hub.await.unwrap();
+    assert!(seen[0].0.starts_with("GET /api/feeds/files/f1?"));
+    assert!(seen[0].3.iter().any(|h| h.eq_ignore_ascii_case("range: bytes=100-")), "{:?}", seen[0].3);
+    let f = s.feed_posts(HUB_ID, "build", &me).unwrap().into_iter().find(|p| p.id == "p9").unwrap().files.remove(0);
+    assert_eq!(f.state, "done");
+    let saved = f.local_path.unwrap();
+    assert!(saved.starts_with(&cap.1.path().to_string_lossy().into_owned()));
+    assert_eq!(std::fs::read(&saved).unwrap(), data);
+}
+
+#[tokio::test]
+async fn a_download_that_arrives_damaged_is_never_saved() {
+    let (e, s, _cap, me) = setup();
+    let data = b"the real bytes".to_vec();
+    let lid = cached_with_file(&s, &me, "p9", "bob.222222", "a.bin", &data);
+    e.feed_download(&key(), "p9", &lid, false).unwrap();
+    let job = s.feed_downloads_due(i64::MAX).unwrap().remove(0);
+    // the headers say one file, the bytes are another
+    let mut head = String::from("HTTP/1.1 200 OK\r\n");
+    head.push_str(&format!("X-Feed-File-Size: {}\r\nX-Feed-File-SHA256: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", data.len(), sha(&data), data.len()));
+    let (client, _hub) = fake_hub(vec![Answer::Raw(head, b"the fake bytes".to_vec())]).await;
+    e.run_feed_download(job, route(client)).await.unwrap();
+    let f = s.feed_posts(HUB_ID, "build", &me).unwrap().into_iter().find(|p| p.id == "p9").unwrap().files.remove(0);
+    assert_ne!(f.state, "done");
+    assert!(f.local_path.is_none());
+    assert_eq!(s.feed_download_job(&lid).unwrap().unwrap().state, "queued", "fetched again later, from zero");
+}
+
+#[tokio::test]
+async fn the_download_sweepers_leave_a_live_feed_partial_alone() {
+    let (e, s, _cap, me) = setup();
+    let lid = cached_with_file(&s, &me, "p9", "bob.222222", "a.bin", b"abc");
+    e.feed_download(&key(), "p9", &lid, false).unwrap();
+    let partial = s.feed_download_job(&lid).unwrap().unwrap().partial;
+    s.queue_orphan_partial(&partial).unwrap();
+    assert!(!s.download_gc_due(i64::MAX as u64).unwrap().iter().any(|(p, _)| *p == partial), "a day-old scan does not queue it");
+    assert!(s.download_partial_referenced(&partial).unwrap());
+}
+
+#[tokio::test]
+async fn a_file_is_opened_from_where_it_is_and_a_made_up_one_is_nothing() {
+    let (e, s, cap, me) = setup();
+    let a = picked(&cap, "clip.mp4", b"0123456789");
+    e.feed_send(NewFeedPost { attachments: vec![a.clone()], ..post("c1", "x") }).await.unwrap();
+    let lid = s.feed_outbox_posts(HUB_ID, "build", &me).unwrap()[0].files[0].local_id.clone();
+    assert_eq!(e.feed_file_source(&key(), "c1", &lid).unwrap(), (a.source.clone(), "clip.mp4".into()), "our own file where it was picked");
+    let info = e.feed_preview_info(&key(), "c1", &lid).unwrap();
+    assert!(info.own && info.sources[0] == a.source);
+    // a player's range comes from this device's copy: no hub is asked
+    let got = e.feed_media_range(&key(), "c1", &lid, Some("bytes=2-4"), None).await.unwrap();
+    assert!(matches!(got, crate::media::MediaAnswer::Part { ref body, .. } if body == b"234"));
+    // someone else's file not downloaded: nothing to open; a made-up one: no such file
+    let theirs = cached_with_file(&s, &me, "p9", "bob.222222", "b.png", b"png");
+    assert!(e.feed_file_source(&key(), "p9", &theirs).is_err());
+    assert!(e.feed_preview_info(&key(), "p9", "made-up").is_err());
+    assert!(e.feed_media_range(&key(), "p9", "made-up", None, None).await.is_err());
+    assert!(e.feed_preview_info(&key(), "p404", &theirs).is_err(), "a file is named by its own post");
+    assert!(e.feed_post_kept(&key(), "p9").unwrap() && e.feed_post_kept(&key(), "c1").unwrap());
+    assert!(!e.feed_post_kept(&key(), "p404").unwrap());
+}
+
+#[tokio::test]
+async fn a_failed_upload_owes_the_chats_failed_file_notice_naming_the_feed() {
+    let (e, s, cap, _me) = setup();
+    let a = picked(&cap, "a.txt", b"abc");
+    let (client, _hub) = fake_hub(vec![Answer::Json(413, json!({"code": "feed_too_large", "detail": "the file exceeds the hub's limit"}))]).await;
+    e.feed_send(NewFeedPost { attachments: vec![a], ..post("c1", "x") }).await.unwrap();
+    e.send_feed_post("c1", route(client)).await.unwrap();
+    let due = s.feed_failures_due(i64::MAX).unwrap();
+    assert_eq!(due.len(), 1);
+    assert_eq!((due[0].0.peer.as_str(), due[0].0.message_id.as_str(), due[0].0.download), (key().as_str(), "c1", false));
+    e.deliver_feed_transfer_failures(u64::MAX / 2).await;
+    assert!(s.feed_failures_due(i64::MAX).unwrap().is_empty(), "said once");
+    // a retry is a new episode: a new failure may say so again
+    e.feed_retry(&key(), "c1").unwrap();
+    s.feed_post_failed("c1", "again").unwrap();
+    assert_eq!(s.feed_failures_due(i64::MAX).unwrap().len(), 1);
+}
