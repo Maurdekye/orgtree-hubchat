@@ -685,6 +685,8 @@ input:focus-visible, textarea:focus-visible { outline: none; }
 .bubble a.oref.fref.on::before, .bubble a.oref.fref.off::before { content: ""; position: absolute; }
 .bubble a.oref.fref.on { background: var(--k-feed); color: var(--k-feed); cursor: pointer; clip-path: polygon(.46em 0, calc(100% - .46em) 0, 100% 50%, calc(100% - .46em) 100%, .46em 100%, 0 50%); }
 .bubble a.oref.fref.on::before { inset: 1px; background: var(--k-feed-bg); clip-path: polygon(.45em 0, calc(100% - .45em) 0, 100% 50%, calc(100% - .45em) 100%, .45em 100%, 0 50%); }
+/* in an outgoing bubble too (the contact chip's `.msg.out .bubble a.oref.on` would make it inherit the bubble's ink) */
+.msg.out .bubble a.oref.fref.on { color: var(--k-feed); }
 .bubble a.oref.fref.off { background: none; clip-path: none; color: var(--dim); cursor: default; }
 .bubble a.oref.fref.off::before { inset: 0; background: var(--line); clip-path: polygon(evenodd, .46em 0, calc(100% - .46em) 0, 100% 50%, calc(100% - .46em) 100%, .46em 100%, 0 50%, .46em 0, calc(1px + .45em) 1px, calc(1px + .45em) 1px, calc(100% - 1px - .45em) 1px, calc(100% - 1px) 50%, calc(100% - 1px - .45em) calc(100% - 1px), calc(1px + .45em) calc(100% - 1px), 1px 50%, calc(1px + .45em) 1px, .46em 0); }
 .msg.out .bubble a.oref.fref.off { color: var(--out-dim); }
