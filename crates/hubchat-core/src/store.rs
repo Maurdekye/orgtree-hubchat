@@ -1460,13 +1460,17 @@ impl Store {
     /// records, hubs, directory, drafts and settings.
     pub fn wipe(&self) -> Result<()> {
         self.with(|c| {
-            c.execute_batch(
+            // one transaction: a crash part-way never leaves this identity's
+            // threads, feeds or queued posts for the next one (lead m9cb2bf25144f)
+            let tx = c.transaction()?;
+            tx.execute_batch(
                 "DELETE FROM pending_reactions; DELETE FROM message_reaction_hubs; DELETE FROM message_reactions;
                  DELETE FROM attachments; DELETE FROM messages; DELETE FROM roster; DELETE FROM hubs;
                  DELETE FROM drafts; DELETE FROM notification_replies; DELETE FROM meta; DELETE FROM closed_dms;
                  DELETE FROM draft_answers; DELETE FROM reply_links; DELETE FROM threads;",
             )?;
-            c.execute_batch(store_feeds::WIPE_FEEDS)
+            tx.execute_batch(store_feeds::WIPE_FEEDS)?;
+            tx.commit()
         })
     }
 
