@@ -268,8 +268,33 @@ impl Engine {
     /// asking the hub. A key this device has no row for answers an empty
     /// window with the reason (the mock's words).
     pub fn feed_timeline(&self, key: &str) -> Result<FeedTimeline> {
-        let _ = crate::engine::engine_feeds::not_built;
-        Err(not_built("hc_feed_timeline"))
+        let Some((hub_id, slug)) = crate::store::feed_of(key) else {
+            return Err(Error::Invalid(format!("not a feed key: {key}")));
+        };
+        let load = self.feed_loads.lock().unwrap().get(key).cloned().unwrap_or_default();
+        let me = self.me().address();
+        let Some(w) = self.store().feed_window(hub_id, slug, &me)? else {
+            return Ok(FeedTimeline { key: key.into(), error: Some(NOT_ON_HUBS.into()), ..Default::default() });
+        };
+        let error = if w.gone {
+            Some(GONE_WORDS.into())
+        } else if w.pending_create {
+            None
+        } else {
+            match self.feed_row(hub_id, slug)?.and_then(|f| f.unavailable) {
+                Some(why) => Some(why),
+                None => load.error,
+            }
+        };
+        Ok(FeedTimeline {
+            key: key.into(),
+            posts: self.store().feed_posts(hub_id, slug, &me)?,
+            older: w.older,
+            unread_behind: w.unread_behind,
+            unread_skips: w.unread_skips,
+            loading: load.loading,
+            error,
+        })
     }
 
     /// `feedOpen`: the reader is looking at this feed now (K35; the view
@@ -279,8 +304,34 @@ impl Engine {
     /// `mark_read {inspected}`, emitting `feed` and `feeds` events. A pending
     /// feed (not on the hub yet) and a gone one ask nothing.
     pub fn feed_open(self: &std::sync::Arc<Self>, key: &str) -> Result<FeedTimeline> {
-        let _ = crate::engine::engine_feeds::not_built;
-        Err(not_built("hc_feed_open"))
+        let Some((hub_id, slug)) = crate::store::feed_of(key) else {
+            return Err(Error::Invalid(format!("not a feed key: {key}")));
+        };
+        let Some(w) = self.store().feed_window(hub_id, slug, &self.me().address())? else {
+            return self.feed_timeline(key);
+        };
+        self.store().feed_visit(hub_id, slug)?;
+        if w.gone || w.pending_create {
+            return self.feed_timeline(key);
+        }
+        {
+            let mut loads = self.feed_loads.lock().unwrap();
+            let l = loads.entry(key.to_owned()).or_default();
+            if l.loading {
+                // one load per window at a time; the one running answers for this visit too
+                drop(loads);
+                return self.feed_timeline(key);
+            }
+            *l = FeedLoad { loading: true, error: None };
+        }
+        let me = self.clone();
+        let (key2, hub_id, slug) = (key.to_owned(), hub_id.to_owned(), slug.to_owned());
+        crate::rt::spawn(async move {
+            let error = me.feed_refresh(&hub_id, &slug).await.err().map(|e| e.to_string());
+            me.feed_loads.lock().unwrap().insert(key2.clone(), FeedLoad { loading: false, error });
+            me.host.event(crate::engine::Event::Feed { key: key2, full: false });
+        });
+        self.feed_timeline(key)
     }
 
     /// `feedOpen`'s hub work: the head through `resolve` (marks nothing); the
@@ -288,8 +339,68 @@ impl Engine {
     /// and delivery isn't keeping the window current; then the visit. Each
     /// request's retry key is stored before it is sent (A1).
     pub(crate) async fn feed_refresh(&self, hub_id: &str, slug: &str) -> Result<()> {
-        let _ = crate::engine::engine_feeds::not_built;
-        Err(not_built("hc_feed_open"))
+        let key = crate::store::feed_key(hub_id, slug);
+        let Some((url, client, _)) = self.feed_route(hub_id)? else {
+            // the row's own reason shows; nothing more to say
+            return match self.feed_row(hub_id, slug)?.and_then(|f| f.unavailable) {
+                Some(_) => Ok(()),
+                None => Err(Error::Refused(LINK_NOT_CONNECTED.into())),
+            };
+        };
+        let me = self.me();
+        let head = match client.resolve_feed(me, hub_id, slug).await? {
+            Resolved::Missing => return Err(Error::Refused(MISSING_WORDS.into())),
+            Resolved::Gone => {
+                self.gone(hub_id, slug)?;
+                self.host.event(crate::engine::Event::FeedGone { key });
+                return Ok(());
+            }
+            Resolved::Found(h) => h,
+        };
+        let Some(w) = self.store().feed_window(hub_id, slug, &me.address())? else { return Ok(()) };
+        self.store().hear_feed_head(&url, hub_id, &head)?;
+        let behind = head.head > w.top.unwrap_or(0);
+        if behind && !w.delivering {
+            let full;
+            let fresh = uuid::Uuid::new_v4().simple().to_string();
+            let op = self.store().feed_op(hub_id, slug, "read", "newest", &fresh, &crate::engine::now())?;
+            match client.read_feed(me, hub_id, slug, None, None, &op).await? {
+                ReadAnswer::Page(page) => {
+                    let did = self.store().put_newest_page(hub_id, slug, &page, &me.address())?;
+                    self.store().feed_op_done(&op)?;
+                    full = did.restarted;
+                }
+                ReadAnswer::Gone => {
+                    self.store().feed_op_done(&op)?;
+                    self.gone(hub_id, slug)?;
+                    self.host.event(crate::engine::Event::FeedGone { key });
+                    return Ok(());
+                }
+                ReadAnswer::Missing | ReadAnswer::ScopeChanged => {
+                    self.store().feed_op_done(&op)?;
+                    return Err(Error::Refused(MISSING_WORDS.into()));
+                }
+            }
+            self.host.event(crate::engine::Event::Feed { key: key.clone(), full });
+        }
+        // the visit: a fresh key each time, so a retry never moves the row twice (K35)
+        let at = crate::engine::now();
+        let fresh = uuid::Uuid::new_v4().simple().to_string();
+        let op = self.store().feed_op(hub_id, slug, "visit", &format!("inspected {at}"), &fresh, &at)?;
+        match client.mark_feed_read(me, hub_id, slug, &op, &[], true).await? {
+            MarkAnswer::Marked(m) => {
+                self.store().feed_op_done(&op)?;
+                self.store().heard_visit(hub_id, slug, &m)?;
+            }
+            MarkAnswer::Gone => {
+                self.store().feed_op_done(&op)?;
+                self.gone(hub_id, slug)?;
+                self.host.event(crate::engine::Event::FeedGone { key });
+                return Ok(());
+            }
+        }
+        self.host.event(crate::engine::Event::Feeds);
+        Ok(())
     }
 }
 

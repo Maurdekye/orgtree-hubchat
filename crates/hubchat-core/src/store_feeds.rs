@@ -597,8 +597,51 @@ pub struct NewestPage {
 impl Store {
     /// A feed's window numbers; None when this device has no row for it.
     pub fn feed_window(&self, hub_id: &str, slug: &str, me: &str) -> Result<Option<FeedWindow>> {
-        let _ = crate::engine::engine_feeds::not_built;
-        Ok(None)
+        self.with(|c| {
+            let row = c
+                .query_row(
+                    "SELECT win_floor, edge_more, edge_more_unread, edge_unread_cursor, mode='subscribe' AND delivery_cursor IS NOT NULL,
+                            pending_create, gone,
+                            (SELECT MIN(seq) FROM feed_posts p WHERE p.hub_id=f.hub_id AND p.slug=f.slug),
+                            (SELECT MAX(seq) FROM feed_posts p WHERE p.hub_id=f.hub_id AND p.slug=f.slug)
+                       FROM feeds f WHERE hub_id=?1 AND slug=?2",
+                    [hub_id, slug],
+                    |r| {
+                        Ok((
+                            r.get::<_, Option<i64>>(0)?,
+                            r.get::<_, Option<i64>>(1)?,
+                            r.get::<_, Option<i64>>(2)?,
+                            r.get::<_, Option<String>>(3)?,
+                            r.get::<_, bool>(4)?,
+                            r.get::<_, bool>(5)?,
+                            r.get::<_, bool>(6)?,
+                            r.get::<_, Option<i64>>(7)?,
+                            r.get::<_, Option<i64>>(8)?,
+                        ))
+                    },
+                )
+                .optional()?;
+            let Some((floor, more, more_unread, unread_cursor, delivering, pending_create, gone, lowest, top)) = row else {
+                return Ok(None);
+            };
+            let floor = floor.unwrap_or(0);
+            let (below, below_unread): (i64, i64) = c.query_row(
+                "SELECT COUNT(*), COALESCE(SUM(read=0 AND sender<>?4), 0) FROM feed_posts
+                  WHERE hub_id=?1 AND slug=?2 AND seq < ?3 AND removed=0",
+                params![hub_id, slug, floor, me],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            let hub_older = more.unwrap_or_else(|| lowest.map(|l| l - 1).unwrap_or(0));
+            Ok(Some(FeedWindow {
+                older: (below + hub_older.max(0)) as u64,
+                unread_behind: (below_unread + more_unread.unwrap_or(0).max(0)) as u64,
+                unread_skips: unread_cursor.is_some(),
+                top: top.map(|t| t as u64),
+                delivering,
+                pending_create,
+                gone,
+            }))
+        })
     }
 
     /// The reader opens the feed again: what was unread before this visit
@@ -616,8 +659,59 @@ impl Store {
     /// floor lowers it, so everything it marked is shown. The high-water post
     /// moves up as the hub's does (K35).
     pub fn put_newest_page(&self, hub_id: &str, slug: &str, page: &FeedReadPage, me: &str) -> Result<NewestPage> {
-        let _ = crate::engine::engine_feeds::not_built;
-        Ok(NewestPage::default())
+        self.with(|c| {
+            let tx = c.transaction()?;
+            let (floor, lowest, top): (Option<i64>, Option<i64>, Option<i64>) = match tx
+                .query_row(
+                    "SELECT win_floor, (SELECT MIN(seq) FROM feed_posts p WHERE p.hub_id=f.hub_id AND p.slug=f.slug),
+                            (SELECT MAX(seq) FROM feed_posts p WHERE p.hub_id=f.hub_id AND p.slug=f.slug)
+                       FROM feeds f WHERE hub_id=?1 AND slug=?2",
+                    [hub_id, slug],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()?
+            {
+                Some(v) => v,
+                None => return Ok(NewestPage::default()),
+            };
+            let mine: Vec<&HubFeedPost> = page.posts.iter().filter(|p| p.feed_id == slug).collect();
+            let page_lo = mine.iter().map(|p| p.seq as i64).min();
+            let page_hi = mine.iter().max_by_key(|p| p.seq);
+            let reaches = match (top, page_lo) {
+                (None, _) | (_, None) => true,
+                (Some(t), Some(lo)) => lo <= t || page.before_cursor.is_none(),
+            };
+            let restarted = top.is_some() && !reaches;
+            if restarted {
+                let lo = page_lo.unwrap_or(0);
+                tx.execute("DELETE FROM feed_posts WHERE hub_id=?1 AND slug=?2 AND seq < ?3", params![hub_id, slug, lo])?;
+                tx.execute("DELETE FROM feed_gaps WHERE hub_id=?1 AND slug=?2", [hub_id, slug])?;
+            }
+            let put = put_posts_in(&tx, hub_id, slug, &page.posts, Came::Read, me)?;
+            // the page is the older edge when the window starts at it, or when it reaches below everything held
+            let is_edge = restarted || top.is_none() || matches!((page_lo, lowest), (Some(lo), Some(l)) if lo <= l) || page.before_cursor.is_none();
+            if is_edge {
+                tx.execute(
+                    "UPDATE feeds SET edge_cursor=?3, edge_more=?4, edge_more_unread=?5, edge_unread_cursor=?6 WHERE hub_id=?1 AND slug=?2",
+                    params![hub_id, slug, page.before_cursor, page.more as i64, page.more_unread as i64, page.unread_cursor],
+                )?;
+            }
+            let floor_now = match (restarted || top.is_none(), floor, page_lo) {
+                (true, _, lo) => lo,
+                (false, Some(f), Some(lo)) if lo < f => Some(lo),
+                (false, f, _) => f,
+            };
+            tx.execute("UPDATE feeds SET win_floor=?3 WHERE hub_id=?1 AND slug=?2", params![hub_id, slug, floor_now])?;
+            if let Some(hi) = page_hi {
+                tx.execute(
+                    "UPDATE feeds SET last_seen_post=?3 WHERE hub_id=?1 AND slug=?2
+                       AND COALESCE((SELECT seq FROM feed_posts p WHERE p.hub_id=?1 AND p.slug=?2 AND p.id=feeds.last_seen_post), -1) < ?4",
+                    params![hub_id, slug, hi.id, hi.seq as i64],
+                )?;
+            }
+            tx.commit()?;
+            Ok(NewestPage { put, restarted })
+        })
     }
 
     /// The visit `mark_read {inspected}` recorded (K35): the hub's visit time
