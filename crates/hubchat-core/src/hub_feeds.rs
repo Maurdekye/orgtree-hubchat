@@ -421,6 +421,28 @@ impl crate::HubClient {
         }
     }
 
+    /// `POST /api/feeds/subscribe` (A4, A8, K16): subscribe (an account
+    /// already subscribed changes nothing) and get the page `read` would
+    /// give, marking it; `limit: 0` returns no posts, marks nothing and gives
+    /// the counts and the cursor for everything at or below the subscription's
+    /// start (K48). `key` is the `Idempotency-Key`, stored by the caller first.
+    pub async fn subscribe_feed(&self, me: &crate::Identity, hub_id: &str, feed_id: &str, unread_only: Option<bool>, limit: Option<u32>, key: &str) -> crate::Result<ReadAnswer> {
+        let mut body = serde_json::json!({ "feed_id": feed_id });
+        if let Some(u) = unread_only {
+            body["unread_only"] = u.into();
+        }
+        if let Some(l) = limit {
+            body["limit"] = l.into();
+        }
+        let a = self.feed_request(me, hub_id, "/api/feeds/subscribe", &[], Some(body), Some(key)).await?;
+        match a.status {
+            404 => Ok(ReadAnswer::Missing),
+            410 => Ok(ReadAnswer::Gone),
+            _ if a.ok() => a.json().map(ReadAnswer::Page),
+            _ => Err(a.error()),
+        }
+    }
+
     /// `POST /api/feeds/mark_read` (A4, K9, K35): mark exact posts (1 to 100)
     /// and/or record the visit (`inspected`, which may come alone). `op` is
     /// the retry key, stored by the caller before this is sent (A1).

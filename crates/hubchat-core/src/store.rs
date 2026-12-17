@@ -979,6 +979,8 @@ impl Store {
         let on = own.is_some_and(|o| o["on"].as_bool().unwrap_or(false));
         if self.meta(&own_lockdown_key(url))?.is_some() != on {
             if on { self.set_meta(&own_lockdown_key(url), "1")?; } else { self.delete_meta(&own_lockdown_key(url))?; }
+            // what this account sees in that hub's feeds changed (K45)
+            self.forget_feed_changes(url)?;
             moved = true;
         }
         Ok(moved)

@@ -64,6 +64,8 @@ impl Engine {
             }
         }
         if moved {
+            // what this account sees in that hub's feeds changed (K45)
+            self.store.forget_feed_changes(url)?;
             self.host.event(Event::Directory);
         }
         Ok(())
@@ -87,6 +89,7 @@ impl Engine {
             let done = match client.set_block(&self.me, &address, on).await {
                 Ok(list) => {
                     self.store.set_meta(&blocks_mine_key(url), &serde_json::to_string(&list).unwrap_or_default())?;
+                    self.store.forget_feed_changes(url)?;
                     true
                 }
                 Err(e) => match e.status() {

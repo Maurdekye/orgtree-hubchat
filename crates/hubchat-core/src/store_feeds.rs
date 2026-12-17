@@ -606,15 +606,20 @@ pub struct FeedWindow {
     /// Subscribed, the listed state's revision (K28 `if_rev`).
     pub subscribed: bool,
     pub rev: String,
+    /// resolve's change position at the last newest read (K45).
+    pub read_changes: Option<String>,
 }
 
 /// What putting the newest page did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NewestPage {
     pub put: PutPosts,
-    /// The page didn't reach the posts this device held: the window starts
-    /// again at it, and the posts below it went from the cache.
+    /// The page didn't reach the posts this device held, or the window held a
+    /// skipped stretch below it: the window starts again at it, and the posts
+    /// below it went from the cache.
     pub restarted: bool,
+    /// Joined: the window's posts below the page, to read again (K45).
+    pub below: u64,
 }
 
 impl Store {
@@ -627,7 +632,7 @@ impl Store {
                             pending_create, gone,
                             (SELECT MIN(seq) FROM feed_posts p WHERE p.hub_id=f.hub_id AND p.slug=f.slug),
                             (SELECT MAX(seq) FROM feed_posts p WHERE p.hub_id=f.hub_id AND p.slug=f.slug),
-                            edge_cursor, mode='subscribe', rev, head, edge_lo
+                            edge_cursor, mode='subscribe', rev, head, edge_lo, read_changes
                        FROM feeds f WHERE hub_id=?1 AND slug=?2",
                     [hub_id, slug],
                     |r| {
@@ -646,11 +651,12 @@ impl Store {
                             r.get::<_, String>(11)?,
                             r.get::<_, Option<i64>>(12)?,
                             r.get::<_, Option<i64>>(13)?,
+                            r.get::<_, Option<String>>(14)?,
                         ))
                     },
                 )
                 .optional()?;
-            let Some((floor, more, more_unread, unread_cursor, delivering, pending_create, gone, lowest, top, edge_cursor, subscribed, rev, head, edge_lo)) = row else {
+            let Some((floor, more, more_unread, unread_cursor, delivering, pending_create, gone, lowest, top, edge_cursor, subscribed, rev, head, edge_lo, read_changes)) = row else {
                 return Ok(None);
             };
             let floor = floor.unwrap_or(0);
@@ -677,6 +683,7 @@ impl Store {
                 edge_known: more.is_some(),
                 subscribed,
                 rev,
+                read_changes,
             }))
         })
     }
@@ -687,14 +694,17 @@ impl Store {
         self.with(|c| c.execute("UPDATE feed_posts SET was_unread=0 WHERE hub_id=?1 AND slug=?2 AND was_unread=1", [hub_id, slug]).map(|_| ()))
     }
 
-    /// The newest page a `read` without a cursor returned (it marked them).
-    /// When it reaches the posts this device holds it joins them; when it
-    /// doesn't (more new posts than a page), the window starts again at it:
-    /// the posts below it leave the cache, since nothing may read the
-    /// stretch between without showing it (contract A3), and the page's
-    /// `before_cursor` becomes the older edge. A page reaching below the
-    /// floor lowers it, so everything it marked is shown. The high-water post
-    /// moves up as the hub's does (K35).
+    /// The newest page a `read` without a cursor returned (it marked them),
+    /// as K45 has it. The page is the hub's word for its range: a cached post
+    /// between its lowest and highest post that it didn't return leaves the
+    /// cache (a "Post removed" line stays). When it doesn't reach the posts
+    /// this device holds (more new posts than a page), or the window holds a
+    /// skipped stretch below it, the window starts again at it and the posts
+    /// below leave. When it joins them, `below` says how many posts the window
+    /// holds below it: the engine reads them again (`put_reread_page`); with
+    /// none, the cached posts below the page leave and it is the older edge.
+    /// A page reaching below the floor lowers it, so everything it marked is
+    /// shown. The high-water post moves up as the hub's does (K35).
     pub fn put_newest_page(&self, hub_id: &str, slug: &str, page: &FeedReadPage, me: &str) -> Result<NewestPage> {
         self.with(|c| {
             let tx = c.transaction()?;
@@ -718,22 +728,57 @@ impl Store {
                 (None, _) | (_, None) => true,
                 (Some(t), Some(lo)) => lo <= t + 1 || page.before_cursor.is_none(),
             };
-            let restarted = top.is_some() && !reaches;
-            if restarted {
-                drop_cached_below(&tx, hub_id, slug, page_lo.unwrap_or(0))?;
-                tx.execute("DELETE FROM feed_gaps WHERE hub_id=?1 AND slug=?2", [hub_id, slug])?;
+            let skipped_below = match page_lo {
+                Some(lo) => tx
+                    .query_row("SELECT 1 FROM feed_gaps WHERE hub_id=?1 AND slug=?2 AND above < ?3 LIMIT 1", params![hub_id, slug, lo], |_| Ok(()))
+                    .optional()?
+                    .is_some(),
+                None => false,
+            };
+            let restarted = top.is_some() && (!reaches || skipped_below);
+            let mut below = 0;
+            match page_lo {
+                Some(lo) if restarted => {
+                    drop_cached_below(&tx, hub_id, slug, lo)?;
+                    tx.execute("DELETE FROM feed_gaps WHERE hub_id=?1 AND slug=?2", [hub_id, slug])?;
+                }
+                Some(lo) => {
+                    // stretches the page covers are filled by it
+                    tx.execute("DELETE FROM feed_gaps WHERE hub_id=?1 AND slug=?2 AND above >= ?3", params![hub_id, slug, lo])?;
+                    if page.before_cursor.is_some() {
+                        below = tx.query_row(
+                            "SELECT COUNT(*) FROM feed_posts WHERE hub_id=?1 AND slug=?2 AND seq >= ?3 AND seq < ?4 AND removed=0",
+                            params![hub_id, slug, floor.unwrap_or(0), lo],
+                            |r| r.get::<_, i64>(0),
+                        )? as u64;
+                    }
+                    if below == 0 {
+                        // nothing of the window lies below: older cached posts leave and come from the hub again (K45)
+                        drop_cached_below(&tx, hub_id, slug, lo)?;
+                    }
+                }
+                None if page.before_cursor.is_none() => {
+                    // the hub shows this reader no post of the feed at all
+                    drop_cached_below(&tx, hub_id, slug, i64::MAX)?;
+                    tx.execute("DELETE FROM feed_gaps WHERE hub_id=?1 AND slug=?2", [hub_id, slug])?;
+                }
+                None => {}
+            }
+            if let (Some(lo), Some(hi)) = (page_lo, page_hi) {
+                drop_unreturned(&tx, hub_id, slug, lo, hi.seq as i64, &mine)?;
             }
             let put = put_posts_in(&tx, hub_id, slug, &page.posts, Came::Read, me)?;
-            // the page is the older edge when the window starts at it, or when it reaches below everything held
-            let is_edge = restarted || top.is_none() || matches!((page_lo, lowest), (Some(lo), Some(l)) if lo <= l) || page.before_cursor.is_none();
+            // the page is the older edge unless the window's posts below it are read again
+            let is_edge = restarted || top.is_none() || below == 0 || matches!((page_lo, lowest), (Some(lo), Some(l)) if lo <= l);
             if is_edge {
                 tx.execute(
                     "UPDATE feeds SET edge_cursor=?3, edge_more=?4, edge_more_unread=?5, edge_unread_cursor=?6, edge_lo=?7 WHERE hub_id=?1 AND slug=?2",
                     params![hub_id, slug, page.before_cursor, page.more as i64, page.more_unread as i64, page.unread_cursor, page_lo],
                 )?;
             }
-            let floor_now = match (restarted || top.is_none(), floor, page_lo) {
-                (true, _, lo) => lo,
+            let floor_now = match (restarted || top.is_none() || below == 0, floor, page_lo) {
+                (true, _, Some(lo)) => Some(lo),
+                (true, f, None) => f,
                 (false, Some(f), Some(lo)) if lo < f => Some(lo),
                 (false, f, _) => f,
             };
@@ -746,7 +791,65 @@ impl Store {
                 )?;
             }
             tx.commit()?;
-            Ok(NewestPage { put, restarted })
+            Ok(NewestPage { put, restarted, below })
+        })
+    }
+
+    /// The page read again below a joined newest page (K45): `limit` = the
+    /// window's posts below `above` (the newest page's lowest post). It is the
+    /// hub's word from its lowest post up to `above`; cached posts older than
+    /// it leave the cache and come from the hub again as the reader scrolls
+    /// up. It is the older edge now and the floor comes to it. They were read
+    /// before, so nothing new is marked unread.
+    pub fn put_reread_page(&self, hub_id: &str, slug: &str, page: &FeedReadPage, above: i64, me: &str) -> Result<PutPosts> {
+        self.with(|c| {
+            let tx = c.transaction()?;
+            if tx.query_row("SELECT 1 FROM feeds WHERE hub_id=?1 AND slug=?2", [hub_id, slug], |_| Ok(())).optional()?.is_none() {
+                return Ok(PutPosts::default());
+            }
+            let mine: Vec<&HubFeedPost> = page.posts.iter().filter(|p| p.feed_id == slug).collect();
+            let lo = mine.iter().map(|p| p.seq as i64).min().unwrap_or(above);
+            drop_unreturned(&tx, hub_id, slug, lo, above - 1, &mine)?;
+            drop_cached_below(&tx, hub_id, slug, lo)?;
+            tx.execute("DELETE FROM feed_gaps WHERE hub_id=?1 AND slug=?2 AND above < ?3", params![hub_id, slug, above])?;
+            let put = put_posts_in(&tx, hub_id, slug, &page.posts, Came::Read, me)?;
+            tx.execute(
+                "UPDATE feeds SET edge_cursor=?3, edge_more=?4, edge_more_unread=?5, edge_unread_cursor=?6, edge_lo=?7, win_floor=?7 WHERE hub_id=?1 AND slug=?2",
+                params![hub_id, slug, page.before_cursor, page.more as i64, page.more_unread as i64, page.unread_cursor, lo],
+            )?;
+            tx.commit()?;
+            Ok(put)
+        })
+    }
+
+    /// The change position the newest page was read at (K45), or none.
+    pub fn set_read_changes(&self, hub_id: &str, slug: &str, changes: Option<&str>) -> Result<()> {
+        self.with(|c| c.execute("UPDATE feeds SET read_changes=?3 WHERE hub_id=?1 AND slug=?2", params![hub_id, slug, changes]).map(|_| ()))
+    }
+
+    /// This account's blocks or lockdown changed on a hub (K45): what it sees
+    /// there may have changed, so every feed of that hub is read again at its
+    /// next open.
+    pub fn forget_feed_changes(&self, url: &str) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE feeds SET read_changes=NULL WHERE hub_id=(SELECT value FROM meta WHERE key=?1)",
+                [hub_id_key(url)],
+            )
+            .map(|_| ())
+        })
+    }
+
+    /// K48: a subscribed feed's older edge from `subscribe` with `limit: 0`
+    /// (no posts; everything at or below the subscription's start counts as
+    /// older).
+    pub fn put_feed_edge(&self, hub_id: &str, slug: &str, page: &FeedReadPage) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE feeds SET edge_cursor=?3, edge_more=?4, edge_more_unread=?5, edge_unread_cursor=NULL, edge_lo=NULL WHERE hub_id=?1 AND slug=?2",
+                params![hub_id, slug, page.before_cursor, page.more as i64, page.more_unread as i64],
+            )
+            .map(|_| ())
         })
     }
 
@@ -855,8 +958,12 @@ impl Store {
             if tx.query_row("SELECT 1 FROM feeds WHERE hub_id=?1 AND slug=?2", [hub_id, slug], |_| Ok(())).optional()?.is_none() {
                 return Ok(PutPosts::default());
             }
+            let mine: Vec<&HubFeedPost> = page.posts.iter().filter(|p| p.feed_id == slug).collect();
+            if let (Some(lo), Some(hi)) = (mine.iter().map(|p| p.seq as i64).min(), mine.iter().map(|p| p.seq as i64).max()) {
+                drop_unreturned(&tx, hub_id, slug, lo, hi, &mine)?;
+            }
             let put = put_posts_in(&tx, hub_id, slug, &page.posts, Came::Read, me)?;
-            let lo = page.posts.iter().filter(|p| p.feed_id == slug).map(|p| p.seq as i64).min();
+            let lo = mine.iter().map(|p| p.seq as i64).min();
             tx.execute(
                 "UPDATE feeds SET edge_cursor=?3, edge_more=?4, edge_more_unread=?5, edge_unread_cursor=?6, edge_lo=COALESCE(?7, edge_lo),
                    win_floor=CASE WHEN ?7 IS NULL THEN win_floor WHEN win_floor IS NULL THEN NULL ELSE MIN(win_floor, ?7) END
@@ -865,20 +972,6 @@ impl Store {
             )?;
             tx.commit()?;
             Ok(put)
-        })
-    }
-
-    /// How many cached posts lie below the older edge page (all of them while
-    /// no edge is known): a walk back through them asks for that many more.
-    pub fn feed_cached_below_edge(&self, hub_id: &str, slug: &str) -> Result<u64> {
-        self.with(|c| {
-            c.query_row(
-                "SELECT COUNT(*) FROM feed_posts p JOIN feeds f ON f.hub_id=p.hub_id AND f.slug=p.slug
-                  WHERE p.hub_id=?1 AND p.slug=?2 AND (f.edge_more IS NULL OR p.seq < COALESCE(f.edge_lo, -1))",
-                [hub_id, slug],
-                |r| r.get::<_, i64>(0),
-            )
-            .map(|n| n as u64)
         })
     }
 
@@ -940,6 +1033,20 @@ pub(crate) fn drop_cached_posts(tx: &rusqlite::Connection, hub_id: &str, slug: &
         tx.execute("DELETE FROM feed_posts WHERE hub_id=?1 AND slug=?2 AND id=?3", [hub_id, slug, id.as_str()])?;
     }
     Ok(())
+}
+
+/// K45: a cached post in `lo..=hi` that an ordinary page covering that range
+/// didn't return was withdrawn, expired or is hidden from this reader now: it
+/// leaves the cache. A "Post removed" line already shown stays.
+fn drop_unreturned(tx: &rusqlite::Connection, hub_id: &str, slug: &str, lo: i64, hi: i64, returned: &[&HubFeedPost]) -> rusqlite::Result<()> {
+    let ids: Vec<String> = tx
+        .prepare("SELECT id FROM feed_posts WHERE hub_id=?1 AND slug=?2 AND seq >= ?3 AND seq <= ?4 AND removed=0")?
+        .query_map(params![hub_id, slug, lo, hi], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter()
+        .filter(|id| !returned.iter().any(|p| &p.id == id))
+        .collect();
+    drop_cached_posts(tx, hub_id, slug, &ids)
 }
 
 /// Every cached post below `seq` leaves the cache (`drop_cached_posts`).

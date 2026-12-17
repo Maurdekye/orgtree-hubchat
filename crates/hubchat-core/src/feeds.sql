@@ -44,6 +44,9 @@ CREATE TABLE feeds (
   -- the lowest post of the page that set the edge: cached posts below it are
   -- among the edge's `more` and `more_unread` already (lead review me62d37abb86f)
   edge_lo            INTEGER,
+  -- resolve's change position when the newest page was last read (K45): the
+  -- copy is current while the hub still says it; NULL: read again
+  read_changes       TEXT,
   -- confirmed in the create step, not on the hub yet (K20, model rev 4): the
   -- row lives while its window is open or a first post waits in feed_outbox;
   -- `pending_name` is the create step's Name, sent with that first post and

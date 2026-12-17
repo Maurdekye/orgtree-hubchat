@@ -14,7 +14,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use super::Engine;
-use crate::hub_feeds::{MarkAnswer, ReadAnswer, Resolved, StateAnswer, NEEDS_FEEDS};
+use crate::hub_feeds::{FeedReadPage, MarkAnswer, ReadAnswer, Resolved, StateAnswer, NEEDS_FEEDS};
 use crate::store::Feed;
 use crate::{Error, Result};
 
@@ -383,10 +383,13 @@ impl Engine {
         self.feed_timeline(key)
     }
 
-    /// `feedOpen`'s hub work: the head through `resolve` (marks nothing); the
-    /// newest page through `read` when the hub has a post this device lacks
-    /// and delivery isn't keeping the window current; then the visit. Each
-    /// request's retry key is stored before it is sent (A1).
+    /// `feedOpen`'s hub work: `resolve` (marks nothing); then, for an
+    /// inspected feed, the newest page through `read` when resolve's change
+    /// position isn't the one kept at the last newest read (K45), followed by
+    /// one page for the window's posts below it; for a subscribed one, which
+    /// delivery keeps current, its older edge from a limit 0 subscribe when
+    /// none is known (K48) and, with an empty window, its first older page;
+    /// then the visit. Each request's retry key is stored before it is sent (A1).
     pub(crate) async fn feed_refresh(&self, hub_id: &str, slug: &str) -> Result<()> {
         let key = crate::store::feed_key(hub_id, slug);
         let Some((url, client, _)) = self.feed_route(hub_id)? else {
@@ -406,30 +409,18 @@ impl Engine {
             }
             Resolved::Found(h) => h,
         };
-        let Some(w) = self.store().feed_window(hub_id, slug, &me.address())? else { return Ok(()) };
         self.store().hear_feed_head(&url, hub_id, &head)?;
-        let behind = head.head > w.top.unwrap_or(0);
-        if behind && !w.delivering {
-            let full;
-            let fresh = uuid::Uuid::new_v4().simple().to_string();
-            let op = self.store().feed_op(hub_id, slug, "read", "newest", &fresh, &crate::engine::now())?;
-            match client.read_feed(me, hub_id, slug, None, None, &op).await? {
-                ReadAnswer::Page(page) => {
-                    let did = self.store().put_newest_page(hub_id, slug, &page, &me.address())?;
-                    self.store().feed_op_done(&op)?;
-                    full = did.restarted;
-                }
-                ReadAnswer::Gone => {
-                    self.store().feed_op_done(&op)?;
-                    self.gone(hub_id, slug)?;
-                    self.host.event(crate::engine::Event::FeedGone { key });
-                    return Ok(());
-                }
-                ReadAnswer::Missing | ReadAnswer::ScopeChanged => {
-                    self.store().feed_op_done(&op)?;
-                    return Err(Error::Refused(MISSING_WORDS.into()));
-                }
+        let Some(w) = self.store().feed_window(hub_id, slug, &me.address())? else { return Ok(()) };
+        if w.subscribed {
+            if !w.edge_known && self.subscription_edge(&client, hub_id, slug).await? {
+                self.host.event(crate::engine::Event::Feed { key: key.clone(), full: false });
             }
+            if w.top.is_none() {
+                self.feed_load_older(&key).await?;
+            }
+        } else if w.read_changes.is_none() || w.read_changes != head.changes {
+            let max = self.store().hub_feeds(&url)?.2;
+            let (full, _) = self.read_newest(&client, hub_id, slug, head.changes.as_deref(), max).await?;
             self.host.event(crate::engine::Event::Feed { key: key.clone(), full });
         }
         // the visit: a fresh key each time, so a retry never moves the row twice (K35)
@@ -454,6 +445,86 @@ impl Engine {
         Ok(())
     }
 
+    /// One `read` with its retry key stored first (A1), under `kind` and the
+    /// canonical arguments. The caller stores the page, then ends the key
+    /// (`feed_op_done`). A removed feed is kept read-only and refused; a
+    /// missing one refused; a changed cursor scope (409) forgets the older
+    /// edge, so the next load reads from the newest page (A3).
+    async fn read_page(&self, client: &crate::HubClient, hub_id: &str, slug: &str, cursor: Option<&str>, limit: Option<u32>, kind: &str) -> Result<(FeedReadPage, String)> {
+        let fresh = uuid::Uuid::new_v4().simple().to_string();
+        let args = format!("{kind} {} {}", cursor.unwrap_or(""), limit.map(|l| l.to_string()).unwrap_or_default());
+        let op = self.store().feed_op(hub_id, slug, "read", &args, &fresh, &crate::engine::now())?;
+        match client.read_feed(self.me(), hub_id, slug, cursor, limit, &op).await? {
+            ReadAnswer::Page(p) => Ok((p, op)),
+            ReadAnswer::Gone => {
+                self.store().feed_op_done(&op)?;
+                self.gone(hub_id, slug)?;
+                self.host.event(crate::engine::Event::FeedGone { key: crate::store::feed_key(hub_id, slug) });
+                Err(Error::Refused(GONE_WORDS.into()))
+            }
+            ReadAnswer::Missing => {
+                self.store().feed_op_done(&op)?;
+                Err(Error::Refused(MISSING_WORDS.into()))
+            }
+            ReadAnswer::ScopeChanged => {
+                self.store().feed_op_done(&op)?;
+                self.store().forget_feed_edge(hub_id, slug)?;
+                Err(Error::Refused(SCOPE_WORDS.into()))
+            }
+        }
+    }
+
+    /// The newest page (K45): read, joined to the window or starting it
+    /// again; when it joins, one more page for the window's posts below it
+    /// (as many as it holds there, at most the hub's `max`), which marks
+    /// nothing new. Then the change position is kept. Returns whether the
+    /// window started again, and what both pages added.
+    async fn read_newest(&self, client: &crate::HubClient, hub_id: &str, slug: &str, changes: Option<&str>, max: Option<u32>) -> Result<(bool, crate::store::PutPosts)> {
+        let me = self.me().address();
+        let (page, op) = self.read_page(client, hub_id, slug, None, None, "newest").await?;
+        let did = self.store().put_newest_page(hub_id, slug, &page, &me)?;
+        self.store().feed_op_done(&op)?;
+        let mut put = did.put;
+        if let (true, Some(cursor)) = (did.below > 0, page.before_cursor.as_deref()) {
+            let above = page.posts.iter().filter(|p| p.feed_id == slug).map(|p| p.seq as i64).min().unwrap_or(0);
+            let limit = did.below.min(max.unwrap_or(PAGE as u32) as u64) as u32;
+            let (again, op) = self.read_page(client, hub_id, slug, Some(cursor), Some(limit), "again").await?;
+            let p = self.store().put_reread_page(hub_id, slug, &again, above, &me)?;
+            self.store().feed_op_done(&op)?;
+            put.added += p.added;
+            put.were_unread += p.were_unread;
+        }
+        self.store().set_read_changes(hub_id, slug, changes)?;
+        Ok((did.restarted, put))
+    }
+
+    /// K48: a subscribed feed's older edge, from `subscribe` with `limit: 0`
+    /// (on an account already subscribed it changes nothing and marks
+    /// nothing). Sent only right after `resolve` said the account is still
+    /// subscribed: on one that isn't, subscribe would subscribe it again.
+    /// Returns whether an edge was stored.
+    async fn subscription_edge(&self, client: &crate::HubClient, hub_id: &str, slug: &str) -> Result<bool> {
+        let fresh = uuid::Uuid::new_v4().simple().to_string();
+        let op = self.store().feed_op(hub_id, slug, "subscribe", "edge 0", &fresh, &crate::engine::now())?;
+        match client.subscribe_feed(self.me(), hub_id, slug, None, Some(0), &op).await? {
+            ReadAnswer::Page(p) => {
+                self.store().put_feed_edge(hub_id, slug, &p)?;
+                self.store().feed_op_done(&op)?;
+                Ok(true)
+            }
+            ReadAnswer::Gone => {
+                self.store().feed_op_done(&op)?;
+                self.gone(hub_id, slug)?;
+                self.host.event(crate::engine::Event::FeedGone { key: crate::store::feed_key(hub_id, slug) });
+                Err(Error::Refused(GONE_WORDS.into()))
+            }
+            ReadAnswer::Missing | ReadAnswer::ScopeChanged => {
+                self.store().feed_op_done(&op)?;
+                Err(Error::Refused(MISSING_WORDS.into()))
+            }
+        }
+    }
+
     /// A feed key's parts and its window; a key this device has no row for
     /// is refused with the mock's words.
     fn feed_parts<'k>(&self, key: &'k str) -> Result<(&'k str, &'k str, crate::store::FeedWindow)> {
@@ -469,9 +540,12 @@ impl Engine {
 
     /// The client a feed call goes through now and the hub's
     /// `max_feed_history` (None: unknown, A1), or why there is none.
-    fn feed_client_max(&self, hub_id: &str, slug: &str) -> Result<(crate::HubClient, Option<u32>)> {
+    fn feed_client_max(&self, hub_id: &str, slug: &str) -> Result<(String, crate::HubClient, Option<u32>)> {
         match self.feed_route(hub_id)? {
-            Some((url, client, _)) => Ok((client, self.store().hub_feeds(&url)?.2)),
+            Some((url, client, _)) => {
+                let max = self.store().hub_feeds(&url)?.2;
+                Ok((url, client, max))
+            }
             None => Err(Error::Refused(self.feed_row(hub_id, slug)?.and_then(|f| f.unavailable).unwrap_or_else(|| LINK_NOT_CONNECTED.into()))),
         }
     }
@@ -547,14 +621,11 @@ impl Engine {
     }
 
     /// `feedLoadOlder`: one page back from the oldest loaded post. Trimmed
-    /// posts come back first, from the store; then the hub's next page from
-    /// the older edge (marking what it returns), or from the newest page
-    /// while no edge is known (the window came by delivery). While cached
-    /// posts lie below the edge, it walks back through them in pages of as
-    /// many as lie there plus a page, at most the hub's maximum, until a page
-    /// reaches below the oldest cached post: at most `OLDER_REQUESTS` a call,
-    /// and the next call goes on from the stored edge (lead review
-    /// me62d37abb86f, finding 2). One load per feed at a time.
+    /// posts come back first, from the store; then one page from the older
+    /// edge (marking what it returns). With no edge known: a subscribed feed
+    /// takes it from a limit 0 subscribe once `resolve` says it is still
+    /// subscribed (K48); an inspected one (a 409 forgot it) reads the newest
+    /// page as feedOpen does. One load per feed at a time.
     pub async fn feed_load_older(&self, key: &str) -> Result<FeedLoaded> {
         let lock = self.paging.lock().unwrap().entry(format!("feed {key}")).or_default().clone();
         let _held = lock.lock().await;
@@ -567,54 +638,42 @@ impl Engine {
         if w.pending_create || (w.edge_known && w.edge_cursor.is_none()) {
             return Ok(FeedLoaded::default());
         }
-        let (client, max) = self.feed_client_max(hub_id, slug)?;
+        let (url, client, max) = self.feed_client_max(hub_id, slug)?;
         let me = self.me();
-        let mut cursor = if w.edge_known { w.edge_cursor.clone() } else { None };
-        let mut did = FeedLoaded::default();
-        for _ in 0..OLDER_REQUESTS {
-            let held = self.store().feed_cached_below_edge(hub_id, slug)?;
-            let limit = match max {
-                Some(m) if held > 0 => Some((held + PAGE as u64).min(m as u64) as u32),
-                _ => None,
-            };
-            let fresh = uuid::Uuid::new_v4().simple().to_string();
-            let args = format!("older {} {}", cursor.as_deref().unwrap_or(""), limit.map(|l| l.to_string()).unwrap_or_default());
-            let op = self.store().feed_op(hub_id, slug, "read", &args, &fresh, &crate::engine::now())?;
-            let page = match client.read_feed(me, hub_id, slug, cursor.as_deref(), limit, &op).await? {
-                ReadAnswer::Page(p) => p,
-                ReadAnswer::Gone => {
-                    self.store().feed_op_done(&op)?;
+        let mut cursor = w.edge_cursor.clone();
+        if !w.edge_known {
+            if !w.subscribed {
+                let (full, put) = self.read_newest(&client, hub_id, slug, None, max).await?;
+                self.host.event(crate::engine::Event::Feed { key: key.into(), full });
+                return Ok(FeedLoaded { added: put.added, were_unread: put.were_unread, land: None });
+            }
+            let still = match client.resolve_feed(me, hub_id, slug).await? {
+                Resolved::Found(h) => {
+                    self.store().hear_feed_head(&url, hub_id, &h)?;
+                    h.feed.state.as_ref().is_some_and(|s| s.mode == "subscribe")
+                }
+                Resolved::Gone => {
                     self.gone(hub_id, slug)?;
                     self.host.event(crate::engine::Event::FeedGone { key: key.into() });
                     return Err(Error::Refused(GONE_WORDS.into()));
                 }
-                ReadAnswer::Missing => {
-                    self.store().feed_op_done(&op)?;
-                    return Err(Error::Refused(MISSING_WORDS.into()));
-                }
-                ReadAnswer::ScopeChanged => {
-                    // the cursor's scope changed (a block, a lockdown): read again from the newest (A3)
-                    self.store().feed_op_done(&op)?;
-                    self.store().forget_feed_edge(hub_id, slug)?;
-                    return Err(Error::Refused(SCOPE_WORDS.into()));
-                }
+                Resolved::Missing => return Err(Error::Refused(MISSING_WORDS.into())),
             };
-            let put = self.store().put_older_page(hub_id, slug, &page, &me.address())?;
-            self.store().feed_op_done(&op)?;
-            did.added += put.added;
-            did.were_unread += put.were_unread;
-            let lo = page.posts.iter().map(|p| p.seq).min();
-            let below = match (lo, w.lowest) {
-                (Some(lo), Some(l)) => lo < l,
-                _ => true,
-            };
-            if below || page.before_cursor.is_none() {
-                break;
+            if !still || !self.subscription_edge(&client, hub_id, slug).await? {
+                self.host.event(crate::engine::Event::Feeds);
+                return Ok(FeedLoaded::default());
             }
-            cursor = page.before_cursor;
+            cursor = self.store().feed_window(hub_id, slug, &me.address())?.and_then(|w| w.edge_cursor);
+            if cursor.is_none() {
+                self.host.event(crate::engine::Event::Feed { key: key.into(), full: false });
+                return Ok(FeedLoaded::default());
+            }
         }
+        let (page, op) = self.read_page(&client, hub_id, slug, cursor.as_deref(), None, "older").await?;
+        let put = self.store().put_older_page(hub_id, slug, &page, &me.address())?;
+        self.store().feed_op_done(&op)?;
         self.host.event(crate::engine::Event::Feed { key: key.into(), full: false });
-        Ok(did)
+        Ok(FeedLoaded { added: put.added, were_unread: put.were_unread, land: None })
     }
 
     /// `feedUnsubscribe`: the feed stays in the list, inspected (`state`
@@ -672,9 +731,6 @@ enum StateEnd {
 
 /// A page the window loads (design 5.3: 32 posts).
 const PAGE: usize = 32;
-/// The most requests one `feedLoadOlder` makes walking back through cached
-/// posts (each at most the hub's maximum).
-const OLDER_REQUESTS: usize = 4;
 
 /// What one load did (api.ts `FeedLoaded`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
