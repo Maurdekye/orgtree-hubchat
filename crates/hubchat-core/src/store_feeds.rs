@@ -1120,6 +1120,18 @@ impl Store {
         self.with(|c| c.execute("DELETE FROM feed_ops WHERE hub_id=?1 AND slug=?2 AND kind='list'", [hub_id, slug]).map(|_| ()))
     }
 
+    /// Tests: `owe_list_in` in a transaction of its own, committed.
+    #[cfg(test)]
+    pub(crate) fn owe_list_for_test(&self, hub_id: &str, slug: &str, fresh: &str) -> String {
+        self.with(|c| {
+            let tx = c.transaction()?;
+            let op = owe_list_in(&tx, hub_id, slug, fresh, "now")?;
+            tx.commit()?;
+            Ok(op)
+        })
+        .unwrap()
+    }
+
     /// Tests: every due feed news work is due now.
     #[cfg(test)]
     pub(crate) fn feed_work_due_now_for_test(&self) {
@@ -1534,6 +1546,16 @@ pub(crate) fn drop_cached_below(tx: &rusqlite::Connection, hub_id: &str, slug: &
         .query_map(params![hub_id, slug, seq], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     drop_cached_posts(tx, hub_id, slug, &ids)
+}
+
+/// A created feed's `list` request (`state` listed at the row's `rev`, K28),
+/// owed inside the caller's transaction (B4's `feed_post_sent`, K52) by
+/// `feed_op`'s rule: a `list` key with the same arguments stays, any other
+/// `list` key of the feed is replaced. Returns the key; `list_created_feed`
+/// then sends with it.
+pub(crate) fn owe_list_in(tx: &rusqlite::Connection, hub_id: &str, slug: &str, fresh: &str, at: &str) -> rusqlite::Result<String> {
+    let _ = (tx, hub_id, slug, at);
+    Ok(fresh.to_owned())
 }
 
 /// A feed off the list and not subscribed: what `drop_cached_posts` kept for
@@ -2202,6 +2224,31 @@ mod tests {
         assert!(w.delivering, "the cursor is kept");
         // the same posts again (a retry, a rebuild) notify nothing more
         assert!(s.hear_delivery_page(ID, "build", &delivery(serde_json::json!([change_post(4, ORG)]), "M10", false, false), ME).unwrap().alerts.is_empty());
+    }
+
+    /// K52 (lead m8411c82491c9): a created feed's `list` key is owed inside
+    /// the caller's transaction (a rollback takes it away), in `feed_op`'s
+    /// form and by its rule: the same arguments keep their key, other `list`
+    /// arguments of the feed are replaced.
+    #[test]
+    fn a_list_key_is_owed_inside_the_callers_transaction_by_feed_ops_rule() {
+        let s = store();
+        s.pending_feed(HUB, ID, "build", Some("Build")).unwrap();
+        s.with(|c| {
+            let tx = c.transaction()?;
+            owe_list_in(&tx, ID, "build", "k1", "now")?;
+            tx.rollback()
+        })
+        .unwrap();
+        assert_eq!(s.feed_ops_held().unwrap(), 0, "a rollback takes it away");
+        assert_eq!(s.owe_list_for_test(ID, "build", "k1"), "k1");
+        assert_eq!(s.owed_lists(ID).unwrap(), [("build".to_string(), "0".to_string())], "listed at the row's rev");
+        assert_eq!(s.feed_op(ID, "build", "list", "listed 0", "k2", "now").unwrap(), "k1", "feed_op finds it");
+        assert_eq!(s.owe_list_for_test(ID, "build", "k3"), "k1", "the same arguments keep their key");
+        s.heard_feed_state(ID, "build", false, false, "4").unwrap();
+        assert_eq!(s.owe_list_for_test(ID, "build", "k4"), "k4", "another rev is another request");
+        assert_eq!(s.owed_lists(ID).unwrap(), [("build".to_string(), "4".to_string())]);
+        assert_eq!(s.feed_ops_held().unwrap(), 1, "the old key went");
     }
 
     /// A6: feed news work that failed stays due by feed and kind on the

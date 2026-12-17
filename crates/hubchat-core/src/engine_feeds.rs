@@ -2155,6 +2155,23 @@ mod open_tests {
         e.shutdown();
     }
 
+    /// K52: the key `feed_post_sent` owed in its transaction is the one
+    /// `list_created_feed` sends with.
+    #[tokio::test]
+    async fn list_created_feed_sends_with_the_key_the_receipt_owed() {
+        let e = test_engine();
+        let (url, hub) = mock_hub(vec![(200, json!({ "feed_id": "build", "mode": "off", "listed": true, "rev": "1", "duplicate": false }))]).await;
+        attach_hub(&e, &url, true);
+        e.store.pending_feed(&url, ID, "build", Some("Build updates")).unwrap();
+        e.store.feed_created_for_test(ID, "build");
+        let op = e.store.owe_list_for_test(ID, "build", "receipt-key");
+        e.list_created_feed(ID, "build").await;
+        let seen = hub.await.unwrap();
+        assert_eq!(seen[0].body["op"].as_str(), Some(op.as_str()));
+        assert_eq!(e.store.feed_ops_held().unwrap(), 0);
+        e.shutdown();
+    }
+
     /// Item 2: Remove from list ends an owed `list`: the feed leaves the
     /// list, and nothing lists it again on connect.
     #[tokio::test]
