@@ -432,6 +432,17 @@ impl Store {
                 "UPDATE feeds SET pending_create=0, pending_name=NULL, head=MAX(COALESCE(head, 0), ?3) WHERE hub_id=?1 AND slug=?2",
                 params![out.hub_id, out.slug, sent.seq as i64],
             )?;
+            // K52: a creating receipt owes the feed's `list` request with it,
+            // so a crash before the listing can't lose it (the core's form;
+            // `list_created_feed` then sends with this key). No row: nothing
+            // to list.
+            if out.create_if_missing {
+                let fresh = uuid::Uuid::new_v4().simple().to_string();
+                match super::store_feeds::owe_list_in(&tx, &out.hub_id, &out.slug, &fresh, &crate::engine::now()) {
+                    Ok(_) | Err(rusqlite::Error::QueryReturnedNoRows) => {}
+                    Err(e) => return Err(e),
+                }
+            }
             tx.commit()
         })
     }

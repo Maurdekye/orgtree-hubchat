@@ -71,9 +71,10 @@ over 64 KiB goes next, as `body_part` (P1). Then the post goes.
   own, read, with its files moved to it. The private copies go to the staging
   sweeper. After the receipt of every post that carried `create_if_missing`
   (also when the hub answers `created: false`), the feed is listed as
-  inspected (`feed_listed_after_create`, K52): first B1's
-  `list_created_feed`, which stores the `list` key before anything can fail
-  (the row stays listed and the request goes again on connect), then B1's
+  inspected (`feed_listed_after_create`, K52). The `list` key is owed in the
+  receipt's own transaction (B1's `owe_list_in`), so a crash can't lose it
+  (the row stays listed and the request goes again on connect); then B1's
+  `list_created_feed` sends with that key, then B1's
   `open_feed` by hub id for the hub's name and state (`resolve` marks
   nothing; the hub's name wins and `pending_create` ends).
 - A receipt reads nothing, in any feed (K52): no `read`, no `mark_read`. The

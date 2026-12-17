@@ -73,7 +73,8 @@
   `feed_ops.op`); a retry resends the same key and arguments; 409 `operation`
   is a refusal, never a new key; no answer for 7 days fails the post (A1).
   A receipt reads nothing, in any feed (K52); a first post's receipt lists
-  the feed (`list_created_feed`, key owed first), then resolves it.
+  the feed (`list_created_feed`; its key is owed in the receipt's own
+  transaction, `owe_list_in`), then resolves it.
   Feed posts go through the chat's sender loop (`launch_feed_sends`, one per
   feed in order). A feed file is uploaded for one feed only and never shares
   an id or a table with mail (`feed_download_jobs`, not `download_jobs`); the
