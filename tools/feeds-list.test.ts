@@ -120,7 +120,14 @@ test("a feed row: name or #slug, the last post as \"sender: text\", the time; an
   // a post of files only
   assert.equal(feedRowView(feed("x", { last: last({ preview: "", files: 1 }) }), name).text, "1 file");
   assert.equal(feedRowView(feed("x", { last: last({ preview: "", files: 3 }) }), name).text, "3 files");
-  // nothing yet
-  const none = feedRowView(feed("x", { sort_at: at(1) }), name);
+  // nothing yet: only when this device knows the feed has no post (B1's `Feed.empty`, read as optional until it lands)
+  const empty = { empty: true } as Partial<Feed>;
+  const none = feedRowView(feed("x", { sort_at: at(1), ...empty }), name);
   assert.deepEqual([none.sender, none.text, none.muted, none.time], [null, "No posts yet", true, at(1)]);
+  // listed on another device: the last post seen isn't on this one; a blank line, the time kept (lead, 16:29Z)
+  for (const state of ["inspecting", "subscribed"] as const) {
+    const unseen = feedRowView(feed("x", { state, sort_at: at(2) }), name);
+    assert.deepEqual([unseen.sender, unseen.text, unseen.muted, unseen.time], [null, "", false, at(2)], state);
+    assert.equal(feedRowView(feed("x", { state, sort_at: at(2), ...({ empty: false } as Partial<Feed>) }), name).text, "", state + ": empty false");
+  }
 });
