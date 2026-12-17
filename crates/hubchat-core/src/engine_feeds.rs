@@ -374,7 +374,8 @@ impl Engine {
     }
 
     /// `feedTimeline`: what the feed's window shows, from the store, without
-    /// asking the hub. A key this device has no row for answers an empty
+    /// asking the hub: the cached posts, then the outbox's, with each file's
+    /// download state. A key this device has no row for answers an empty
     /// window with the reason (the mock's words).
     pub fn feed_timeline(&self, key: &str) -> Result<FeedTimeline> {
         let Some((hub_id, slug)) = crate::store::feed_of(key) else {
@@ -395,9 +396,21 @@ impl Engine {
                 None => load.error,
             }
         };
+        let mut posts = self.store().feed_posts(hub_id, slug, &me)?;
+        // the window's own posts not on the hub yet, after the cached ones (the write path's outbox)
+        posts.extend(self.store().feed_outbox_posts(hub_id, slug, &me)?);
+        // each file's download state (the write path's `feed_download_jobs`)
+        let downloads: std::collections::HashMap<String, crate::store::DownloadStatus> = self.store().feed_download_status(hub_id, slug)?.into_iter().collect();
+        if !downloads.is_empty() {
+            for file in posts.iter_mut().flat_map(|p| p.files.iter_mut()) {
+                if let Some(d) = downloads.get(&file.local_id) {
+                    file.download = Some(d.clone());
+                }
+            }
+        }
         Ok(FeedTimeline {
             key: key.into(),
-            posts: self.store().feed_posts(hub_id, slug, &me)?,
+            posts,
             older: w.older,
             unread_behind: w.unread_behind,
             unread_skips: w.unread_skips,
