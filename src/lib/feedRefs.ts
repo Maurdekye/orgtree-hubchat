@@ -114,3 +114,51 @@ export function feedChipView(t: FeedToken, ref: FeedRefView | undefined, hubName
     title: open ? ["#" + t.slug, "via " + hubName(ref.hub), "Open feed"].join("\n") : ref.reason || why,
   };
 }
+
+// ---------------------------------------------------------------- the composer (design 5.5)
+
+/** The feed list's token at the caret: the `@feed:` filter word (any case, as `@org:`; not inside a word) or the `#`
+ *  trigger (`hashTrigger`), with what is typed after it, lowercased, as the query. A plain `@` is the contact list's
+ *  (mentions.ts), which lists feeds among everything else. */
+export function feedMentionToken(text: string, caret: number): { start: number; end: number; query: string; by: "filter" | "hash" } | null {
+  const end = Math.max(0, Math.min(caret, text.length));
+  const before = text.slice(0, end);
+  const at = before.lastIndexOf("@");
+  if (at >= 0) {
+    const m = /^@feed:([a-z0-9-]*)$/i.exec(before.slice(at));
+    if (m && (at === 0 || !/[0-9A-Za-z._%+-]/.test(before[at - 1]!)) && !endsInCode(before.slice(0, at))) return { start: at, end, query: m[1]!.toLowerCase(), by: "filter" };
+  }
+  const h = hashTrigger(text, end);
+  return h ? { start: h.start, end, query: h.query.toLowerCase(), by: "hash" } : null;
+}
+
+/** A feed in the composer's list. */
+export interface FeedMentionRow { key: string; hub: string; slug: string; name: string | null; mention: string; picture: unknown; state: "inspecting" | "subscribed"; own: boolean }
+
+/** The feed list (design 5.5): your own feeds first (in their list order), then the other feeds on your hubs (B1's
+ *  `findFeeds`, in its order; null before it answered), each once. Typing narrows by the words of the slug or the
+ *  display name, as the contact list narrows. */
+export function rankFeedMentions<O extends Omit<FeedMentionRow, "own">, F extends Omit<FeedMentionRow, "own">>(own: readonly O[], found: readonly F[] | null, query: string): FeedMentionRow[] {
+  const words = query.trim().toLowerCase().replace(/^#/, "").split(/[-_./\s]+/).filter(Boolean);
+  const fits = (f: { slug: string; name: string | null }) => {
+    const parts = [...f.slug.split("-"), ...(f.name ?? "").toLowerCase().split(/[-_./\s]+/)].filter(Boolean);
+    return words.every((w) => parts.some((p) => p.startsWith(w)) || f.slug.startsWith(w));
+  };
+  const seen = new Set<string>();
+  const out: FeedMentionRow[] = [];
+  for (const [list, mine] of [[own, true], [found ?? [], false]] as const) {
+    for (const f of list) {
+      if (seen.has(f.key) || !fits(f)) continue;
+      seen.add(f.key);
+      out.push({ key: f.key, hub: f.hub, slug: f.slug, name: f.name, mention: f.mention, picture: f.picture, state: f.state, own: mine });
+    }
+  }
+  return out;
+}
+
+/** A pick: the token becomes the feed's full mention and a space (none added when one follows already). */
+export function completeFeedMention(text: string, token: { start: number; end: number }, mention: string): { text: string; caret: number } {
+  const after = text.slice(token.end);
+  const inserted = mention + (after.startsWith(" ") ? "" : " ");
+  return { text: text.slice(0, token.start) + inserted + after, caret: token.start + inserted.length };
+}
