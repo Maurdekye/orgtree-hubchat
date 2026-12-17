@@ -50,15 +50,19 @@ export function FeedInfo({ feedKey: key, onClose, onContactInfo, onShowPost }: {
   const hub = f ? hubName(hubs, f.hub) : "";
   const nameOf = useCallback((a: string) => displayName(snap.byAddr.get(a), a), [snap.byAddr]);
 
-  // the subscribers: read when the panel opens and on the feed's changes while it is open, a page at a time
+  // the subscribers, a hub call: read when the panel opens and when your own state on the feed changes (subscribe,
+  // unsubscribe), never on the feed's posts, reactions or removals (the contract: refresh on open, discard stale rows on
+  // access changes); a page at a time. The files are local and follow every change of the feed.
   const [subs, setSubs] = useState<{ key: string; page: FeedSubscribers | null; error: string | null }>({ key, page: null, error: null });
   const [tick, setTick] = useState(0);
+  const [retry, setRetry] = useState(0);
   useEffect(() => onFeedChange(key, () => setTick((t) => t + 1)), [key]);
+  const access = f ? f.state + (f.gone ? "/gone" : "") + (f.unavailable ? "/unavailable" : "") : null;
   useEffect(() => {
     let live = true;
     api.feedSubscribers(key).then((page) => { if (live) setSubs({ key, page, error: null }); }, (e) => { if (live) setSubs({ key, page: null, error: errText(e) }); });
     return () => { live = false; };
-  }, [key, tick]);
+  }, [key, access, retry]);
   const more = () => {
     const next = subs.page?.next; if (!next) return;
     api.feedSubscribers(key, next).then((p) => setSubs((s) => (s.key === key && s.page ? { key, page: { rows: [...s.page.rows, ...p.rows], count: p.count, next: p.next }, error: null } : s)), (e) => toast(errText(e)));
@@ -132,7 +136,7 @@ export function FeedInfo({ feedKey: key, onClose, onContactInfo, onShowPost }: {
       </div>
       <div className="info-sec feed-subs">
         <h4 aria-level={2}>Subscribers{count !== null ? " (" + count + ")" : ""}</h4>
-        {subs.error && subs.key === key ? note(<>{subs.error} <button className="link" onClick={() => setTick((t) => t + 1)}>Retry</button></>) : null}
+        {subs.error && subs.key === key ? note(<>{subs.error} <button className="link" onClick={() => setRetry((t) => t + 1)}>Retry</button></>) : null}
         {subRows.map((r) => <ContactRow key={r.address + "/" + r.author_ref} c={contactOf(r.address)} hubs={hubs} onOpen={onContactInfo} onInfo={onContactInfo} />)}
         {subs.page?.next ? <button className="link" onClick={more}>Show more</button> : null}
         {!subs.error && subs.key === key && subs.page && !subRows.length ? note("Nobody is subscribed") : null}
