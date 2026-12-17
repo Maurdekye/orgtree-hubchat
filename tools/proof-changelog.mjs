@@ -15,7 +15,7 @@ for(const platform of ['desktop','android']){
  const names=['tokens.css','base.css','app.css',...(platform==='desktop'?['desktop.css','app-desktop.css']:['mobile.css','app-mobile.css'])];
  fs.writeFileSync(out+'/'+platform+'.css',names.map(n=>fs.readFileSync(repo+'/src/styles/'+n,'utf8')).join('\n'));
  const own=fs.existsSync(out+'/entry.css')?'<link rel="stylesheet" href="entry.css">':'';
- fs.writeFileSync(out+'/'+platform+'.html',`<!doctype html><html class="theme-dark" data-platform="${platform}"><head><link rel="stylesheet" href="${platform}.css">${own}</head><body><div id="root" style="height:100vh"></div><script>window.addEventListener('error',e=>window.changelogError=e.message);</script><script src="entry.js"></script></body></html>`);
+ fs.writeFileSync(out+'/'+platform+'.html',`<!doctype html><html class="theme-dark" data-platform="${platform}"><head><meta charset="utf-8"><link rel="stylesheet" href="${platform}.css">${own}</head><body><div id="root" style="height:100vh"></div><script>window.addEventListener('error',e=>window.changelogError=e.message);</script><script src="entry.js"></script></body></html>`);
 }
 // the versions the repo has notes for, newest first: what the tab must list
 const num=v=>v.split('.').map(Number),cmp=(a,b)=>{const x=num(a),y=num(b);for(let i=0;i<3;i++)if(x[i]!==y[i])return y[i]-x[i];return 0;};

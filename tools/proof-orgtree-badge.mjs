@@ -14,7 +14,7 @@ try{await dom('esbuild').build({entryPoints:[repo+'/tools/orgtree-badge-entry.ts
 for(const platform of ['desktop','android']){
  const names=['tokens.css','base.css','app.css',...(platform==='desktop'?['desktop.css','app-desktop.css']:['mobile.css','app-mobile.css'])];
  fs.writeFileSync(out+'/'+platform+'.css',names.map(n=>fs.readFileSync(repo+'/src/styles/'+n,'utf8')).join('\n'));
- fs.writeFileSync(out+'/'+platform+'.html',`<!doctype html><html class="theme-dark" data-platform="${platform}"><head><link rel="stylesheet" href="${platform}.css"></head><body><div id="root" style="height:100vh"></div><script>window.addEventListener('error',e=>window.orgtreeBadgeError=e.message);</script><script src="entry.js"></script></body></html>`);
+ fs.writeFileSync(out+'/'+platform+'.html',`<!doctype html><html class="theme-dark" data-platform="${platform}"><head><meta charset="utf-8"><link rel="stylesheet" href="${platform}.css"></head><body><div id="root" style="height:100vh"></div><script>window.addEventListener('error',e=>window.orgtreeBadgeError=e.message);</script><script src="entry.js"></script></body></html>`);
 }
 const env={...process.env};delete env.ELECTRON_RUN_AS_NODE;delete env.NODE_OPTIONS;
 const p=spawnSync(dom('electron'),[repo+'/tools/orgtree-badge-electron.cjs'],{env,encoding:'utf8',windowsHide:true,timeout:90000,maxBuffer:2e6});

@@ -16,7 +16,7 @@ for(const platform of ['desktop','android']){
  const names=['tokens.css','base.css','app.css',...(platform==='desktop'?['desktop.css','app-desktop.css']:['mobile.css','app-mobile.css'])];
  fs.writeFileSync(out+'/'+platform+'.css',names.map(n=>fs.readFileSync(repo+'/src/styles/'+n,'utf8')).join('\n'));
  const own=fs.existsSync(out+'/entry.css')?'<link rel="stylesheet" href="entry.css">':'';
- fs.writeFileSync(out+'/'+platform+'.html',`<!doctype html><html class="theme-dark" data-platform="${platform}"><head><link rel="stylesheet" href="${platform}.css">${own}</head><body><div id="root" style="height:100vh"></div><script>window.addEventListener('error',e=>window.dndFixtureError=e.message);</script><script src="entry.js"></script></body></html>`);
+ fs.writeFileSync(out+'/'+platform+'.html',`<!doctype html><html class="theme-dark" data-platform="${platform}"><head><meta charset="utf-8"><link rel="stylesheet" href="${platform}.css">${own}</head><body><div id="root" style="height:100vh"></div><script>window.addEventListener('error',e=>window.dndFixtureError=e.message);</script><script src="entry.js"></script></body></html>`);
 }
 const env={...process.env};delete env.ELECTRON_RUN_AS_NODE;delete env.NODE_OPTIONS;
 const p=spawnSync(dom('electron'),[repo+'/tools/dnd-presence-electron.cjs'],{env,encoding:'utf8',windowsHide:true,timeout:240000,maxBuffer:4e6});
