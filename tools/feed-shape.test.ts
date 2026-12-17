@@ -10,7 +10,7 @@ const read = (p: string) => readFileSync(new URL("../" + p, import.meta.url), "u
 /** Every declaration block of `css` whose selector list contains `selector` exactly, joined. */
 function rules(css: string, selector: string): string {
   const out: string[] = [];
-  for (const m of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+  for (const m of css.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
     if (m[1]!.split(",").map((s) => s.trim()).includes(selector)) out.push(m[2]!);
   }
   return out.join(";");
