@@ -279,6 +279,38 @@ pub enum StateAnswer {
     Stale { rev: String },
 }
 
+/// What a `read` came to (A3): a page, or the feed isn't there (404), was
+/// removed by the operator (410), or the cursor's scope changed (409: read
+/// again without it).
+#[derive(Debug, Clone, PartialEq)]
+pub enum ReadAnswer {
+    Page(FeedReadPage),
+    Missing,
+    Gone,
+    ScopeChanged,
+}
+
+/// `mark_read`'s answer (A4 `FeedReadState`; K35): the account's read
+/// revision, its visit and its high-water post.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct FeedMarked {
+    #[serde(default)]
+    pub read_rev: Option<String>,
+    #[serde(default)]
+    pub last_inspected_at: Option<String>,
+    #[serde(default)]
+    pub last_seen_post: Option<String>,
+    #[serde(default)]
+    pub duplicate: bool,
+}
+
+/// What a `mark_read` came to: marked, or the feed was removed (410).
+#[derive(Debug, Clone, PartialEq)]
+pub enum MarkAnswer {
+    Marked(FeedMarked),
+    Gone,
+}
+
 /// A feed route's answer: its status and text, read whole (feed answers are
 /// small JSON; files and bodies have their own transfers).
 struct Answer {
@@ -359,6 +391,46 @@ impl crate::HubClient {
             404 => Ok(Resolved::Missing),
             410 => Ok(Resolved::Gone),
             _ if a.ok() => a.json::<FeedHead>().map(|h| Resolved::Found(Box::new(h))),
+            _ => Err(a.error()),
+        }
+    }
+
+    /// `POST /api/feeds/read` (A3): a page backwards from `cursor` (none: the
+    /// newest), marking exactly what it returns. `key` is the
+    /// `Idempotency-Key`, stored by the caller before this is sent (A1).
+    pub async fn read_feed(&self, me: &crate::Identity, hub_id: &str, feed_id: &str, cursor: Option<&str>, limit: Option<u32>, key: &str) -> crate::Result<ReadAnswer> {
+        let mut body = serde_json::json!({ "feed_id": feed_id });
+        if let Some(c) = cursor {
+            body["cursor"] = c.into();
+        }
+        if let Some(l) = limit {
+            body["limit"] = l.into();
+        }
+        let a = self.feed_request(me, hub_id, "/api/feeds/read", &[], Some(body), Some(key)).await?;
+        match a.status {
+            404 => Ok(ReadAnswer::Missing),
+            410 => Ok(ReadAnswer::Gone),
+            409 => Ok(ReadAnswer::ScopeChanged),
+            _ if a.ok() => a.json().map(ReadAnswer::Page),
+            _ => Err(a.error()),
+        }
+    }
+
+    /// `POST /api/feeds/mark_read` (A4, K9, K35): mark exact posts (1 to 100)
+    /// and/or record the visit (`inspected`, which may come alone). `op` is
+    /// the retry key, stored by the caller before this is sent (A1).
+    pub async fn mark_feed_read(&self, me: &crate::Identity, hub_id: &str, feed_id: &str, op: &str, ids: &[String], inspected: bool) -> crate::Result<MarkAnswer> {
+        let mut body = serde_json::json!({ "feed_id": feed_id, "op": op });
+        if !ids.is_empty() {
+            body["ids"] = ids.into();
+        }
+        if inspected {
+            body["inspected"] = true.into();
+        }
+        let a = self.feed_request(me, hub_id, "/api/feeds/mark_read", &[], Some(body), None).await?;
+        match a.status {
+            410 => Ok(MarkAnswer::Gone),
+            _ if a.ok() => a.json().map(MarkAnswer::Marked),
             _ => Err(a.error()),
         }
     }

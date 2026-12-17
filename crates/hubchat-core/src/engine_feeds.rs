@@ -14,7 +14,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use super::Engine;
-use crate::hub_feeds::{Resolved, StateAnswer, NEEDS_FEEDS};
+use crate::hub_feeds::{MarkAnswer, ReadAnswer, Resolved, StateAnswer, NEEDS_FEEDS};
 use crate::store::Feed;
 use crate::{Error, Result};
 
@@ -68,10 +68,12 @@ pub fn not_built(cmd: &str) -> Error {
 impl Engine {
     /// One feed command from a shell: its Tauri name and its arguments as the
     /// window sent them. The answer is what api.ts expects, as JSON.
-    pub async fn feed_call(&self, cmd: &str, _args: &Value) -> Result<Value> {
+    pub async fn feed_call(self: &std::sync::Arc<Self>, cmd: &str, _args: &Value) -> Result<Value> {
         let text = |k: &str| _args.get(k).and_then(Value::as_str).ok_or_else(|| Error::Invalid(format!("{cmd}: `{k}` is missing")));
         match cmd {
             "hc_feeds" => Ok(json!(self.feeds()?)),
+            "hc_feed_timeline" => Ok(json!(self.feed_timeline(text("key")?)?)),
+            "hc_feed_open" => Ok(json!(self.feed_open(text("key")?)?)),
             "hc_resolve_feed" => Ok(json!(self.resolve_feed(text("hub")?, text("slug")?).await?)),
             "hc_open_feed" => {
                 let create = _args.get("create").and_then(Value::as_bool).unwrap_or(false);
@@ -261,7 +263,60 @@ impl Engine {
             None => Err(Error::Store(format!("the row of #{slug} went missing"))),
         }
     }
+
+    /// `feedTimeline`: what the feed's window shows, from the store, without
+    /// asking the hub. A key this device has no row for answers an empty
+    /// window with the reason (the mock's words).
+    pub fn feed_timeline(&self, key: &str) -> Result<FeedTimeline> {
+        let _ = crate::engine::engine_feeds::not_built;
+        Err(not_built("hc_feed_timeline"))
+    }
+
+    /// `feedOpen`: the reader is looking at this feed now (K35; the view
+    /// calls it only while its window is read). Answers at once; then, in the
+    /// background, reads the newest page when this device's copy isn't
+    /// current (that marks what it returns) and records the visit with
+    /// `mark_read {inspected}`, emitting `feed` and `feeds` events. A pending
+    /// feed (not on the hub yet) and a gone one ask nothing.
+    pub fn feed_open(self: &std::sync::Arc<Self>, key: &str) -> Result<FeedTimeline> {
+        let _ = crate::engine::engine_feeds::not_built;
+        Err(not_built("hc_feed_open"))
+    }
+
+    /// `feedOpen`'s hub work: the head through `resolve` (marks nothing); the
+    /// newest page through `read` when the hub has a post this device lacks
+    /// and delivery isn't keeping the window current; then the visit. Each
+    /// request's retry key is stored before it is sent (A1).
+    pub(crate) async fn feed_refresh(&self, hub_id: &str, slug: &str) -> Result<()> {
+        let _ = crate::engine::engine_feeds::not_built;
+        Err(not_built("hc_feed_open"))
+    }
 }
+
+/// What a feed's window shows (api.ts `FeedTimeline`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct FeedTimeline {
+    pub key: String,
+    pub posts: Vec<crate::store::FeedPost>,
+    pub older: u64,
+    pub unread_behind: u64,
+    pub unread_skips: bool,
+    pub loading: bool,
+    pub error: Option<String>,
+}
+
+/// A feed window's load in flight and its last failure (memory only).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FeedLoad {
+    pub loading: bool,
+    pub error: Option<String>,
+}
+
+/// The window's words (the mock's, src/lib/mockFeeds.ts).
+const NOT_ON_HUBS: &str = "This feed isn't on any of your hubs.";
+const GONE_WORDS: &str = "This feed was removed by the hub's operator.";
+/// A feed this device has a row for that its hub doesn't have (404).
+const MISSING_WORDS: &str = "This feed isn't on its hub.";
 
 /// What `openFeed` and `resolveFeed` found (api.ts `FeedOpened`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -678,6 +733,144 @@ mod open_tests {
         hub.await.unwrap();
         let v = e.feed_call("hc_open_feed", &json!({ "hub": ID, "slug": "build", "create": false, "name": null })).await;
         assert!(v.is_err(), "the mock hub is gone; an id routes to it and fails as a hub error");
+        e.shutdown();
+    }
+
+    // ---- feedTimeline and feedOpen (K35: the reader is looking now; design 4.2: a read only for a page shown)
+
+    fn page_post(seq: u64, read: bool) -> serde_json::Value {
+        json!({ "id": format!("p{seq}"), "feed_id": "build", "seq": seq.to_string(), "from": "team.123abc", "author_ref": "u2",
+                "at": format!("2026-12-17T11:{:02}:00Z", seq % 60), "body": format!("post {seq}"), "reply_to": null, "files": [], "reactions": [], "read": read })
+    }
+
+    fn visit(last_seen: &str) -> serde_json::Value {
+        json!({ "feed_id": "build", "read_rev": "10", "last_inspected_at": "2026-12-17T11:20:00Z", "last_seen_post": last_seen, "duplicate": false })
+    }
+
+    /// The feed in this device's list, inspected, with nothing cached.
+    fn listed(e: &Engine, url: &str) -> String {
+        let f: crate::hub_feeds::HubFeed = serde_json::from_value(head(true, "off", "1", "0")["feed"].clone()).unwrap();
+        e.store.hear_feed(url, ID, &f).unwrap();
+        format!("#{ID}/build")
+    }
+
+    fn cache(e: &Engine, posts: &[serde_json::Value]) {
+        let posts: Vec<crate::hub_feeds::HubFeedPost> = posts.iter().map(|p| serde_json::from_value(p.clone()).unwrap()).collect();
+        e.store.put_posts(ID, "build", &posts, crate::store::Came::Read, &e.me().address()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn opening_an_inspected_feed_reads_the_newest_page_then_records_the_visit() {
+        let e = test_engine();
+        let (url, hub) = mock_hub(vec![
+            (200, head(true, "off", "1", "3")),
+            (200, json!({ "posts": [page_post(1, true), page_post(2, false), page_post(3, false)], "more": 0, "more_unread": 0 })),
+            (200, visit("p3")),
+        ])
+        .await;
+        attach_hub(&e, &url, true);
+        let key = listed(&e, &url);
+        e.feed_refresh(ID, "build").await.unwrap();
+        let seen = hub.await.unwrap();
+        assert!(seen[1].line.starts_with("POST /api/feeds/read "), "{}", seen[1].line);
+        assert_eq!(seen[1].body, json!({ "hub_id": ID, "feed_id": "build" }), "the newest page: no cursor, the hub's own limit");
+        assert!(seen[1].headers.contains("idempotency-key:"), "read takes its retry key in the header (A1)");
+        assert!(seen[2].line.starts_with("POST /api/feeds/mark_read "), "{}", seen[2].line);
+        let b = &seen[2].body;
+        assert_eq!((b["inspected"].as_bool(), b.get("ids"), b.get("through")), (Some(true), None, None), "the visit alone (K35)");
+        assert!(b["op"].as_str().is_some_and(|op| !op.is_empty() && op.len() <= 64));
+        let t = e.feed_timeline(&key).unwrap();
+        let shown: Vec<(&str, bool, bool)> = t.posts.iter().map(|p| (p.seq.as_str(), p.unread, p.was_unread)).collect();
+        assert_eq!(shown, [("1", false, false), ("2", false, true), ("3", false, true)], "a read marks what it returns; its pre-read flags are kept");
+        assert_eq!((t.older, t.unread_behind, t.unread_skips, t.loading, t.error), (0, 0, false, false, None));
+        let row = e.feeds().unwrap().into_iter().next().unwrap();
+        assert_eq!(row.last.as_ref().map(|l| l.post_id.as_str()), Some("p3"), "the row shows the high-water post");
+        assert_eq!(e.store.feed_ops_held().unwrap(), 0, "both answers came: their keys go");
+        e.shutdown();
+    }
+
+    #[tokio::test]
+    async fn a_current_copy_reads_nothing_and_the_visit_still_goes() {
+        let e = test_engine();
+        let (url, hub) = mock_hub(vec![(200, head(true, "off", "1", "2")), (200, visit("p2"))]).await;
+        attach_hub(&e, &url, true);
+        listed(&e, &url);
+        cache(&e, &[page_post(1, true), page_post(2, false)]);
+        e.feed_refresh(ID, "build").await.unwrap();
+        let seen = hub.await.unwrap();
+        assert_eq!(seen.len(), 2, "resolve and the visit, no read: nothing is marked that isn't new");
+        assert!(seen[1].line.starts_with("POST /api/feeds/mark_read "));
+        e.shutdown();
+    }
+
+    #[tokio::test]
+    async fn a_page_that_does_not_reach_the_cached_posts_starts_the_window_again() {
+        let e = test_engine();
+        let (url, hub) = mock_hub(vec![
+            (200, head(true, "off", "1", "40")),
+            (200, json!({ "posts": [page_post(38, false), page_post(39, false), page_post(40, true)], "more": 35, "more_unread": 5, "before_cursor": "B38" })),
+            (200, visit("p40")),
+        ])
+        .await;
+        attach_hub(&e, &url, true);
+        let key = listed(&e, &url);
+        cache(&e, &[page_post(1, true), page_post(2, true)]);
+        e.feed_refresh(ID, "build").await.unwrap();
+        hub.await.unwrap();
+        let t = e.feed_timeline(&key).unwrap();
+        assert_eq!(t.posts.iter().map(|p| p.seq.as_str()).collect::<Vec<_>>(), ["38", "39", "40"]);
+        assert_eq!((t.older, t.unread_behind), (35, 5), "the hub's numbers at the new older edge");
+        e.shutdown();
+    }
+
+    #[tokio::test]
+    async fn feed_open_answers_at_once_clears_the_last_visits_marks_and_reads_behind() {
+        let e = test_engine();
+        let (url, hub) = mock_hub(vec![(200, head(true, "off", "1", "2")), (200, visit("p2"))]).await;
+        attach_hub(&e, &url, true);
+        let key = listed(&e, &url);
+        cache(&e, &[page_post(1, true), page_post(2, false)]);
+        assert!(e.feed_timeline(&key).unwrap().posts[1].was_unread);
+        let t = e.feed_open(&key).unwrap();
+        assert!(t.loading, "the hub is asked in the background");
+        assert!(t.posts.iter().all(|p| !p.was_unread), "\"N unread since you last looked\" is kept until the feed is opened again");
+        assert_eq!(hub.await.unwrap().len(), 2);
+        for _ in 0..200 {
+            if !e.feed_timeline(&key).unwrap().loading {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let t = e.feed_timeline(&key).unwrap();
+        assert_eq!((t.loading, t.error), (false, None));
+        e.shutdown();
+    }
+
+    #[tokio::test]
+    async fn a_feed_the_operator_removed_is_kept_read_only_and_a_pending_one_asks_nothing() {
+        let e = test_engine();
+        let (url, hub) = mock_hub(vec![(410, json!({ "code": "feed_gone", "detail": "removed" }))]).await;
+        attach_hub(&e, &url, true);
+        let key = listed(&e, &url);
+        e.feed_refresh(ID, "build").await.unwrap();
+        assert_eq!(hub.await.unwrap().len(), 1);
+        let t = e.feed_timeline(&key).unwrap();
+        assert_eq!(t.error.as_deref(), Some(GONE_WORDS));
+        assert!(!e.feed_open(&key).unwrap().loading, "a gone feed asks nothing");
+        e.store.pending_feed(&url, ID, "shop-app", None).unwrap();
+        let t = e.feed_open(&format!("#{ID}/shop-app")).unwrap();
+        assert_eq!((t.loading, t.error), (false, None), "a pending feed isn't on the hub yet");
+        assert_eq!(e.feed_timeline(&format!("#{ID}/nothing")).unwrap().error.as_deref(), Some(NOT_ON_HUBS));
+        e.shutdown();
+    }
+
+    #[tokio::test]
+    async fn the_bridge_answers_timeline_and_open_in_the_windows_shape() {
+        let e = test_engine();
+        let key = format!("#{ID}/build");
+        let v = e.feed_call("hc_feed_timeline", &json!({ "key": key })).await.unwrap();
+        assert_eq!(v, json!({ "key": key, "posts": [], "older": 0, "unread_behind": 0, "unread_skips": false, "loading": false, "error": NOT_ON_HUBS }));
+        assert!(e.feed_call("hc_feed_open", &json!({ "key": key })).await.is_ok());
         e.shutdown();
     }
 }

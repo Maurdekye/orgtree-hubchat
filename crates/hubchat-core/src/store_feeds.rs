@@ -6,7 +6,7 @@
 //! The hub's wire types are in `crate::hub_feeds`.
 use super::*;
 
-use crate::hub_feeds::{HubFeed, HubFeedPost, HubFeedReaction};
+use crate::hub_feeds::{FeedReadPage, HubFeed, HubFeedPost, HubFeedReaction};
 use crate::pictures::PictureMeta;
 
 /// A feed's key: `#<hub_id>/<slug>`. A client address never holds `#`, so a
@@ -425,59 +425,7 @@ impl Store {
     pub fn put_posts(&self, hub_id: &str, slug: &str, posts: &[HubFeedPost], came: Came, me: &str) -> Result<PutPosts> {
         self.with(|c| {
             let tx = c.transaction()?;
-            let mut did = PutPosts::default();
-            if tx.query_row("SELECT 1 FROM feeds WHERE hub_id=? AND slug=?", [hub_id, slug], |_| Ok(())).optional()?.is_none() {
-                return Ok(did);
-            }
-            for p in posts {
-                if p.feed_id != slug {
-                    continue;
-                }
-                let had: Option<(bool, bool)> = tx
-                    .query_row("SELECT read, removed FROM feed_posts WHERE hub_id=? AND slug=? AND id=?", [hub_id, slug, p.id.as_str()], |r| Ok((r.get(0)?, r.get(1)?)))
-                    .optional()?;
-                if had.map(|(_, removed)| removed).unwrap_or(false) {
-                    continue;
-                }
-                let own = p.from == me;
-                let was_read_here = had.map(|(read, _)| read).unwrap_or(false);
-                let (read, was_unread) = match came {
-                    Came::Read => (true, !own && !was_read_here && p.read == Some(false)),
-                    // P5: a delivered post carries the account's read state at that moment
-                    Came::Delivery => (own || was_read_here || p.read == Some(true), false),
-                };
-                if came == Came::Read && was_unread {
-                    did.were_unread += 1;
-                }
-                let reactions = serde_json::to_string(&p.reactions).unwrap_or_else(|_| "[]".into());
-                if had.is_none() {
-                    did.added += 1;
-                    tx.execute(
-                        "INSERT INTO feed_posts(hub_id, slug, id, seq, sender, author_ref, at, body, body_bytes, reply_to, reactions, read, was_unread, delivered)
-                         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                        params![hub_id, slug, p.id, p.seq as i64, p.from, p.author_ref, p.at, p.body, p.body_bytes.map(|b| b as i64), p.reply_to,
-                            reactions, read, was_unread, came == Came::Delivery],
-                    )?;
-                } else {
-                    tx.execute(
-                        // an own post the write path stored from its send receipt has no author_ref yet (A3 returns none)
-                        "UPDATE feed_posts SET body=?4, body_bytes=?5, reactions=?6, read=MAX(read, ?7), was_unread=MAX(was_unread, ?8),
-                           author_ref=CASE WHEN author_ref='' THEN ?9 ELSE author_ref END
-                         WHERE hub_id=?1 AND slug=?2 AND id=?3",
-                        params![hub_id, slug, p.id, p.body, p.body_bytes.map(|b| b as i64), reactions, read, was_unread, p.author_ref],
-                    )?;
-                }
-                for (i, f) in p.files.iter().enumerate() {
-                    tx.execute(
-                        "INSERT INTO feed_files(local_id, hub_id, slug, post_id, position, file_id, name, bytes, mime, sha256, state)
-                         VALUES(?,?,?,?,?,?,?,?,?,?,'remote')
-                         ON CONFLICT(hub_id, slug, post_id, position) DO UPDATE SET file_id=excluded.file_id, name=excluded.name,
-                           bytes=excluded.bytes, mime=excluded.mime, sha256=excluded.sha256",
-                        params![uuid::Uuid::new_v4().simple().to_string(), hub_id, slug, p.id, i as i64, f.id, f.name, f.bytes as i64, f.mime, f.sha256],
-                    )?;
-                }
-                tx.execute("UPDATE feeds SET head=MAX(COALESCE(head, 0), ?3) WHERE hub_id=?1 AND slug=?2", params![hub_id, slug, p.seq as i64])?;
-            }
+            let did = put_posts_in(&tx, hub_id, slug, posts, came, me)?;
             tx.commit()?;
             Ok(did)
         })
@@ -614,6 +562,137 @@ impl Store {
             Ok(posts)
         })
     }
+}
+
+/// The numbers a feed's window shows besides its posts (api.ts
+/// `FeedTimeline`), and what `feedOpen` judges currency by.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FeedWindow {
+    /// Retained posts older than the oldest loaded one: those cached below
+    /// the floor, plus the hub's `more` at the window's older edge (unknown
+    /// edge: the oldest cached post's seq less one, an upper bound like `more`).
+    pub older: u64,
+    /// Unread posts not loaded: delivered ones below the floor, plus the
+    /// hub's `more_unread` at the older edge.
+    pub unread_behind: u64,
+    /// The hub gave an `unread_cursor` at the older edge.
+    pub unread_skips: bool,
+    /// The newest post this device holds, removed or not.
+    pub top: Option<u64>,
+    /// Subscribed with a delivery cursor: delivery keeps the window current.
+    pub delivering: bool,
+    pub pending_create: bool,
+    pub gone: bool,
+}
+
+/// What putting the newest page did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NewestPage {
+    pub put: PutPosts,
+    /// The page didn't reach the posts this device held: the window starts
+    /// again at it, and the posts below it went from the cache.
+    pub restarted: bool,
+}
+
+impl Store {
+    /// A feed's window numbers; None when this device has no row for it.
+    pub fn feed_window(&self, hub_id: &str, slug: &str, me: &str) -> Result<Option<FeedWindow>> {
+        let _ = crate::engine::engine_feeds::not_built;
+        Ok(None)
+    }
+
+    /// The reader opens the feed again: what was unread before this visit
+    /// stops being marked so (api.ts `was_unread`: kept until the next open).
+    pub fn feed_visit(&self, hub_id: &str, slug: &str) -> Result<()> {
+        self.with(|c| c.execute("UPDATE feed_posts SET was_unread=0 WHERE hub_id=?1 AND slug=?2 AND was_unread=1", [hub_id, slug]).map(|_| ()))
+    }
+
+    /// The newest page a `read` without a cursor returned (it marked them).
+    /// When it reaches the posts this device holds it joins them; when it
+    /// doesn't (more new posts than a page), the window starts again at it:
+    /// the posts below it leave the cache, since nothing may read the
+    /// stretch between without showing it (contract A3), and the page's
+    /// `before_cursor` becomes the older edge. A page reaching below the
+    /// floor lowers it, so everything it marked is shown. The high-water post
+    /// moves up as the hub's does (K35).
+    pub fn put_newest_page(&self, hub_id: &str, slug: &str, page: &FeedReadPage, me: &str) -> Result<NewestPage> {
+        let _ = crate::engine::engine_feeds::not_built;
+        Ok(NewestPage::default())
+    }
+
+    /// The visit `mark_read {inspected}` recorded (K35): the hub's visit time
+    /// and high-water post. Returns whether the list's row changed.
+    pub fn heard_visit(&self, hub_id: &str, slug: &str, m: &crate::hub_feeds::FeedMarked) -> Result<bool> {
+        self.with(|c| {
+            let tx = c.transaction()?;
+            let before = feed_row_sig(&tx, hub_id, slug)?;
+            tx.execute(
+                "UPDATE feeds SET last_inspected_at=COALESCE(?3, last_inspected_at), last_seen_post=COALESCE(?4, last_seen_post) WHERE hub_id=?1 AND slug=?2",
+                params![hub_id, slug, m.last_inspected_at, m.last_seen_post],
+            )?;
+            let after = feed_row_sig(&tx, hub_id, slug)?;
+            tx.commit()?;
+            Ok(before != after)
+        })
+    }
+}
+
+/// `Store::put_posts` inside the caller's transaction.
+fn put_posts_in(tx: &rusqlite::Transaction, hub_id: &str, slug: &str, posts: &[HubFeedPost], came: Came, me: &str) -> rusqlite::Result<PutPosts> {
+    let mut did = PutPosts::default();
+    if tx.query_row("SELECT 1 FROM feeds WHERE hub_id=? AND slug=?", [hub_id, slug], |_| Ok(())).optional()?.is_none() {
+        return Ok(did);
+    }
+    for p in posts {
+        if p.feed_id != slug {
+            continue;
+        }
+        let had: Option<(bool, bool)> = tx
+            .query_row("SELECT read, removed FROM feed_posts WHERE hub_id=? AND slug=? AND id=?", [hub_id, slug, p.id.as_str()], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        if had.map(|(_, removed)| removed).unwrap_or(false) {
+            continue;
+        }
+        let own = p.from == me;
+        let was_read_here = had.map(|(read, _)| read).unwrap_or(false);
+        let (read, was_unread) = match came {
+            Came::Read => (true, !own && !was_read_here && p.read == Some(false)),
+            // P5: a delivered post carries the account's read state at that moment
+            Came::Delivery => (own || was_read_here || p.read == Some(true), false),
+        };
+        if came == Came::Read && was_unread {
+            did.were_unread += 1;
+        }
+        let reactions = serde_json::to_string(&p.reactions).unwrap_or_else(|_| "[]".into());
+        if had.is_none() {
+            did.added += 1;
+            tx.execute(
+                "INSERT INTO feed_posts(hub_id, slug, id, seq, sender, author_ref, at, body, body_bytes, reply_to, reactions, read, was_unread, delivered)
+                 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                params![hub_id, slug, p.id, p.seq as i64, p.from, p.author_ref, p.at, p.body, p.body_bytes.map(|b| b as i64), p.reply_to,
+                    reactions, read, was_unread, came == Came::Delivery],
+            )?;
+        } else {
+            tx.execute(
+                // an own post the write path stored from its send receipt has no author_ref yet (A3 returns none)
+                "UPDATE feed_posts SET body=?4, body_bytes=?5, reactions=?6, read=MAX(read, ?7), was_unread=MAX(was_unread, ?8),
+                   author_ref=CASE WHEN author_ref='' THEN ?9 ELSE author_ref END
+                 WHERE hub_id=?1 AND slug=?2 AND id=?3",
+                params![hub_id, slug, p.id, p.body, p.body_bytes.map(|b| b as i64), reactions, read, was_unread, p.author_ref],
+            )?;
+        }
+        for (i, f) in p.files.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO feed_files(local_id, hub_id, slug, post_id, position, file_id, name, bytes, mime, sha256, state)
+                 VALUES(?,?,?,?,?,?,?,?,?,?,'remote')
+                 ON CONFLICT(hub_id, slug, post_id, position) DO UPDATE SET file_id=excluded.file_id, name=excluded.name,
+                   bytes=excluded.bytes, mime=excluded.mime, sha256=excluded.sha256",
+                params![uuid::Uuid::new_v4().simple().to_string(), hub_id, slug, p.id, i as i64, f.id, f.name, f.bytes as i64, f.mime, f.sha256],
+            )?;
+        }
+        tx.execute("UPDATE feeds SET head=MAX(COALESCE(head, 0), ?3) WHERE hub_id=?1 AND slug=?2", params![hub_id, slug, p.seq as i64])?;
+    }
+    Ok(did)
 }
 
 /// The rows of the feeds `filter` picks (SQL over `feeds f`, `args` its
@@ -983,6 +1062,37 @@ mod tests {
         s.put_posts(ID, "build", &[post("build", 1, ORG, None)], Came::Delivery, ME).unwrap();
         let row = s.feeds(ME).unwrap().into_iter().find(|f| f.slug == "build").unwrap();
         assert_eq!(row.sort_at.as_deref(), Some("2026-12-17T10:01:00.000Z"), "a cached post wins");
+    }
+
+    /// The window's numbers (api.ts `FeedTimeline`): delivered posts with no
+    /// known older edge, then a newest page that joins them and reaches below
+    /// the floor, which comes down so every post it marked is shown.
+    #[test]
+    fn the_windows_older_edge_and_floor_follow_the_pages() {
+        let s = store();
+        s.hear_feed(HUB, ID, &feed("build", "subscribe", true)).unwrap();
+        s.put_posts(ID, "build", &[post("build", 5, ORG, None), post("build", 6, ORG, None), post("build", 7, ORG, None)], Came::Delivery, ME).unwrap();
+        let w = s.feed_window(ID, "build", ME).unwrap().unwrap();
+        assert_eq!((w.older, w.unread_behind, w.top), (4, 0, Some(7)), "no edge yet: an upper bound from the oldest cached post");
+        s.with(|c| c.execute("UPDATE feeds SET win_floor=7 WHERE hub_id=?1 AND slug='build'", [ID])).unwrap();
+        let w = s.feed_window(ID, "build", ME).unwrap().unwrap();
+        assert_eq!((w.older, w.unread_behind), (6, 2), "two delivered posts below the floor, both unread");
+        let page = FeedReadPage {
+            posts: vec![post("build", 4, ORG, Some(true)), post("build", 5, ORG, Some(false)), post("build", 6, ORG, Some(false)), post("build", 7, ORG, Some(false))],
+            more: 3,
+            more_unread: 1,
+            newer: None,
+            newer_unread: None,
+            before_cursor: Some("B4".into()),
+            unread_cursor: Some("U2".into()),
+        };
+        let did = s.put_newest_page(ID, "build", &page, ME).unwrap();
+        assert_eq!((did.restarted, did.put.added, did.put.were_unread), (false, 1, 3));
+        let shown: Vec<String> = s.feed_posts(ID, "build", ME).unwrap().into_iter().map(|p| p.seq).collect();
+        assert_eq!(shown, ["4", "5", "6", "7"], "the floor came down to the page");
+        let w = s.feed_window(ID, "build", ME).unwrap().unwrap();
+        assert_eq!((w.older, w.unread_behind, w.unread_skips), (3, 1, true), "the page reached below everything held: it is the edge");
+        assert_eq!(s.feed_unread(ID, "build", ME).unwrap(), 0, "a read marks what it returns");
     }
 
     /// Sign-out and adopting another identity wipe the store: the next identity

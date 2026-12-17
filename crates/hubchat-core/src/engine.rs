@@ -448,6 +448,9 @@ pub struct Engine {
     refetch_limits: Mutex<(usize, u32)>,
     /// The time the last message queued here was stamped with, unix ms (`stamp`).
     last_stamp: Mutex<u64>,
+    /// Each feed window's load in flight and its last failure, by feed key
+    /// (engine_feeds `feed_open`; memory only).
+    feed_loads: Mutex<HashMap<String, engine_feeds::FeedLoad>>,
 }
 
 struct SendWriter<'a> {
@@ -507,6 +510,7 @@ impl Engine {
             paging: Mutex::new(HashMap::new()),
             refetch_limits: Mutex::new((REFETCH_PAGES, FILL_PAGE)),
             last_stamp: Mutex::new(0),
+            feed_loads: Mutex::new(HashMap::new()),
             device: Mutex::new((
                 format!("hc-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]),
                 "Hubchat".into(),
