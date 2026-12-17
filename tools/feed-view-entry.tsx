@@ -390,6 +390,26 @@ async function run() {
       check("'Show' fills the posts behind the dashed line in", gaps > 0 && (view()?.querySelectorAll(".feed-gap").length ?? 0) < gaps, { gaps, now: view()?.querySelectorAll(".feed-gap").length });
       return gaps;
     },
+    "left-the-list": async () => {
+      // the open feed leaves your list (Remove from list on another device): the view leaves it, as closing a chat
+      // does, and no box stays behind for its key (a chat's box would send to the feed's key as a peer)
+      const k = key("release-notes");
+      await open("release-notes");
+      if (platform !== "android") await openInfo();
+      const realFeeds = api.feeds;
+      api.feeds = async () => (await realFeeds()).filter((r) => r.key !== k);
+      try {
+        deliver?.({ type: "feeds" });
+        await until(() => view()?.dataset.feed !== k, 3000); await settle();
+        const boxes = [...document.querySelectorAll<HTMLTextAreaElement>("textarea")].map((t) => t.getAttribute("aria-label") ?? "");
+        // Android goes back to the screen before (here the feed the previous step opened), as a chat that closes does;
+        // a chat's box for the feed's key would read "Message #<hub id>…"
+        const state = { feed: view()?.dataset.feed ?? null, info: !!document.querySelector(".feed-info"), boxes };
+        check("a feed that leaves the list while open is left (its info panel too), and no box stays for its key",
+          state.feed !== k && !state.info && !boxes.some((b) => b.includes(MOCK_FEEDS_HUB_ID) || b.includes("release-notes")), state);
+        return state;
+      } finally { api.feeds = realFeeds; deliver?.({ type: "feeds" }); await settle(); }
+    },
   };
   window.feedFixture = { checks, platform, step: async (name) => { const f = steps[name]; if (!f) throw Error("no step " + name); return f(); } };
 }
