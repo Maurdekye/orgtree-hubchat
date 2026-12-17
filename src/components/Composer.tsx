@@ -38,7 +38,10 @@ import { cardOf, type CardKnown } from "../lib/questions";
 import { noteDraft, usePreparation, getPreparation, submitOutgoing, clearPreparation, getSnap, useSnap, usePendingRestore, takeRestore, holdsDraft } from "../lib/store";
 import { addReplies, setReplies } from "../lib/answers";
 import { isSketchName, registerBox, requestSketch, type Made } from "../lib/sketch";
-import { KindGlyph, PeerAvatar, useOs, usePlatform, useWeb } from "./ui";
+import { FeedAvatar, KindGlyph, PeerAvatar, useOs, usePlatform, useWeb } from "./ui";
+import { completeFeedMention, feedMentionToken, rankFeedMentions, type FeedMentionRow } from "../lib/feedRefs";
+import { useFeedPicture } from "../lib/pictures";
+import type { PictureMeta } from "../api";
 import { refreshKey, useRestoredRefreshState, useRefreshState } from "../lib/refresh";
 import { sendsOnEnter, useEnterKey } from "../lib/enterKey";
 
@@ -129,6 +132,27 @@ function keepMentionItemInView(listEl: HTMLElement, activeEl: HTMLElement | null
     return;
   }
   activeEl.scrollIntoView?.({ block: "nearest" });
+}
+
+/** A row of the mention list: a contact, or a feed (Mail hub feeds, design 5.5). `id`: the address or the feed key. */
+interface MentionItem { id: string; contact?: Contact; feed?: FeedMentionRow }
+
+/** The other feeds on your hubs for the mention list's query (B1's `findFeeds`), asked a moment after typing stops;
+ *  null while the list is closed (`q` null) or before the hubs answered. */
+function useFeedFind(q: string | null): readonly FeedMentionRow[] | null {
+  const [r, setR] = useState<{ q: string; rows: FeedMentionRow[] } | null>(null);
+  useEffect(() => {
+    if (q === null) return;
+    let live = true;
+    const t = setTimeout(() => { api.findFeeds(q).then((found) => { if (live) setR({ q, rows: found.hits.map((h) => ({ ...h, own: false })) }); }, () => {}); }, 180);
+    return () => { live = false; clearTimeout(t); };
+  }, [q]);
+  return q !== null && r?.q === q ? r.rows : null;
+}
+
+function FeedMentionAvatar({ f }: { f: FeedMentionRow }) {
+  const src = useFeedPicture(f.key, f.picture as PictureMeta | null);
+  return <FeedAvatar name={f.name} slug={f.slug} size={24} src={src} state={f.own ? f.state : null} />;
 }
 
 export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos, onRemoveReply, onUnpick, onCancelReply, onSent, ref, off, of, via, onUnsendLast, draftQuestion = null, onChangeQuestion }: Props) {
@@ -266,9 +290,17 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
     const el = ta.current;
     if (el) setCaret(el.selectionStart ?? textRef.current.length);
   };
-  const mentionTok = sending ? null : activeMentionToken(text, caret);
-  const mentionKey = mentionTok ? `${mentionTok.start}:${mentionTok.kind ?? ""}:${mentionTok.query}` : null;
-  const canShowMention = !sending && mentionTok !== null && dismissedAt !== mentionKey;
+  // feeds (Mail hub feeds, design 5.5): `@feed:` and `#` open a list of feeds only; a plain `@` lists feeds after
+  // the contacts (never `@net:`, which is addresses, nor a kind filter word)
+  const feedTok = sending ? null : feedMentionToken(text, caret);
+  const contactTok = sending || feedTok ? null : activeMentionToken(text, caret);
+  const mentionTok = feedTok ? null : contactTok;
+  const listTok: { start: number; end: number } | null = feedTok ?? mentionTok;
+  const mentionKey = feedTok ? `feed:${feedTok.start}:${feedTok.by}:${feedTok.query}` : mentionTok ? `${mentionTok.start}:${mentionTok.kind ?? ""}:${mentionTok.query}` : null;
+  const canShowMention = !sending && listTok !== null && dismissedAt !== mentionKey;
+  const feedQuery = !canShowMention ? null : feedTok ? feedTok.query
+    : mentionTok && !mentionTok.kind && !/^@net:/i.test(text.slice(mentionTok.start, mentionTok.end)) ? mentionTok.query : null;
+  const foundFeeds = useFeedFind(feedQuery);
   const contacts = useMemo(
     () => mentionContacts(snap),
     [snap.directory, snap.chats, snap.byAddr, snap.state?.me?.address],
@@ -296,15 +328,14 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
   }
   const activeRecency = recencySessionRef.current?.recency;
   const mentioned = useAccountMentions(canShowMention, snap.chats, contacts, peer, msgs, snap.state?.me?.address);
-  const rankedMentions = useMemo(
-    () =>
-      canShowMention && mentionTok
-        ? filterMentionContacts(contacts, hubs, snap.chats, mentionTok.query, activeRecency, mentioned, mentionTok.kind)
-        : [],
-    [canShowMention, mentionTok, contacts, hubs, snap.chats, activeRecency, mentioned],
-  );
+  const rankedMentions = useMemo((): MentionItem[] => [
+    ...(canShowMention && mentionTok
+      ? filterMentionContacts(contacts, hubs, snap.chats, mentionTok.query, activeRecency, mentioned, mentionTok.kind).map((c) => ({ id: c.address, contact: c }))
+      : []),
+    ...(feedQuery !== null ? rankFeedMentions(snap.feeds, foundFeeds, feedQuery).map((f) => ({ id: f.key, feed: f })) : []),
+  ], [canShowMention, mentionTok, contacts, hubs, snap.chats, activeRecency, mentioned, feedQuery, snap.feeds, foundFeeds]);
   const hasMentions = rankedMentions.length > 0;
-  const sessionTokenKey = mentionTok && mentionKey ? `${text.slice(0, mentionTok.start)}:${mentionKey}` : null;
+  const sessionTokenKey = listTok && mentionKey ? `${text.slice(0, listTok.start)}:${mentionKey}` : null;
   if (!hasMentions || !mentionKey || !sessionTokenKey) {
     wasMentionOpenRef.current = false;
     prevSessionKeyRef.current = null;
@@ -343,7 +374,7 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
     if (mentionItems.length === 0) return 0;
     if (!hasExplicitSelection) return mentionItems.length - 1;
     if (selection.pick) {
-      const found = mentionItems.findIndex((item) => item.address === selection.pick);
+      const found = mentionItems.findIndex((item) => item.id === selection.pick);
       if (found >= 0) return found;
     }
     if (selection.index >= 0 && selection.index < mentionItems.length) {
@@ -426,12 +457,14 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
     return () => seen.disconnect();
   }, [mentionOpen, moreMentions, mentionItems.length]);
 
-  const pickMention = (contact: Contact) => {
-    if (!mentionTok || sending) return;
-    const res = completeMentionText(text, mentionTok, contact);
+  const pickMention = (item: MentionItem) => {
+    if (!listTok || sending || !mentionKey) return;
+    // a feed: its full `@feed:<hub>/<slug>` (what is sent is always that form); a contact: `@net:<address>`
+    const res = item.feed ? completeFeedMention(text, listTok, item.feed.mention) : mentionTok && item.contact ? completeMentionText(text, mentionTok, item.contact) : null;
+    if (!res) return;
     change(res.text);
     setCaret(res.caret);
-    setDismissedAt(`${mentionTok.start}:${mentionTok.kind ?? ""}:${mentionTok.query}`);
+    setDismissedAt(mentionKey);
     queueMicrotask(() => {
       const el = ta.current;
       if (el) {
@@ -704,7 +737,7 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
       ref={listRef}
       className={"mention-list" + (below ? " below" : "")}
       role="listbox"
-      aria-label="Mention a contact"
+      aria-label={feedTok ? "Mention a feed" : "Mention a contact"}
       onScroll={(e) => {
         const el = e.currentTarget;
         if (programmaticScrollTopRef.current !== null && Math.abs(el.scrollTop - programmaticScrollTopRef.current) <= 1) {
@@ -721,23 +754,30 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
     >
       {moreMentions ? <div ref={moreRef} className="mention-more" aria-hidden="true" /> : null}
       {mentionItems.map((item, idx) => {
-        const itemName = displayName(item, item.address);
         const active = idx === activeMentionIdx;
+        const c = item.contact, f = item.feed;
         return (
           <button
-            key={item.address}
+            key={item.id}
             type="button"
             role="option"
             aria-selected={active}
-            data-mention-address={item.address}
-            className={"mention-item" + (active ? " active" : "")}
+            data-mention-address={c ? c.address : undefined}
+            data-mention-feed={f ? f.key : undefined}
+            className={"mention-item" + (f ? " feed" : "") + (active ? " active" : "")}
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => pickMention(item)}
           >
-            <PeerAvatar c={item} address={item.address} hubs={hubs} size={24} />
-            <span className="mention-name ell">{itemName}</span>
-            <KindGlyph kind={kindOf(item)} />
-            <span className="mention-addr mono ell">{"@net:" + item.address}</span>
+            {c ? <>
+              <PeerAvatar c={c} address={c.address} hubs={hubs} size={24} />
+              <span className="mention-name ell">{displayName(c, c.address)}</span>
+              <KindGlyph kind={kindOf(c)} />
+              <span className="mention-addr mono ell">{"@net:" + c.address}</span>
+            </> : f ? <>
+              <FeedMentionAvatar f={f} />
+              <span className="mention-name ell">{f.name || "#" + f.slug}</span>
+              <span className="mention-addr mono ell">{f.mention}</span>
+            </> : null}
           </button>
         );
       })}
@@ -872,14 +912,14 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
                   const next = activeMentionIdx + 1;
                   lastScrollSourceRef.current = "keyboard";
                   keyMoveSeqRef.current += 1;
-                  setSelection({ key: sessionKey, index: next, pick: mentionItems[next]?.address ?? null });
+                  setSelection({ key: sessionKey, index: next, pick: mentionItems[next]?.id ?? null });
                   return;
                 }
                 if (activeMentionIdx > 0) {
                   const next = activeMentionIdx - 1;
                   lastScrollSourceRef.current = "keyboard";
                   keyMoveSeqRef.current += 1;
-                  setSelection({ key: sessionKey, index: next, pick: mentionItems[next]?.address ?? null });
+                  setSelection({ key: sessionKey, index: next, pick: mentionItems[next]?.id ?? null });
                   return;
                 }
                 if (sessionKey && rankedMentions.length > shown) {
@@ -891,7 +931,7 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
                   lastScrollSourceRef.current = "keyboard";
                   keyMoveSeqRef.current += 1;
                   setShownState({ key: sessionKey, count: nextCount });
-                  setSelection({ key: sessionKey, index: nextIdx, pick: nextTarget?.address ?? null });
+                  setSelection({ key: sessionKey, index: nextIdx, pick: nextTarget?.id ?? null });
                 }
                 return;
               }
