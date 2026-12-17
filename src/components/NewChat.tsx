@@ -100,7 +100,11 @@ function FeedCreateStep({ initial, taken: found, onCancel, onOpenFeed }: { initi
   };
   const openTaken = async () => {
     if (!taken) return;
-    try { const res = await api.openFeed(taken.hub, taken.slug); if (res.result === "opened") opened(res.feed.key); } catch (e) { toast(errText(e)); }
+    try {
+      const res = await api.openFeed(taken.hub, taken.slug);
+      if (res.result === "opened") opened(res.feed.key);
+      else toast(res.result === "missing" ? "#" + taken.slug + " isn't on " + taken.name + " any more." : feedOpenFailText(res));
+    } catch (e) { toast(errText(e)); }
   };
   const body = taken ? (
     <p>A feed named <b>#{taken.slug}</b> already exists on {taken.name}. Open it instead?</p>
