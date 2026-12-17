@@ -472,10 +472,19 @@ impl Engine {
     }
 
     /// A first post created the feed (or found it created): it goes in the
-    /// list as inspected on all our devices through B1's `state` call (K28).
-    /// NOT BUILT YET: B1 fills this in its hand-in 2; until then the feed a
-    /// first post creates drops out of the list after the receipt.
-    async fn feed_listed_after_create(&self, _hub_id: &str, _slug: &str) {}
+    /// list as inspected on all our devices (K28, K52). First the core's
+    /// `list_created_feed`, which stores the `list` request's key before
+    /// anything can fail (the feed stays listed, and the request goes again
+    /// on connect); then `open_feed` by hub id for the hub's name and state
+    /// (`resolve` marks nothing; the hub's name wins, `pending_create`
+    /// ends). The post is settled already, so a failure is only logged.
+    /// Nothing is read: the view asks with `feedOpen` when someone looks.
+    async fn feed_listed_after_create(&self, hub_id: &str, slug: &str) {
+        self.list_created_feed(hub_id, slug).await;
+        if let Err(e) = self.open_feed(hub_id, slug, false, None).await {
+            crate::diag::failure("feed resolve after its first post", &e);
+        }
+    }
 }
 
 impl Engine {

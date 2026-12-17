@@ -275,9 +275,6 @@ impl Engine {
     /// (`state` listed, K28). The retry key is stored first (A1) and keeps
     /// the feed listed here until an answer comes; a failure is logged, and
     /// the owed request goes again on connect with its key and arguments.
-    // B4's `feed_listed_after_create` calls it (its stub until the write
-    // seat's next hand-in)
-    #[allow(dead_code)]
     pub(crate) async fn list_created_feed(&self, hub_id: &str, slug: &str) {
         let r = async {
             // owed before anything can fail (B4 owes it in the receipt's

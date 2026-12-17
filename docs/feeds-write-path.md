@@ -70,10 +70,17 @@ over 64 KiB goes next, as `body_part` (P1). Then the post goes.
 - The receipt makes the post an ordinary cached post under the hub's id: our
   own, read, with its files moved to it. The private copies go to the staging
   sweeper. After the receipt of every post that carried `create_if_missing`
-  (also when the hub answers `created: false`), the feed is to be listed
-  through B1's `state` call (`feed_listed_after_create`). **Not built yet:**
-  B1 fills that function; until then such a feed drops out of the list after
-  the receipt.
+  (also when the hub answers `created: false`), the feed is listed as
+  inspected (`feed_listed_after_create`, K52): first B1's
+  `list_created_feed`, which stores the `list` key before anything can fail
+  (the row stays listed and the request goes again on connect), then B1's
+  `open_feed` by hub id for the hub's name and state (`resolve` marks
+  nothing; the hub's name wins and `pending_create` ends).
+- A receipt reads nothing, in any feed (K52): no `read`, no `mark_read`. The
+  post moves into the cache and the window hears of it (`Event::Feed`). The
+  view calls `feedOpen` when an own post is taken while its window is read,
+  in a feed this account isn't subscribed to; delivery brings a subscribed
+  feed's post.
 - Hubchat ignores the unread count a send returns (design 5.3).
 - The staging sweeper keeps a queued feed post's copies (`staging_in_use`,
   `staging_directory_referenced`).

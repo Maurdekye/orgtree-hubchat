@@ -72,6 +72,8 @@
   `feed_files.upload_op`, `body_op`, `feed_pending_reactions.op_key`,
   `feed_ops.op`); a retry resends the same key and arguments; 409 `operation`
   is a refusal, never a new key; no answer for 7 days fails the post (A1).
+  A receipt reads nothing, in any feed (K52); a first post's receipt lists
+  the feed (`list_created_feed`, key owed first), then resolves it.
   Feed posts go through the chat's sender loop (`launch_feed_sends`, one per
   feed in order). A feed file is uploaded for one feed only and never shares
   an id or a table with mail (`feed_download_jobs`, not `download_jobs`); the
@@ -81,7 +83,7 @@
   the hcmedia `feed/` path serve only a file of a stored post of that feed.
   Downloads and long bodies have an idle limit (`FEED_IDLE`), never a fixed
   total. Push registrations say `feeds: true`. [decided: feeds lead
-  @threads-fable 2026-12-17 (design rev 14, K20, K24, K25, K26, K29, K30);
+  @threads-fable 2026-12-17 (design rev 14, K20, K24, K25, K26, K29, K30, K52);
   verified: engine_feeds_write_tests.rs]
 - 2026-11-29: A person's profile, newest per field, on every device
   (`engine_profile.rs`; hub 2.6.1 `profile_at`). Fields keep set times
