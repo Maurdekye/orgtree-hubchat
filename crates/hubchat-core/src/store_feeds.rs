@@ -815,4 +815,46 @@ mod tests {
         s.remove_hub(OTHER).unwrap();
         assert_eq!(s.feeds(ME).unwrap().iter().map(|f| f.slug.as_str()).collect::<Vec<_>>(), ["build"]);
     }
+
+    /// Sign-out and adopting another identity wipe the store: the next identity
+    /// never gets this one's feeds (lead review m0d332ac305fa / me5943e8f13fb).
+    #[test]
+    fn a_wipe_leaves_no_feed_row_and_queues_staged_copies_and_partials_for_deletion() {
+        let s = store();
+        s.hear_feed(HUB, ID, &feed("build", "subscribe", true)).unwrap();
+        s.put_posts(ID, "build", &[post("build", 1, ORG, None)], Came::Delivery, ME).unwrap();
+        s.with(|c| {
+            c.execute_batch(&format!(
+                "INSERT INTO feed_files(local_id, hub_id, slug, post_id, position, name, bytes, state, staged_path)
+                   VALUES('f1', '{ID}', 'build', 'o1', 0, 'a.txt', 3, 'queued', 'staging/s1');
+                 INSERT INTO feed_download_jobs(local_id, partial, destination) VALUES('f1', 'downloads/0123.part', 'out/a.txt');
+                 INSERT INTO feed_transfer_failures(hub_id, slug, post_id) VALUES('{ID}', 'build', 'p1');
+                 INSERT INTO feed_read_runs(hub_id, slug, lo, hi) VALUES('{ID}', 'build', 1, 1);
+                 INSERT INTO feed_gaps(hub_id, slug, above, floor, cursor) VALUES('{ID}', 'build', 9, 2, 'B9');
+                 INSERT INTO feed_ops(op, hub_id, slug, kind, args, created_at) VALUES('op1', '{ID}', 'build', 'read', '{{}}', 'now');
+                 INSERT INTO feed_marks_owed(hub_id, slug, post_id) VALUES('{ID}', 'build', 'p1');
+                 INSERT INTO feed_outbox(id, hub_id, slug, body, op, state, created_at) VALUES('o1', '{ID}', 'build', 'hi', 'm1', 'queued', 'now');
+                 INSERT INTO feed_pending_reactions(hub_id, slug, post_id, emoji, op, op_key) VALUES('{ID}', 'build', 'p1', 'x', 'add', 'r1');"
+            ))
+        })
+        .unwrap();
+        let counts = |s: &Store| {
+            s.with(|c| {
+                let tables: Vec<String> = c
+                    .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'feed%' ORDER BY name")?
+                    .query_map([], |r| r.get(0))?
+                    .collect::<rusqlite::Result<_>>()?;
+                tables.into_iter().map(|t| c.query_row(&format!("SELECT COUNT(*) FROM {t}"), [], |r| r.get::<_, i64>(0)).map(|n| (t, n))).collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .unwrap()
+        };
+        let before = counts(&s);
+        assert!(before.len() >= 11 && before.iter().all(|(_, n)| *n > 0), "every feed table holds a row before the wipe: {before:?}");
+        s.wipe().unwrap();
+        let after = counts(&s);
+        assert!(after.iter().all(|(_, n)| *n == 0), "no feed row survives a wipe: {after:?}");
+        let queued = |sql: &str| s.with(|c| c.query_row(sql, [], |r| r.get::<_, i64>(0))).unwrap();
+        assert_eq!(queued("SELECT COUNT(*) FROM staging_gc WHERE path='staging/s1'"), 1, "the staged copy goes to the staging sweep");
+        assert_eq!(queued("SELECT COUNT(*) FROM download_gc WHERE path='downloads/0123.part'"), 1, "the partial goes to the download sweep");
+    }
 }
