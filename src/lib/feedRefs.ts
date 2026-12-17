@@ -80,7 +80,15 @@ export const FEED_REASONS = {
   no_hub: "not on a hub you're connected to",
   ambiguous: "matches more than one of your hubs",
   missing: "no feed with that name on your hubs",
+  /** The core's words for a feed its hub's operator removed (B1's gone `FeedRef` and feed). */
+  gone: "This feed was removed by the hub's operator.",
 } as const;
+
+/** What a click on a chip says when its feed doesn't open after all (`openFeed`'s answer): removed meanwhile, the hub's
+ *  reason, or not there. */
+export function feedOpenFailText(res: { result: "missing" } | { result: "gone" } | { result: "unavailable"; reason: string }): string {
+  return res.result === "gone" ? FEED_REASONS.gone : res.result === "unavailable" ? res.reason : FEED_REASONS.missing;
+}
 
 /** What the core says about a mention (B1's `FeedRef` in api.ts, the fields a chip reads). */
 export interface FeedRefView {
@@ -108,7 +116,7 @@ export function feedChipView(t: FeedToken, ref: FeedRefView | undefined, hubName
   if (!ref) return null;
   const open = ref.status === "found" && !!ref.key && !!ref.hub;
   const text = ref.name || "#" + t.slug;
-  const why = ref.status === "ambiguous" ? FEED_REASONS.ambiguous : ref.status === "unreachable" ? FEED_REASONS.no_hub : FEED_REASONS.missing;
+  const why = ref.status === "ambiguous" ? FEED_REASONS.ambiguous : ref.status === "unreachable" ? FEED_REASONS.no_hub : ref.status === "gone" ? FEED_REASONS.gone : FEED_REASONS.missing;
   return {
     open, text, initialsOf: ref.name || t.slug, key: ref.key, hub: ref.hub, slug: t.slug,
     title: open ? ["#" + t.slug, "via " + hubName(ref.hub), "Open feed"].join("\n") : ref.reason || why,

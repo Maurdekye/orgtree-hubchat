@@ -13,7 +13,7 @@
 import { useEffect, useLayoutEffect, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { api, type FeedRef } from "../api";
-import { FEED_REASONS, feedChipView, parseFeedToken } from "../lib/feedRefs";
+import { feedChipView, feedOpenFailText, parseFeedToken } from "../lib/feedRefs";
 import { initials } from "../lib/format";
 import type { MenuEntry } from "../lib/ctxmenu";
 import { useFeedPicture } from "../lib/pictures";
@@ -124,7 +124,7 @@ export function openFeedChip(chip: HTMLElement, onOpenFeed: ((key: string) => vo
   if (!fhub || !fslug) { if (android && chip.title) toast(chip.title); return; }
   void api.openFeed(fhub, fslug).then((res) => {
     if (res.result === "opened") onOpenFeed?.(res.feed.key);
-    else toast(res.result === "unavailable" ? res.reason : FEED_REASONS.missing);
+    else toast(feedOpenFailText(res));
   }, (e) => toast(errText(e)));
 }
 
