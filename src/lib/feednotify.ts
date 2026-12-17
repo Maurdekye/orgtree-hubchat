@@ -45,3 +45,8 @@ export function feedTagsToClose(prev: ReadonlyMap<string, number>, feeds: readon
   }
   return { tags, next };
 }
+
+// ---- a feed link (K19): not built yet
+export const FEED_LINK_TEXT = { missing: "", gone: "", bad: "" };
+export function feedLinkTarget(_link: string): { hubId: string; slug: string } | "bad" | null { return null; }
+export function feedOpenFailText(_res: { result: "missing" | "gone" } | { result: "unavailable"; reason: string }): string { return ""; }
