@@ -332,7 +332,7 @@ export function Desktop() {
         )}
         {chat && isFeedKey(chat) ? <FeedView key={chat} feedKey={chat} reading={fg && !ov && (IDLE_STOPS_READING ? inUse : fg)} onOpenAddr={open} onContactInfo={contactInfo}
           onFeedInfo={() => setInfo((i) => (i?.k === "feed" ? null : { k: "feed" }))} infoOn={info?.k === "feed"} showPost={fileJump?.peer === chat ? fileJump : null} />
-        : chat ? <Conversation key={chat} peer={chat} showMessage={fileJump?.peer === chat ? fileJump : null} onInfo={onInfo} onForward={onForward} onOpenAddr={open} onContactInfo={contactInfo} onContact={toggleContact} infoOn={!!info && (info.k === "contact" || info.peer === chat)} onCloseDm={() => close(chat)} /> : (
+        : chat ? <Conversation key={chat} peer={chat} showMessage={fileJump?.peer === chat ? fileJump : null} onInfo={onInfo} onForward={onForward} onOpenAddr={open} onContactInfo={contactInfo} onContact={toggleContact} infoOn={!!info && (info.k === "contact" || (info.k === "msg" && info.peer === chat))} onCloseDm={() => close(chat)} /> : (
           <section className="conv" role="main">
             <div className="conv-empty">
               <Logo size={64} />
