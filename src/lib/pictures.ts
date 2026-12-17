@@ -109,6 +109,16 @@ export function useThreadPicture(
   return cached ?? (key && shown?.key === key ? shown.src : null);
 }
 
+/** Seed the feed picture cache from a write's answer (`api.feedSetPicture`), as seedThreadPicture does: the new
+ *  picture shows at once, before the feed's change comes back. A clear seeds nothing. */
+export function seedFeedPicture(owner: string | null | undefined, key: string, record: PictureRecord | null | undefined): void {
+  if (!owner || !record?.data || !record.sha256 || !record.revision) return;
+  if (getSnap().state?.me?.address !== owner) return;
+  scope(owner);
+  feedCache.set(JSON.stringify([owner, key, record.revision, record.sha256]), "data:image/png;base64," + record.data);
+  while (feedCache.size > 80) feedCache.delete(feedCache.keys().next().value!);
+}
+
 /** A feed picture's src (Mail hub 2.11.0 feeds; feeds-data-model.md), like useThreadPicture: `api.feedPicture(key)`
  *  underneath, for any feed on a connected hub with feeds (listed or not), cached per identity, feed key, revision and
  *  hash, and asked again when the picture's revision changes or a hub with feeds comes or goes. */

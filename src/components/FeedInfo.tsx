@@ -13,8 +13,10 @@ import { onFeedChange, useSnap } from "../lib/store";
 import { toast } from "../lib/toast";
 import { feedTitle } from "../lib/feedview";
 import { postMessage } from "../lib/feedpost";
+import { seedFeedPicture, useFeedPicture } from "../lib/pictures";
 import { ContactFile } from "./ContactFile";
 import { ContactRow } from "./Directory";
+import { PictureModal } from "./ThreadPictureModal";
 import { usePlatform } from "./ui";
 
 /** A feed's own actions, for the info panel and Android's feed menu: Copy link, Copy mention, Remove from list (asks
@@ -29,6 +31,18 @@ export function feedActions(f: Feed, removed: () => void): { id: "link" | "menti
       api.feedRemoveFromList(f.key).then(removed, (e) => toast(errText(e)));
     } },
   ];
+}
+
+/** Stand-in for B2's FeedAvatar (ui.tsx on feeds-hc-list-opus/list), with its props, until it is on the team branch:
+ *  the picture when there is one, else the initials. */
+export function FeedMark({ name, slug, size, src }: { name: string | null; slug: string; size: number; src?: string | null }) {
+  const s = (name || slug).replace(/[^\p{L}\p{N}]+/gu, " ").trim().split(/\s+/);
+  const initials = ((s[0]?.[0] ?? "") + (s[1]?.[0] ?? "")).toUpperCase() || "#";
+  return (
+    <span className="av k-feed feed-av-standin" style={{ width: size, height: size, fontSize: Math.round(size / 3) }} aria-hidden="true">
+      {src ? <img className="feed-pic" src={src} alt="" /> : initials}
+    </span>
+  );
 }
 
 /** "Changed by <name> · <when>" under the name or the picture; nothing when it was never set. */
@@ -80,6 +94,9 @@ export function FeedInfo({ feedKey: key, onClose, onContactInfo, onShowPost }: {
     return out;
   }, [files.page, f?.hub]);
 
+  const picSrc = useFeedPicture(f?.key ?? null, f?.picture);
+  const [picOpen, setPicOpen] = useState(false);
+  useEffect(() => { setPicOpen(false); }, [key, owner]);
   // the display name's Change: in place, saved through the core (anyone who can post may set or clear it, design 4.1)
   const [editing, setEditing] = useState<string | null>(null);
   const saveName = () => {
@@ -114,14 +131,14 @@ export function FeedInfo({ feedKey: key, onClose, onContactInfo, onShowPost }: {
   const picSec = (
     <div className="info-sec feed-picture">
       <h4 aria-level={2}>Picture</h4>
-      <div className="addrbox"><span>{f.picture ? "Set" : "None"}</span>{canEdit ? <button className="link" onClick={() => toast("Feeds: changing the picture isn't built yet.")}>Change</button> : null}</div>
+      <div className="feed-pic-row"><FeedMark name={f.name} slug={f.slug} size={48} src={picSrc} />{f.picture ? null : <span className="dim">None</span>}<span className="sp" />{canEdit ? <button className="link" onClick={() => setPicOpen(true)}>Change</button> : null}</div>
       {picLine ? <div className="help">{picLine}</div> : null}
     </div>
   );
   const body = (
     <>
       <div className="info-hero">
-        <span className="av k-feed feed-av-standin" style={{ width: 96, height: 96, fontSize: 32 }} aria-hidden="true">{(f.name || f.slug).slice(0, 2).toUpperCase()}</span>
+        <FeedMark name={f.name} slug={f.slug} size={96} src={picSrc} />
         <div className="name">{feedTitle(f)}</div>
         {f.name ? <div className="slug">#{f.slug}</div> : null}
         <span className="chip k-feed">Feed</span>
@@ -153,9 +170,22 @@ export function FeedInfo({ feedKey: key, onClose, onContactInfo, onShowPost }: {
     </>
   );
 
+  // the picture's Change: the thread picture's editor (a file, its square crop, Remove), through the core
+  const picModal = picOpen ? (
+    <PictureModal resetKey={owner + "/" + key} kind="feed" name={feedTitle(f)} mark={<FeedMark name={f.name} slug={f.slug} size={72} src={picSrc} />}
+      hasPic={!!f.picture?.sha256} help={"Static PNG, JPEG or WebP · up to 5 MiB and 16 megapixels. Everyone on " + hub + " can see it."}
+      off={f.unavailable ?? (f.gone ? "This feed was removed by the hub's operator." : null)} onClose={() => setPicOpen(false)}
+      save={async (data, crop) => {
+        const rec = await api.feedSetPicture(key, data, crop);
+        seedFeedPicture(owner, key, rec);
+        return data === null ? "Feed picture removed" : "Feed picture saved";
+      }} />
+  ) : null;
+
   if (platform === "android") {
     return (
       <>
+        {picModal}
         <div className="appbar flat"><button className="icon-btn" onClick={onClose} aria-label="Back"><Icon name="back" /></button><div className="title">Feed info</div></div>
         <div className="scr-body feed-info">{body}</div>
       </>
@@ -165,6 +195,7 @@ export function FeedInfo({ feedKey: key, onClose, onContactInfo, onShowPost }: {
     <aside className="info feed-info" aria-label="Feed info">
       <div className="info-head"><span>Feed info</span><button className="icon-btn" onClick={onClose} title="Close" aria-label="Close"><Icon name="close" /></button></div>
       <div className="info-body scroll">{body}</div>
+      {picModal}
     </aside>
   );
 }

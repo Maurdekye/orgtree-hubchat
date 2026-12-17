@@ -22,6 +22,7 @@ import { recordRecentEmoji } from "../lib/emojiPicker";
 import { feedRows, feedStatusLine, feedTitle, dividerText, fillAction, sinceText, SKIPPED_TEXT, topAction, upJump } from "../lib/feedview";
 import { postsById } from "../lib/feedpost";
 import { postsOnScreen } from "../lib/attops";
+import { FeedMark } from "./FeedInfo";
 import { Composer, type ComposerApi } from "./Composer";
 import { MessageView, type FeedBubble } from "./MessageView";
 import { DayRow, JumpButton, useTimelineFit } from "./Timeline";
@@ -302,7 +303,7 @@ export function FeedView({ feedKey: key, reading, onBack, onOpenAddr, onContactI
     ? <button className="btn feed-sub on" onClick={subMenu} disabled={!canAct} title={why ?? undefined} aria-haspopup="menu"><Icon name="check" />Subscribed</button>
     : <button className="btn primary feed-sub" onClick={subscribe} disabled={!canAct} title={why ?? undefined}><Icon name="bell" />Subscribe</button>;
   const status = f ? feedStatusLine(f.state) : "";
-  const avatar = <FeedHeadAvatar name={f?.name ?? null} slug={f?.slug ?? ""} />;
+  const avatar = <FeedMark name={f?.name ?? null} slug={f?.slug ?? ""} size={40} />;
   const replies = replyTo && msgs.get(replyTo) ? [msgs.get(replyTo)!] : NO_MSGS;
   const pos = useMemo(() => new Map(posts.map((p, i) => [p.id, i])), [posts]);
   const list = useMemo(() => posts.map((p) => msgs.get(p.id)!), [posts, msgs]);
@@ -359,9 +360,3 @@ const NO_PICKS: { card: Message; labels: string[] }[] = [];
 const noop = () => {};
 const settled = () => "settled" as const;
 
-/** Stand-in for B2's FeedAvatar (ui.tsx on feeds-hc-list-opus/list) until it is on the team branch: initials only. */
-function FeedHeadAvatar({ name, slug }: { name: string | null; slug: string }) {
-  const s = (name || slug).replace(/[^\p{L}\p{N}]+/gu, " ").trim().split(/\s+/);
-  const initials = ((s[0]?.[0] ?? "") + (s[1]?.[0] ?? "")).toUpperCase() || "#";
-  return <span className="av k-feed feed-av-standin" style={{ width: 40, height: 40 }} aria-hidden="true">{initials}</span>;
-}
