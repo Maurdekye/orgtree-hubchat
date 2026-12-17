@@ -199,9 +199,8 @@ impl Engine {
             }
             let r = self.send_feed_marks(&hub_id, &slug).await;
             self.feed_news_failed("marks", &hub_id, &slug, r);
-            // the marks other devices made while this one was away (P7)
-            let r = self.sync_read_state(&hub_id, &slug).await;
-            self.feed_news_failed("read state", &hub_id, &slug, r);
+            // No read_state here: the marks of other devices come with a
+            // state hint whose read_rev moved (P7), through the kept news cursor.
         }
     }
 
