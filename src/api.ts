@@ -634,7 +634,7 @@ export interface Feed {
   name: string | null;
   name_by: string | null;
   name_at: string | null;
-  /** Picture metadata (bytes through `feedPicture` / `useFeedPicture`); null: none. */
+  /** Picture metadata (bytes through `feedPicture` / `useFeedPicture`). No picture: null, or a meta with `sha256` null (a clear's record, K29); test `picture?.sha256`. */
   picture: PictureMeta | null;
   picture_by: string | null;
   picture_at: string | null;
