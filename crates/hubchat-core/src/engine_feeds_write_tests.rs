@@ -1054,3 +1054,99 @@ async fn a_picture_set_here_is_served_without_asking_the_hub() {
     assert_eq!((got["revision"].as_str(), got["data"].as_str()), (Some(rev1), set.data.as_deref()));
     assert_eq!(hub.await.unwrap().len(), 1, "only the set went to the hub");
 }
+
+/// What `resolve` answers for "build" (A3), as the core's tests write it.
+fn resolved(listed: bool, mode: &str, rev: &str, head: &str) -> Value {
+    json!({ "feed": { "id": "build", "name": "Build updates", "name_at": "2026-12-17T11:00:00Z", "name_by": "team.123abc", "picture_at": null,
+                      "state": { "mode": mode, "listed": listed, "rev": rev, "read_rev": "0", "last_inspected_at": null, "last_seen_post": null } },
+            "head": head, "changes": "M9", "now": "2026-12-17T11:15:00Z" })
+}
+
+type Seen = Vec<(String, Value, Vec<u8>, Vec<String>)>;
+
+/// The fake hub's requests, once all `n` it answers have come. The calls
+/// under test have returned by then, so a short wait is enough: a request
+/// that never comes fails the test instead of hanging it.
+async fn heard(hub: tokio::task::JoinHandle<Seen>, n: usize) -> Seen {
+    match tokio::time::timeout(std::time::Duration::from_secs(2), hub).await {
+        Ok(seen) => seen.unwrap(),
+        Err(_) => panic!("the hub did not get the {n} requests it answers"),
+    }
+}
+
+/// A request line's method and path, without its query and HTTP version.
+fn path_of(line: &str) -> String {
+    let mut w = line.split(' ');
+    let method = w.next().unwrap_or_default();
+    let path = w.next().unwrap_or_default().split('?').next().unwrap_or_default();
+    format!("{method} {path}")
+}
+
+/// K52 (replaces the 19:11Z ruling): a first post's receipt, also with
+/// `created: false`, lists the feed through the core's `list_created_feed`
+/// (its key owed before anything can fail), THEN resolves it by hub id for
+/// the hub's name and state; the hub's name wins over the one typed here.
+#[tokio::test]
+async fn a_first_posts_receipt_lists_the_feed_then_resolves_it_also_when_the_hub_says_it_existed() {
+    for created in [true, false] {
+        let (e, s, _cap, _me) = setup();
+        s.feed_test_pending(HUB_ID, "build", Some("Typed here")).unwrap();
+        let (base, hub) = fake_hub(vec![
+            Answer::Json(200, receipt(created)),
+            Answer::Json(200, json!({ "feed_id": "build", "mode": "off", "listed": true, "rev": "1", "duplicate": false })),
+            Answer::Json(200, resolved(true, "off", "1", "9")),
+        ])
+        .await;
+        let client = attach(&e, base);
+        e.feed_send(post("c1", "Starting")).await.unwrap();
+        e.send_feed_post("c1", (client.address().to_string(), client, 0)).await.unwrap();
+        let seen = heard(hub, 3).await;
+        let lines: Vec<String> = seen.iter().map(|x| path_of(&x.0)).collect();
+        assert_eq!(lines, ["POST /api/feeds/send", "POST /api/feeds/state", "GET /api/feeds/resolve"], "created: {created}");
+        let b = &seen[1].1;
+        assert_eq!((b["feed_id"].as_str(), b["listed"].as_bool(), b["if_rev"].as_str()), (Some("build"), Some(true), Some("0")));
+        assert!(b["op"].as_str().is_some_and(valid_op), "a stored retry key (A1)");
+        let row = e.feeds().unwrap().into_iter().find(|f| f.slug == "build").expect("the feed stays in the list");
+        assert_eq!((row.listed, row.pending_create, row.state.as_str(), row.name.as_deref()), (true, false, "inspecting", Some("Build updates")), "created: {created}");
+        assert_eq!(s.feed_ops_held().unwrap(), 0, "the answer came: the key goes");
+    }
+}
+
+/// K52: when `state` and `resolve` both fail right after a creating
+/// receipt, the feed stays in the list with its `list` key owed, for the
+/// next connect to send again (A1).
+#[tokio::test]
+async fn a_creating_receipt_whose_state_and_resolve_fail_leaves_the_feed_listed_with_its_key_owed() {
+    let (e, s, _cap, _me) = setup();
+    s.feed_test_pending(HUB_ID, "build", Some("Typed here")).unwrap();
+    let busy = || Answer::Json(503, json!({ "code": "hub_busy", "detail": "busy" }));
+    let (base, hub) = fake_hub(vec![Answer::Json(200, receipt(true)), busy(), busy()]).await;
+    let client = attach(&e, base);
+    e.feed_send(post("c1", "Starting")).await.unwrap();
+    e.send_feed_post("c1", (client.address().to_string(), client, 0)).await.unwrap();
+    let seen = heard(hub, 3).await;
+    let lines: Vec<String> = seen.iter().map(|x| path_of(&x.0)).collect();
+    assert_eq!(lines, ["POST /api/feeds/send", "POST /api/feeds/state", "GET /api/feeds/resolve"]);
+    assert!(s.feed_outbox_post("c1").unwrap().is_none(), "the post itself is settled");
+    assert_eq!(s.owed_lists(HUB_ID).unwrap(), [("build".to_owned(), "0".to_owned())], "the list request is owed");
+    assert!(e.feeds().unwrap().iter().any(|f| f.slug == "build"), "the feed stays in the list");
+}
+
+/// K52: the receipt reads nothing, in any feed. In a feed that delivery
+/// doesn't bring, the post moves into the cache under the hub's id and the
+/// window hears of it; no `read`, no `mark_read`, no `resolve` goes.
+#[tokio::test]
+async fn a_receipt_in_a_feed_that_isnt_delivered_reads_nothing_and_the_window_hears_of_it() {
+    let (e, s, cap, _me) = setup();
+    let (base, hub) = fake_hub(vec![Answer::Json(200, receipt(false)), Answer::Json(200, resolved(true, "off", "1", "9"))]).await;
+    let client = attach(&e, base);
+    e.feed_send(post("c1", "Starting")).await.unwrap();
+    cap.0.lock().unwrap().clear();
+    e.send_feed_post("c1", (client.address().to_string(), client, 0)).await.unwrap();
+    // anything more would have gone before send_feed_post returned
+    assert!(tokio::time::timeout(std::time::Duration::from_millis(300), hub).await.is_err(), "only the send went to the hub");
+    assert!(s.feed_outbox_post("c1").unwrap().is_none(), "the receipt settled it");
+    let t = e.feed_timeline(&key()).unwrap();
+    assert!(t.posts.iter().any(|p| p.id == "p9" && p.seq == "9" && p.outgoing), "our post, under the hub's id and number");
+    assert!(cap.0.lock().unwrap().iter().any(|ev| matches!(ev, Event::Feed { key: k, .. } if *k == key())), "the window hears of it");
+}
