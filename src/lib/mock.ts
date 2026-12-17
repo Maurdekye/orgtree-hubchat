@@ -693,7 +693,7 @@ let mockOwnLockdown: string[] = [];
 const mockThreads: Thread[] = [];
 
 /** Feeds on the office hub (./mockFeeds). */
-const feedMock = mockFeeds({ params, emit, me: () => st.me?.address ?? null, hubs: () => st.hubs, office: OFFICE, now });
+const feedMock = mockFeeds({ params, emit, me: () => st.me?.address ?? null, hubs: () => st.hubs, office: OFFICE, now, toast });
 
 export const mockApi: Api = {
   ...feedMock.api,

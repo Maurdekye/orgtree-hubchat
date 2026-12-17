@@ -7,23 +7,40 @@
 //                              divider, unread_skips, a jump continuing past 256, "Earlier posts you've read · Show")
 //   #design-review             on the hub, not in the list (New chat, `#`); any other valid slug is missing
 // URL parameters: ?feeds=0 (office has no feeds), ?feedgone=build (the operator removed #build), ?feedlive=1 (a post
-// in #shop-app every 40 s).
-import type { Api, Feed, FeedFile, FeedLoaded, FeedOpened, FeedPost, FeedRef, FeedTimeline, HcEvent, HubStatus, PictureRecord } from "../api";
+// in #shop-app every 40 s), ?feedfailed=1 (an own post of #shop-app that failed: Retry sends it, Delete drops it).
+// The write calls answer as the core does (B4b; engine_feeds_write.rs): a post shows at once as queued at the end of
+// the window, then sending (its files going up with `transfer` events), then as an own post under the hub's id and the
+// next number; the first post to a feed confirmed in New chat puts it on the hub and in the list. Reactions show as
+// pending, then as the hub's word. A text over 64 KiB comes back as its first 20,000 characters with `body_bytes`.
+import type { Api, DownloadStatus, Feed, FeedFile, FeedLoaded, FeedOpened, FeedPost, FeedRef, FeedTimeline, HcEvent, HubStatus, NewFeedPost, PictureRecord } from "../api";
 import { feedKey, feedLink, feedMention, feedOf, validFeedSlug } from "./feedkey.ts";
 
 export const MOCK_FEEDS_HUB_ID = "96f6f426-1c2b-4d5e-9f00-7a1b2c3d4e5f";
 const PAGE = 32, MAX = 256;
 
+/** A file on a post. The seeded ones are the hub's only (remote); an own post's keeps its source, and a download
+ *  gives any of them its own state. */
+interface HubFile {
+  id: string; name: string; bytes: number; mime: string;
+  local_id?: string; source?: string | null; state?: string; local_path?: string | null; error?: string | null; download?: DownloadStatus | null;
+}
 interface HubPost {
   id: string; seq: number; from: string; author_ref: string; at: number; body: string; reply_to: string | null;
-  files: { id: string; name: string; bytes: number; mime: string }[];
+  files: HubFile[];
   reactions: { emoji: string; actors: string[] }[]; removed: boolean;
+  /** Our reactions not answered by the hub yet. */
+  pending?: { emoji: string; op: "add" | "remove" }[];
 }
 interface MockFeed {
   slug: string; name: string | null; name_by: string | null; name_at: number | null;
   picture: boolean; subscribed: boolean; listed: boolean; gone: boolean;
   posts: HubPost[]; read: Set<number>; inspectedAt: number | null; lastSeen: number | null;
+  /** A picture set here (the seeded one is revision 1, by Maya). */
+  pictureRev?: number; pictureBy?: string; pictureAt?: number;
 }
+/** An own post not on the hub yet (the core's feed_outbox). */
+interface OutFile { local_id: string; id: string | null; name: string; bytes: number; mime: string | null; source: string; state: string; error: string | null }
+interface OutPost { id: string; key: string; body: string; reply_to: string | null; at: number; state: "queued" | "sending" | "failed"; error: string | null; files: OutFile[] }
 /** One window: the loaded posts (by seq), the posts above which a read stretch was skipped, what was unread when loaded. */
 interface Win { loaded: Set<number>; skipped: Set<number>; wasUnread: Set<number> }
 
@@ -34,9 +51,19 @@ export interface MockFeedsContext {
   hubs: () => HubStatus[];
   office: string;
   now: () => number;
+  /** The write path's pauses (default: real time); tests pass one that doesn't wait. */
+  wait?: (ms: number) => Promise<void>;
+  /** feedOpenFile's stand-in for the system opening a file (the chat mock's openAttachment). */
+  toast?: (text: string) => void;
 }
 
 const iso = (t: number) => new Date(t).toISOString();
+/** P1: a text over 64 KiB comes as its first 20,000 characters plus its size in bytes. */
+const LONG_BYTES = 64 * 1024, LONG_CUT = 20_000;
+const utf8 = (s: string) => new TextEncoder().encode(s).length;
+const MIMES: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", txt: "text/plain",
+  md: "text/markdown", pdf: "application/pdf", zip: "application/zip", mp4: "video/mp4", webm: "video/webm", mp3: "audio/mpeg", ogg: "audio/ogg" };
+const mimeOf = (name: string) => MIMES[name.split(".").pop()?.toLowerCase() ?? ""] ?? "application/octet-stream";
 const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 
 function png(text: string): string | null {
@@ -102,6 +129,12 @@ export function mockFeeds(ctx: MockFeedsContext) {
   const pendingName = new Map<string, string>(); // key -> the create step's Name (rev 4), kept like the draft
   const windows = new Map<string, Win>();
   const pictures = new Map<string, PictureRecord | null>();
+  const outbox: OutPost[] = [];
+  const wait = ctx.wait ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  if (on && params.get("feedfailed") === "1") {
+    outbox.push({ id: "mock-failed-post", key: feedKey(MOCK_FEEDS_HUB_ID, "shop-app"), body: "Can someone look at the staging deploy? It has been red since this morning.",
+      reply_to: null, at: t0 - 30 * 60e3, state: "failed", error: "The hub didn't answer (connection reset). Try again.", files: [] });
+  }
 
   const officeStatus = () => ctx.hubs().find((h) => h.url === office);
   // model rev 5: `hub` is a saved URL or a full hub id; an id goes through the first connected URL reporting it with feeds
@@ -120,7 +153,9 @@ export function mockFeeds(ctx: MockFeedsContext) {
   const isMine = (from: string) => from === (me() ?? ME);
   const unreadOf = (f: MockFeed, p: HubPost) => !p.removed && !isMine(p.from) && !f.read.has(p.seq);
   const win = (key: string): Win => { let w = windows.get(key); if (!w) windows.set(key, (w = { loaded: new Set(), skipped: new Set(), wasUnread: new Set() })); return w; };
-  const pictureMeta = (f: MockFeed) => f.picture ? { revision: "1-" + f.slug, sha256: "mock-" + f.slug, width: 64, height: 64, bytes: 1024 } : null;
+  const pictureMeta = (f: MockFeed) => !f.picture ? null : f.pictureRev
+    ? { revision: f.pictureRev + "-" + f.slug, sha256: "mock-" + f.slug + "-" + f.pictureRev, width: 64, height: 64, bytes: 1024 }
+    : { revision: "1-" + f.slug, sha256: "mock-" + f.slug, width: 64, height: 64, bytes: 1024 };
   const preview = (p: HubPost) => p.removed ? "" : p.body.replace(/\s+/g, " ").slice(0, 120);
 
   const feedRow = (f: MockFeed): Feed => {
@@ -130,7 +165,7 @@ export function mockFeeds(ctx: MockFeedsContext) {
     const last = f.subscribed ? newest : seen;
     return {
       key: keyOf(f.slug), hub: office, hub_id: MOCK_FEEDS_HUB_ID, slug: f.slug, name: f.name, name_by: f.name_by, name_at: f.name_at ? iso(f.name_at) : null,
-      picture: pictureMeta(f), picture_by: f.picture ? MAYA : null, picture_at: f.picture ? iso(t0 - 3 * 864e5) : null,
+      picture: pictureMeta(f), picture_by: f.pictureBy ?? (f.picture ? MAYA : null), picture_at: f.pictureAt ? iso(f.pictureAt) : f.picture ? iso(t0 - 3 * 864e5) : null,
       state: f.subscribed ? "subscribed" : "inspecting", listed: f.listed,
       unread: f.subscribed ? visible.filter((p) => unreadOf(f, p)).length : 0,
       // subscribed: the newest post, else the last visit (as the core)
@@ -147,20 +182,33 @@ export function mockFeeds(ctx: MockFeedsContext) {
       state: "inspecting", listed: false, unread: 0, sort_at: null, last: null, empty: false, mention: feedMention(MOCK_FEEDS_HUB_ID, slug, myHubIds()),
       link: feedLink(MOCK_FEEDS_HUB_ID, slug), pending_create: true, gone: false, unavailable: usable(hub) };
   };
+  const quoteOf = (f: MockFeed | undefined, id: string | null) => {
+    if (!id) return null;
+    const parent = f?.posts.find((x) => x.id === id);
+    return { id, seq: parent ? String(parent.seq) : null, from: parent && !parent.removed ? parent.from : null, preview: parent && !parent.removed ? preview(parent) : null };
+  };
   const postOf = (f: MockFeed, w: Win, p: HubPost): FeedPost => {
-    const parent = p.reply_to ? f.posts.find((x) => x.id === p.reply_to) : undefined;
+    const long = !p.removed && utf8(p.body) > LONG_BYTES;
     return {
       id: p.id, key: keyOf(f.slug), seq: String(p.seq), from: p.from, author_ref: p.author_ref, outgoing: isMine(p.from), at: iso(p.at),
-      body: p.removed ? "" : p.body, reply_to: p.reply_to,
-      quote: p.reply_to ? { id: p.reply_to, seq: parent ? String(parent.seq) : null, from: parent && !parent.removed ? parent.from : null, preview: parent && !parent.removed ? preview(parent) : null } : null,
-      files: p.removed ? [] : p.files.map((x): FeedFile => ({ id: x.id, local_id: p.id + "-" + x.id, name: x.name, bytes: x.bytes, mime: x.mime, source: null, local_path: null, state: "remote", error: null })),
+      body: p.removed ? "" : long ? [...p.body].slice(0, LONG_CUT).join("") : p.body, ...(long ? { body_bytes: utf8(p.body) } : {}), reply_to: p.reply_to,
+      quote: quoteOf(f, p.reply_to),
+      files: p.removed ? [] : p.files.map((x): FeedFile => ({ id: x.id, local_id: x.local_id ?? p.id + "-" + x.id, name: x.name, bytes: x.bytes, mime: x.mime,
+        source: x.source ?? null, local_path: x.local_path ?? null, state: x.state ?? "remote", error: x.error ?? null, ...(x.download ? { download: { ...x.download } } : {}) })),
       reactions: p.removed ? [] : p.reactions.map((r) => ({ emoji: r.emoji, count: r.actors.length, actors: r.actors, mine: r.actors.includes(me() ?? ME) })),
+      ...(p.pending?.length && !p.removed ? { pending_reactions: p.pending.map((r) => ({ ...r })) } : {}),
       removed: p.removed, unread: unreadOf(f, p), was_unread: w.wasUnread.has(p.seq), skipped_above: w.skipped.has(p.seq) || undefined,
     };
   };
+  /** The window's own posts not on the hub yet, after the hub's (the core's feed_outbox_posts: `seq` empty). */
+  const outPosts = (key: string, f: MockFeed | undefined): FeedPost[] => outbox.filter((o) => o.key === key).map((o) => ({
+    id: o.id, key, seq: "", from: me() ?? ME, author_ref: "", outgoing: true, at: iso(o.at), body: o.body, reply_to: o.reply_to, quote: quoteOf(f, o.reply_to),
+    files: o.files.map((x): FeedFile => ({ id: x.id, local_id: x.local_id, name: x.name, bytes: x.bytes, mime: x.mime, source: x.source, local_path: null, state: x.state, error: x.error })),
+    reactions: [], removed: false, unread: false, was_unread: false, state: o.state, error: o.error,
+  }));
   const timeline = (key: string): FeedTimeline => {
     const slug = slugOf(key), f = slug ? feeds.get(slug) : undefined;
-    if (!f) return { key, posts: [], older: 0, unread_behind: 0, unread_skips: false, loading: false, error: pendingCreate.has(key) ? null : "This feed isn't on any of your hubs." };
+    if (!f) return { key, posts: outPosts(key, undefined), older: 0, unread_behind: 0, unread_skips: false, loading: false, error: pendingCreate.has(key) ? null : "This feed isn't on any of your hubs." };
     const w = win(key);
     const loaded = f.posts.filter((p) => w.loaded.has(p.seq));
     const oldest = loaded[0]?.seq ?? Infinity;
@@ -169,7 +217,7 @@ export function mockFeeds(ctx: MockFeedsContext) {
     const unreadBehind = notLoaded.filter((p) => unreadOf(f, p)).length;
     const next = behind[behind.length - 1];
     return {
-      key, posts: loaded.map((p) => postOf(f, w, p)), older: f.posts.filter((p) => p.seq < oldest && !p.removed).length,
+      key, posts: [...loaded.map((p) => postOf(f, w, p)), ...outPosts(key, f)], older: f.posts.filter((p) => p.seq < oldest && !p.removed).length,
       unread_behind: unreadBehind, unread_skips: unreadBehind > 0 && !!next && !unreadOf(f, next), loading: false,
       error: f.gone ? "This feed was removed by the hub's operator." : usable(office),
     };
@@ -205,6 +253,75 @@ export function mockFeeds(ctx: MockFeedsContext) {
   const markSkip = (f: MockFeed, w: Win, newest: number) => {
     const o = oldestLoaded(f, w);
     if (f.posts.some((p) => p.seq > newest && p.seq < o && !p.removed)) w.skipped.add(o);
+  };
+
+  // ── the write path (as engine_feeds_write.rs; the words are the core's) ──
+  const changed = (key: string, list = false) => { emit({ type: "feed", key }); if (list) emit({ type: "feeds" }); };
+  const postIn = (key: string, id: string) => {
+    const slug = slugOf(key), f = slug ? feeds.get(slug) : undefined;
+    return { f, p: f?.posts.find((x) => x.id === id) };
+  };
+  /** A file of a post on the hub, by this device's id for it. */
+  const fileIn = (key: string, id: string, file: string) => {
+    const { p } = postIn(key, id);
+    return { p, x: p?.files.find((y) => (y.local_id ?? p.id + "-" + y.id) === file) };
+  };
+  let fileSeq = 0;
+  /** queued, then sending with the files going up, then the hub's receipt: an own post under the hub's id. */
+  const pipeline = async (o: OutPost) => {
+    const live = () => outbox.includes(o);
+    o.state = "queued"; o.error = null; changed(o.key);
+    await wait(300);
+    if (!live()) return;
+    o.state = "sending"; changed(o.key);
+    for (const x of o.files) {
+      if (x.state === "uploaded") continue;
+      x.state = "uploading"; changed(o.key);
+      const step = Math.max(1, Math.round(x.bytes / 24));
+      for (let done = 0; done < x.bytes;) {
+        await wait(140);
+        if (!live()) return;
+        if (x.state === "cancelled") { o.state = "failed"; o.error = "upload cancelled"; changed(o.key); return; }
+        done = Math.min(x.bytes, done + step);
+        emit({ type: "transfer", local_id: x.local_id, message_id: o.id, upload: true, done, total: x.bytes, feed: o.key });
+      }
+      x.state = "uploaded"; x.id = "f-own-" + ++fileSeq; changed(o.key);
+    }
+    await wait(500);
+    if (!live()) return;
+    const slug = slugOf(o.key)!;
+    let f = feeds.get(slug);
+    if (!f) {
+      // the first post creates the feed (with the create step's name) and lists it as inspected (K28, K52)
+      const name = pendingName.get(o.key) ?? null;
+      f = { slug, name, name_by: name ? me() ?? ME : null, name_at: name ? now() : null, picture: false, subscribed: false, listed: true, gone: false,
+        posts: [], read: new Set(), inspectedAt: now(), lastSeen: null };
+      feeds.set(slug, f); pendingCreate.delete(o.key); pendingName.delete(o.key);
+    }
+    const seq = f.posts.length + 1, from = me() ?? ME;
+    f.posts.push({ id: slug.slice(0, 2) + "p" + seq, seq, from, author_ref: ref(from), at: now(), body: o.body, reply_to: o.reply_to,
+      files: o.files.map((x) => ({ id: x.id ?? "", local_id: x.local_id, name: x.name, bytes: x.bytes, mime: x.mime ?? mimeOf(x.name), source: x.source, state: "uploaded" })),
+      reactions: [], removed: false });
+    f.read.add(seq); win(o.key).loaded.add(seq);
+    outbox.splice(outbox.indexOf(o), 1);
+    changed(o.key, true);
+  };
+  const outOf = (key: string, id: string) => outbox.find((o) => o.key === key && o.id === id);
+  /** A download: queued, running with `transfer` events, then saved (the chat mock's download). */
+  const download = async (key: string, id: string, x: HubFile, localId: string) => {
+    const job: DownloadStatus = { state: "queued", confirmed: 0, retry_at: 0, error: null };
+    x.download = job; x.state = "downloading"; x.error = null; changed(key);
+    await wait(250);
+    if (x.download !== job || job.state === "cancelled") return;
+    job.state = "running"; changed(key);
+    const step = Math.max(1, Math.round(x.bytes / 16));
+    while (job.confirmed < x.bytes) {
+      await wait(120);
+      if (x.download !== job || job.state === "cancelled") return;
+      job.confirmed = Math.min(x.bytes, job.confirmed + step);
+      emit({ type: "transfer", local_id: localId, message_id: id, upload: false, done: job.confirmed, total: x.bytes, feed: key });
+    }
+    job.state = "done"; x.state = "done"; x.local_path = "Downloads/" + x.name; changed(key);
   };
 
   if (on && params.get("feedlive") === "1") {
@@ -381,17 +498,129 @@ export function mockFeeds(ctx: MockFeedsContext) {
       if (!pictures.has(key)) pictures.set(key, { ...meta, data: png("SA") });
       return clone(pictures.get(key) ?? null);
     },
-    feedSend: async () => { throw "Feeds: feedSend isn't built yet."; },
-    feedRetry: async () => { throw "Feeds: feedRetry isn't built yet."; },
-    feedDiscardPost: async () => { throw "Feeds: feedDiscardPost isn't built yet."; },
-    feedRemovePost: async () => { throw "Feeds: feedRemovePost isn't built yet."; },
-    feedReact: async () => { throw "Feeds: feedReact isn't built yet."; },
-    feedSetName: async () => { throw "Feeds: feedSetName isn't built yet."; },
-    feedSetPicture: async () => { throw "Feeds: feedSetPicture isn't built yet."; },
-    feedBody: async () => { throw "Feeds: feedBody isn't built yet."; },
-    feedDownload: async () => { throw "Feeds: feedDownload isn't built yet."; },
-    feedCancelTransfer: async () => { throw "Feeds: feedCancelTransfer isn't built yet."; },
-    feedOpenFile: async () => { throw "Feeds: feedOpenFile isn't built yet."; },
+    feedSend: async (post: NewFeedPost) => {
+      if (!slugOf(post.key)) throw "not a feed key";
+      if (post.body.includes("\0")) throw "a post's text can't hold a NUL character";
+      if (!post.body.trim() && !post.attachments.length) throw "a post needs text or a file";
+      if (post.attachments.length > 10) throw "a post carries at most 10 files";
+      if (!pendingCreate.has(post.key)) need(post.key);
+      if (outbox.some((o) => o.id === post.id)) return; // a second press: the same post
+      const o: OutPost = { id: post.id, key: post.key, body: post.body, reply_to: post.reply_to ?? null, at: now(), state: "queued", error: null,
+        files: post.attachments.map((a, i) => ({ local_id: post.id + "-" + i, id: null, name: a.name, bytes: a.bytes, mime: mimeOf(a.name), source: a.source, state: "pending", error: null })) };
+      outbox.push(o);
+      void pipeline(o);
+    },
+    feedRetry: async (key, id) => {
+      const o = outOf(key, id);
+      if (o?.state !== "failed") throw "only a failed post of yours can be retried";
+      for (const x of o.files) if (x.state !== "uploaded") { x.state = "pending"; x.error = null; }
+      void pipeline(o);
+    },
+    feedDiscardPost: async (key, id) => {
+      const o = outOf(key, id);
+      if (!o) throw "This post isn't waiting to be sent. A post on the hub is removed for everyone.";
+      if (o.state === "sending") throw "This post is being sent. Remove it once it's on the hub.";
+      outbox.splice(outbox.indexOf(o), 1);
+      changed(key, true);
+      return null;
+    },
+    feedRemovePost: async (key, id) => {
+      const o = outOf(key, id);
+      if (o) {
+        if (o.state === "sending") throw "This post is being sent. Remove it once it's on the hub.";
+        outbox.splice(outbox.indexOf(o), 1);
+        changed(key, true);
+        return;
+      }
+      const { p } = postIn(key, id);
+      if (!p) throw "This post isn't here any more.";
+      if (!isMine(p.from)) throw "Only your own posts can be removed.";
+      await wait(300); // tried at once: the post shows removed when the hub took it
+      p.removed = true; p.pending = [];
+      changed(key, true);
+    },
+    feedReact: async (key, id, emoji, op) => {
+      if (op !== "add" && op !== "remove") throw "op must be add or remove";
+      if (!emoji.trim()) throw "not an emoji";
+      need(key);
+      const { p } = postIn(key, id);
+      if (!p || p.removed) throw "This post isn't here any more.";
+      p.pending = [...(p.pending ?? []).filter((r) => r.emoji !== emoji), { emoji, op }];
+      changed(key);
+      void (async () => {
+        await wait(400);
+        const mine = me() ?? ME;
+        if (!p.pending?.some((r) => r.emoji === emoji && r.op === op)) return; // a later press took its place
+        p.pending = p.pending.filter((r) => r.emoji !== emoji);
+        const r = p.reactions.find((x) => x.emoji === emoji);
+        if (op === "add" && !r) p.reactions.push({ emoji, actors: [mine] });
+        else if (op === "add" && r && !r.actors.includes(mine)) r.actors.push(mine);
+        else if (op === "remove" && r) {
+          r.actors = r.actors.filter((a) => a !== mine);
+          if (!r.actors.length) p.reactions.splice(p.reactions.indexOf(r), 1);
+        }
+        changed(key);
+      })();
+    },
+    feedSetName: async (key, name) => {
+      const slug = slugOf(key);
+      if (!slug) throw "not a feed key";
+      const n = name?.trim() || null, set = n && n !== slug ? n : null;
+      if (set && ([...set].length > 48 || /[\u0000-\u001f\u007f]/.test(set))) throw "A feed's name is one line of up to 48 characters.";
+      if (pendingCreate.has(key)) {
+        if (set) pendingName.set(key, set); else pendingName.delete(key);
+        emit({ type: "feeds" });
+        return;
+      }
+      const f = need(key);
+      await wait(300);
+      f.name = set; f.name_by = me() ?? ME; f.name_at = now();
+      changed(key, true);
+    },
+    feedSetPicture: async (key, data) => {
+      if (pendingCreate.has(key)) throw "Send the first post to create this feed, then change it.";
+      const f = need(key);
+      await wait(300);
+      const b64 = data == null ? null : data.replace(/^data:[^,]*,/, "");
+      f.pictureRev = (f.pictureRev ?? 1) + 1; f.pictureBy = me() ?? ME; f.pictureAt = now(); f.picture = b64 != null;
+      const meta = pictureMeta(f) ?? { revision: f.pictureRev + "-" + f.slug, sha256: null, width: 0, height: 0, bytes: 0 };
+      const record: PictureRecord = { ...meta, bytes: b64 ? Math.floor(b64.length * 3 / 4) : 0, data: b64 };
+      pictures.set(key, b64 ? record : null);
+      changed(key, true);
+      return clone(record);
+    },
+    feedBody: async (key, id) => {
+      const { p } = postIn(key, id);
+      if (!p || p.removed) throw "This post isn't here any more.";
+      return p.body;
+    },
+    feedDownload: async (key, id, file, freshCopy = false) => {
+      const { p, x } = fileIn(key, id, file);
+      if (!p || !x || p.removed) throw "This file isn't here any more.";
+      const busy = x.download?.state === "queued" || x.download?.state === "running";
+      if (freshCopy && busy) throw "This file already has a transfer in progress.";
+      if (busy || (!freshCopy && x.download?.state === "done")) return;
+      void download(key, id, x, file);
+    },
+    feedCancelTransfer: async (key, id, file) => {
+      const o = outOf(key, id), up = o?.files.find((y) => y.local_id === file);
+      if (o && up && (up.state === "pending" || up.state === "uploading")) {
+        up.state = "cancelled";
+        if (o.state !== "sending") { o.state = "failed"; o.error = "upload cancelled"; }
+        changed(key);
+        return;
+      }
+      const { x } = fileIn(key, id, file);
+      if (!x?.download || (x.download.state !== "queued" && x.download.state !== "running")) throw "this transfer can no longer be cancelled";
+      x.download.state = "cancelled"; x.state = "cancelled";
+      changed(key);
+    },
+    feedOpenFile: async (key, id, file, reveal) => {
+      const { x } = fileIn(key, id, file);
+      const path = x?.local_path ?? x?.source;
+      if (!x || !path) throw "not downloaded yet";
+      (ctx.toast ?? (() => {}))((reveal ? "Showing " : "Opening ") + x.name + (reveal ? " in its folder" : ""));
+    },
     // a drawn picture for #shop-app's image file; anything else has no preview
     feedFilePreview: async (key, id, file) => {
       const slug = slugOf(key), f = slug ? feeds.get(slug) : undefined;
