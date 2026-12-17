@@ -27,8 +27,10 @@
   inspecting, bell on an `--ink` disc once subscribed; neutral greys only. Mentions: `@feed:<8-32
   hex>/<slug>` or bare `@feed:<slug>` is one more kind of orgtreeRefs' grammar (one scanner, one boundary
   rule); `lib/feedRefs.ts` splits it, finds the `#` trigger, ranks the composer's feed list (a plain `@` lists only the feeds of your list and asks no hub, K36; `@feed:` and `#` search the hubs too) and writes the
-  plain-text fallback. md() writes a feed token as `a.oref.fref` (the sanitizer is unchanged);
-  FeedMention.tsx draws the chip after render from the core's `feedRefs` (no UI cache): pointed ends at
+  plain-text fallback, which every plain-text view of a message uses through `peers.ts` `preview(m, feeds)` /
+  `plainText` (quotes, reply banner, forward summary, message info, list rows). md() writes a feed token as `a.oref.fref` (the sanitizer is unchanged);
+  FeedMention.tsx draws the chip after render from the core's `feedRefs` (no UI cache; only a message with
+  feed tokens listens for its events): pointed ends at
   120 degrees, the outline with NO fill when it can't open (K23). The cases are the feeds team's shared
   fixture, `tools/feed-mention-fixture.json`, pinned byte for byte by Orgtree and the hubtool too: change it
   only through the feeds lead. List: `chatList` takes `feeds` and sorts them by the core's `Feed.sort_at`;
