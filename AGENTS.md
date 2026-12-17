@@ -1,6 +1,25 @@
 # Hubchat development invariants
 
 - Rules for changes: threads docs/threads.md, rich messages docs/rich-messages.md, sketches docs/sketches.md, reactions docs/reactions.md, client kinds docs/client-kinds.md, take a photo docs/take-a-photo.md, Android 17 LAN docs/android-local-network.md, secure hubs docs/secure-hubs.md.
+- 2026-12-17: Feeds outside the feed's own view (Hubchat 1.9.0, Mail hub feeds; B2). ONE hexagon
+  geometry, `lib/hexagon.ts` (the mockup's polygon plus its 10-unit round-joined stroke, lying flat), drawn
+  by every shape site: `.av.k-feed` (an SVG mask on its own `::after` layer and on the picture, never on
+  the box, so the state badge `.fst` stays whole outside the shape), `.recent-avatar.k-feed` (tray),
+  `avatarPng` (`traceHex`; the Jump List keeps its alpha) and the Android launcher (recipe generated from
+  hexagon.ts). A feed is asked for by an explicit flag (`avatarFallback(.., feed)`, `FeedAvatar`), never by
+  a client kind string ("feed" can be a custom kind). Badge: crossed bell `bell_off` in a hollow ring while
+  inspecting, bell on an `--ink` disc once subscribed; neutral greys only. Mentions: `@feed:<8-32
+  hex>/<slug>` or bare `@feed:<slug>` is one more kind of orgtreeRefs' grammar (one scanner, one boundary
+  rule); `lib/feedRefs.ts` splits it, finds the `#` trigger, ranks the composer's feed list and writes the
+  plain-text fallback. md() writes a feed token as `a.oref.fref` (the sanitizer is unchanged);
+  FeedMention.tsx draws the chip after render from the core's `feedRefs` (no UI cache): pointed ends at
+  120 degrees, the outline with NO fill when it can't open (K23). The cases are the feeds team's shared
+  fixture, `tools/feed-mention-fixture.json`, pinned byte for byte by Orgtree and the hubtool too: change it
+  only through the feeds lead. List: `chatList` takes `feeds` and sorts them by the core's `Feed.sort_at`;
+  an inspected feed's row never carries a count. [decided: user via feeds design rev 14 5.1/5.2/5.4/5.5,
+  clarifications K18, K23, K24; verified: tools/feed-shape.test.ts, feed-mentions.test.ts,
+  feed-chip.test.ts, feeds-list.test.ts, feeds-newchat.test.ts, feeds-composer.test.ts,
+  tools/proof-feeds-b2.mjs]
 - 2026-11-29: A person's profile, newest per field, on every device
   (`engine_profile.rs`; hub 2.6.1 `profile_at`). Fields keep set times
   (`profile.name_at`/`about_at`, `language.at`), stamped only when an edit
