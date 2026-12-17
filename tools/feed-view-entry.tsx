@@ -126,6 +126,44 @@ async function run() {
       await settle();
       return { toasts: toasts() };
     },
+    "feed-open-reading": async () => {
+      // K35: feedOpen means "the reader is looking at this feed now": only while the window is read, once per return
+      const calls: string[] = [];
+      const real = api.feedOpen;
+      api.feedOpen = (k: string) => { calls.push(k); return real(k); };
+      const hasFocus = document.hasFocus.bind(document);
+      const away = () => {
+        if (platform === "android") Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+        else document.hasFocus = () => false;
+        window.dispatchEvent(new Event("blur")); document.dispatchEvent(new Event("visibilitychange"));
+      };
+      const back = () => {
+        if (platform === "android") delete (document as unknown as { visibilityState?: string }).visibilityState;
+        else document.hasFocus = hasFocus;
+        window.dispatchEvent(new Event("focus")); document.dispatchEvent(new Event("visibilitychange"));
+      };
+      try {
+        if (platform === "desktop") {
+          // the desktop restores the last open feed at start, in a window that may be behind others
+          away();
+          await open("shop-app");
+          await sleep(600);
+          check("a feed restored in a window nobody reads asks the core nothing (no feedOpen)", calls.length === 0, calls);
+          back();
+          await sleep(400);
+          check("the window read: exactly one feedOpen", calls.length === 1 && calls[0] === key("shop-app"), calls);
+        } else {
+          await open("shop-app");
+          await sleep(400);
+        }
+        const before = calls.length;
+        away(); await sleep(200); back(); await sleep(400);
+        const once = calls.length - before;
+        window.dispatchEvent(new Event("focus")); await sleep(400);
+        check("back after leaving: exactly one more feedOpen; a focus while already read adds none", once === 1 && calls.length - before === 1, { once, after: calls.length - before, calls });
+        return { calls };
+      } finally { api.feedOpen = real; back(); await settle(); }
+    },
     "inspecting-header": async () => {
       await open("release-notes");
       const n2 = text(".conv-head .n2, .appbar .s") ?? "";
