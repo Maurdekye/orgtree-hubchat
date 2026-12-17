@@ -885,6 +885,7 @@ function makeEnv(opts = {}) {
     }
     if (id === "./ui") {
       return {
+        FeedAvatar: () => null,
         KindGlyph: () => null,
         PeerAvatar: () => null,
         Switch: ({ on, disabled, label, onChange }) =>
@@ -911,6 +912,14 @@ function makeEnv(opts = {}) {
         useRestoredRefreshState: () => null,
         useRefreshState: () => {},
       };
+    }
+    if (id.endsWith("/feedRefs")) {
+      // B2's feed mentions in the composer; these tests open chats only, and type no # or @feed:
+      return { feedMentionToken: () => null, feedListQueries: (tok, plain) => ({ query: plain, search: null }), rankFeedMentions: () => [], completeFeedMention: () => null };
+    }
+    if (id.endsWith("/pictures")) {
+      // a feed row's picture in the mention list (B2)
+      return { useFeedPicture: () => null };
     }
     if (id.endsWith("/feedview")) {
       // a feed's composer words (Feeds B3); these tests open chats only
