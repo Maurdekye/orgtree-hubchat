@@ -21,14 +21,14 @@ import { startTailnetWatch } from "../lib/tailnet";
 import { startLocalNetworkWatch } from "../lib/localNetwork";
 import { startUpdateChecks } from "../lib/updates";
 import { isSetupLink, startSetup, useSetupChat } from "../lib/setup";
-import { ChatRows, EmptyChats, useFilteredChats, type ChatFilter } from "./ChatList";
+import { ChatRows, EmptyChats, feedCopyMentionEntry, feedRemoveEntry, useFilteredChats, type ChatFilter } from "./ChatList";
 import { ContactInfo } from "./ContactInfo";
 import { blockEntry } from "./Block";
 import { MARK_READ_LABEL, markChatRead } from "../lib/markread";
 import { REFETCH_LABEL, refetchChat } from "../lib/refetch";
 import { Conversation } from "./Conversation";
 import { FeedView } from "./FeedView";
-import { FeedInfo, feedActions } from "./FeedInfo";
+import { FeedInfo } from "./FeedInfo";
 import { feedOf, isFeedKey } from "../lib/feedkey";
 import { feedLinkTarget } from "../lib/feednotify";
 import { openFeedTarget } from "../lib/feedopen";
@@ -154,17 +154,17 @@ function MsgInfoScreen({ id, peer, back, onShowReply }: { id: string; peer: stri
 
 /** An open feed's ⋮ menu (Feeds B3): Feed info, then the header entries of the list's feed menu (Copy mention,
  *  Remove from list), on the chat menu's sheet. */
-export function FeedMenu({ feedKey, onInfo, onClose, onRemoved }: { feedKey: string; onInfo: () => void; onClose: () => void; onRemoved: () => void }) {
+export function FeedMenu({ feedKey, onInfo, onClose }: { feedKey: string; onInfo: () => void; onClose: () => void }) {
   const snap = useSnap();
   const f = snap.feeds.find((x) => x.key === feedKey) ?? null;
-  const acts = f ? feedActions(f, onRemoved).filter((a) => a.id !== "link") : [];
+  const acts = f ? [feedCopyMentionEntry(f), feedRemoveEntry(f)] : [];
   return (
     <>
       <div className="sheet-scrim" onClick={onClose} />
       <div className="sheet" role="menu" aria-label="Feed menu">
         <div className="grip" />
         <button className="mi" role="menuitem" onClick={onInfo}><Icon name="info" />Feed info</button>
-        {acts.map((a) => <button key={a.id} className={"mi" + (a.bad ? " bad" : "")} role="menuitem" onClick={() => { onClose(); a.run(); }}><Icon name={a.icon} />{a.label}</button>)}
+        {acts.map((a, i) => <button key={a.label} className={"mi" + (i === 1 ? " bad" : "")} role="menuitem" onClick={() => { onClose(); a.run(); }}>{a.icon ? <Icon name={a.icon} /> : null}{a.label}</button>)}
       </div>
     </>
   );
@@ -497,7 +497,7 @@ export function Android() {
         return (
           <Shell dir={dir} k={"conv:" + p}>
             <FeedView key={p} feedKey={p} reading={fg} onBack={back} onOpenAddr={openChat} onOpenFeed={openChat} onContactInfo={openContactInfo} onFeedInfo={contact} onMenu={() => openMenu(p)} showPost={fileJump?.peer === p ? fileJump : null} />
-            {menu === p ? <FeedMenu feedKey={p} onInfo={() => { closeMenu(); contact(); }} onClose={closeMenu} onRemoved={back} /> : null}
+            {menu === p ? <FeedMenu feedKey={p} onInfo={() => { closeMenu(); contact(); }} onClose={closeMenu} /> : null}
           </Shell>
         );
       }

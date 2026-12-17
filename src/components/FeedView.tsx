@@ -21,13 +21,13 @@ import { nextReactionOp } from "../lib/reactions";
 import { recordRecentEmoji } from "../lib/emojiPicker";
 import { feedRows, feedStatusLine, feedTitle, dividerText, fillAction, sinceText, SKIPPED_TEXT, topAction, upJump } from "../lib/feedview";
 import { postsById } from "../lib/feedpost";
+import { useFeedPicture } from "../lib/pictures";
 import { postsOnScreen } from "../lib/attops";
-import { FeedMark } from "./FeedInfo";
 import { Composer, type ComposerApi } from "./Composer";
 import { MessageView, type FeedBubble } from "./MessageView";
 import { DayRow, JumpButton, useTimelineFit } from "./Timeline";
 import { TRIM_AT, TRIM_KEEP } from "./Conversation";
-import { pressKeys, usePlatform } from "./ui";
+import { FeedAvatar, pressKeys, usePlatform } from "./ui";
 
 const NO_POSTS: FeedPost[] = [];
 /** How far under the feed's top edge a jump puts the post it lands on: clear of the up jump (12 px + 40 px). */
@@ -60,6 +60,10 @@ export function FeedView({ feedKey: key, reading, onBack, onOpenAddr, onOpenFeed
   const snap = useSnap();
   const hubs = snap.state?.hubs || [];
   const f = snap.feeds.find((x) => x.key === key) ?? null;
+  const picSrc = useFeedPicture(f?.key ?? null, f?.picture);
+  // Android: a feed that leaves your list (Remove from list here, from its row or on another device) leaves this screen
+  const listed = !!f, wasListed = useRef(listed);
+  useEffect(() => { if (wasListed.current && !listed) onBack?.(); wasListed.current = listed; }, [listed, onBack]);
   const tl = useFeedTimeline(key);
   const posts = tl?.posts ?? NO_POSTS;
   const unreadBehind = tl?.unread_behind ?? 0;
@@ -305,7 +309,7 @@ export function FeedView({ feedKey: key, reading, onBack, onOpenAddr, onOpenFeed
     ? <button className="btn feed-sub on" onClick={subMenu} disabled={!canAct} title={why ?? undefined} aria-haspopup="menu"><Icon name="check" />Subscribed</button>
     : <button className="btn primary feed-sub" onClick={subscribe} disabled={!canAct} title={why ?? undefined}><Icon name="bell" />Subscribe</button>;
   const status = f ? feedStatusLine(f.state) : "";
-  const avatar = <FeedMark name={f?.name ?? null} slug={f?.slug ?? ""} size={40} />;
+  const avatar = <FeedAvatar name={f?.name ?? null} slug={f?.slug ?? ""} size={40} src={picSrc} />;
   const replies = replyTo && msgs.get(replyTo) ? [msgs.get(replyTo)!] : NO_MSGS;
   const pos = useMemo(() => new Map(posts.map((p, i) => [p.id, i])), [posts]);
   const list = useMemo(() => posts.map((p) => msgs.get(p.id)!), [posts, msgs]);

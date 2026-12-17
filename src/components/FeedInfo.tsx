@@ -2,11 +2,11 @@
 // with who last changed it and when, the #slug, the hub, that everyone on the hub can read it, the subscribers (contact
 // rows, a click opens that contact's info), the files, and Copy link, Copy mention and Remove from list. Desktop: the
 // panel beside the feed (as Contact info); Android: the screen over it. Laid out as ContactInfo is (UX symmetry).
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, type Contact, type Feed, type FeedFilesPage, type FeedSubscribers, type Message } from "../api";
-import { Icon, type IconName } from "../lib/icons";
+import { Icon } from "../lib/icons";
 import { closeMenu } from "../lib/ctxmenu";
-import { copyText, errText } from "../lib/native";
+import { errText } from "../lib/native";
 import { fullWhen } from "../lib/format";
 import { displayName, hubName } from "../lib/peers";
 import { onFeedChange, useSnap } from "../lib/store";
@@ -14,36 +14,11 @@ import { toast } from "../lib/toast";
 import { feedTitle } from "../lib/feedview";
 import { postMessage } from "../lib/feedpost";
 import { seedFeedPicture, useFeedPicture } from "../lib/pictures";
+import { feedCopyLinkEntry, feedCopyMentionEntry, feedRemoveEntry } from "./ChatList";
 import { ContactFile } from "./ContactFile";
 import { ContactRow } from "./Directory";
 import { PictureModal } from "./ThreadPictureModal";
-import { usePlatform } from "./ui";
-
-/** A feed's own actions, for the info panel and Android's feed menu: Copy link, Copy mention, Remove from list (asks
- *  first when subscribed; `removed` runs once it is out of the list). Stand-ins until the list's shared feed entries
- *  (piece B2) are on the team branch: then these come from there. */
-export function feedActions(f: Feed, removed: () => void): { id: "link" | "mention" | "remove"; label: string; icon: IconName; bad?: boolean; run: () => void }[] {
-  return [
-    { id: "link", label: "Copy link", icon: "link", run: () => void copyText(f.link, "Link copied") },
-    { id: "mention", label: "Copy mention", icon: "copy", run: () => void copyText(f.mention, "Mention copied") },
-    { id: "remove", label: "Remove from list", icon: "delete", bad: true, run: () => {
-      if (f.state === "subscribed" && !window.confirm("Remove " + feedTitle(f) + " from your list? This also unsubscribes you, on all your devices.")) return;
-      api.feedRemoveFromList(f.key).then(removed, (e) => toast(errText(e)));
-    } },
-  ];
-}
-
-/** Stand-in for B2's FeedAvatar (ui.tsx on feeds-hc-list-opus/list), with its props, until it is on the team branch:
- *  the picture when there is one, else the initials. */
-export function FeedMark({ name, slug, size, src }: { name: string | null; slug: string; size: number; src?: string | null }) {
-  const s = (name || slug).replace(/[^\p{L}\p{N}]+/gu, " ").trim().split(/\s+/);
-  const initials = ((s[0]?.[0] ?? "") + (s[1]?.[0] ?? "")).toUpperCase() || "#";
-  return (
-    <span className="av k-feed feed-av-standin" style={{ width: size, height: size, fontSize: Math.round(size / 3) }} aria-hidden="true">
-      {src ? <img className="feed-pic" src={src} alt="" /> : initials}
-    </span>
-  );
-}
+import { FeedAvatar, usePlatform, useWeb } from "./ui";
 
 /** "Changed by <name> · <when>" under the name or the picture; nothing when it was never set. */
 function changedLine(by: string | null, at: string | null, nameOf: (a: string) => string): string | null {
@@ -56,12 +31,16 @@ function changedLine(by: string | null, at: string | null, nameOf: (a: string) =
  *  a file's "Show in chat", in the feed. */
 export function FeedInfo({ feedKey: key, onClose, onContactInfo, onShowPost }: { feedKey: string; onClose: () => void; onContactInfo: (address: string) => void; onShowPost: (id: string) => void }) {
   const platform = usePlatform();
+  const web = useWeb();
   const snap = useSnap();
   const owner = snap.state?.me?.address ?? "";
   const hubs = snap.state?.hubs || [];
   useEffect(() => () => { closeMenu(); }, [key, owner]);
   const f: Feed | null = snap.feeds.find((x) => x.key === key) ?? null;
   const hub = f ? hubName(hubs, f.hub) : "";
+  const listed = !!f;
+  const wasListed = useRef(listed);
+  useEffect(() => { if (wasListed.current && !listed) onClose(); wasListed.current = listed; }, [listed, onClose]);
   const nameOf = useCallback((a: string) => displayName(snap.byAddr.get(a), a), [snap.byAddr]);
 
   // the subscribers, a hub call: read when the panel opens and when your own state on the feed changes (subscribe,
@@ -131,14 +110,14 @@ export function FeedInfo({ feedKey: key, onClose, onContactInfo, onShowPost }: {
   const picSec = (
     <div className="info-sec feed-picture">
       <h4 aria-level={2}>Picture</h4>
-      <div className="feed-pic-row"><FeedMark name={f.name} slug={f.slug} size={48} src={picSrc} />{f.picture?.sha256 ? null : <span className="dim">None</span>}<span className="sp" />{canEdit ? <button className="link" onClick={() => setPicOpen(true)}>Change</button> : null}</div>
+      <div className="feed-pic-row"><FeedAvatar name={f.name} slug={f.slug} size={48} src={picSrc} />{f.picture?.sha256 ? null : <span className="dim">None</span>}<span className="sp" />{canEdit ? <button className="link" onClick={() => setPicOpen(true)}>Change</button> : null}</div>
       {picLine ? <div className="help">{picLine}</div> : null}
     </div>
   );
   const body = (
     <>
       <div className="info-hero">
-        <FeedMark name={f.name} slug={f.slug} size={96} src={picSrc} />
+        <FeedAvatar name={f.name} slug={f.slug} size={96} src={picSrc} />
         <div className="name">{feedTitle(f)}</div>
         {f.name ? <div className="slug">#{f.slug}</div> : null}
         <span className="chip k-feed">Feed</span>
@@ -165,14 +144,15 @@ export function FeedInfo({ feedKey: key, onClose, onContactInfo, onShowPost }: {
         {!files.error && files.key === key && files.page && !fileRows.length ? note("No files yet") : null}
       </div>
       <div className="info-sec feed-acts">
-        {feedActions(f, onClose).map((a) => <button key={a.id} className={"btn sm" + (a.bad ? " bad" : "")} onClick={a.run}><Icon name={a.icon} />{a.label}</button>)}
+        {/* B2's entries: the row's menu, the header and this panel ask the same question in the one dialog */}
+        {[feedCopyLinkEntry(f, web), feedCopyMentionEntry(f), feedRemoveEntry(f)].map((a, i) => <button key={a.label} className={"btn sm" + (i === 2 ? " bad" : "")} onClick={a.run}>{a.icon ? <Icon name={a.icon} /> : null}{a.label}</button>)}
       </div>
     </>
   );
 
   // the picture's Change: the thread picture's editor (a file, its square crop, Remove), through the core
   const picModal = picOpen ? (
-    <PictureModal resetKey={owner + "/" + key} kind="feed" name={feedTitle(f)} mark={<FeedMark name={f.name} slug={f.slug} size={72} src={picSrc} />}
+    <PictureModal resetKey={owner + "/" + key} kind="feed" name={feedTitle(f)} mark={<FeedAvatar name={f.name} slug={f.slug} size={72} src={picSrc} />}
       hasPic={!!f.picture?.sha256} help={"Static PNG, JPEG or WebP · up to 5 MiB and 16 megapixels. Everyone on " + hub + " can see it."}
       off={f.unavailable ?? (f.gone ? "This feed was removed by the hub's operator." : f.pending_create ? "Send the first post to create this feed, then change it." : null)} onClose={() => setPicOpen(false)}
       store={async (data, crop) => {
