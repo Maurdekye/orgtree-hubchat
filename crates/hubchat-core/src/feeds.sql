@@ -41,6 +41,12 @@ CREATE TABLE feeds (
   edge_more          INTEGER,
   edge_more_unread   INTEGER,
   edge_unread_cursor TEXT,
+  -- confirmed in the create step, not on the hub yet (K20, model rev 4): the
+  -- row lives while its window is open or a first post waits in feed_outbox;
+  -- `pending_name` is the create step's Name, sent with that first post and
+  -- dropped on `created: false`. Both cleared in the send receipt's transaction.
+  pending_create     INTEGER NOT NULL DEFAULT 0,
+  pending_name       TEXT,
   PRIMARY KEY (hub_id, slug)
 );
 CREATE INDEX feeds_by_hub ON feeds(hub);
@@ -64,6 +70,9 @@ CREATE TABLE feed_posts (
   read        INTEGER NOT NULL DEFAULT 0,
   was_unread  INTEGER NOT NULL DEFAULT 0,
   delivered   INTEGER NOT NULL DEFAULT 0,
+  -- a long post's whole text once feedBody fetched it (P1); put_posts leaves
+  -- it alone, a removal clears it
+  full_body   TEXT,
   PRIMARY KEY (hub_id, slug, id),
   FOREIGN KEY (hub_id, slug) REFERENCES feeds(hub_id, slug) ON DELETE CASCADE
 );
@@ -87,9 +96,77 @@ CREATE TABLE feed_files (
   state       TEXT NOT NULL,
   error       TEXT,
   confirmed   INTEGER NOT NULL DEFAULT 0,
+  -- an own post's file (write path): the private copy taken at send (as
+  -- attachments.staged_path), its upload's retry key (stored before the
+  -- request) and the upload receipt's expiry. Keyed by the outbox id until the
+  -- send receipt re-keys it to the hub's post id; put_posts then keeps
+  -- local_id, source, local_path and state.
+  staged_path TEXT,
+  upload_op   TEXT,
+  expires_at  TEXT,
   FOREIGN KEY (hub_id, slug) REFERENCES feeds(hub_id, slug) ON DELETE CASCADE
 );
 CREATE UNIQUE INDEX feed_files_by_post ON feed_files(hub_id, slug, post_id, position);
+CREATE TRIGGER feed_stage_deleted AFTER DELETE ON feed_files WHEN OLD.staged_path IS NOT NULL BEGIN
+  INSERT OR IGNORE INTO staging_gc(path) VALUES(OLD.staged_path);
+END;
+-- a feed file's download, the twin of download_jobs (migrations 4, 8, 9, 18):
+-- a feed file never shares an id with mail (design 4.5); download_gc and
+-- export_abandoned are shared as they are
+CREATE TABLE feed_download_jobs (
+  local_id    TEXT PRIMARY KEY REFERENCES feed_files(local_id) ON DELETE CASCADE,
+  partial     TEXT NOT NULL,
+  destination TEXT NOT NULL,
+  exported    INTEGER NOT NULL DEFAULT 0,
+  retry_at    INTEGER NOT NULL DEFAULT 0,
+  state       TEXT NOT NULL DEFAULT 'queued',
+  attempt     INTEGER NOT NULL DEFAULT 0,
+  confirmed   INTEGER NOT NULL DEFAULT 0,
+  validator   TEXT,
+  updated_ms  INTEGER NOT NULL DEFAULT 0,
+  digest      TEXT,
+  error       TEXT,
+  cleanup_at  INTEGER NOT NULL DEFAULT 0,
+  restarted   INTEGER NOT NULL DEFAULT 0,
+  copy_key    TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX feed_download_history ON feed_download_jobs(local_id)
+  WHERE state IN ('done','failed','expired','cancelled') OR (state IN ('publishing','exporting') AND error IS NOT NULL);
+CREATE TRIGGER feed_download_initial_age AFTER INSERT ON feed_download_jobs WHEN NEW.updated_ms=0 BEGIN
+  UPDATE feed_download_jobs SET updated_ms=CAST(strftime('%s','now') AS INTEGER)*1000 WHERE local_id=NEW.local_id;
+END;
+CREATE TRIGGER feed_download_partial_deleted AFTER DELETE ON feed_download_jobs BEGIN
+  INSERT OR IGNORE INTO download_gc(path,local_id) VALUES(OLD.partial,OLD.local_id);
+END;
+CREATE TRIGGER feed_download_partial_replaced AFTER UPDATE OF partial ON feed_download_jobs WHEN OLD.partial!=NEW.partial BEGIN
+  INSERT OR IGNORE INTO download_gc(path,local_id) VALUES(OLD.partial,OLD.local_id);
+END;
+CREATE TRIGGER feed_abandon_export_delete BEFORE DELETE ON feed_download_jobs
+WHEN OLD.digest IS NOT NULL AND OLD.state IN ('publishing','exporting') BEGIN
+  INSERT OR IGNORE INTO export_abandoned(key,source,local_id)
+  VALUES(OLD.local_id||'-'||OLD.digest||OLD.copy_key,OLD.destination,OLD.local_id);
+END;
+CREATE TRIGGER feed_abandon_export_digest AFTER UPDATE OF digest ON feed_download_jobs
+WHEN OLD.digest IS NOT NULL AND OLD.digest IS NOT NEW.digest AND OLD.state IN ('publishing','exporting') BEGIN
+  INSERT OR IGNORE INTO export_abandoned(key,source,local_id)
+  VALUES(OLD.local_id||'-'||OLD.digest||OLD.copy_key,OLD.destination,OLD.local_id);
+END;
+-- a feed post's "failed file" notice, the twin of transfer_failures (K30)
+CREATE TABLE feed_transfer_failures (
+  hub_id    TEXT NOT NULL,
+  slug      TEXT NOT NULL,
+  post_id   TEXT NOT NULL,
+  episode   INTEGER NOT NULL DEFAULT 0,
+  pending   INTEGER NOT NULL DEFAULT 0,
+  delivered INTEGER NOT NULL DEFAULT 0,
+  attempts  INTEGER NOT NULL DEFAULT 0,
+  retry_at  INTEGER NOT NULL DEFAULT 0,
+  error     TEXT,
+  download  INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (hub_id, slug, post_id),
+  FOREIGN KEY (hub_id, slug) REFERENCES feeds(hub_id, slug) ON DELETE CASCADE
+);
+CREATE INDEX feed_transfer_failure_pending ON feed_transfer_failures(pending, retry_at, post_id);
 -- the account's read marks above `feeds.read_through`, as read_state last said
 -- them in full (P7): inclusive, ordered runs
 CREATE TABLE feed_read_runs (
@@ -122,6 +199,11 @@ CREATE TABLE feed_ops (
   kind       TEXT NOT NULL,
   args       TEXT NOT NULL,
   created_at TEXT NOT NULL,
+  -- the write path's durable ops (remove, set-name, set-picture): retried in
+  -- the background like a chat's pending deletes
+  tries      INTEGER NOT NULL DEFAULT 0,
+  next_at    INTEGER NOT NULL DEFAULT 0,
+  error      TEXT,
   FOREIGN KEY (hub_id, slug) REFERENCES feeds(hub_id, slug) ON DELETE CASCADE
 );
 -- read marks owed to the hub (feedShown): post ids, sent through mark_read
@@ -143,11 +225,17 @@ CREATE TABLE feed_outbox (
   create_if_missing INTEGER NOT NULL DEFAULT 0,
   name              TEXT,
   op                TEXT NOT NULL,
+  -- a text over 64 KiB goes as body_part (A3): its upload's retry key, the
+  -- staged file's id and digest; `body` keeps the text so the upload can be redone
+  body_op           TEXT,
+  body_file_id      TEXT,
+  body_sha256       TEXT,
   state             TEXT NOT NULL CHECK (state IN ('queued', 'sending', 'failed')),
   error             TEXT,
   tries             INTEGER NOT NULL DEFAULT 0,
   next_at           INTEGER NOT NULL DEFAULT 0,
-  created_at        TEXT NOT NULL
+  created_at        TEXT NOT NULL,
+  FOREIGN KEY (hub_id, slug) REFERENCES feeds(hub_id, slug) ON DELETE CASCADE
 );
 CREATE INDEX feed_outbox_due ON feed_outbox(state, next_at);
 CREATE TABLE feed_pending_reactions (

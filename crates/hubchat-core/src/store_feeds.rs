@@ -103,6 +103,9 @@ pub struct FeedFile {
     pub local_path: Option<String>,
     pub state: String,
     pub error: Option<String>,
+    /// The download's durable state (write path, `feed_download_jobs`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub download: Option<crate::store::DownloadStatus>,
 }
 
 /// One emoji on a post (api.ts `FeedReaction`).
@@ -146,6 +149,22 @@ pub struct FeedPost {
     pub was_unread: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub skipped_above: bool,
+    /// Own post not on the hub yet: queued | sending | failed (write path).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// Reactions queued to go out (write path).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pending_reactions: Vec<FeedPendingReaction>,
+}
+
+/// A reaction waiting to go out (api.ts `FeedPost.pending_reactions`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FeedPendingReaction {
+    pub emoji: String,
+    /// "add" | "remove"
+    pub op: String,
 }
 
 /// How posts came to this device: a marking `read` (subscribe and a send's
@@ -274,8 +293,11 @@ impl Store {
         self.with(|c| {
             let ids = known_hub_ids(c)?;
             let mut q = c.prepare(
-                "SELECT hub_id, slug, hub, name, name_by, name_at, picture_meta, picture_by, picture_at, mode, listed, gone, last_inspected_at, last_seen_post
-                   FROM feeds WHERE listed=1 OR mode='subscribe' ORDER BY hub_id, slug",
+                "SELECT hub_id, slug, hub, COALESCE(name, pending_name), name_by, name_at, picture_meta, picture_by, picture_at, mode, listed, gone,
+                        last_inspected_at, last_seen_post, pending_create
+                   FROM feeds f WHERE listed=1 OR mode='subscribe'
+                      OR (pending_create=1 AND EXISTS(SELECT 1 FROM feed_outbox o WHERE o.hub_id=f.hub_id AND o.slug=f.slug))
+                  ORDER BY hub_id, slug",
             )?;
             let rows = q
                 .query_map([], |r| {
@@ -283,12 +305,12 @@ impl Store {
                         r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, Option<String>>(3)?,
                         r.get::<_, Option<String>>(4)?, r.get::<_, Option<String>>(5)?, r.get::<_, Option<String>>(6)?,
                         r.get::<_, Option<String>>(7)?, r.get::<_, Option<String>>(8)?, r.get::<_, String>(9)?, r.get::<_, bool>(10)?,
-                        r.get::<_, bool>(11)?, r.get::<_, Option<String>>(12)?, r.get::<_, Option<String>>(13)?,
+                        r.get::<_, bool>(11)?, r.get::<_, Option<String>>(12)?, r.get::<_, Option<String>>(13)?, r.get::<_, bool>(14)?,
                     ))
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             let mut out = Vec::with_capacity(rows.len());
-            for (hub_id, slug, hub, name, name_by, name_at, pic, picture_by, picture_at, mode, listed, gone, inspected_at, seen) in rows {
+            for (hub_id, slug, hub, name, name_by, name_at, pic, picture_by, picture_at, mode, listed, gone, inspected_at, seen, pending_create) in rows {
                 let subscribed = mode == "subscribe";
                 let unread: u64 = if subscribed {
                     c.query_row(
@@ -336,7 +358,7 @@ impl Store {
                     unread,
                     sort_at,
                     last,
-                    pending_create: false,
+                    pending_create,
                     gone,
                     unavailable: None,
                     hub_id,
@@ -418,7 +440,7 @@ impl Store {
         self.with(|c| {
             let tx = c.transaction()?;
             let n = tx.execute(
-                "UPDATE feed_posts SET removed=1, body='', body_bytes=NULL, reply_to=NULL, reactions='[]', read=1 WHERE hub_id=? AND slug=? AND id=? AND removed=0",
+                "UPDATE feed_posts SET removed=1, body='', body_bytes=NULL, full_body=NULL, reply_to=NULL, reactions='[]', read=1 WHERE hub_id=? AND slug=? AND id=? AND removed=0",
                 [hub_id, slug, id],
             )?;
             tx.execute("DELETE FROM feed_files WHERE hub_id=? AND slug=? AND post_id=?", [hub_id, slug, id])?;
@@ -476,6 +498,9 @@ impl Store {
                         removed,
                         was_unread: r.get(11)?,
                         skipped_above: r.get(12)?,
+                        state: None,
+                        error: None,
+                        pending_reactions: vec![],
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -496,6 +521,7 @@ impl Store {
                             local_path: r.get(7)?,
                             state: r.get(8)?,
                             error: r.get(9)?,
+                            download: None,
                         },
                     ))
                 })?

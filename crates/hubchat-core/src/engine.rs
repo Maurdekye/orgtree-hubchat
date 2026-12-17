@@ -4408,6 +4408,8 @@ mod engine_blocks;
 mod engine_threads;
 #[path = "engine_feeds.rs"]
 pub mod engine_feeds;
+#[path = "engine_feeds_write.rs"]
+mod engine_feeds_write;
 
 #[path = "engine_reactions.rs"]
 mod engine_reactions;

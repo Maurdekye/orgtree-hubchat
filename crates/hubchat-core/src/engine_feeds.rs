@@ -69,8 +69,28 @@ impl Engine {
     pub async fn feed_call(&self, cmd: &str, _args: &Value) -> Result<Value> {
         match cmd {
             "hc_feeds" => Ok(json!(self.feeds()?)),
-            _ => Err(not_built(cmd)),
+            // the write path's commands (B4, engine_feeds_write.rs); it answers
+            // `not_built` for anything else
+            _ => self.feed_write_call(cmd, _args).await,
         }
+    }
+
+    /// The client for a feed's hub: the first saved URL (in saved order) that
+    /// is connected now and whose last /healthz reported this `hub_id` with
+    /// `feeds`. `(url, client, max_attachment_bytes)`, as `connected_hubs`.
+    pub(crate) fn feed_route(&self, hub_id: &str) -> Result<Option<(String, crate::HubClient, u64)>> {
+        let connected = self.connected_hubs();
+        for h in self.store().hubs()? {
+            if !h.enabled {
+                continue;
+            }
+            let Some(c) = connected.iter().find(|(u, _, _)| *u == h.url) else { continue };
+            let (id, feeds, _) = self.store().hub_feeds(&h.url)?;
+            if feeds && id.as_deref() == Some(hub_id) {
+                return Ok(Some(c.clone()));
+            }
+        }
+        Ok(None)
     }
 
     /// Every feed in this device's list, with why its controls are off now
