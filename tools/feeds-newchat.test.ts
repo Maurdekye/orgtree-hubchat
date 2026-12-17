@@ -62,3 +62,52 @@ test("the create step: the name, the slug under it, the hub (a dropdown, or a la
   assert.equal(feedCreateView("shop-app", [STUDIO], null).name, null);
   assert.equal(feedCreateView("  Shop app  ", [STUDIO], null).name, "Shop app");
 });
+
+// ---------------------------------------------------------------- several hubs (K34)
+const TWIN = hub("wss://studio-lan.invalid", "Studio LAN", { hub_id: STUDIO.hub_id });
+
+test("K34: a hub saved under two URLs is one hub: listed once, under its first enabled, connected URL", () => {
+  assert.deepEqual(feedHubs([TWIN, LAB, STUDIO]).map((h) => h.url), [TWIN.url, LAB.url]);
+  assert.deepEqual(feedHubs([hub("wss://a.invalid", "A", { hub_id: STUDIO.hub_id, state: "disabled" }), STUDIO]).map((h) => h.url), [STUDIO.url], "a disabled URL doesn't take the hub's place");
+  const one = feedCreateView("Shop app", [STUDIO, TWIN], null);
+  assert.equal(one.pick, false, "one hub under two URLs: a plain label, not a dropdown");
+  assert.deepEqual(one.hubs.map((h) => h.url), [STUDIO.url]);
+  // hubs that haven't said their id yet are told apart by their URL
+  assert.equal(feedHubs([hub("wss://x.invalid", "X", { hub_id: null }), hub("wss://y.invalid", "Y", { hub_id: null })]).length, 2);
+});
+
+test("K34: Create #slug... is offered while one of the hubs with feeds has no feed with that slug", () => {
+  const onStudio = hit("build", { hub: STUDIO.url, hub_id: STUDIO.hub_id! });
+  const onLab = hit("build", { hub: LAB.url, hub_id: LAB.hub_id!, key: "#lab/build" });
+  // on Studio only: Lab can still take it
+  assert.equal(newChatFeeds("build", [onStudio], [STUDIO, LAB]).create?.slug, "build");
+  // on every hub: no entry, the feeds are listed
+  assert.equal(newChatFeeds("build", [onStudio, onLab], [STUDIO, LAB]).create, null);
+  // one hub under two URLs that has it: no entry
+  assert.equal(newChatFeeds("build", [onStudio], [STUDIO, TWIN]).create, null);
+  // the hit's hub id written with hyphens and capitals is the same hub
+  const dashed = hub("wss://d.invalid", "D", { hub_id: "96f6f426-1c2b-4a5d-9e8f-0123456789ab" });
+  assert.equal(newChatFeeds("build", [hit("build", { hub: "wss://other-url.invalid", hub_id: "96F6F4261C2B4A5D9E8F0123456789AB" })], [dashed]).create, null);
+});
+
+test("K34: the create step's Hub is set to the first enabled hub that lacks the slug; one that has it stays in the list", () => {
+  const onLab = hit("build", { hub: LAB.url, hub_id: LAB.hub_id! });
+  const v = feedCreateView("build", [LAB, STUDIO], null, [onLab]);
+  assert.equal(v.hub?.name, "Studio", "Lab has #build: Studio is chosen first");
+  assert.deepEqual(v.hubs.map((h) => h.name), ["Lab", "Studio"], "Lab stays in the dropdown");
+  assert.equal(feedCreateView("build", [LAB, STUDIO], LAB.url, [onLab]).hub?.name, "Lab", "choosing it is allowed (Create then offers to open it)");
+  assert.equal(feedCreateView("build", [LAB, STUDIO], null, []).hub?.name, "Lab", "no feed of that name anywhere: the first");
+  assert.equal(feedCreateView("other", [LAB, STUDIO], null, [onLab]).hub?.name, "Lab", "a feed of another slug changes nothing");
+});
+
+test("K34: the Name takes at most 48 characters; a longer text from the search box can't be confirmed, and says why", async () => {
+  const long = "x".repeat(49);
+  const v = feedCreateView(long, [STUDIO], null);
+  assert.equal(v.can, false);
+  assert.equal(v.hint, "A feed's name is one line of up to 48 characters.", "the core's words (B4's set-name)");
+  assert.equal(feedCreateView("x".repeat(48), [STUDIO], null).can, true);
+  assert.equal(feedCreateView("é".repeat(48), [STUDIO], null).can, true, "characters, not bytes");
+  assert.equal(feedCreateView("😀".repeat(48), [STUDIO], null).can, true, "characters, not UTF-16 units");
+  const { FEED_NAME_MAX } = await import("../src/lib/feedList.ts") as { FEED_NAME_MAX?: number };
+  assert.equal(FEED_NAME_MAX, 48, "the input's maxLength comes from it");
+});

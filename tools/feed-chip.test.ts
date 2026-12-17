@@ -138,3 +138,15 @@ test("where no chip can be shown (a list preview), a mention reads as the feed's
   assert.equal(feedsAsText("x@feed:96f6f426/shop-app stays", feeds), "x@feed:96f6f426/shop-app stays", "not a token: as written");
   assert.equal(feedsAsText("no mentions here", feeds), "no mentions here");
 });
+
+// ---------------------------------------------------------------- a chip whose feed is gone by the time it is clicked
+
+test("a click on a chip whose feed was removed meanwhile says so, in the core's words", async () => {
+  // a gone ref the core gave no reason for: the same words on hover
+  assert.equal(feedChipView(tok, ref({ status: "gone", reason: null }), hubName)!.title, "This feed was removed by the hub's operator.");
+  const { feedOpenFailText } = await import("../src/lib/feedRefs.ts") as unknown as { feedOpenFailText: (r: { result: string; reason?: string }) => string };
+  assert.equal((FEED_REASONS as Record<string, string>).gone, "This feed was removed by the hub's operator.");
+  assert.equal(feedOpenFailText({ result: "gone" }), "This feed was removed by the hub's operator.", "not the missing words");
+  assert.equal(feedOpenFailText({ result: "missing" }), FEED_REASONS.missing);
+  assert.equal(feedOpenFailText({ result: "unavailable", reason: "The hub is offline." }), "The hub is offline.");
+});
