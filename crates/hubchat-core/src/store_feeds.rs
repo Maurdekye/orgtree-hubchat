@@ -658,8 +658,12 @@ pub struct DeliveryPut {
     pub alerts: Vec<FeedAlert>,
     /// Posts, removals or reactions changed what the window shows.
     pub changed: bool,
-    /// The name or picture changed: resolve the feed again.
+    /// The name changed (or a picture change came without its time): resolve
+    /// the feed again.
     pub meta: bool,
+    /// A `picture` change moved the row's picture time: the list and the
+    /// window show it again and `feedPicture` asks the hub (B4).
+    pub pictured: bool,
     /// The page was a reset: start again with the empty cursor at once (K40).
     pub reset: bool,
     /// The rebuild ended and this many cached posts it didn't show again left.
@@ -2099,6 +2103,28 @@ mod tests {
         assert!(w.delivering, "the cursor is kept");
         // the same posts again (a retry, a rebuild) notify nothing more
         assert!(s.hear_delivery_page(ID, "build", &delivery(serde_json::json!([change_post(4, ORG)]), "M10", false, false), ME).unwrap().alerts.is_empty());
+    }
+
+    /// A `picture` change moves only the row's picture time (the metadata):
+    /// no resolve, and `feedPicture` asks the hub again because the row's
+    /// time is later than the kept picture's. An older time moves nothing; a
+    /// change without a time resolves the feed as a name change does.
+    #[test]
+    fn a_picture_change_moves_only_the_picture_time() {
+        let s = store();
+        s.hear_feed(HUB, ID, &feed("build", "subscribe", true)).unwrap();
+        let at = |s: &Store| -> Option<String> {
+            s.with(|c| c.query_row("SELECT picture_at FROM feeds WHERE hub_id=?1 AND slug='build'", [ID], |r| r.get(0))).unwrap()
+        };
+        let pic = |t: serde_json::Value| delivery(serde_json::json!([{ "type": "picture", "revision": "r2", "at": t }]), "M1", false, false);
+        let did = s.hear_delivery_page(ID, "build", &pic(serde_json::json!("2026-12-17T12:00:00Z")), ME).unwrap();
+        assert!(did.pictured && !did.meta, "the picture time moved; nothing is resolved");
+        assert_eq!(at(&s).as_deref(), Some("2026-12-17T12:00:00Z"));
+        let older = s.hear_delivery_page(ID, "build", &pic(serde_json::json!("2026-12-17T11:00:00Z")), ME).unwrap();
+        assert!(!older.pictured && !older.meta);
+        assert_eq!(at(&s).as_deref(), Some("2026-12-17T12:00:00Z"), "an older change moves nothing");
+        let untimed = s.hear_delivery_page(ID, "build", &pic(serde_json::Value::Null), ME).unwrap();
+        assert!(untimed.meta && !untimed.pictured, "no time: resolve again");
     }
 
     /// K40: a reset starts again with the empty cursor; the rebuild is
