@@ -342,6 +342,12 @@ impl Store {
         self.with(|c| Ok(c.execute("UPDATE feeds SET gone=1, pending_create=0, pending_name=NULL WHERE hub_id=?1 AND slug=?2", [hub_id, slug])? > 0))
     }
 
+    /// Forget a feed here: its row and everything kept for it (a removed
+    /// feed, or one its hub doesn't have, taken out of the list).
+    pub fn forget_feed(&self, hub_id: &str, slug: &str) -> Result<()> {
+        self.with(|c| c.execute("DELETE FROM feeds WHERE hub_id=?1 AND slug=?2", [hub_id, slug]).map(|_| ()))
+    }
+
     /// A feed confirmed in the create step and not on the hub yet (K20, model
     /// rev 4), through `url`; `name` is the create step's Name (None: none).
     pub fn pending_feed(&self, url: &str, hub_id: &str, slug: &str, name: Option<&str>) -> Result<()> {

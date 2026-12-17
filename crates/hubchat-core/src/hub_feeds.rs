@@ -271,12 +271,15 @@ pub struct FeedStateChanged {
     pub duplicate: bool,
 }
 
-/// What a `state` request came to: applied, or stale (409 `revision`, K7/K28)
-/// with the account's current `rev`.
+/// What a `state` request came to: applied; stale (409 `revision`, K7/K28)
+/// with the account's current `rev`; the feed isn't on the hub (404); or the
+/// operator removed it (410).
 #[derive(Debug, Clone, PartialEq)]
 pub enum StateAnswer {
     Changed(FeedStateChanged),
     Stale { rev: String },
+    Missing,
+    Gone,
 }
 
 /// What a `read` came to (A3): a page, or the feed isn't there (404), was
@@ -462,6 +465,11 @@ impl crate::HubClient {
         let a = self.feed_request(me, hub_id, "/api/feeds/state", &[], Some(body), None).await?;
         if a.ok() {
             return a.json().map(StateAnswer::Changed);
+        }
+        match a.status {
+            404 => return Ok(StateAnswer::Missing),
+            410 => return Ok(StateAnswer::Gone),
+            _ => {}
         }
         if a.status == 409 {
             let v: serde_json::Value = serde_json::from_str(&a.text).unwrap_or_default();

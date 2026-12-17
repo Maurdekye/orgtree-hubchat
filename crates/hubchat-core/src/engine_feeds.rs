@@ -248,13 +248,28 @@ impl Engine {
     /// K28). The retry key is stored first (A1); a stale `if_rev` is tried
     /// once more at the hub's current revision.
     async fn list_feed(&self, client: &crate::HubClient, hub_id: &str, slug: &str, rev: String) -> Result<()> {
-        self.put_feed_state(client, hub_id, slug, "list", false, Some(true), rev).await
+        let end = self.put_feed_state(client, hub_id, slug, "list", false, Some(true), rev).await?;
+        self.state_end(hub_id, slug, end)
+    }
+
+    /// A `state` change that found no feed: refused with the window's words
+    /// (a removed one is kept read-only first).
+    fn state_end(&self, hub_id: &str, slug: &str, end: StateEnd) -> Result<()> {
+        match end {
+            StateEnd::Changed => Ok(()),
+            StateEnd::Missing => Err(Error::Refused(MISSING_WORDS.into())),
+            StateEnd::Gone => {
+                self.gone(hub_id, slug)?;
+                self.host.event(crate::engine::Event::FeedGone { key: crate::store::feed_key(hub_id, slug) });
+                Err(Error::Refused(GONE_WORDS.into()))
+            }
+        }
     }
 
     /// One `state` change (K28) with its retry key stored first (A1) under
     /// `kind`; a stale `if_rev` is tried once more at the hub's revision.
     #[allow(clippy::too_many_arguments)]
-    async fn put_feed_state(&self, client: &crate::HubClient, hub_id: &str, slug: &str, kind: &str, off: bool, listed: Option<bool>, mut rev: String) -> Result<()> {
+    async fn put_feed_state(&self, client: &crate::HubClient, hub_id: &str, slug: &str, kind: &str, off: bool, listed: Option<bool>, mut rev: String) -> Result<StateEnd> {
         for _ in 0..2 {
             let fresh = uuid::Uuid::new_v4().simple().to_string();
             let args = format!("{}{} {rev}", if off { "off " } else { "" }, match listed { Some(true) => "listed", Some(false) => "unlisted", None => "" });
@@ -262,11 +277,20 @@ impl Engine {
             match client.set_feed_state(self.me(), hub_id, slug, &op, &rev, off, listed).await? {
                 StateAnswer::Changed(r) => {
                     self.store().heard_feed_state(hub_id, slug, r.mode == "subscribe", r.listed, &r.rev)?;
-                    return self.store().feed_op_done(&op);
+                    self.store().feed_op_done(&op)?;
+                    return Ok(StateEnd::Changed);
                 }
                 StateAnswer::Stale { rev: now } => {
                     self.store().feed_op_done(&op)?;
                     rev = now;
+                }
+                StateAnswer::Missing => {
+                    self.store().feed_op_done(&op)?;
+                    return Ok(StateEnd::Missing);
+                }
+                StateAnswer::Gone => {
+                    self.store().feed_op_done(&op)?;
+                    return Ok(StateEnd::Gone);
                 }
             }
         }
@@ -583,7 +607,8 @@ impl Engine {
             return Ok(());
         }
         let client = self.feed_client(hub_id, slug)?;
-        self.put_feed_state(&client, hub_id, slug, "unsubscribe", true, None, w.rev).await?;
+        let end = self.put_feed_state(&client, hub_id, slug, "unsubscribe", true, None, w.rev).await?;
+        self.state_end(hub_id, slug, end)?;
         self.host.event(crate::engine::Event::Feeds);
         self.host.event(crate::engine::Event::Feed { key: key.into(), full: false });
         Ok(())
@@ -592,16 +617,39 @@ impl Engine {
     /// `feedRemoveFromList`: out of the list on all the account's devices
     /// (`listed: false`, K28; with `mode: off` while subscribed, which the
     /// window asked about first). The cache stays for the row's next open.
+    /// A feed the operator removed, or that its hub doesn't have (404), has
+    /// no list entry to change there: its row and cache go here (lead review
+    /// me62d37abb86f), a removed one without asking the hub.
     pub async fn feed_remove_from_list(&self, key: &str) -> Result<()> {
-        let (hub_id, slug, w) = self.feed_parts(key)?;
-        if w.pending_create {
+        let Some((hub_id, slug)) = crate::store::feed_of(key) else {
+            return Err(Error::Invalid(format!("not a feed key: {key}")));
+        };
+        let Some(w) = self.store().feed_window(hub_id, slug, &self.me().address())? else {
+            return Ok(());
+        };
+        if w.pending_create && !w.gone {
             return Ok(());
         }
-        let client = self.feed_client(hub_id, slug)?;
-        self.put_feed_state(&client, hub_id, slug, "unlist", w.subscribed, Some(false), w.rev).await?;
+        let end = if w.gone {
+            StateEnd::Gone
+        } else {
+            let client = self.feed_client(hub_id, slug)?;
+            self.put_feed_state(&client, hub_id, slug, "unlist", w.subscribed, Some(false), w.rev).await?
+        };
+        if end != StateEnd::Changed {
+            self.store().forget_feed(hub_id, slug)?;
+        }
         self.host.event(crate::engine::Event::Feeds);
         Ok(())
     }
+}
+
+/// How a `state` change ended: applied, or there is no feed to change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StateEnd {
+    Changed,
+    Missing,
+    Gone,
 }
 
 /// A page the window loads (design 5.3: 32 posts).
