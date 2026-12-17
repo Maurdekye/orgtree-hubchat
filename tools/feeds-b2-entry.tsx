@@ -175,7 +175,8 @@ async function run() {
     check("tapping a chip that can't open says why once, as a sentence", JSON.stringify(toasts()) === JSON.stringify(["No feed with that name on your hubs."]) && !calls.some((c) => c.startsWith("openFeed:")), { toasts: toasts(), calls });
   } else if (platform === "desktop" && view === "chip-focus") {
     const shop = chip(SHOP);
-    shop?.focus(); await settled(2);
+    // as a keyboard would focus it: a plain script focus() after a click is not :focus-visible
+    shop?.focus({ focusVisible: true } as FocusOptions); await settled(2);
     const s = shop && getComputedStyle(shop), inner = shop && getComputedStyle(shop, "::before");
     check("a focused chip: the focus ring follows its pointed outline, in the accent (an outline would be cut by the clip)", !!shop && document.activeElement === shop && shop.matches(":focus-visible") && s!.outlineStyle === "none" && s!.backgroundColor === cssVar("--accent") && inner!.top === "2px",
       s && { active: document.activeElement === shop, visible: shop!.matches(":focus-visible"), outline: s.outlineStyle, bg: s.backgroundColor, inset: inner!.top });
