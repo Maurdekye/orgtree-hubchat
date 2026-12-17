@@ -33,7 +33,7 @@ use crate::hub_feeds_write::{
     FeedFail, FeedFault, FeedNameRequest, FeedPictureWrite, FeedReactRequest, FeedRemoveRequest, FeedSendRequest, FeedUploadBody, FeedUploadRequest,
 };
 use crate::pictures::{PictureMeta, PictureRecord};
-use crate::store::{feed_key, feed_of, FeedNameStep, FeedOut, FeedRemoval, NewAttachment, NewOutgoing, StagedFeedFile, FEED_BODY_INLINE_MAX};
+use crate::store::{feed_key, feed_of, FeedNameStep, FeedOpOut, FeedOut, FeedRemoval, NewAttachment, NewOutgoing, StagedFeedFile, FEED_BODY_INLINE_MAX};
 use crate::{Error, Result};
 
 /// A post to send, as the window gives it (api.ts `NewFeedPost`).
@@ -53,10 +53,38 @@ pub struct NewFeedPost {
 /// The name a long post's text goes up under (P1 `body_part`).
 const BODY_PART_NAME: &str = "post.txt";
 
+/// A 409 `operation`: the post's key was already used. After uploads were
+/// redone the same key goes out with other file ids, and an earlier try may
+/// have been applied, so the post may already be there.
+pub(crate) const OPERATION_WORDS: &str = "The hub has already used this post's key. The post may already be in the feed; if it isn't, write it again.";
+
+/// What a discard says when a try of the post went out and its answer never
+/// came (or the key was used): the hub may hold it.
+const MAY_BE_ON_HUB: &str = "It may already be on the hub; if it shows up, remove it for everyone.";
+
+/// What a refused removal says (the post stays).
+fn removal_words(f: &FeedFault) -> String {
+    if f.detail.is_empty() {
+        format!("The hub refused to remove this post ({}).", f.status)
+    } else {
+        f.detail.clone()
+    }
+}
+
+/// How one try of a queued removal ended.
+enum RemovalTry {
+    /// Removed on the hub (or the hub has no such post any more): gone here too.
+    Settled,
+    /// No answer, or "later": the same key goes again; the post stays meanwhile.
+    Later,
+    /// Refused: the post stays, with the hub's words.
+    Refused(String),
+}
+
 /// What a refused post says under it.
 pub(crate) fn refusal_words(f: &FeedFault) -> String {
     if f.is_operation() {
-        return "The hub already took this post's key for a different request, so it wasn't sent.".into();
+        return OPERATION_WORDS.into();
     }
     match f.status {
         410 => "This feed was removed by the hub's operator.".into(),
@@ -96,13 +124,13 @@ impl Engine {
                 Ok(Value::Null)
             }
             "hc_feed_remove_post" => {
-                self.feed_remove_post(arg(args, "key")?, arg(args, "id")?)?;
+                self.feed_remove_post(arg(args, "key")?, arg(args, "id")?).await?;
                 Ok(Value::Null)
             }
-            "hc_feed_discard_post" => {
-                self.feed_discard_post(arg(args, "key")?, arg(args, "id")?)?;
-                Ok(Value::Null)
-            }
+            "hc_feed_discard_post" => Ok(match self.feed_discard_post(arg(args, "key")?, arg(args, "id")?)? {
+                Some(words) => Value::String(words.into()),
+                None => Value::Null,
+            }),
             "hc_feed_set_name" => {
                 self.feed_set_name(arg(args, "key")?, args.get("name").and_then(Value::as_str)).await?;
                 Ok(Value::Null)
@@ -419,7 +447,9 @@ impl Engine {
         match answer {
             Ok(sent) => {
                 self.store().feed_post_sent(out, &sent, &self.me().address())?;
-                if sent.created {
+                // also when the hub answers `created: false` (another device,
+                // or an earlier try, created it): the feed goes in the list
+                if out.create_if_missing {
                     self.feed_listed_after_create(&out.hub_id, &out.slug).await;
                 }
                 self.host.event(Event::Feeds);
@@ -440,9 +470,10 @@ impl Engine {
         }
     }
 
-    /// A first post created the feed: it goes in the list as inspected on all
-    /// our devices through B1's `state` call (K28; B1's
-    /// `feed_listed_after_create`, not landed yet: a stand-in until then).
+    /// A first post created the feed (or found it created): it goes in the
+    /// list as inspected on all our devices through B1's `state` call (K28).
+    /// NOT BUILT YET: B1 fills this in its hand-in 2; until then the feed a
+    /// first post creates drops out of the list after the receipt.
     async fn feed_listed_after_create(&self, _hub_id: &str, _slug: &str) {}
 }
 
@@ -467,31 +498,80 @@ impl Engine {
 
     /// `feedDiscardPost(key, id)`: a queued or failed own post leaves this
     /// device, as a chat's failed message can be deleted (lead m7baa7ea4eda0,
-    /// point 3). `id` is the outbox id the window holds.
-    pub fn feed_discard_post(&self, key: &str, id: &str) -> Result<()> {
+    /// point 3). `id` is the outbox id the window holds. When a try went out
+    /// and its answer never came (or the key was used), it answers a sentence
+    /// for the window: the hub may hold the post (lead me1ec753324dd).
+    pub fn feed_discard_post(&self, key: &str, id: &str) -> Result<Option<&'static str>> {
         let (hub_id, slug) = feed_of(key).ok_or_else(|| Error::Invalid("not a feed key".into()))?;
-        self.store().discard_feed_outbox_post(hub_id, slug, id)?;
+        let maybe_there = self.store().discard_feed_outbox_post(hub_id, slug, id, OPERATION_WORDS)?;
         self.host.file_work_changed();
         self.host.event(Event::Feed { key: key.to_owned(), full: false });
         self.host.event(Event::Feeds);
-        Ok(())
+        Ok(maybe_there.then_some(MAY_BE_ON_HUB))
     }
 
     /// `feedRemovePost` ("Remove for everyone", own posts only): a post not on
-    /// the hub yet leaves the queue; one on the hub shows "Post removed" at once
-    /// (K24) and its removal goes out with its retry key.
-    pub fn feed_remove_post(&self, key: &str, id: &str) -> Result<()> {
+    /// the hub yet leaves the queue. For one on the hub the removal is stored
+    /// with its retry key first and tried at once: the post shows "Post
+    /// removed" when the hub took it (or has no such post: 404, 410). A
+    /// refusal keeps the post and answers the hub's words; no answer keeps the
+    /// post while the same key goes again in the background (lead
+    /// me1ec753324dd).
+    pub async fn feed_remove_post(&self, key: &str, id: &str) -> Result<()> {
         let (hub_id, slug) = feed_of(key).ok_or_else(|| Error::Invalid("not a feed key".into()))?;
+        let mut refused = None;
         match self.store().queue_feed_removal(hub_id, slug, id, &self.me().address(), &now())? {
             FeedRemoval::Unqueued => self.host.file_work_changed(),
             FeedRemoval::Queued => {
-                self.store().remove_feed_post(hub_id, slug, id)?;
-                self.queue_changed.notify_one();
+                let op = self
+                    .store()
+                    .feed_ops_due(hub_id, "remove", i64::MAX)?
+                    .into_iter()
+                    .find(|o| o.slug == slug && o.args.get("post_id").and_then(Value::as_str) == Some(id));
+                match (op, self.feed_route(hub_id)?) {
+                    (Some(o), Some((_, client, _))) => {
+                        if let RemovalTry::Refused(words) = self.try_feed_removal(&o, &client).await? {
+                            refused = Some(words);
+                        }
+                    }
+                    _ => self.queue_changed.notify_one(),
+                }
             }
         }
         self.host.event(Event::Feed { key: key.to_owned(), full: false });
         self.host.event(Event::Feeds);
-        Ok(())
+        match refused {
+            Some(words) => Err(Error::Refused(words)),
+            None => Ok(()),
+        }
+    }
+
+    /// One try of a stored removal, with its key.
+    async fn try_feed_removal(&self, o: &FeedOpOut, client: &HubClient) -> Result<RemovalTry> {
+        let Some(post_id) = o.args.get("post_id").and_then(Value::as_str) else {
+            self.store().feed_op_done(&o.op)?;
+            return Ok(RemovalTry::Settled);
+        };
+        self.store().feed_op_attempt(&o.op)?;
+        let req = FeedRemoveRequest { hub_id: o.hub_id.clone(), feed_id: o.slug.clone(), post_id: post_id.to_owned(), op: o.op.clone() };
+        match client.feed_remove(self.me(), &req).await {
+            // removed, or the hub has no such post any more: gone here too
+            Ok(_) => {}
+            Err(FeedFail::Refused(f)) if f.status == 404 || f.status == 410 => {}
+            Err(FeedFail::Refused(f)) => {
+                self.store().feed_op_done(&o.op)?;
+                return Ok(RemovalTry::Refused(removal_words(&f)));
+            }
+            Err(FeedFail::Later(e)) => {
+                self.store().feed_op_later(o, unix_ms() as i64, &e.to_string())?;
+                return Ok(RemovalTry::Later);
+            }
+        }
+        self.store().feed_op_done(&o.op)?;
+        self.store().remove_feed_post(&o.hub_id, &o.slug, post_id)?;
+        self.host.event(Event::Feed { key: feed_key(&o.hub_id, &o.slug), full: false });
+        self.host.event(Event::Feeds);
+        Ok(RemovalTry::Settled)
     }
 
     /// `feedSetName`: set, or clear with None (K10), the display name. The
@@ -629,19 +709,12 @@ impl Engine {
             self.host.event(Event::Feed { key, full: false });
         }
         for o in self.store().feed_ops_due(hub_id, "remove", unix_ms() as i64)? {
-            let Some(post_id) = o.args.get("post_id").and_then(Value::as_str) else {
-                self.store().feed_op_done(&o.op)?;
-                continue;
-            };
-            self.store().feed_op_attempt(&o.op)?;
-            let req = FeedRemoveRequest { hub_id: o.hub_id.clone(), feed_id: o.slug.clone(), post_id: post_id.to_owned(), op: o.op.clone() };
-            match client.feed_remove(self.me(), &req).await {
-                // removed, or the hub says it has no such post of ours: settled either way
-                Ok(_) | Err(FeedFail::Refused(_)) => self.store().feed_op_done(&o.op)?,
-                Err(FeedFail::Later(e)) => {
-                    self.store().feed_op_later(&o, unix_ms() as i64, &e.to_string())?;
-                    return Ok(());
-                }
+            match self.try_feed_removal(&o, &client).await? {
+                RemovalTry::Settled => {}
+                RemovalTry::Later => return Ok(()),
+                // the post stays; the window had its answer already when the
+                // first try was refused, so a later refusal is only logged
+                RemovalTry::Refused(words) => crate::diag::failure("engine.feed_remove", &Error::Refused(words)),
             }
         }
         Ok(())

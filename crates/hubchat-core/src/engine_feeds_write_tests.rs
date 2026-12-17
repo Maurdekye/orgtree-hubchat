@@ -518,35 +518,60 @@ async fn undoing_a_reaction_never_sent_cancels_it_and_one_maybe_sent_is_replaced
     assert!(e.feed_react(&key(), "p9", "not an emoji", "add").is_err());
 }
 
+fn removed(s: &Store, me: &str, id: &str) -> bool {
+    s.feed_posts(HUB_ID, "build", me).unwrap().into_iter().find(|p| p.id == id).unwrap().removed
+}
+
 #[tokio::test]
-async fn removing_an_own_post_shows_it_removed_and_the_removal_keeps_its_key() {
+async fn removing_an_own_post_settles_when_the_hub_takes_it_and_the_removal_keeps_its_key() {
     let (e, s, _cap, me) = setup();
     cached(&s, &me, "p9", 9, &me, json!([]));
     cached(&s, &me, "p10", 10, "bob.222222", json!([]));
-    assert!(e.feed_remove_post(&key(), "p10").is_err(), "only your own posts");
-    e.feed_remove_post(&key(), "p9").unwrap();
-    let p = s.feed_posts(HUB_ID, "build", &me).unwrap().into_iter().find(|p| p.id == "p9").unwrap();
-    assert!(p.removed && p.body.is_empty(), "\"Post removed\" at once");
-    let (client, hub) = fake_hub(vec![
+    assert!(e.feed_remove_post(&key(), "p10").await.is_err(), "only your own posts");
+    let (base, hub) = fake_hub(vec![
         Answer::Json(503, json!({"code": "feed_unavailable", "detail": "busy"})),
         Answer::Json(200, json!({"feed_id": "build", "post_id": "p9", "removed": true, "duplicate": false})),
     ])
     .await;
-    e.drain_feed_controls(HUB_ID, route(client.clone())).await.unwrap();
+    let client = attach(&e, base);
+    // no answer yet: the post stays while its key goes again
+    e.feed_remove_post(&key(), "p9").await.unwrap();
+    assert!(!removed(&s, &me, "p9"), "kept until the hub takes it");
     s.feed_test_due_now().unwrap();
     e.drain_feed_controls(HUB_ID, route(client)).await.unwrap();
     let seen = hub.await.unwrap();
     assert!(seen[0].0.starts_with("POST /api/feeds/remove "));
-    assert_eq!(seen[0].1, seen[1].1);
+    assert_eq!(seen[0].1, seen[1].1, "the same key and arguments");
     assert_eq!(seen[1].1["post_id"], json!("p9"));
     assert!(s.feed_ops_due(HUB_ID, "remove", i64::MAX).unwrap().is_empty());
+    let p = s.feed_posts(HUB_ID, "build", &me).unwrap().into_iter().find(|p| p.id == "p9").unwrap();
+    assert!(p.removed && p.body.is_empty(), "\"Post removed\" once the hub took it");
+}
+
+#[tokio::test]
+async fn a_refused_removal_keeps_the_post_with_the_hubs_words_and_a_post_the_hub_lost_is_gone() {
+    let (e, s, _cap, me) = setup();
+    cached(&s, &me, "p9", 9, &me, json!([]));
+    cached(&s, &me, "p11", 11, &me, json!([]));
+    let (base, _hub) = fake_hub(vec![
+        Answer::Json(403, json!({"code": "feed_forbidden", "detail": "this hub doesn't let you remove posts here"})),
+        Answer::Json(404, json!({"code": "feed_not_found", "detail": "no such post"})),
+    ])
+    .await;
+    attach(&e, base);
+    let err = e.feed_remove_post(&key(), "p9").await.unwrap_err().to_string();
+    assert!(err.contains("doesn't let you remove"), "{err}");
+    assert!(!removed(&s, &me, "p9"), "the text is still here");
+    assert!(s.feed_ops_due(HUB_ID, "remove", i64::MAX).unwrap().is_empty(), "nothing more to send");
+    e.feed_remove_post(&key(), "p11").await.unwrap();
+    assert!(removed(&s, &me, "p11"), "404: the post is gone on the hub, so here too");
 }
 
 #[tokio::test]
 async fn removing_a_post_not_on_the_hub_yet_takes_it_out_of_the_queue() {
     let (e, s, _cap, me) = setup();
     e.feed_send(post("c1", "oops")).await.unwrap();
-    e.feed_remove_post(&key(), "c1").unwrap();
+    e.feed_remove_post(&key(), "c1").await.unwrap();
     assert!(s.feed_outbox_post("c1").unwrap().is_none());
     assert!(s.feed_outbox_posts(HUB_ID, "build", &me).unwrap().is_empty());
     assert!(s.feed_ops_due(HUB_ID, "remove", i64::MAX).unwrap().is_empty(), "nothing to tell the hub");
@@ -562,7 +587,7 @@ async fn a_failed_or_queued_post_is_discarded_with_its_files_and_nothing_else_is
     assert!(e.feed_write_call("hc_feed_discard_post", &json!({"key": key(), "id": "c2"})).await.is_err(), "being sent: wait for its answer");
     assert!(e.feed_discard_post(&key(), "p9").is_err(), "not in the queue: nothing is touched");
     assert!(s.staging_due(i64::MAX).unwrap().is_empty());
-    e.feed_write_call("hc_feed_discard_post", &json!({"key": key(), "id": "c1"})).await.unwrap();
+    assert_eq!(e.feed_write_call("hc_feed_discard_post", &json!({"key": key(), "id": "c1"})).await.unwrap(), Value::Null, "never tried: no sentence");
     assert!(s.feed_outbox_post("c1").unwrap().is_none());
     assert_eq!(s.feed_outbox_posts(HUB_ID, "build", &me).unwrap().len(), 1, "c2 stays");
     assert_eq!(s.staging_due(i64::MAX).unwrap().len(), 1, "its private copy goes to the staging sweep");
@@ -855,4 +880,16 @@ async fn delivery_brings_an_own_post_with_its_files_before_the_receipt_and_the_r
     assert_eq!(p.files.len(), 1, "one file, not two");
     assert_eq!(p.files[0].id.as_deref(), Some("f1"));
     assert_eq!(e.feed_file_source(&key(), "p9", &p.files[0].local_id).unwrap().0, a.source, "our own row, opened where it was picked");
+}
+
+#[tokio::test]
+async fn discarding_a_post_whose_try_got_no_answer_says_it_may_be_on_the_hub() {
+    let (e, s, _cap, _me) = setup();
+    e.feed_send(post("c1", "Ready")).await.unwrap();
+    let (client, _hub) = fake_hub(vec![Answer::HangUp]).await;
+    e.send_feed_post("c1", route(client)).await.unwrap();
+    assert_eq!(s.feed_outbox_post("c1").unwrap().unwrap().tries, 1);
+    let said = e.feed_write_call("hc_feed_discard_post", &json!({"key": key(), "id": "c1"})).await.unwrap();
+    assert_eq!(said, json!("It may already be on the hub; if it shows up, remove it for everyone."));
+    assert!(s.feed_outbox_post("c1").unwrap().is_none());
 }

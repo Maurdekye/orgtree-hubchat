@@ -741,20 +741,25 @@ impl Store {
     /// failed, with its files (their staged copies go to the staging sweep
     /// by trigger). Nothing is told to the hub. A post being sent waits for
     /// its answer; a post on the hub is removed for everyone instead.
-    pub(crate) fn discard_feed_outbox_post(&self, hub_id: &str, slug: &str, id: &str) -> Result<()> {
+    /// True when the hub may hold it: a try went out and its answer never
+    /// came (`tries`, the 7-day failure), or its key was used (`used_words`).
+    pub(crate) fn discard_feed_outbox_post(&self, hub_id: &str, slug: &str, id: &str, used_words: &str) -> Result<bool> {
         let got = self.with(|c| {
             let tx = c.transaction()?;
-            let state: Option<String> =
-                tx.query_row("SELECT state FROM feed_outbox WHERE id=? AND hub_id=? AND slug=?", [id, hub_id, slug], |r| r.get(0)).optional()?;
-            match state.as_deref() {
+            let row: Option<(String, i64, Option<String>)> = tx
+                .query_row("SELECT state, tries, error FROM feed_outbox WHERE id=? AND hub_id=? AND slug=?", [id, hub_id, slug], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })
+                .optional()?;
+            let maybe_there = match &row {
                 None => return Ok(Err("This post isn't waiting to be sent. A post on the hub is removed for everyone.")),
-                Some("sending") => return Ok(Err("This post is being sent. Remove it once it's on the hub.")),
-                Some(_) => {}
-            }
+                Some((state, _, _)) if state == "sending" => return Ok(Err("This post is being sent. Remove it once it's on the hub.")),
+                Some((_, tries, error)) => *tries > 0 || error.as_deref().is_some_and(|e| e == FEED_NO_ANSWER || e == used_words),
+            };
             tx.execute("DELETE FROM feed_files WHERE hub_id=? AND slug=? AND post_id=?", [hub_id, slug, id])?;
             tx.execute("DELETE FROM feed_outbox WHERE id=?", [id])?;
             tx.commit()?;
-            Ok(Ok(()))
+            Ok(Ok(maybe_there))
         })?;
         got.map_err(|why| Error::Invalid(why.into()))
     }
