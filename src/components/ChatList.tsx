@@ -89,7 +89,7 @@ export function FeedRemoveConfirm() {
   const close = () => { removing = null; removeEmit(); };
   const shown = feed.name || "#" + feed.slug;
   return (
-    <Confirm title={"Remove " + shown + " from your list?"} okLabel="Remove" onCancel={close} onOk={() => { close(); removeNow(feed); }}>
+    <Confirm title={"Remove " + shown + " from your list?"} okLabel="Remove" danger onCancel={close} onOk={() => { close(); removeNow(feed); }}>
       <p>You're subscribed to it. Removing it from your list also unsubscribes you, on all your devices.</p>
     </Confirm>
   );
