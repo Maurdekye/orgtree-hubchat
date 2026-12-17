@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { launch } from './cdp.mjs';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const out = process.env.AVATAR_EDITOR_OUT;
-if (!out?.startsWith('C:\\orgtree-build\\hubchat-dm-sol\\')) throw Error('Owned C output required');
+if (!/^(?:C:\\orgtree-build|S:\\orgtree\\build)\\hubchat-dm-sol\\/.test(out ?? '')) throw Error('Owned C output required');
 const depsRoot = 'E:/Libraries/Desktop/orgtree/.worktrees/orgtree-hubchat';
 const deps = createRequire(depsRoot + '/package.json'), orgDeps = createRequire('E:/Libraries/Desktop/orgtree/package.json');
 const esbuild = orgDeps('esbuild'); fs.mkdirSync(out, { recursive: true });

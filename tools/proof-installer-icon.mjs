@@ -12,7 +12,7 @@ const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const [output, cli] = process.argv.slice(2);
 if (process.platform !== 'win32' || !output || !cli) throw new Error('Windows: supply new own C output and existing tauri.js');
 const out = path.resolve(output);
-if (!out.toLowerCase().startsWith('c:\\orgtree-build\\') || fs.existsSync(out)) {
+if (!/^(?:c:\\orgtree-build|s:\\orgtree\\build)\\/.test(out.toLowerCase()) || fs.existsSync(out)) {
   throw new Error('Output must be a NEW directory below the caller\'s granted C:/orgtree-build scope');
 }
 fs.mkdirSync(out, { recursive: true });

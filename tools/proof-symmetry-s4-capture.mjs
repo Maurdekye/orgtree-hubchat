@@ -5,7 +5,7 @@ import path from 'node:path';
 import {createRequire} from 'node:module';
 import {spawnSync} from 'node:child_process';
 const repo = process.cwd(), out = path.resolve(process.env.HUBCHAT_RENDERER_OUT || '');
-if (process.env.HUBCHAT_JOB_CONTAINED !== '1' || !/^C:[\\/]orgtree-build[\\/]/i.test(out)) throw Error('Assigned C output and Job required');
+if (process.env.HUBCHAT_JOB_CONTAINED !== '1' || !/^(?:C:[\\/]orgtree-build|S:[\\/]orgtree[\\/]build)[\\/]/i.test(out)) throw Error('Assigned C output and Job required');
 const hub = createRequire(path.join(process.env.HUBCHAT_DEPENDENCY_ROOT, 'package.json'));
 const dom = createRequire(path.join(process.env.HUBCHAT_DOM_DEPENDENCY_ROOT, 'package.json'));
 fs.mkdirSync(out, {recursive: true});

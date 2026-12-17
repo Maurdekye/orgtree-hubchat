@@ -6,7 +6,7 @@ import {createRequire} from 'node:module';
 import {spawnSync} from 'node:child_process';
 import {pathToFileURL} from 'node:url';
 const repo=process.cwd(),out=path.resolve(process.env.HUBCHAT_RENDERER_OUT||'');
-if(!process.env.HUBCHAT_JOB_CONTAINED||!/^C:[\\/]orgtree-build[\\/]/i.test(out))throw Error('Requires contained C output');
+if(!process.env.HUBCHAT_JOB_CONTAINED||!/^(?:C:[\\/]orgtree-build|S:[\\/]orgtree[\\/]build)[\\/]/i.test(out))throw Error('Requires contained C output');
 const orgdeps=createRequire(path.join(process.env.HUBCHAT_DOM_DEPENDENCY_ROOT,'package.json'));
 const deps=process.env.HUBCHAT_DEPENDENCY_ROOT,esbuild=orgdeps('esbuild'),base=process.env.HUBCHAT_SHORTCUT_BASE;
 fs.mkdirSync(out,{recursive:true});

@@ -1,7 +1,7 @@
 // One synthetic Windows taskbar preview, using the product's native RGBA bytes.
 import fs from 'node:fs';import path from 'node:path';import {createRequire} from 'node:module';import {spawnSync} from 'node:child_process';
 const out=process.env.HUBCHAT_TASKBAR_OUT;
-if(process.env.HUBCHAT_JOB_CONTAINED!=='1'||!/^C:[\\/]orgtree-build[\\/](?:hubchat-dm-sol|hubchat-jumplist-sol)[\\/]/i.test(out||''))throw Error('Assigned output and kernel Job required');
+if(process.env.HUBCHAT_JOB_CONTAINED!=='1'||!/^(?:C:[\\/]orgtree-build|S:[\\/]orgtree[\\/]build)[\\/](?:hubchat-dm-sol|hubchat-jumplist-sol)[\\/]/i.test(out||''))throw Error('Assigned output and kernel Job required');
 const rgba=fs.readFileSync(process.env.HUBCHAT_TASKBAR_RGBA);if(rgba.length!==16*16*4)throw Error('Native overlay fixture missing');
 const base='data:image/png;base64,'+fs.readFileSync('src-tauri/icons/32x32.png').toString('base64');
 const cases=process.env.HUBCHAT_TASKBAR_CASES?JSON.parse(fs.readFileSync(process.env.HUBCHAT_TASKBAR_CASES,'utf8')):[['All read',false],['Unread message',true],['Read question awaiting answer',true],['Read and answered',false]];

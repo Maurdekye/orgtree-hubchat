@@ -15,7 +15,7 @@ const repo = process.cwd(), out = path.resolve(arg('--out') || '');
 const ref = arg('--source-ref');
 const diagnostic = process.argv.includes('--diagnostic');
 const lists = arg('--suite') === 'lists';
-if (process.env.HUBCHAT_JOB_CONTAINED !== '1' || !/^C:[\\/]orgtree-build[\\/]/i.test(out)) throw Error('Kernel Job and assigned C output required');
+if (process.env.HUBCHAT_JOB_CONTAINED !== '1' || !/^(?:C:[\\/]orgtree-build|S:[\\/]orgtree[\\/]build)[\\/]/i.test(out)) throw Error('Kernel Job and assigned C output required');
 const sessionOf = pid => Number(execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', `(Get-Process -Id ${pid}).SessionId`], { encoding: 'utf8', windowsHide: true }).trim());
 if (sessionOf(process.pid) !== 0) throw Error('Test must run in Session 0');
 if (fs.existsSync(out)) throw Error('Output directory must be new');

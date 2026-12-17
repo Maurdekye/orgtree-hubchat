@@ -13,7 +13,7 @@ for (const key of ['HUBCHAT_DEPENDENCY_ROOT', 'HUBCHAT_DOM_DEPENDENCY_ROOT', 'HU
 }
 const repo = process.cwd();
 const out = path.resolve(process.env.HUBCHAT_RENDERER_OUT);
-if (!/^C:\/orgtree-build\//i.test(out.replaceAll('\\', '/'))) throw Error('Output must be in the assigned C build scope');
+if (!/^(?:C:\/orgtree-build|S:\/orgtree\/build)\//i.test(out.replaceAll('\\', '/'))) throw Error('Output must be in the assigned C build scope');
 fs.mkdirSync(out, { recursive: true });
 const orgdeps = createRequire(path.join(process.env.HUBCHAT_DOM_DEPENDENCY_ROOT, 'package.json'));
 const esbuild = orgdeps('esbuild');
