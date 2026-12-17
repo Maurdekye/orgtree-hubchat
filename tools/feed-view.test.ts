@@ -34,6 +34,17 @@ test("the same address with another owner (a reused address) starts a new run", 
   assert.deepEqual(kinds(rows), ["day", "P", "P"]);
 });
 
+test("your own post without its owner yet (queued, or taken before the hub's copy came) joins your run", () => {
+  // the outbox and the receipt hold an own post with author_ref empty until the hub's copy arrives (lead mdbc6bb3f2fb2)
+  const me = { from: "me.333ccc", outgoing: true };
+  const queued = feedRows({ unread_behind: 0, posts: [post({ at: at(11, 0), ...me, author_ref: "u7" }), post({ at: at(11, 1), ...me, author_ref: "", seq: "", state: "queued" })] });
+  assert.deepEqual(kinds(queued), ["day", "P", "p"], "an outbox post");
+  const taken = feedRows({ unread_behind: 0, posts: [post({ at: at(11, 0), ...me, author_ref: "u7" }), post({ at: at(11, 1), ...me, author_ref: "" })] });
+  assert.deepEqual(kinds(taken), ["day", "P", "p"], "a taken post");
+  const other = feedRows({ unread_behind: 0, posts: [post({ at: at(11, 0), author_ref: "u1" }), post({ at: at(11, 1), author_ref: "" })] });
+  assert.deepEqual(kinds(other), ["day", "P", "P"], "another sender's posts with different owners still start two runs");
+});
+
 test("a new day gets its day row and starts a new run", () => {
   const rows = feedRows({ unread_behind: 0, posts: [post({ at: at(23, 58, 16) }), post({ at: at(0, 1, 17) })] });
   assert.deepEqual(kinds(rows), ["day", "P", "day", "P"]);
