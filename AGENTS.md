@@ -15,10 +15,11 @@
   same components (a chat's key makes exactly the calls it made before). FeedInfo reads the subscribers (a hub
   call) on open and on your own state's changes only, never per feed event; its files are local. Feed and
   thread pictures share one editor, `PictureModal`. A feed link, Web's `#/feed/<hub_id>/<slug>` and a tapped
-  notification open through `lib/feedopen.ts` (the core's openFeed by hub id; K19's words when it can't). A
+  notification open through `lib/feedopen.ts` (the core's openFeed by hub id; K19's words when it can't); a feed link naming
+  another identity's `owner` (tray, Jump List, Android shortcuts) opens nothing, as such a chat link (K53). A
   feed that leaves the list closes its info panel and Android's feed screen. Layouts show a feed handed to
   them by B2's `onOpenFeed`; Alt+Up/Down walks feeds too. [decided: user via feeds design rev 14 5.3,
-  clarifications K19, K24, K29, K33, K35, P3, K26; verified: tools/feed-view.test.ts, feed-post.test.ts,
+  clarifications K19, K24, K29, K33, K35, K52, K53, P3, K26; verified: tools/feed-view.test.ts, feed-post.test.ts,
   feed-web-push.test.ts, feed-links.test.ts, tools/proof-feed-view.mjs]
 - 2026-12-17: Feeds outside the feed's own view (Hubchat 1.9.0, Mail hub feeds; B2). ONE hexagon
   geometry, `lib/hexagon.ts` (the mockup's polygon plus its 10-unit round-joined stroke, lying flat), drawn
