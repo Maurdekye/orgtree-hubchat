@@ -74,6 +74,23 @@ impl Engine {
             "hc_feeds" => Ok(json!(self.feeds()?)),
             "hc_feed_timeline" => Ok(json!(self.feed_timeline(text("key")?)?)),
             "hc_feed_open" => Ok(json!(self.feed_open(text("key")?)?)),
+            "hc_feed_load_older" => Ok(json!(self.feed_load_older(text("key")?).await?)),
+            "hc_feed_trim" => {
+                let keep = _args.get("keep").and_then(Value::as_u64).ok_or_else(|| Error::Invalid(format!("{cmd}: `keep` is missing")))?;
+                self.feed_trim(text("key")?, keep as usize).map(|()| Value::Null)
+            }
+            "hc_feed_shown" => {
+                let ids: Vec<String> = _args
+                    .get("ids")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| Error::Invalid(format!("{cmd}: `ids` is missing")))?
+                    .iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect();
+                self.feed_shown(text("key")?, &ids).await.map(|()| Value::Null)
+            }
+            "hc_feed_unsubscribe" => self.feed_unsubscribe(text("key")?).await.map(|()| Value::Null),
+            "hc_feed_remove_from_list" => self.feed_remove_from_list(text("key")?).await.map(|()| Value::Null),
             "hc_resolve_feed" => Ok(json!(self.resolve_feed(text("hub")?, text("slug")?).await?)),
             "hc_open_feed" => {
                 let create = _args.get("create").and_then(Value::as_bool).unwrap_or(false);
@@ -230,11 +247,19 @@ impl Engine {
     /// Put an inspected feed on the account's list (`state` with `listed`,
     /// K28). The retry key is stored first (A1); a stale `if_rev` is tried
     /// once more at the hub's current revision.
-    async fn list_feed(&self, client: &crate::HubClient, hub_id: &str, slug: &str, mut rev: String) -> Result<()> {
+    async fn list_feed(&self, client: &crate::HubClient, hub_id: &str, slug: &str, rev: String) -> Result<()> {
+        self.put_feed_state(client, hub_id, slug, "list", false, Some(true), rev).await
+    }
+
+    /// One `state` change (K28) with its retry key stored first (A1) under
+    /// `kind`; a stale `if_rev` is tried once more at the hub's revision.
+    #[allow(clippy::too_many_arguments)]
+    async fn put_feed_state(&self, client: &crate::HubClient, hub_id: &str, slug: &str, kind: &str, off: bool, listed: Option<bool>, mut rev: String) -> Result<()> {
         for _ in 0..2 {
             let fresh = uuid::Uuid::new_v4().simple().to_string();
-            let op = self.store().feed_op(hub_id, slug, "list", &format!("listed {rev}"), &fresh, &crate::engine::now())?;
-            match client.set_feed_state(self.me(), hub_id, slug, &op, &rev, false, Some(true)).await? {
+            let args = format!("{}{} {rev}", if off { "off " } else { "" }, match listed { Some(true) => "listed", Some(false) => "unlisted", None => "" });
+            let op = self.store().feed_op(hub_id, slug, kind, &args, &fresh, &crate::engine::now())?;
+            match client.set_feed_state(self.me(), hub_id, slug, &op, &rev, off, listed).await? {
                 StateAnswer::Changed(r) => {
                     self.store().heard_feed_state(hub_id, slug, r.mode == "subscribe", r.listed, &r.rev)?;
                     return self.store().feed_op_done(&op);
@@ -392,6 +417,8 @@ impl Engine {
                 self.store().feed_op_done(&op)?;
                 self.store().heard_visit(hub_id, slug, &m)?;
             }
+            // a visit names no post: a 404 has nothing to drop
+            MarkAnswer::Invisible => self.store().feed_op_done(&op)?,
             MarkAnswer::Gone => {
                 self.store().feed_op_done(&op)?;
                 self.gone(hub_id, slug)?;
@@ -402,6 +429,116 @@ impl Engine {
         self.host.event(crate::engine::Event::Feeds);
         Ok(())
     }
+
+    /// A feed key's parts and its window; a key this device has no row for
+    /// is refused with the mock's words.
+    fn feed_parts<'k>(&self, key: &'k str) -> Result<(&'k str, &'k str, crate::store::FeedWindow)> {
+        let Some((hub_id, slug)) = crate::store::feed_of(key) else {
+            return Err(Error::Invalid(format!("not a feed key: {key}")));
+        };
+        match self.store().feed_window(hub_id, slug, &self.me().address())? {
+            Some(w) if w.gone => Err(Error::Refused(GONE_WORDS.into())),
+            Some(w) => Ok((hub_id, slug, w)),
+            None => Err(Error::Refused(NOT_ON_HUBS.into())),
+        }
+    }
+
+    /// The client a feed call goes through now, or why there is none (the
+    /// row's own reason, else not connected).
+    fn feed_client(&self, hub_id: &str, slug: &str) -> Result<crate::HubClient> {
+        match self.feed_route(hub_id)? {
+            Some((_, client, _)) => Ok(client),
+            None => Err(Error::Refused(self.feed_row(hub_id, slug)?.and_then(|f| f.unavailable).unwrap_or_else(|| LINK_NOT_CONNECTED.into()))),
+        }
+    }
+
+    /// `feedShown`: these posts are on screen while the window is in use.
+    /// Delivered posts not read yet are read here at once and their marks go
+    /// to the hub by id, 100 at a time, with the visit (K35, A4); the core
+    /// dedupes. A mark the hub didn't take stays owed for the next call.
+    pub async fn feed_shown(&self, key: &str, ids: &[String]) -> Result<()> {
+        let _ = crate::engine::engine_feeds::not_built;
+        Err(not_built("hc_feed_shown"))
+    }
+
+    /// Send the read marks owed for a feed, 100 ids a request, each with its
+    /// retry key stored first (A1). A 404 (a post the hub doesn't show this
+    /// reader any more) drops that batch: it can never be marked.
+    async fn send_feed_marks(&self, hub_id: &str, slug: &str) -> Result<()> {
+        let key = crate::store::feed_key(hub_id, slug);
+        loop {
+            let ids = self.store().owed_feed_marks(hub_id, slug, 100)?;
+            if ids.is_empty() {
+                return Ok(());
+            }
+            let client = self.feed_client(hub_id, slug)?;
+            let fresh = uuid::Uuid::new_v4().simple().to_string();
+            let op = self.store().feed_op(hub_id, slug, "marks", &ids.join(" "), &fresh, &crate::engine::now())?;
+            match client.mark_feed_read(self.me(), hub_id, slug, &op, &ids, true).await? {
+                MarkAnswer::Marked(m) => {
+                    self.store().feed_marks_sent(hub_id, slug, &ids)?;
+                    self.store().feed_op_done(&op)?;
+                    if self.store().heard_visit(hub_id, slug, &m)? {
+                        self.host.event(crate::engine::Event::Feeds);
+                    }
+                }
+                MarkAnswer::Invisible => {
+                    self.store().feed_marks_sent(hub_id, slug, &ids)?;
+                    self.store().feed_op_done(&op)?;
+                }
+                MarkAnswer::Gone => {
+                    self.store().feed_op_done(&op)?;
+                    self.gone(hub_id, slug)?;
+                    self.host.event(crate::engine::Event::FeedGone { key });
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    /// `feedTrim` (docs/long-chat.md, K20): keep the newest `keep` loaded
+    /// posts; the rest stay cached and come back first on `feedLoadOlder`.
+    pub fn feed_trim(&self, key: &str, keep: usize) -> Result<()> {
+        let _ = crate::engine::engine_feeds::not_built;
+        Err(not_built("hc_feed_trim"))
+    }
+
+    /// `feedLoadOlder`: one page back from the oldest loaded post. Trimmed
+    /// posts come back first, from the store; then the hub's next page from
+    /// the older edge (marking what it returns). With no edge known yet (the
+    /// window came by delivery) it reads from the newest page backwards until
+    /// a page reaches below the oldest cached post, at most 8 pages a call.
+    /// One load per feed at a time.
+    pub async fn feed_load_older(&self, key: &str) -> Result<FeedLoaded> {
+        let _ = crate::engine::engine_feeds::not_built;
+        Err(not_built("hc_feed_load_older"))
+    }
+
+    /// `feedUnsubscribe`: the feed stays in the list, inspected (`state`
+    /// `mode: off`, K28). Delivery's cursor goes with the subscription (K4).
+    pub async fn feed_unsubscribe(&self, key: &str) -> Result<()> {
+        let _ = crate::engine::engine_feeds::not_built;
+        Err(not_built("hc_feed_unsubscribe"))
+    }
+
+    /// `feedRemoveFromList`: out of the list on all the account's devices
+    /// (`listed: false`, K28; with `mode: off` while subscribed, which the
+    /// window asked about first). The cache stays for the row's next open.
+    pub async fn feed_remove_from_list(&self, key: &str) -> Result<()> {
+        let _ = crate::engine::engine_feeds::not_built;
+        Err(not_built("hc_feed_remove_from_list"))
+    }
+}
+
+/// A page the window loads (design 5.3: 32 posts).
+const PAGE: usize = 32;
+
+/// What one load did (api.ts `FeedLoaded`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct FeedLoaded {
+    pub added: u64,
+    pub were_unread: u64,
+    pub land: Option<String>,
 }
 
 /// What a feed's window shows (api.ts `FeedTimeline`).
@@ -428,6 +565,8 @@ const NOT_ON_HUBS: &str = "This feed isn't on any of your hubs.";
 const GONE_WORDS: &str = "This feed was removed by the hub's operator.";
 /// A feed this device has a row for that its hub doesn't have (404).
 const MISSING_WORDS: &str = "This feed isn't on its hub.";
+/// A read cursor whose scope changed (409, A3): the next load starts from the newest page.
+const SCOPE_WORDS: &str = "What you can see in this feed changed. Try again.";
 
 /// What `openFeed` and `resolveFeed` found (api.ts `FeedOpened`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -982,6 +1121,137 @@ mod open_tests {
         let v = e.feed_call("hc_feed_timeline", &json!({ "key": key })).await.unwrap();
         assert_eq!(v, json!({ "key": key, "posts": [], "older": 0, "unread_behind": 0, "unread_skips": false, "loading": false, "error": NOT_ON_HUBS }));
         assert!(e.feed_call("hc_feed_open", &json!({ "key": key })).await.is_ok());
+        e.shutdown();
+    }
+
+    // ---- feedShown, feedTrim, feedLoadOlder, feedUnsubscribe, feedRemoveFromList
+
+    /// The feed in this device's list, subscribed (rev 2), with these posts delivered.
+    fn subscribed(e: &Engine, url: &str, delivered: &[serde_json::Value]) -> String {
+        let f: crate::hub_feeds::HubFeed = serde_json::from_value(head(true, "subscribe", "2", "0")["feed"].clone()).unwrap();
+        e.store.hear_feed(url, ID, &f).unwrap();
+        let posts: Vec<crate::hub_feeds::HubFeedPost> = delivered.iter().map(|p| serde_json::from_value(p.clone()).unwrap()).collect();
+        e.store.put_posts(ID, "build", &posts, crate::store::Came::Delivery, &e.me().address()).unwrap();
+        format!("#{ID}/build")
+    }
+
+    fn delivered(seq: u64) -> serde_json::Value {
+        let mut p = page_post(seq, false);
+        p.as_object_mut().unwrap().remove("read");
+        p
+    }
+
+    #[tokio::test]
+    async fn shown_posts_are_read_at_once_and_their_marks_go_by_id_with_the_visit() {
+        let e = test_engine();
+        let (url, hub) = mock_hub(vec![(200, visit("p2"))]).await;
+        attach_hub(&e, &url, true);
+        let key = subscribed(&e, &url, &[delivered(1), delivered(2), delivered(3)]);
+        assert_eq!(e.feeds().unwrap()[0].unread, 3);
+        e.feed_shown(&key, &["p1".into(), "p2".into(), "nope".into()]).await.unwrap();
+        // shown again: nothing is owed, nothing is asked (the core dedupes)
+        e.feed_shown(&key, &["p1".into(), "p2".into()]).await.unwrap();
+        let seen = hub.await.unwrap();
+        assert_eq!(seen.len(), 1);
+        assert!(seen[0].line.starts_with("POST /api/feeds/mark_read "));
+        assert_eq!((seen[0].body["ids"].clone(), seen[0].body["inspected"].as_bool()), (json!(["p1", "p2"]), Some(true)));
+        let t = e.feed_timeline(&key).unwrap();
+        let shown: Vec<(&str, bool, bool)> = t.posts.iter().map(|p| (p.id.as_str(), p.unread, p.was_unread)).collect();
+        assert_eq!(shown, [("p1", false, true), ("p2", false, true), ("p3", true, false)]);
+        assert_eq!(e.feeds().unwrap()[0].unread, 1);
+        assert_eq!(e.store.feed_ops_held().unwrap(), 0);
+        e.shutdown();
+    }
+
+    #[tokio::test]
+    async fn a_mark_the_hub_did_not_answer_stays_owed_and_goes_again_with_its_key() {
+        let e = test_engine();
+        let (url, hub) = mock_hub(vec![(503, json!({ "code": "hub_busy", "detail": "busy" })), (200, visit("p1"))]).await;
+        attach_hub(&e, &url, true);
+        let key = subscribed(&e, &url, &[delivered(1)]);
+        assert!(e.feed_shown(&key, &["p1".into()]).await.is_err());
+        assert_eq!(e.feeds().unwrap()[0].unread, 0, "read here at once all the same");
+        e.feed_shown(&key, &[]).await.unwrap();
+        let seen = hub.await.unwrap();
+        assert_eq!(seen[0].body["op"], seen[1].body["op"], "the retry is the same request (A1)");
+        assert_eq!(seen[1].body["ids"], json!(["p1"]));
+        e.shutdown();
+    }
+
+    #[tokio::test]
+    async fn loading_older_brings_trimmed_posts_back_first_then_pages_from_the_older_edge() {
+        let e = test_engine();
+        let (url, hub) = mock_hub(vec![
+            (200, json!({ "posts": [page_post(1, true), page_post(2, false)], "more": 0, "more_unread": 0 })),
+        ])
+        .await;
+        attach_hub(&e, &url, true);
+        let key = listed(&e, &url);
+        let page = |posts: Vec<serde_json::Value>, more: u64, cursor: Option<&str>| -> crate::hub_feeds::FeedReadPage {
+            serde_json::from_value(json!({ "posts": posts, "more": more, "more_unread": 1, "before_cursor": cursor })).unwrap()
+        };
+        e.store.put_newest_page(ID, "build", &page(vec![page_post(3, true), page_post(4, true), page_post(5, true), page_post(6, true)], 2, Some("B3")), &e.me().address()).unwrap();
+        e.feed_trim(&key, 2).unwrap();
+        let seqs = |e: &Engine| e.feed_timeline(&key).unwrap().posts.iter().map(|p| p.seq.clone()).collect::<Vec<_>>();
+        assert_eq!(seqs(&e), ["5", "6"]);
+        assert_eq!(e.feed_timeline(&key).unwrap().older, 4, "two trimmed, two more on the hub");
+        assert_eq!(e.feed_load_older(&key).await.unwrap(), FeedLoaded { added: 2, were_unread: 0, land: None }, "from the store");
+        assert_eq!(seqs(&e), ["3", "4", "5", "6"]);
+        assert_eq!(e.feed_load_older(&key).await.unwrap(), FeedLoaded { added: 2, were_unread: 1, land: None }, "from the hub");
+        assert_eq!(seqs(&e), ["1", "2", "3", "4", "5", "6"]);
+        let t = e.feed_timeline(&key).unwrap();
+        assert_eq!((t.older, t.unread_behind), (0, 0));
+        assert_eq!(e.feed_load_older(&key).await.unwrap(), FeedLoaded::default(), "the start is loaded: nothing is asked");
+        let seen = hub.await.unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].body, json!({ "hub_id": ID, "feed_id": "build", "cursor": "B3" }));
+        e.shutdown();
+    }
+
+    #[tokio::test]
+    async fn with_no_older_edge_yet_loading_older_reads_back_from_the_newest_until_it_passes_the_cache() {
+        let e = test_engine();
+        let (url, hub) = mock_hub(vec![
+            (200, json!({ "posts": [page_post(5, false), page_post(6, false), page_post(7, false)], "more": 4, "more_unread": 0, "before_cursor": "B5" })),
+            (200, json!({ "posts": [page_post(3, true), page_post(4, true)], "more": 0, "more_unread": 0 })),
+        ])
+        .await;
+        attach_hub(&e, &url, true);
+        let key = subscribed(&e, &url, &[delivered(5), delivered(6), delivered(7)]);
+        let did = e.feed_load_older(&key).await.unwrap();
+        assert_eq!((did.added, did.were_unread), (2, 0));
+        let seen = hub.await.unwrap();
+        assert_eq!((seen[0].body.get("cursor"), seen[1].body["cursor"].as_str()), (None, Some("B5")));
+        let t = e.feed_timeline(&key).unwrap();
+        assert_eq!(t.posts.iter().map(|p| p.seq.as_str()).collect::<Vec<_>>(), ["3", "4", "5", "6", "7"]);
+        assert_eq!((t.older, e.feeds().unwrap()[0].unread), (0, 0), "the read marked the delivered posts it returned");
+        e.shutdown();
+    }
+
+    #[tokio::test]
+    async fn unsubscribing_keeps_the_feed_listed_and_removing_a_subscribed_one_unsubscribes_too() {
+        let e = test_engine();
+        let (url, hub) = mock_hub(vec![
+            (200, json!({ "feed_id": "build", "mode": "off", "listed": true, "rev": "3", "duplicate": false })),
+            (200, json!({ "feed_id": "build", "mode": "off", "listed": false, "rev": "4", "duplicate": false })),
+            (200, json!({ "feed_id": "build", "mode": "off", "listed": false, "rev": "6", "duplicate": false })),
+        ])
+        .await;
+        attach_hub(&e, &url, true);
+        let key = subscribed(&e, &url, &[]);
+        e.feed_unsubscribe(&key).await.unwrap();
+        assert_eq!(e.feeds().unwrap()[0].state, "inspecting");
+        e.feed_remove_from_list(&key).await.unwrap();
+        assert!(e.feeds().unwrap().is_empty(), "out of the list");
+        let key = subscribed(&e, &url, &[]);
+        e.feed_remove_from_list(&key).await.unwrap();
+        let seen = hub.await.unwrap();
+        let b: Vec<_> = seen.iter().map(|s| (s.body["if_rev"].clone(), s.body.get("mode").cloned(), s.body.get("listed").cloned())).collect();
+        assert_eq!(b, [
+            (json!("2"), Some(json!("off")), None),
+            (json!("3"), None, Some(json!(false))),
+            (json!("2"), Some(json!("off")), Some(json!(false))),
+        ]);
         e.shutdown();
     }
 }

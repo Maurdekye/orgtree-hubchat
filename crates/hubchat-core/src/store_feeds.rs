@@ -359,7 +359,12 @@ impl Store {
     pub fn heard_feed_state(&self, hub_id: &str, slug: &str, subscribed: bool, listed: bool, rev: &str) -> Result<()> {
         self.with(|c| {
             c.execute(
-                "UPDATE feeds SET mode=?3, listed=?4, rev=?5 WHERE hub_id=?1 AND slug=?2",
+                // off: delivery's cursor belonged to that subscription (K4); a later one starts afresh
+                "UPDATE feeds SET mode=?3, listed=?4, rev=?5,
+                   delivery_cursor=CASE WHEN ?3='off' THEN NULL ELSE delivery_cursor END,
+                   delivery_rev=CASE WHEN ?3='off' THEN NULL ELSE delivery_rev END,
+                   start=CASE WHEN ?3='off' THEN NULL ELSE start END
+                 WHERE hub_id=?1 AND slug=?2",
                 params![hub_id, slug, if subscribed { "subscribe" } else { "off" }, listed || subscribed, rev],
             )
             .map(|_| ())
@@ -584,6 +589,16 @@ pub struct FeedWindow {
     pub delivering: bool,
     pub pending_create: bool,
     pub gone: bool,
+    /// The oldest post this device holds, removed or not.
+    pub lowest: Option<u64>,
+    /// The hub's `before_cursor` at the older edge (None with `edge_known`:
+    /// the start of what the hub keeps is loaded).
+    pub edge_cursor: Option<String>,
+    /// A page has set the older edge.
+    pub edge_known: bool,
+    /// Subscribed, the listed state's revision (K28 `if_rev`).
+    pub subscribed: bool,
+    pub rev: String,
 }
 
 /// What putting the newest page did.
@@ -604,7 +619,8 @@ impl Store {
                     "SELECT win_floor, edge_more, edge_more_unread, edge_unread_cursor, mode='subscribe' AND delivery_cursor IS NOT NULL,
                             pending_create, gone,
                             (SELECT MIN(seq) FROM feed_posts p WHERE p.hub_id=f.hub_id AND p.slug=f.slug),
-                            (SELECT MAX(seq) FROM feed_posts p WHERE p.hub_id=f.hub_id AND p.slug=f.slug)
+                            (SELECT MAX(seq) FROM feed_posts p WHERE p.hub_id=f.hub_id AND p.slug=f.slug),
+                            edge_cursor, mode='subscribe', rev
                        FROM feeds f WHERE hub_id=?1 AND slug=?2",
                     [hub_id, slug],
                     |r| {
@@ -618,11 +634,14 @@ impl Store {
                             r.get::<_, bool>(6)?,
                             r.get::<_, Option<i64>>(7)?,
                             r.get::<_, Option<i64>>(8)?,
+                            r.get::<_, Option<String>>(9)?,
+                            r.get::<_, bool>(10)?,
+                            r.get::<_, String>(11)?,
                         ))
                     },
                 )
                 .optional()?;
-            let Some((floor, more, more_unread, unread_cursor, delivering, pending_create, gone, lowest, top)) = row else {
+            let Some((floor, more, more_unread, unread_cursor, delivering, pending_create, gone, lowest, top, edge_cursor, subscribed, rev)) = row else {
                 return Ok(None);
             };
             let floor = floor.unwrap_or(0);
@@ -641,6 +660,11 @@ impl Store {
                 delivering,
                 pending_create,
                 gone,
+                lowest: lowest.map(|l| l as u64),
+                edge_cursor,
+                edge_known: more.is_some(),
+                subscribed,
+                rev,
             }))
         })
     }
@@ -712,6 +736,74 @@ impl Store {
             }
             tx.commit()?;
             Ok(NewestPage { put, restarted })
+        })
+    }
+
+    /// `feedShown`: these posts are on screen. A delivered post not read yet
+    /// is read here now (unread false, was_unread true) and its mark is owed
+    /// to the hub (`feed_marks_owed`); one already read, removed or our own
+    /// owes nothing (the core dedupes). Returns how many were marked.
+    pub fn feed_shown(&self, hub_id: &str, slug: &str, ids: &[String], me: &str) -> Result<u64> {
+        let _ = crate::engine::engine_feeds::not_built;
+        Ok(0)
+    }
+
+    /// Up to `limit` read marks owed to the hub for a feed, in post order.
+    pub fn owed_feed_marks(&self, hub_id: &str, slug: &str, limit: usize) -> Result<Vec<String>> {
+        self.with(|c| {
+            c.prepare(
+                "SELECT o.post_id FROM feed_marks_owed o LEFT JOIN feed_posts p ON p.hub_id=o.hub_id AND p.slug=o.slug AND p.id=o.post_id
+                  WHERE o.hub_id=?1 AND o.slug=?2 ORDER BY p.seq, o.post_id LIMIT ?3",
+            )?
+            .query_map(params![hub_id, slug, limit as i64], |r| r.get(0))?
+            .collect()
+        })
+    }
+
+    /// The hub took these marks (or can't take them: a post it doesn't show
+    /// this reader any more): they are owed no longer.
+    pub fn feed_marks_sent(&self, hub_id: &str, slug: &str, ids: &[String]) -> Result<()> {
+        self.with(|c| {
+            let tx = c.transaction()?;
+            for id in ids {
+                tx.execute("DELETE FROM feed_marks_owed WHERE hub_id=?1 AND slug=?2 AND post_id=?3", [hub_id, slug, id.as_str()])?;
+            }
+            tx.commit()
+        })
+    }
+
+    /// `feedTrim` (long-chat rule, K20): keep the newest `keep` loaded posts
+    /// in the window; the rest stay cached below the floor and come back
+    /// first on `feedLoadOlder`. Loaded posts are read, so no unread number
+    /// changes. Returns whether the floor moved.
+    pub fn feed_trim(&self, hub_id: &str, slug: &str, keep: usize) -> Result<bool> {
+        let _ = crate::engine::engine_feeds::not_built;
+        Ok(false)
+    }
+
+    /// `feedLoadOlder` from the store: up to `page` cached posts just below
+    /// the floor rejoin the window. Returns how many (removed lines too).
+    pub fn feed_older_cached(&self, hub_id: &str, slug: &str, page: usize) -> Result<u64> {
+        let _ = crate::engine::engine_feeds::not_built;
+        Ok(0)
+    }
+
+    /// An older page `read` returned (it marked them): its posts join the
+    /// window, whose floor comes down to them, and it is the older edge now.
+    pub fn put_older_page(&self, hub_id: &str, slug: &str, page: &FeedReadPage, me: &str) -> Result<PutPosts> {
+        let _ = crate::engine::engine_feeds::not_built;
+        Ok(PutPosts::default())
+    }
+
+    /// A read cursor's scope changed (409, A3): the older edge is unknown
+    /// again, and the next load reads from the newest page.
+    pub fn forget_feed_edge(&self, hub_id: &str, slug: &str) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE feeds SET edge_cursor=NULL, edge_more=NULL, edge_more_unread=NULL, edge_unread_cursor=NULL WHERE hub_id=?1 AND slug=?2",
+                [hub_id, slug],
+            )
+            .map(|_| ())
         })
     }
 

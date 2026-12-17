@@ -304,10 +304,12 @@ pub struct FeedMarked {
     pub duplicate: bool,
 }
 
-/// What a `mark_read` came to: marked, or the feed was removed (410).
+/// What a `mark_read` came to: marked; an id the hub doesn't show this
+/// reader (404, K9); or the feed was removed (410).
 #[derive(Debug, Clone, PartialEq)]
 pub enum MarkAnswer {
     Marked(FeedMarked),
+    Invisible,
     Gone,
 }
 
@@ -429,6 +431,7 @@ impl crate::HubClient {
         }
         let a = self.feed_request(me, hub_id, "/api/feeds/mark_read", &[], Some(body), None).await?;
         match a.status {
+            404 => Ok(MarkAnswer::Invisible),
             410 => Ok(MarkAnswer::Gone),
             _ if a.ok() => a.json().map(MarkAnswer::Marked),
             _ => Err(a.error()),
