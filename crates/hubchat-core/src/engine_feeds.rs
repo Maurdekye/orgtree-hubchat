@@ -80,6 +80,7 @@ impl Engine {
             "hc_feed_show_skipped" => Ok(json!(self.feed_show_skipped(text("key")?, text("above")?).await?)),
             "hc_feed_reveal" => Ok(json!(self.feed_reveal(text("key")?, text("id")?).await?)),
             "hc_feed_subscribe" => Ok(json!(self.feed_subscribe(text("key")?).await?)),
+            "hc_find_feeds" => Ok(json!(self.find_feeds(_args.get("q").and_then(Value::as_str).unwrap_or("")).await?)),
             "hc_feed_subscribers" => Ok(json!(self.feed_subscribers(text("key")?, _args.get("after").and_then(Value::as_str)).await?)),
             "hc_feed_files" => Ok(json!(self.feed_files(text("key")?, _args.get("before").and_then(Value::as_str))?)),
             "hc_feed_trim" => {
@@ -906,6 +907,17 @@ impl Engine {
         Ok(did)
     }
 
+    /// `findFeeds` (`@feed:` and `#`, K36): the feeds of the list whose slug
+    /// or display name starts with `q` first, then the other feeds on the
+    /// hubs (the hub's `list` with `q`, K12, one page each), each hub's in slug
+    /// order. A hub counts once however many saved URLs reach it. Hits come
+    /// only from hubs that answered now; the others are in `unavailable` with
+    /// why. Nothing is listed or stored.
+    pub async fn find_feeds(&self, q: &str) -> Result<FeedSearch> {
+        let _ = crate::engine::engine_feeds::not_built;
+        Err(not_built("hc_find_feeds"))
+    }
+
     /// `feedSubscribers`: the info panel's subscribers, a page at a time
     /// (`after`: the last page's `next`), as the hub shows them to this
     /// reader. A changed roster (409) is refused with the window's words, so
@@ -1035,6 +1047,38 @@ fn block_top(loaded: &mut [(u64, String, Option<bool>, bool)]) -> (Option<String
     }
     (land, false)
 }
+
+/// A feed `findFeeds` found (api.ts `FeedHit`): always usable, since it
+/// comes from a hub that answered just now.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FeedHit {
+    pub key: String,
+    pub hub: String,
+    pub hub_id: String,
+    pub slug: String,
+    pub name: Option<String>,
+    pub picture: Option<crate::pictures::PictureMeta>,
+    pub listed: bool,
+    pub state: String,
+    pub mention: String,
+}
+
+/// A hub `findFeeds` couldn't ask, and why (api.ts `FeedSearch.unavailable`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FeedUnavailable {
+    pub hub: String,
+    pub reason: String,
+}
+
+/// What `findFeeds` answers (api.ts `FeedSearch`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct FeedSearch {
+    pub hits: Vec<FeedHit>,
+    pub unavailable: Vec<FeedUnavailable>,
+}
+
+/// How many feeds one hub's search answers with.
+const SEARCH_PAGE: u32 = 50;
 
 /// One row of the info panel's subscribers (api.ts `FeedSubscriber`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -2451,6 +2495,32 @@ mod open_tests {
         let page = e.feed_files(&key, None).unwrap();
         assert_eq!(page.posts.iter().map(|p| (p.id.as_str(), p.files.len())).collect::<Vec<_>>(), [("p3", 1), ("p1", 1)]);
         assert_eq!(page.next, None);
+        e.shutdown();
+    }
+
+    // ---- findFeeds (K12, K36)
+
+    /// `#` and `@feed:`: the hub's `list` with `q`; the feeds of your list
+    /// first, then the others, each in slug order; a hub that can't be asked
+    /// is named with why, and nothing is listed.
+    #[tokio::test]
+    async fn finding_feeds_puts_yours_first_and_names_the_hubs_it_could_not_ask() {
+        let e = test_engine();
+        let feed = |id: &str, mode: &str, listed: bool| json!({ "id": id, "name": null, "state": { "mode": mode, "listed": listed, "rev": "1" } });
+        let (url, hub) = mock_hub(vec![(200, json!({ "items": [feed("bugs", "off", false), feed("build", "off", true), feed("bumps", "subscribe", true)], "next": null }))]).await;
+        attach_hub(&e, &url, true);
+        listed(&e, &url);
+        e.store.add_hub("http://127.0.0.1:9/", "2026-12-17T10:00:00Z").unwrap();
+        e.store.hub_ok("http://127.0.0.1:9/", "Lab", None, "2026-12-17T10:00:00Z").unwrap();
+        e.store.set_hub_feeds("http://127.0.0.1:9/", Some("3e7a9b10-55aa-4c1d-8b2e-fedcba987654"), false, None).unwrap();
+        let found = e.find_feeds("#Bu").await.unwrap();
+        let hits: Vec<(&str, bool, &str)> = found.hits.iter().map(|h| (h.slug.as_str(), h.listed, h.state.as_str())).collect();
+        assert_eq!(hits, [("build", true, "inspecting"), ("bugs", false, "inspecting"), ("bumps", false, "subscribed")]);
+        assert_eq!(found.unavailable.iter().map(|u| u.reason.as_str()).collect::<Vec<_>>(), ["Lab has no feeds (it needs Mail hub 2.11.0 or later)."]);
+        let seen = hub.await.unwrap();
+        assert!(seen[0].line.starts_with("GET /api/feeds?"), "{}", seen[0].line);
+        assert!(seen[0].line.contains("q=bu"), "{}", seen[0].line);
+        assert_eq!(e.feeds().unwrap().len(), 1, "a search lists nothing");
         e.shutdown();
     }
 }

@@ -293,6 +293,15 @@ pub enum ReadAnswer {
     ScopeChanged,
 }
 
+/// A page of `list` (A3 `FeedPage`).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct FeedListPage {
+    #[serde(default)]
+    pub items: Vec<HubFeed>,
+    #[serde(default)]
+    pub next: Option<String>,
+}
+
 /// One subscriber (A3 `FeedSubscriber`): the public address and the
 /// ownership reference, as on a post.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -536,6 +545,33 @@ impl crate::HubClient {
             409 => Ok(ReadStateAnswer::Restart),
             _ if a.ok() => a.json().map(ReadStateAnswer::Page),
             _ => Err(a.error()),
+        }
+    }
+
+    /// `GET /api/feeds` (A3 "List"): the feeds whose slug or display name
+    /// starts with `q`, case-insensitively (K12), in slug order, a page at a
+    /// time. `mine` (K8: sent only when true) keeps to the listed or
+    /// subscribed ones.
+    pub async fn list_feeds(&self, me: &crate::Identity, hub_id: &str, q: &str, mine: bool, cursor: Option<&str>, limit: Option<u32>) -> crate::Result<FeedListPage> {
+        let limit = limit.map(|l| l.to_string());
+        let mut query = vec![];
+        if !q.is_empty() {
+            query.push(("q", q));
+        }
+        if mine {
+            query.push(("mine", "true"));
+        }
+        if let Some(l) = limit.as_deref() {
+            query.push(("limit", l));
+        }
+        if let Some(c) = cursor {
+            query.push(("cursor", c));
+        }
+        let a = self.feed_request(me, hub_id, "/api/feeds", &query, None, None).await?;
+        if a.ok() {
+            a.json()
+        } else {
+            Err(a.error())
         }
     }
 
