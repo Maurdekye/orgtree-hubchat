@@ -234,6 +234,28 @@ fn known_hub_ids(c: &Connection) -> rusqlite::Result<Vec<String>> {
     v
 }
 
+/// Each reply's quote, from the table (one lookup for the cached posts and
+/// the outbox's): shown (from, seq, preview), removed (seq only), not on
+/// this device (id only).
+fn quote_replies(c: &Connection, hub_id: &str, slug: &str, posts: &mut [FeedPost]) -> rusqlite::Result<()> {
+    for p in posts.iter_mut() {
+        let Some(parent) = p.reply_to.clone() else { continue };
+        let q = c
+            .query_row(
+                "SELECT seq, sender, body, removed FROM feed_posts WHERE hub_id=? AND slug=? AND id=?",
+                [hub_id, slug, parent.as_str()],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, bool>(3)?)),
+            )
+            .optional()?;
+        p.quote = Some(match q {
+            Some((seq, from, body, false)) => FeedQuote { id: parent, seq: Some(seq.to_string()), from: Some(from), preview: Some(preview(&body)) },
+            Some((seq, _, _, true)) => FeedQuote { id: parent, seq: Some(seq.to_string()), from: None, preview: None },
+            None => FeedQuote { id: parent, seq: None, from: None, preview: None },
+        });
+    }
+    Ok(())
+}
+
 fn preview(body: &str) -> String {
     let one: String = body.split_whitespace().collect::<Vec<_>>().join(" ");
     one.chars().take(120).collect()
@@ -498,6 +520,16 @@ impl Store {
         Ok((posts, next))
     }
 
+    /// Fill the quotes of replies from the table, also of a quoted post below
+    /// the window's floor: the window's outbox replies (`feed_timeline`), as
+    /// `feed_posts_scoped` does for the cached ones.
+    pub fn fill_feed_quotes(&self, hub_id: &str, slug: &str, posts: &mut [FeedPost]) -> Result<()> {
+        if posts.iter().all(|p| p.reply_to.is_none()) {
+            return Ok(());
+        }
+        self.with(|c| quote_replies(c, hub_id, slug, posts))
+    }
+
     /// The window's posts (`files_before` None), or a `feedFiles` page.
     fn feed_posts_scoped(&self, hub_id: &str, slug: &str, me: &str, files_before: Option<i64>) -> Result<Vec<FeedPost>> {
         self.with(|c| {
@@ -583,21 +615,7 @@ impl Store {
                     posts[i].files.push(f);
                 }
             }
-            let quoted: Vec<(usize, String)> = posts.iter().enumerate().filter_map(|(i, p)| p.reply_to.clone().map(|r| (i, r))).collect();
-            for (i, parent) in quoted {
-                let q = c
-                    .query_row(
-                        "SELECT seq, sender, body, removed FROM feed_posts WHERE hub_id=? AND slug=? AND id=?",
-                        [hub_id, slug, parent.as_str()],
-                        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, bool>(3)?)),
-                    )
-                    .optional()?;
-                posts[i].quote = Some(match q {
-                    Some((seq, from, body, false)) => FeedQuote { id: parent, seq: Some(seq.to_string()), from: Some(from), preview: Some(preview(&body)) },
-                    Some((seq, _, _, true)) => FeedQuote { id: parent, seq: Some(seq.to_string()), from: None, preview: None },
-                    None => FeedQuote { id: parent, seq: None, from: None, preview: None },
-                });
-            }
+            quote_replies(c, hub_id, slug, &mut posts)?;
             Ok(posts)
         })
         .and_then(|mut posts| {

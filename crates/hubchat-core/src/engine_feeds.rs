@@ -408,7 +408,10 @@ impl Engine {
         };
         let mut posts = self.store().feed_posts(hub_id, slug, &me)?;
         // the window's own posts not on the hub yet, after the cached ones (the write path's outbox)
-        posts.extend(self.store().feed_outbox_posts(hub_id, slug, &me)?);
+        let mut outbox = self.store().feed_outbox_posts(hub_id, slug, &me)?;
+        // an outbox reply quotes as a cached one, also a post below the floor
+        self.store().fill_feed_quotes(hub_id, slug, &mut outbox)?;
+        posts.extend(outbox);
         // each file's download state (the write path's `feed_download_jobs`)
         let downloads: std::collections::HashMap<String, crate::store::DownloadStatus> = self.store().feed_download_status(hub_id, slug)?.into_iter().collect();
         if !downloads.is_empty() {
