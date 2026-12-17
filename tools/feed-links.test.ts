@@ -21,6 +21,17 @@ test("feedLinkTarget names nothing for another link, and a bad feed link opens n
   assert.deepEqual(feedLinkTarget("hubchat://feed?feed=x"), "bad");
 });
 
+// K53: the tray, the Jump List and Android's shortcuts belong to one identity and their feed links name it, as their
+// chat links do. Another identity's link opens nothing, exactly as chatlink.ts treats such a chat link (no usable
+// target: the layouts say the link's "doesn't name" line); a link without `owner` opens as before (K19).
+test("a feed link of another identity opens nothing; the current one's and one without an owner open (K53)", () => {
+  const link = "hubchat://feed?hub=h-1&feed=shop-app&owner=me.123456";
+  assert.deepEqual(feedLinkTarget(link, "other.123456"), "bad", "another identity's link names no feed here");
+  assert.deepEqual(feedLinkTarget(link, "me.123456"), { hubId: "h-1", slug: "shop-app" });
+  assert.deepEqual(feedLinkTarget("hubchat://feed?hub=h-1&feed=shop-app", "other.123456"), { hubId: "h-1", slug: "shop-app" });
+  assert.deepEqual(feedLinkTarget(link), { hubId: "h-1", slug: "shop-app" }, "no current identity given: no check, as chatlink.ts");
+});
+
 test("a feed that can't open says why", () => {
   assert.equal(feedOpenFailText({ result: "missing" }), FEED_LINK_TEXT.missing);
   assert.equal(feedOpenFailText({ result: "gone" }), FEED_LINK_TEXT.gone);
