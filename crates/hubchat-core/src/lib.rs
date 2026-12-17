@@ -9,6 +9,7 @@ pub mod engine;
 pub mod door;
 pub mod error;
 pub mod hub;
+pub mod hub_feeds;
 pub mod hub_threads;
 pub mod hub_v2;
 pub mod identity;

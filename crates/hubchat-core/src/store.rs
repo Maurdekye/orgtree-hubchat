@@ -456,6 +456,8 @@ END;
          PRIMARY KEY (contact, thread, target_hub)
        );
        CREATE INDEX pending_thread_moves_hub ON pending_thread_moves(target_hub, state, priority, next_try_at);"#,
+    // 33: feeds (Hubchat 1.9.0, Mail hub 2.11.0 feature `feeds`; store_feeds.rs)
+    include_str!("feeds.sql"),
 ];
 
 pub struct Store {
@@ -3307,4 +3309,7 @@ pub use store_threads::{Admitted, Picked, SendRef, Thread, ThreadMove, ThreadOn}
 pub(crate) use store_threads::{threads_cursor_key, threads_refile_key};
 #[path = "store_reactions.rs"]
 mod store_reactions;
+#[path = "store_feeds.rs"]
+mod store_feeds;
+pub use store_feeds::{feed_key, feed_link, feed_mention, feed_of, Came, Feed, FeedFile, FeedLast, FeedPost, FeedQuote, FeedReaction, PutPosts};
 pub use store_reactions::{hub_reactions_key, reactions_cursor_key, ReactionDelta, NOTIFY_REACTIONS_KEY};
