@@ -230,3 +230,13 @@ async fn a_hub_told_by_an_earlier_build_is_told_once_more_so_it_learns_of_feeds(
     e.tell_web_push(&client, &hub.url, &features(WITH)).await.unwrap();
     assert_eq!(hub.seen("POST").len(), 1, "and only once");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_unifiedpush_registration_says_feeds_true() {
+    let hub = fake_hub(200, 200).await;
+    let client = HubClient::new(HubAddress::parse(&hub.url).unwrap());
+    let me = Identity::generate("push-proof").unwrap();
+    client.register_push_with_reactions(&me, "hc-dev", "https://push.example/up", "p", "a", false).await.unwrap();
+    let body: serde_json::Value = serde_json::from_str(&hub.seen("POST")[0]).unwrap();
+    assert_eq!(body["feeds"], serde_json::json!(true), "{body}");
+}

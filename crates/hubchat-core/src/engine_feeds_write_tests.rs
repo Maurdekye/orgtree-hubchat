@@ -726,11 +726,17 @@ async fn a_download_that_arrives_damaged_is_never_saved() {
     let mut head = String::from("HTTP/1.1 200 OK\r\n");
     head.push_str(&format!("X-Feed-File-Size: {}\r\nX-Feed-File-SHA256: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", data.len(), sha(&data), data.len()));
     let (client, _hub) = fake_hub(vec![Answer::Raw(head, b"the fake bytes".to_vec())]).await;
+    let (partial, dest) = (job.partial.clone(), job.destination.clone());
     e.run_feed_download(job, route(client)).await.unwrap();
     let f = s.feed_posts(HUB_ID, "build", &me).unwrap().into_iter().find(|p| p.id == "p9").unwrap().files.remove(0);
     assert_ne!(f.state, "done");
     assert!(f.local_path.is_none());
-    assert_eq!(s.feed_download_job(&lid).unwrap().unwrap().state, "queued", "fetched again later, from zero");
+    // a file of the right size with another digest is refused before the final rename
+    assert!(!std::path::Path::new(&dest).exists(), "nothing where downloads go");
+    assert!(!std::path::Path::new(&partial).exists(), "the damaged bytes are gone");
+    let j = s.feed_download_job(&lid).unwrap().unwrap();
+    assert_eq!((j.state.as_str(), f.error.as_deref()), ("failed", Some("The downloaded file was damaged. Download it again.")), "the chat's words; not fetched again by itself");
+    assert!(s.feed_downloads_due(i64::MAX).unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -782,4 +788,71 @@ async fn a_failed_upload_owes_the_chats_failed_file_notice_naming_the_feed() {
     e.feed_retry(&key(), "c1").unwrap();
     s.feed_post_failed("c1", "again").unwrap();
     assert_eq!(s.feed_failures_due(i64::MAX).unwrap().len(), 1);
+}
+
+// ------------------------------------------------------------ review round 1
+
+#[tokio::test]
+async fn a_download_left_running_by_a_worker_that_died_runs_again() {
+    let (e, s, _cap, me) = setup();
+    let data = b"abcdef".to_vec();
+    let lid = cached_with_file(&s, &me, "p9", "bob.222222", "a.bin", &data);
+    e.feed_download(&key(), "p9", &lid, false).unwrap();
+    // a worker took it and died (the process ended, or the task panicked)
+    assert!(s.feed_download_begin(&lid).unwrap().is_some());
+    assert_eq!(s.feed_download_job(&lid).unwrap().unwrap().state, "running");
+    let job = s.feed_downloads_due(i64::MAX).unwrap().into_iter().find(|j| j.local_id == lid).expect("a job left running is launched again");
+    let (client, _hub) = fake_hub(vec![file_answer(&data, 0)]).await;
+    e.run_feed_download(job, route(client)).await.unwrap();
+    assert_eq!(s.feed_download_job(&lid).unwrap().unwrap().state, "done");
+}
+
+#[tokio::test]
+async fn a_download_whose_progress_is_over_a_day_old_starts_over_and_gives_the_disk_back() {
+    let (e, s, _cap, me) = setup();
+    let data: Vec<u8> = (0..300u32).map(|i| (i % 251) as u8).collect();
+    let lid = cached_with_file(&s, &me, "p9", "bob.222222", "plan.pdf", &data);
+    e.feed_download(&key(), "p9", &lid, false).unwrap();
+    let job = s.feed_downloads_due(i64::MAX).unwrap().remove(0);
+    std::fs::create_dir_all(std::path::Path::new(&job.partial).parent().unwrap()).unwrap();
+    std::fs::write(&job.partial, &data[..100]).unwrap();
+    s.feed_test_download_saved(&lid, 100).unwrap();
+    s.feed_test_download_age(&lid, unix_ms() as i64 - 2 * 86_400_000).unwrap();
+    let old = job.partial.clone();
+    let job = s.feed_downloads_due(i64::MAX).unwrap().remove(0);
+    let (client, hub) = fake_hub(vec![file_answer(&data, 0)]).await;
+    e.run_feed_download(job, route(client)).await.unwrap();
+    let seen = hub.await.unwrap();
+    assert!(!seen[0].3.iter().any(|h| h.to_ascii_lowercase().starts_with("range:")), "mail's rule: from zero, {:?}", seen[0].3);
+    assert_eq!(s.feed_download_job(&lid).unwrap().unwrap().state, "done");
+    assert!(s.download_gc_due(i64::MAX as u64).unwrap().iter().any(|(p, _)| *p == old), "the old partial goes to the sweeper");
+}
+
+#[tokio::test]
+async fn delivery_brings_an_own_post_with_its_files_before_the_receipt_and_the_receipt_still_settles() {
+    let (e, s, cap, me) = setup();
+    let a = picked(&cap, "a.txt", b"abc");
+    e.feed_send(NewFeedPost { attachments: vec![a.clone()], ..post("c1", "Ready") }).await.unwrap();
+    // the upload is answered, the send's answer is lost
+    let (client, _hub) = fake_hub(vec![uploaded("f1", "a.txt", b"abc"), Answer::HangUp]).await;
+    e.send_feed_post("c1", route(client)).await.unwrap();
+    assert!(s.feed_outbox_post("c1").unwrap().is_some());
+    // delivery brings the post the hub stored, with its file
+    let p: crate::hub_feeds::HubFeedPost = serde_json::from_value(json!({
+        "id": "p9", "feed_id": "build", "seq": "9", "from": me.clone(), "author_ref": "u0", "at": "2026-12-17T11:10:00.000Z",
+        "body": "Ready", "files": [{"id": "f1", "name": "a.txt", "bytes": "3", "mime": null, "sha256": sha(b"abc")}], "reactions": []
+    }))
+    .unwrap();
+    s.put_posts(HUB_ID, "build", &[p], crate::store::Came::Delivery, &me).unwrap();
+    // the retry's receipt: the same post
+    let (client, _hub) = fake_hub(vec![Answer::Json(200, receipt(false))]).await;
+    s.feed_test_due_now().unwrap();
+    e.send_feed_post("c1", route(client)).await.unwrap();
+    assert!(s.feed_outbox_post("c1").unwrap().is_none(), "settled");
+    let posts = s.feed_posts(HUB_ID, "build", &me).unwrap();
+    assert_eq!(posts.iter().filter(|p| p.id == "p9").count(), 1, "one post");
+    let p = posts.into_iter().find(|p| p.id == "p9").unwrap();
+    assert_eq!(p.files.len(), 1, "one file, not two");
+    assert_eq!(p.files[0].id.as_deref(), Some("f1"));
+    assert_eq!(e.feed_file_source(&key(), "p9", &p.files[0].local_id).unwrap().0, a.source, "our own row, opened where it was picked");
 }

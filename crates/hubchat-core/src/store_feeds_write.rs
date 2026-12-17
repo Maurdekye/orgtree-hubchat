@@ -1263,6 +1263,11 @@ impl Store {
         self.with(|c| c.execute("UPDATE feed_download_jobs SET confirmed=? WHERE local_id=?", params![confirmed as i64, local_id]).map(|_| ()))
     }
 
+    /// Tests: when a download's progress was last saved.
+    pub(crate) fn feed_test_download_age(&self, local_id: &str, updated_ms: i64) -> Result<()> {
+        self.with(|c| c.execute("UPDATE feed_download_jobs SET updated_ms=? WHERE local_id=?", params![updated_ms, local_id]).map(|_| ()))
+    }
+
     /// Tests: a feed's pending flags.
     pub(crate) fn feed_test_pending_flags(&self, hub_id: &str, slug: &str) -> Result<(bool, Option<String>)> {
         self.with(|c| c.query_row("SELECT pending_create, pending_name FROM feeds WHERE hub_id=? AND slug=?", [hub_id, slug], |r| Ok((r.get(0)?, r.get(1)?))))
