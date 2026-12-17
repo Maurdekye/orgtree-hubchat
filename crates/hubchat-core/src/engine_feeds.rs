@@ -10,10 +10,11 @@
 //! core grows. A command whose core is not written yet answers
 //! `"Feeds: <call> isn't built yet."` (`not_built`), never a pretend success.
 
+use serde::Serialize;
 use serde_json::{json, Value};
 
 use super::Engine;
-use crate::hub_feeds::NEEDS_FEEDS;
+use crate::hub_feeds::{Resolved, StateAnswer, NEEDS_FEEDS};
 use crate::store::Feed;
 use crate::{Error, Result};
 
@@ -67,8 +68,15 @@ impl Engine {
     /// One feed command from a shell: its Tauri name and its arguments as the
     /// window sent them. The answer is what api.ts expects, as JSON.
     pub async fn feed_call(&self, cmd: &str, _args: &Value) -> Result<Value> {
+        let text = |k: &str| _args.get(k).and_then(Value::as_str).ok_or_else(|| Error::Invalid(format!("{cmd}: `{k}` is missing")));
         match cmd {
             "hc_feeds" => Ok(json!(self.feeds()?)),
+            "hc_resolve_feed" => Ok(json!(self.resolve_feed(text("hub")?, text("slug")?).await?)),
+            "hc_open_feed" => {
+                let create = _args.get("create").and_then(Value::as_bool).unwrap_or(false);
+                let name = _args.get("name").and_then(Value::as_str);
+                Ok(json!(self.open_feed(text("hub")?, text("slug")?, create, name).await?))
+            }
             // the write path's commands (B4, engine_feeds_write.rs); it answers
             // `not_built` for anything else
             _ => self.feed_write_call(cmd, _args).await,
@@ -99,21 +107,184 @@ impl Engine {
     pub fn feeds(&self) -> Result<Vec<Feed>> {
         let me = self.me().address();
         let mut rows = self.store().feeds(&me)?;
+        let saved = self.reach()?;
+        for f in &mut rows {
+            reached(f, &saved);
+        }
+        Ok(rows)
+    }
+
+    /// Every saved URL as the feed list sees it.
+    fn reach(&self) -> Result<Vec<Reach>> {
         let mut saved = vec![];
         for h in self.store().hubs()? {
             let (hub_id, feeds, _) = self.store().hub_feeds(&h.url)?;
             saved.push(Reach { url: h.url, name: h.name, enabled: h.enabled, hub_id, feeds });
         }
-        for f in &mut rows {
-            // `Feed.hub` is the URL the row routes through now; the stored
-            // `feeds.hub` stays the URL it was last heard through
-            let (url, why) = row_reach(&f.hub_id, &f.hub, &saved);
-            f.hub = url;
-            if !f.gone {
-                f.unavailable = why;
+        Ok(saved)
+    }
+
+    /// One feed's row, listed or not, routed as the list's rows are.
+    fn feed_row(&self, hub_id: &str, slug: &str) -> Result<Option<Feed>> {
+        let saved = self.reach()?;
+        Ok(self.store().feed_row(hub_id, slug, &self.me().address())?.map(|mut f| {
+            reached(&mut f, &saved);
+            f
+        }))
+    }
+
+    /// Where a call naming `hub` goes (model rev 5): a saved URL, or a full
+    /// hub id as a feed link names it. Either way the hub's id picks the route
+    /// by `feed_route`'s rule (K20); nothing connects (K19).
+    fn feed_target(&self, hub: &str) -> Result<Target> {
+        let saved = self.reach()?;
+        let by_url = hub.contains("://");
+        let hub_id = if by_url {
+            let Some(h) = saved.iter().find(|h| h.url == hub) else {
+                return Ok(Target::Unavailable(NOT_YOURS.into()));
+            };
+            match &h.hub_id {
+                Some(id) => id.clone(),
+                // never heard from: its /healthz names the hub
+                None => return Ok(Target::Unavailable(format!("{} isn't connected.", hub_name(h)))),
+            }
+        } else {
+            hub.to_owned()
+        };
+        if let Some((url, client, _)) = self.feed_route(&hub_id)? {
+            return Ok(Target::Route { url, client, hub_id });
+        }
+        if !saved.iter().any(|h| h.hub_id.as_deref() == Some(hub_id.as_str())) {
+            return Ok(Target::Unavailable(if by_url { NOT_YOURS.into() } else { LINK_NOT_CONNECTED.into() }));
+        }
+        let at = if by_url { hub } else { "" };
+        Ok(Target::Unavailable(match row_reach(&hub_id, at, &saved) {
+            (_, Some(why)) => why,
+            // usable, only not connected now
+            (url, None) => match saved.iter().find(|h| h.url == url) {
+                Some(h) if by_url => format!("{} isn't connected.", hub_name(h)),
+                _ => LINK_NOT_CONNECTED.into(),
+            },
+        }))
+    }
+
+    /// `resolveFeed`: look a slug up on one hub without adding it to the list
+    /// (the create step's "open that feed instead"). Creates nothing; a found
+    /// feed's row is kept on this device, unlisted, as the hub told it.
+    pub async fn resolve_feed(&self, hub: &str, slug: &str) -> Result<FeedOpened> {
+        let _ = (hub, slug);
+        Err(not_built("hc_resolve_feed"))
+    }
+
+    /// `openFeed` (New chat, a chip, a link): the feed joins the list as
+    /// inspected on every device of the account (`state` listed, K28) and is
+    /// never subscribed. `create`: the create step's Confirm, with its `name`;
+    /// a slug the hub doesn't have opens as `pending_create`, and nothing goes
+    /// to the hub until the first post (K20, model rev 4). A hub id (a link)
+    /// never creates: `create` with one is refused (model rev 5).
+    pub async fn open_feed(&self, hub: &str, slug: &str, create: bool, name: Option<&str>) -> Result<FeedOpened> {
+        let _ = (hub, slug, create, name);
+        Err(not_built("hc_open_feed"))
+    }
+
+    /// Put an inspected feed on the account's list (`state` with `listed`,
+    /// K28). The retry key is stored first (A1); a stale `if_rev` is tried
+    /// once more at the hub's current revision.
+    async fn list_feed(&self, client: &crate::HubClient, hub_id: &str, slug: &str, mut rev: String) -> Result<()> {
+        for _ in 0..2 {
+            let fresh = uuid::Uuid::new_v4().simple().to_string();
+            let op = self.store().feed_op(hub_id, slug, "list", &format!("listed {rev}"), &fresh, &crate::engine::now())?;
+            match client.set_feed_state(self.me(), hub_id, slug, &op, &rev, false, Some(true)).await? {
+                StateAnswer::Changed(r) => {
+                    self.store().heard_feed_state(hub_id, slug, r.mode == "subscribe", r.listed, &r.rev)?;
+                    return self.store().feed_op_done(&op);
+                }
+                StateAnswer::Stale { rev: now } => {
+                    self.store().feed_op_done(&op)?;
+                    rev = now;
+                }
             }
         }
-        Ok(rows)
+        Err(Error::Refused("This feed's state kept changing on the hub. Try again.".into()))
+    }
+
+    /// The hub's operator removed the feed (410): a row this device has is
+    /// kept read-only, and the list hears of it.
+    fn gone(&self, hub_id: &str, slug: &str) -> Result<FeedOpened> {
+        if self.store().feed_gone(hub_id, slug)? {
+            self.host.event(crate::engine::Event::Feeds);
+        }
+        Ok(FeedOpened::Gone)
+    }
+
+    fn opened(&self, hub_id: &str, slug: &str) -> Result<FeedOpened> {
+        match self.feed_row(hub_id, slug)? {
+            Some(feed) => Ok(FeedOpened::Opened { feed: Box::new(feed) }),
+            None => Err(Error::Store(format!("the row of #{slug} went missing"))),
+        }
+    }
+}
+
+/// What `openFeed` and `resolveFeed` found (api.ts `FeedOpened`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "result", rename_all = "snake_case")]
+pub enum FeedOpened {
+    Opened { feed: Box<Feed> },
+    Missing,
+    /// Removed by the hub's operator; the slug stays reserved.
+    Gone,
+    Unavailable { reason: String },
+}
+
+/// Where a feed call goes.
+enum Target {
+    Route { url: String, client: crate::HubClient, hub_id: String },
+    Unavailable(String),
+}
+
+const NOT_YOURS: &str = "That hub isn't one of yours.";
+const LINK_NOT_CONNECTED: &str = "That feed's hub isn't connected on this device.";
+/// `create` with a hub id (model rev 5).
+pub const LINK_CANT_CREATE: &str = "A feed link can't create a feed.";
+/// What the core says of a slug that isn't one (A1).
+pub const SLUG_WORDS: &str = "A feed's name is lowercase letters and digits in groups joined by single hyphens, up to 64.";
+/// What the core says of a create step's Name the hub would refuse (design
+/// 4.1; the words of the write path's `feedSetName`).
+pub const NAME_WORDS: &str = "A feed's name is one line of up to 48 characters.";
+
+fn check_slug(slug: &str) -> Result<()> {
+    if crate::chat::valid_thread(slug) {
+        Ok(())
+    } else {
+        Err(Error::Refused(SLUG_WORDS.into()))
+    }
+}
+
+/// The create step's Name as it goes with the first post: trimmed; empty or
+/// the slug itself is no name (model rev 4); over 48 characters or more than
+/// one line is refused, so a name the hub would reject never waits in a
+/// pending feed (lead m08be39f6a18d).
+fn create_name<'a>(name: Option<&'a str>, slug: &str) -> Result<Option<&'a str>> {
+    let Some(n) = name.map(str::trim).filter(|n| !n.is_empty() && *n != slug) else {
+        return Ok(None);
+    };
+    if n.chars().count() > 48 || n.chars().any(char::is_control) {
+        return Err(Error::Refused(NAME_WORDS.into()));
+    }
+    Ok(Some(n))
+}
+
+fn hub_name(h: &Reach) -> String {
+    if h.name.is_empty() { "This hub".to_owned() } else { h.name.clone() }
+}
+
+/// `Feed.hub` is the URL the row routes through now (the stored `feeds.hub`
+/// stays the URL it was last heard through), and why its controls are off.
+fn reached(f: &mut Feed, saved: &[Reach]) {
+    let (url, why) = row_reach(&f.hub_id, &f.hub, saved);
+    f.hub = url;
+    if !f.gone {
+        f.unavailable = why;
     }
 }
 
@@ -199,5 +370,276 @@ mod tests {
         assert_eq!(not_built("hc_feed_send").to_string(), "Feeds: feedSend isn't built yet.");
         assert!(is_feed_command("hc_feed_jump") && is_feed_command("hc_find_feeds"));
         assert!(!is_feed_command("hc_threads"));
+    }
+}
+
+/// `openFeed` and `resolveFeed` against a mock hub (model rev 4 and 5; K19,
+/// K20, K28; lead m08be39f6a18d).
+#[cfg(test)]
+mod open_tests {
+    use super::*;
+    use crate::engine::{Event, HubState};
+    use crate::HubClient;
+    use serde_json::json;
+
+    const ID: &str = "96f6f426-1c2b-4d5e-9f00-7a1b2c3d4e5f";
+
+    struct StubHost;
+    impl crate::engine::Host for StubHost {
+        fn event(&self, _: Event) {}
+        fn open_source(&self, _: &str) -> std::io::Result<std::fs::File> {
+            Err(std::io::ErrorKind::NotFound.into())
+        }
+        fn download_dir(&self) -> std::path::PathBuf {
+            std::path::PathBuf::new()
+        }
+    }
+
+    fn test_engine() -> std::sync::Arc<Engine> {
+        let s = std::sync::Arc::new(crate::store::Store::open_in_memory().unwrap());
+        let me = crate::Identity::generate("feeds-open-test").unwrap();
+        s.set_meta("identity.address", &me.address()).unwrap();
+        Engine::new(s, me, crate::hub::Profile { kind: "person".into(), ..Default::default() }, std::sync::Arc::new(StubHost))
+    }
+
+    /// A saved hub with `feeds` that reported `ID`, connected when `connected`.
+    fn attach_hub(e: &Engine, url: &str, connected: bool) {
+        let stop = crate::hub::CancelFlag::default();
+        let client = HubClient::new(crate::HubAddress::parse(url).unwrap()).bind_stop(stop.clone());
+        e.store.add_hub(url, "Office").unwrap();
+        e.store.set_hub_feeds(url, Some(ID), true, Some(256)).unwrap();
+        e.hubs.lock().unwrap().insert(
+            url.to_string(),
+            crate::engine::HubRuntime {
+                client,
+                stop,
+                retry_now: std::sync::Arc::new(tokio::sync::Notify::new()),
+                kick: std::sync::Arc::new(tokio::sync::Notify::new()),
+                fill: std::sync::Arc::new(tokio::sync::Notify::new()),
+                status: crate::engine::HubStatus {
+                    url: url.to_string(),
+                    name: "Office".into(),
+                    state: if connected { HubState::Connected } else { HubState::Connecting },
+                    error: None,
+                    retry_at_ms: None,
+                    max_attachment_bytes: 1_000_000,
+                    features: vec!["feeds".into()],
+                    version: None,
+                    answered_ms: None,
+                    waiting_since_ms: None,
+                    translation: None,
+                    clock_offset_ms: None,
+                    supports_reactions_cached: false,
+                    secure: false,
+                    has_token: false,
+                    token_hint: None,
+                    token_error: None,
+                },
+            },
+        );
+    }
+
+    /// One request as the mock hub saw it: its request line, its headers (lower case) and its JSON body.
+    #[derive(Debug)]
+    struct Seen {
+        line: String,
+        headers: String,
+        body: serde_json::Value,
+    }
+
+    /// A hub that answers each connection with the next (status, JSON).
+    async fn mock_hub(answers: Vec<(u16, serde_json::Value)>) -> (String, tokio::task::JoinHandle<Vec<Seen>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        let handle = tokio::spawn(async move {
+            let mut seen = Vec::new();
+            for (status, ans) in answers {
+                let (mut sock, _) = tokio::time::timeout(std::time::Duration::from_secs(5), l.accept()).await.unwrap().unwrap();
+                let mut bytes = Vec::new();
+                let mut buf = [0u8; 8192];
+                let split = loop {
+                    let n = sock.read(&mut buf).await.unwrap();
+                    assert!(n > 0);
+                    bytes.extend_from_slice(&buf[..n]);
+                    if let Some(at) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break at + 4;
+                    }
+                };
+                let headers = String::from_utf8_lossy(&bytes[..split]).to_ascii_lowercase();
+                let len = headers.lines().find_map(|l| l.strip_prefix("content-length:").map(|n| n.trim().parse::<usize>().unwrap())).unwrap_or(0);
+                while bytes.len() < split + len {
+                    let n = sock.read(&mut buf).await.unwrap();
+                    assert!(n > 0);
+                    bytes.extend_from_slice(&buf[..n]);
+                }
+                let body = if len > 0 { serde_json::from_slice(&bytes[split..split + len]).unwrap() } else { serde_json::Value::Null };
+                let line = String::from_utf8_lossy(&bytes[..split]).lines().next().unwrap().to_owned();
+                seen.push(Seen { line, headers, body });
+                let data = ans.to_string();
+                sock.write_all(format!("HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", data.len(), data).as_bytes())
+                    .await
+                    .unwrap();
+            }
+            seen
+        });
+        (url, handle)
+    }
+
+    fn head(listed: bool, mode: &str, rev: &str, head: &str) -> serde_json::Value {
+        json!({ "feed": { "id": "build", "name": "Build updates", "name_at": "2026-12-17T11:00:00Z", "name_by": "team.123abc", "picture_at": null,
+                          "state": { "mode": mode, "listed": listed, "rev": rev, "read_rev": "0", "last_inspected_at": null, "last_seen_post": null } },
+                "head": head, "changes": "M1", "now": "2026-12-17T11:15:00Z" })
+    }
+
+    fn opened(o: FeedOpened) -> Feed {
+        match o {
+            FeedOpened::Opened { feed } => *feed,
+            other => panic!("not opened: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn opening_a_feed_lists_it_inspected_through_state_with_its_rev_and_a_stored_key() {
+        let e = test_engine();
+        let (url, hub) = mock_hub(vec![
+            (200, head(false, "off", "0", "10")),
+            (200, json!({ "feed_id": "build", "mode": "off", "listed": true, "rev": "1", "duplicate": false })),
+        ])
+        .await;
+        attach_hub(&e, &url, true);
+        let f = opened(e.open_feed(&url, "build", false, None).await.unwrap());
+        assert_eq!((f.key.as_str(), f.state.as_str(), f.listed, f.name.as_deref(), f.empty), (format!("#{ID}/build").as_str(), "inspecting", true, Some("Build updates"), false));
+        assert_eq!(e.feeds().unwrap().len(), 1, "it joins the list");
+        let seen = hub.await.unwrap();
+        assert!(seen[0].line.starts_with(&format!("GET /api/feeds/resolve?hub_id={ID}&feed_id=build ")), "{}", seen[0].line);
+        assert!(seen[0].headers.contains("x-org-auth:"));
+        assert!(seen[1].line.starts_with("POST /api/feeds/state "), "{}", seen[1].line);
+        let b = &seen[1].body;
+        assert_eq!((b["hub_id"].as_str(), b["feed_id"].as_str(), b["if_rev"].as_str(), b["listed"].as_bool(), b.get("mode")), (Some(ID), Some("build"), Some("0"), Some(true), None));
+        assert!(b["op"].as_str().is_some_and(|op| !op.is_empty() && op.len() <= 64));
+        assert_eq!(e.store.feed_ops_held().unwrap(), 0, "the answer came: its key goes");
+        e.shutdown();
+    }
+
+    #[tokio::test]
+    async fn an_already_listed_feed_opens_without_a_state_call_and_a_head_of_0_is_empty() {
+        let e = test_engine();
+        let (url, hub) = mock_hub(vec![(200, head(true, "off", "3", "0"))]).await;
+        attach_hub(&e, &url, true);
+        let f = opened(e.open_feed(&url, "build", false, None).await.unwrap());
+        assert!(f.empty && f.last.is_none());
+        assert_eq!(hub.await.unwrap().len(), 1);
+        e.shutdown();
+    }
+
+    #[tokio::test]
+    async fn a_stale_rev_is_tried_once_more_at_the_hubs_rev() {
+        let e = test_engine();
+        let (url, hub) = mock_hub(vec![
+            (200, head(false, "off", "2", "10")),
+            (409, json!({ "code": "feed_conflict", "reason": "revision", "rev": "3", "detail": "the feed state changed" })),
+            (200, json!({ "feed_id": "build", "mode": "off", "listed": true, "rev": "4", "duplicate": false })),
+        ])
+        .await;
+        attach_hub(&e, &url, true);
+        assert!(opened(e.open_feed(&url, "build", false, None).await.unwrap()).listed);
+        let seen = hub.await.unwrap();
+        assert_eq!((seen[1].body["if_rev"].as_str(), seen[2].body["if_rev"].as_str()), (Some("2"), Some("3")));
+        assert_ne!(seen[1].body["op"], seen[2].body["op"], "another revision is another request");
+        e.shutdown();
+    }
+
+    #[tokio::test]
+    async fn a_lost_state_answer_keeps_its_key_and_the_next_open_sends_the_same_one() {
+        let e = test_engine();
+        let (url, hub) = mock_hub(vec![
+            (200, head(false, "off", "0", "10")),
+            (503, json!({ "code": "hub_busy", "detail": "busy" })),
+            (200, head(false, "off", "0", "10")),
+            (200, json!({ "feed_id": "build", "mode": "off", "listed": true, "rev": "1", "duplicate": true })),
+        ])
+        .await;
+        attach_hub(&e, &url, true);
+        assert!(e.open_feed(&url, "build", false, None).await.is_err());
+        assert!(opened(e.open_feed(&url, "build", false, None).await.unwrap()).listed);
+        let seen = hub.await.unwrap();
+        assert_eq!(seen[1].body["op"], seen[3].body["op"], "the retry is the same request (A1)");
+        e.shutdown();
+    }
+
+    #[tokio::test]
+    async fn a_missing_slug_opens_pending_only_with_create_and_keeps_the_name() {
+        let e = test_engine();
+        let missing = || (404, json!({ "code": "feed_missing", "detail": "no such feed" }));
+        let (url, hub) = mock_hub(vec![missing(), missing(), missing()]).await;
+        attach_hub(&e, &url, true);
+        assert_eq!(e.open_feed(&url, "shop-app", false, None).await.unwrap(), FeedOpened::Missing);
+        let f = opened(e.open_feed(&url, "shop-app", true, Some("  Shop app  ")).await.unwrap());
+        assert_eq!((f.pending_create, f.name.as_deref(), f.listed), (true, Some("Shop app"), false));
+        let f = opened(e.open_feed(&url, "shop-app", true, Some("shop-app")).await.unwrap());
+        assert_eq!(f.name, None, "the slug itself is no name");
+        assert!(e.feeds().unwrap().is_empty(), "a pending feed has a row only while its window is open (K20)");
+        assert_eq!(hub.await.unwrap().iter().filter(|s| s.line.starts_with("POST")).count(), 0, "nothing goes to the hub before the first post");
+        e.shutdown();
+    }
+
+    #[tokio::test]
+    async fn a_name_the_hub_would_refuse_and_a_link_that_would_create_are_refused_before_asking() {
+        let e = test_engine();
+        let (url, hub) = mock_hub(vec![]).await;
+        attach_hub(&e, &url, true);
+        let long = "x".repeat(49);
+        for bad in [long.as_str(), "two\nlines"] {
+            let err = e.open_feed(&url, "shop-app", true, Some(bad)).await.unwrap_err();
+            assert_eq!(err.to_string(), NAME_WORDS, "{bad:?}");
+        }
+        assert_eq!(e.open_feed(ID, "shop-app", true, None).await.unwrap_err().to_string(), LINK_CANT_CREATE);
+        assert_eq!(e.open_feed(&url, "Shop", false, None).await.unwrap_err().to_string(), SLUG_WORDS);
+        assert!(hub.await.unwrap().is_empty());
+        e.shutdown();
+    }
+
+    #[tokio::test]
+    async fn a_link_by_hub_id_goes_through_the_route_and_never_connects() {
+        let e = test_engine();
+        let (url, hub) = mock_hub(vec![(410, json!({ "code": "feed_gone", "detail": "removed" }))]).await;
+        attach_hub(&e, "http://127.0.0.1:9", false);
+        attach_hub(&e, &url, true);
+        assert_eq!(e.open_feed(ID, "build", false, None).await.unwrap(), FeedOpened::Gone);
+        assert_eq!(hub.await.unwrap().len(), 1, "through the connected URL of that hub");
+        let e = test_engine();
+        attach_hub(&e, "http://127.0.0.1:9", false);
+        assert_eq!(e.open_feed(ID, "build", false, None).await.unwrap(), FeedOpened::Unavailable { reason: LINK_NOT_CONNECTED.into() });
+        assert_eq!(
+            e.open_feed("96f6f426-0000-4d5e-9f00-7a1b2c3d4e5f", "build", false, None).await.unwrap(),
+            FeedOpened::Unavailable { reason: LINK_NOT_CONNECTED.into() }
+        );
+        assert_eq!(e.open_feed("http://unknown.invalid:7370", "build", false, None).await.unwrap(), FeedOpened::Unavailable { reason: NOT_YOURS.into() });
+        e.shutdown();
+    }
+
+    #[tokio::test]
+    async fn resolving_shows_a_feed_without_listing_it() {
+        let e = test_engine();
+        let (url, hub) = mock_hub(vec![(200, head(false, "off", "0", "4"))]).await;
+        attach_hub(&e, &url, true);
+        let f = opened(e.resolve_feed(&url, "build").await.unwrap());
+        assert!(!f.listed && !f.pending_create);
+        assert!(e.feeds().unwrap().is_empty());
+        assert_eq!(hub.await.unwrap().len(), 1, "no state call");
+        e.shutdown();
+    }
+
+    #[tokio::test]
+    async fn the_bridge_answers_open_and_resolve_in_the_windows_shape() {
+        let e = test_engine();
+        let (url, hub) = mock_hub(vec![(404, json!({ "code": "feed_missing", "detail": "x" }))]).await;
+        attach_hub(&e, &url, true);
+        assert_eq!(e.feed_call("hc_resolve_feed", &json!({ "hub": url, "slug": "build" })).await.unwrap(), json!({ "result": "missing" }));
+        hub.await.unwrap();
+        let v = e.feed_call("hc_open_feed", &json!({ "hub": ID, "slug": "build", "create": false, "name": null })).await;
+        assert!(v.is_err(), "the mock hub is gone; an id routes to it and fails as a hub error");
+        e.shutdown();
     }
 }

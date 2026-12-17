@@ -238,6 +238,168 @@ impl FeedReadState {
     }
 }
 
+/// `resolve`'s answer (A3): the feed with the caller's state, its head H and
+/// its change position, sampled together.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct FeedHead {
+    pub feed: HubFeed,
+    #[serde(deserialize_with = "dec")]
+    pub head: u64,
+    #[serde(default)]
+    pub changes: Option<String>,
+    #[serde(default)]
+    pub now: Option<String>,
+}
+
+/// What looking a slug up found (A3 "Resolve": 404 missing, 410 removed by
+/// the operator, the slug reserved for good).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Resolved {
+    Found(Box<FeedHead>),
+    Missing,
+    Gone,
+}
+
+/// `state`'s receipt (A3, K28).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct FeedStateChanged {
+    pub feed_id: String,
+    pub mode: String,
+    pub listed: bool,
+    pub rev: String,
+    #[serde(default)]
+    pub duplicate: bool,
+}
+
+/// What a `state` request came to: applied, or stale (409 `revision`, K7/K28)
+/// with the account's current `rev`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StateAnswer {
+    Changed(FeedStateChanged),
+    Stale { rev: String },
+}
+
+/// A feed route's answer: its status and text, read whole (feed answers are
+/// small JSON; files and bodies have their own transfers).
+struct Answer {
+    status: u16,
+    text: String,
+}
+
+impl Answer {
+    fn ok(&self) -> bool {
+        (200..300).contains(&self.status)
+    }
+    fn json<T: serde::de::DeserializeOwned>(&self) -> crate::Result<T> {
+        serde_json::from_str(&self.text).map_err(|e| crate::Error::NotAHub(format!("a feed answer that doesn't parse: {e}")))
+    }
+    fn error(self) -> crate::Error {
+        crate::hub::parse_hub_error(self.status, self.text)
+    }
+}
+
+fn urlencode(s: &str) -> String {
+    url::form_urlencoded::byte_serialize(s.as_bytes()).collect()
+}
+
+impl crate::HubClient {
+    /// One request to a feed route with the caller's `X-Org-Auth` (and the
+    /// hub token on a secure hub). GET carries `query` (A1: `hub_id` beside
+    /// the other parameters); POST carries `body` as JSON, with `hub_id`
+    /// added, and `idempotency` as `Idempotency-Key` (read and subscribe).
+    async fn feed_request(
+        &self,
+        me: &crate::Identity,
+        hub_id: &str,
+        path: &str,
+        query: &[(&str, &str)],
+        body: Option<serde_json::Value>,
+        idempotency: Option<&str>,
+    ) -> crate::Result<Answer> {
+        self.session_work(async {
+            let method = if body.is_some() { "POST" } else { "GET" };
+            let mut url = format!("{path}?hub_id={}", urlencode(hub_id));
+            for (k, v) in query {
+                url.push_str(&format!("&{k}={}", urlencode(v)));
+            }
+            let target = if body.is_some() { path.to_owned() } else { url };
+            let wire = crate::diag::Wire::start(self.address().as_str(), method, path);
+            let mut req = match &body {
+                Some(b) => {
+                    let mut b = b.clone();
+                    b["hub_id"] = hub_id.into();
+                    self.http.post(self.address().join(&target)).json(&b)
+                }
+                None => self.http.get(self.address().join(&target)),
+            };
+            req = req.header("X-Org-Auth", me.auth_header()).timeout(std::time::Duration::from_secs(30));
+            if let Some(k) = idempotency {
+                req = req.header("Idempotency-Key", k);
+            }
+            let resp = match self.apply_hub_token(req).send().await {
+                Ok(r) => r,
+                Err(e) => {
+                    let e = crate::Error::from(e);
+                    wire.failed(&e);
+                    return Err(e);
+                }
+            };
+            let status = resp.status().as_u16();
+            wire.status(status);
+            Ok(Answer { status, text: resp.text().await.map_err(crate::Error::from)? })
+        })
+        .await
+    }
+
+    /// `GET /api/feeds/resolve` (A3): look a slug up. Never creates,
+    /// subscribes, marks or changes the list.
+    pub async fn resolve_feed(&self, me: &crate::Identity, hub_id: &str, feed_id: &str) -> crate::Result<Resolved> {
+        let a = self.feed_request(me, hub_id, "/api/feeds/resolve", &[("feed_id", feed_id)], None, None).await?;
+        match a.status {
+            404 => Ok(Resolved::Missing),
+            410 => Ok(Resolved::Gone),
+            _ if a.ok() => a.json::<FeedHead>().map(|h| Resolved::Found(Box::new(h))),
+            _ => Err(a.error()),
+        }
+    }
+
+    /// `POST /api/feeds/state` (A3, K28): `off` unsubscribes, `listed`
+    /// changes the list entry. `if_rev` is required (`"0"` for an account
+    /// with no state on the feed yet); `op` is the retry key, stored by the
+    /// caller before this is sent (A1).
+    pub async fn set_feed_state(
+        &self,
+        me: &crate::Identity,
+        hub_id: &str,
+        feed_id: &str,
+        op: &str,
+        if_rev: &str,
+        off: bool,
+        listed: Option<bool>,
+    ) -> crate::Result<StateAnswer> {
+        let mut body = serde_json::json!({ "feed_id": feed_id, "op": op, "if_rev": if_rev });
+        if off {
+            body["mode"] = "off".into();
+        }
+        if let Some(l) = listed {
+            body["listed"] = l.into();
+        }
+        let a = self.feed_request(me, hub_id, "/api/feeds/state", &[], Some(body), None).await?;
+        if a.ok() {
+            return a.json().map(StateAnswer::Changed);
+        }
+        if a.status == 409 {
+            let v: serde_json::Value = serde_json::from_str(&a.text).unwrap_or_default();
+            if v.get("reason").and_then(|r| r.as_str()) == Some("revision") {
+                if let Some(rev) = v.get("rev").and_then(|r| r.as_str()).filter(|r| parse_dec(r).is_some()) {
+                    return Ok(StateAnswer::Stale { rev: rev.to_owned() });
+                }
+            }
+        }
+        Err(a.error())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

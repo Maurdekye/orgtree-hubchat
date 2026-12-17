@@ -93,6 +93,9 @@ pub struct Feed {
     pub unread: u64,
     pub sort_at: Option<String>,
     pub last: Option<FeedLast>,
+    /// This device knows the feed has no post (its head is 0); with `last`
+    /// null and this false the row leaves its preview blank (lead m39a9c1c44869).
+    pub empty: bool,
     pub mention: String,
     pub link: String,
     pub pending_create: bool,
@@ -301,85 +304,102 @@ impl Store {
     /// key order. `me`: our own address (own posts are never unread).
     pub fn feeds(&self, me: &str) -> Result<Vec<Feed>> {
         self.with(|c| {
-            let ids = known_hub_ids(c)?;
-            let mut q = c.prepare(
-                "SELECT hub_id, slug, hub, COALESCE(name, pending_name), name_by, name_at, picture_meta, picture_by, picture_at, mode, listed, gone,
-                        last_inspected_at, last_seen_post, pending_create
-                   FROM feeds f WHERE listed=1 OR mode='subscribe'
-                      OR (pending_create=1 AND EXISTS(SELECT 1 FROM feed_outbox o WHERE o.hub_id=f.hub_id AND o.slug=f.slug))
-                  ORDER BY hub_id, slug",
-            )?;
-            let rows = q
-                .query_map([], |r| {
-                    Ok((
-                        r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, Option<String>>(3)?,
-                        r.get::<_, Option<String>>(4)?, r.get::<_, Option<String>>(5)?, r.get::<_, Option<String>>(6)?,
-                        r.get::<_, Option<String>>(7)?, r.get::<_, Option<String>>(8)?, r.get::<_, String>(9)?, r.get::<_, bool>(10)?,
-                        r.get::<_, bool>(11)?, r.get::<_, Option<String>>(12)?, r.get::<_, Option<String>>(13)?, r.get::<_, bool>(14)?,
-                    ))
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            let mut out = Vec::with_capacity(rows.len());
-            for (hub_id, slug, hub, name, name_by, name_at, pic, picture_by, picture_at, mode, listed, gone, inspected_at, seen, pending_create) in rows {
-                let subscribed = mode == "subscribe";
-                let unread: u64 = if subscribed {
-                    c.query_row(
-                        "SELECT COUNT(*) FROM feed_posts WHERE hub_id=? AND slug=? AND read=0 AND removed=0 AND sender<>?",
-                        params![hub_id, slug, me],
-                        |r| r.get::<_, i64>(0),
-                    )? as u64
-                } else {
-                    0
-                };
-                // subscribed: the newest post; inspecting: the last one you saw (`?3` stands for any id when subscribed)
-                let last = c
-                    .query_row(
-                        "SELECT id, sender, body, removed, at, (SELECT COUNT(*) FROM feed_files f WHERE f.hub_id=p.hub_id AND f.slug=p.slug AND f.post_id=p.id)
-                           FROM feed_posts p WHERE hub_id=?1 AND slug=?2 AND (?4 OR id=?3) ORDER BY seq DESC LIMIT 1",
-                        params![hub_id, slug, seen.as_deref().unwrap_or(""), subscribed],
-                        |r| {
-                        let removed: bool = r.get(3)?;
-                        let from: String = r.get(1)?;
-                        Ok(FeedLast {
-                            post_id: r.get(0)?,
-                            outgoing: from == me,
-                            from,
-                            preview: if removed { String::new() } else { preview(&r.get::<_, String>(2)?) },
-                            files: r.get::<_, i64>(5)? as u64,
-                            at: r.get(4)?,
-                            removed,
-                        })
-                    })
-                    .optional()?;
-                // subscribed: the newest cached post, else the last visit (a feed with no post yet keeps its place)
-                let sort_at = if subscribed { last.as_ref().map(|l| l.at.clone()).or(inspected_at) } else { inspected_at };
-                out.push(Feed {
-                    key: feed_key(&hub_id, &slug),
-                    mention: feed_mention(&hub_id, &slug, &ids),
-                    link: feed_link(&hub_id, &slug),
-                    hub,
-                    name,
-                    name_by,
-                    name_at,
-                    picture: pic.and_then(|j| serde_json::from_str(&j).ok()),
-                    picture_by,
-                    picture_at,
-                    state: if subscribed { "subscribed" } else { "inspecting" }.into(),
-                    listed: listed || subscribed,
-                    unread,
-                    sort_at,
-                    last,
-                    pending_create,
-                    gone,
-                    unavailable: None,
-                    hub_id,
-                    slug,
-                });
-            }
-            Ok(out)
+            feed_rows(
+                c,
+                "listed=1 OR mode='subscribe'
+                      OR (pending_create=1 AND EXISTS(SELECT 1 FROM feed_outbox o WHERE o.hub_id=f.hub_id AND o.slug=f.slug))",
+                &[],
+                me,
+            )
         })
     }
 
+    /// One feed's row as the window shows it, listed or not (what `openFeed`
+    /// and `resolveFeed` answer with); None when this device has no row for it.
+    pub fn feed_row(&self, hub_id: &str, slug: &str, me: &str) -> Result<Option<Feed>> {
+        self.with(|c| Ok(feed_rows(c, "f.hub_id=?1 AND f.slug=?2", &[hub_id, slug], me)?.pop()))
+    }
+
+    /// What `resolve` told of a feed (A3): the feed with our state, as
+    /// `hear_feed`, and its head H, which never goes down. A feed that is on
+    /// the hub is not pending any more (K20).
+    pub fn hear_feed_head(&self, url: &str, hub_id: &str, h: &crate::hub_feeds::FeedHead) -> Result<()> {
+        self.hear_feed(url, hub_id, &h.feed)?;
+        self.with(|c| {
+            c.execute(
+                "UPDATE feeds SET head=MAX(COALESCE(head, 0), ?3), pending_create=0, pending_name=NULL WHERE hub_id=?1 AND slug=?2",
+                params![hub_id, h.feed.id, h.head as i64],
+            )
+            .map(|_| ())
+        })
+    }
+
+    /// The hub's operator removed this feed (410): a row this device has is
+    /// kept, read-only, with what it holds. Returns whether there was one.
+    pub fn feed_gone(&self, hub_id: &str, slug: &str) -> Result<bool> {
+        self.with(|c| Ok(c.execute("UPDATE feeds SET gone=1, pending_create=0, pending_name=NULL WHERE hub_id=?1 AND slug=?2", [hub_id, slug])? > 0))
+    }
+
+    /// A feed confirmed in the create step and not on the hub yet (K20, model
+    /// rev 4), through `url`; `name` is the create step's Name (None: none).
+    pub fn pending_feed(&self, url: &str, hub_id: &str, slug: &str, name: Option<&str>) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO feeds(hub_id, slug, hub, pending_create, pending_name) VALUES(?1, ?2, ?3, 1, ?4)
+                 ON CONFLICT(hub_id, slug) DO UPDATE SET pending_create=1, pending_name=excluded.pending_name, gone=0",
+                params![hub_id, slug, url, name],
+            )
+            .map(|_| ())
+        })
+    }
+
+    /// Our own state on a feed as a `state` receipt gave it (K28).
+    pub fn heard_feed_state(&self, hub_id: &str, slug: &str, subscribed: bool, listed: bool, rev: &str) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE feeds SET mode=?3, listed=?4, rev=?5 WHERE hub_id=?1 AND slug=?2",
+                params![hub_id, slug, if subscribed { "subscribe" } else { "off" }, listed || subscribed, rev],
+            )
+            .map(|_| ())
+        })
+    }
+
+    /// The retry key of a feed request (A1: stored before it is sent). A
+    /// request of the same `kind` and canonical `args` whose answer never came
+    /// keeps its key, so trying again is the retry; otherwise `fresh` is stored.
+    pub fn feed_op(&self, hub_id: &str, slug: &str, kind: &str, args: &str, fresh: &str, at: &str) -> Result<String> {
+        self.with(|c| {
+            let tx = c.transaction()?;
+            let held: Option<String> = tx
+                .query_row("SELECT op FROM feed_ops WHERE hub_id=?1 AND slug=?2 AND kind=?3 AND args=?4", [hub_id, slug, kind, args], |r| r.get(0))
+                .optional()?;
+            let op = match held {
+                Some(op) => op,
+                None => {
+                    // a request of this kind with other arguments is another request: its key goes
+                    tx.execute("DELETE FROM feed_ops WHERE hub_id=?1 AND slug=?2 AND kind=?3", [hub_id, slug, kind])?;
+                    tx.execute(
+                        "INSERT INTO feed_ops(op, hub_id, slug, kind, args, created_at) VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+                        [fresh, hub_id, slug, kind, args, at],
+                    )?;
+                    fresh.to_owned()
+                }
+            };
+            tx.commit()?;
+            Ok(op)
+        })
+    }
+
+    /// How many feed requests hold a retry key (tests).
+    #[cfg(test)]
+    pub(crate) fn feed_ops_held(&self) -> Result<i64> {
+        self.with(|c| c.query_row("SELECT COUNT(*) FROM feed_ops", [], |r| r.get(0)))
+    }
+
+    /// A feed request's answer came: its retry key goes.
+    pub fn feed_op_done(&self, op: &str) -> Result<()> {
+        self.with(|c| c.execute("DELETE FROM feed_ops WHERE op=?", [op]).map(|_| ()))
+    }
     /// A feed's unread number as its row shows it: subscribed only, never our
     /// own posts; 0 for a feed without a row (B4's notification clearing).
     pub fn feed_unread(&self, hub_id: &str, slug: &str, me: &str) -> Result<u64> {
@@ -593,6 +613,88 @@ impl Store {
             Ok(posts)
         })
     }
+}
+
+/// The rows of the feeds `filter` picks (SQL over `feeds f`, `args` its
+/// parameters), in key order, as the window shows them.
+fn feed_rows(c: &rusqlite::Connection, filter: &str, args: &[&str], me: &str) -> rusqlite::Result<Vec<Feed>> {
+    let ids = known_hub_ids(c)?;
+    let mut q = c.prepare(&format!(
+        "SELECT hub_id, slug, hub, COALESCE(name, pending_name), name_by, name_at, picture_meta, picture_by, picture_at, mode, listed, gone,
+                last_inspected_at, last_seen_post, pending_create, head
+           FROM feeds f WHERE {filter}
+          ORDER BY hub_id, slug"
+    ))?;
+    let rows = q
+        .query_map(rusqlite::params_from_iter(args.iter()), |r| {
+            Ok((
+                r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, Option<String>>(3)?,
+                r.get::<_, Option<String>>(4)?, r.get::<_, Option<String>>(5)?, r.get::<_, Option<String>>(6)?,
+                r.get::<_, Option<String>>(7)?, r.get::<_, Option<String>>(8)?, r.get::<_, String>(9)?, r.get::<_, bool>(10)?,
+                r.get::<_, bool>(11)?, r.get::<_, Option<String>>(12)?, r.get::<_, Option<String>>(13)?, r.get::<_, bool>(14)?, r.get::<_, Option<i64>>(15)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut out = Vec::with_capacity(rows.len());
+    for (hub_id, slug, hub, name, name_by, name_at, pic, picture_by, picture_at, mode, listed, gone, inspected_at, seen, pending_create, head) in rows {
+        let subscribed = mode == "subscribe";
+        let unread: u64 = if subscribed {
+            c.query_row(
+                "SELECT COUNT(*) FROM feed_posts WHERE hub_id=? AND slug=? AND read=0 AND removed=0 AND sender<>?",
+                params![hub_id, slug, me],
+                |r| r.get::<_, i64>(0),
+            )? as u64
+        } else {
+            0
+        };
+        // subscribed: the newest post; inspecting: the last one you saw (`?3` stands for any id when subscribed)
+        let last = c
+            .query_row(
+                "SELECT id, sender, body, removed, at, (SELECT COUNT(*) FROM feed_files f WHERE f.hub_id=p.hub_id AND f.slug=p.slug AND f.post_id=p.id)
+                   FROM feed_posts p WHERE hub_id=?1 AND slug=?2 AND (?4 OR id=?3) ORDER BY seq DESC LIMIT 1",
+                params![hub_id, slug, seen.as_deref().unwrap_or(""), subscribed],
+                |r| {
+                let removed: bool = r.get(3)?;
+                let from: String = r.get(1)?;
+                Ok(FeedLast {
+                    post_id: r.get(0)?,
+                    outgoing: from == me,
+                    from,
+                    preview: if removed { String::new() } else { preview(&r.get::<_, String>(2)?) },
+                    files: r.get::<_, i64>(5)? as u64,
+                    at: r.get(4)?,
+                    removed,
+                })
+            })
+            .optional()?;
+        // subscribed: the newest cached post, else the last visit (a feed with no post yet keeps its place)
+        let sort_at = if subscribed { last.as_ref().map(|l| l.at.clone()).or(inspected_at) } else { inspected_at };
+        out.push(Feed {
+            key: feed_key(&hub_id, &slug),
+            mention: feed_mention(&hub_id, &slug, &ids),
+            link: feed_link(&hub_id, &slug),
+            hub,
+            name,
+            name_by,
+            name_at,
+            picture: pic.and_then(|j| serde_json::from_str(&j).ok()),
+            picture_by,
+            picture_at,
+            state: if subscribed { "subscribed" } else { "inspecting" }.into(),
+            listed: listed || subscribed,
+            unread,
+            sort_at,
+            // this device knows the feed has no post at all (its head is 0)
+            empty: head == Some(0) && last.is_none(),
+            last,
+            pending_create,
+            gone,
+            unavailable: None,
+            hub_id,
+            slug,
+        });
+    }
+    Ok(out)
 }
 
 /// What the list shows of one feed row, to tell whether a hub's word changed it.
