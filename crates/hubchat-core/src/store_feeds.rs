@@ -882,6 +882,13 @@ impl Store {
         })
     }
 
+    /// Tests: a skipped stretch below post `above` and above `floor`.
+    #[cfg(test)]
+    pub(crate) fn with_gap_for_test(&self, hub_id: &str, slug: &str, above: i64, floor: i64, cursor: &str) {
+        self.with(|c| c.execute("INSERT INTO feed_gaps(hub_id, slug, above, floor, cursor) VALUES(?1, ?2, ?3, ?4, ?5)", params![hub_id, slug, above, floor, cursor]))
+            .unwrap();
+    }
+
     /// A read cursor's scope changed (409, A3): the older edge is unknown
     /// again, and the next load reads from the newest page.
     pub fn forget_feed_edge(&self, hub_id: &str, slug: &str) -> Result<()> {

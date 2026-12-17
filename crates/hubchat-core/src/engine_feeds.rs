@@ -1185,14 +1185,22 @@ mod open_tests {
     #[tokio::test]
     async fn a_current_copy_reads_nothing_and_the_visit_still_goes() {
         let e = test_engine();
-        let (url, hub) = mock_hub(vec![(200, head(true, "off", "1", "2")), (200, visit("p2"))]).await;
+        let (url, hub) = mock_hub(vec![
+            (200, head(true, "off", "1", "2")),
+            (200, json!({ "posts": [page_post(1, true), page_post(2, false)], "more": 0, "more_unread": 0 })),
+            (200, visit("p2")),
+            (200, head(true, "off", "1", "2")),
+            (200, visit("p2")),
+        ])
+        .await;
         attach_hub(&e, &url, true);
         listed(&e, &url);
-        cache(&e, &[page_post(1, true), page_post(2, false)]);
+        e.feed_refresh(ID, "build").await.unwrap();
         e.feed_refresh(ID, "build").await.unwrap();
         let seen = hub.await.unwrap();
-        assert_eq!(seen.len(), 2, "resolve and the visit, no read: nothing is marked that isn't new");
-        assert!(seen[1].line.starts_with("POST /api/feeds/mark_read "));
+        assert_eq!(seen.len(), 5, "the second open: resolve and the visit, no read (the change position is the one kept, K45)");
+        assert!(seen[3].line.starts_with("GET /api/feeds/resolve?"), "{}", seen[3].line);
+        assert!(seen[4].line.starts_with("POST /api/feeds/mark_read "));
         e.shutdown();
     }
 
@@ -1219,7 +1227,12 @@ mod open_tests {
     #[tokio::test]
     async fn feed_open_answers_at_once_clears_the_last_visits_marks_and_reads_behind() {
         let e = test_engine();
-        let (url, hub) = mock_hub(vec![(200, head(true, "off", "1", "2")), (200, visit("p2"))]).await;
+        let (url, hub) = mock_hub(vec![
+            (200, head(true, "off", "1", "2")),
+            (200, json!({ "posts": [page_post(1, true), page_post(2, true)], "more": 0, "more_unread": 0 })),
+            (200, visit("p2")),
+        ])
+        .await;
         attach_hub(&e, &url, true);
         let key = listed(&e, &url);
         cache(&e, &[page_post(1, true), page_post(2, false)]);
@@ -1227,7 +1240,7 @@ mod open_tests {
         let t = e.feed_open(&key).unwrap();
         assert!(t.loading, "the hub is asked in the background");
         assert!(t.posts.iter().all(|p| !p.was_unread), "\"N unread since you last looked\" is kept until the feed is opened again");
-        assert_eq!(hub.await.unwrap().len(), 2);
+        assert_eq!(hub.await.unwrap().len(), 3, "no change position kept yet: the newest page is read (K45)");
         for _ in 0..200 {
             if !e.feed_timeline(&key).unwrap().loading {
                 break;
@@ -1352,26 +1365,6 @@ mod open_tests {
     }
 
     #[tokio::test]
-    async fn with_no_older_edge_yet_loading_older_reads_back_from_the_newest_until_it_passes_the_cache() {
-        let e = test_engine();
-        let (url, hub) = mock_hub(vec![
-            (200, json!({ "posts": [page_post(5, false), page_post(6, false), page_post(7, false)], "more": 4, "more_unread": 0, "before_cursor": "B5" })),
-            (200, json!({ "posts": [page_post(3, true), page_post(4, true)], "more": 0, "more_unread": 0 })),
-        ])
-        .await;
-        attach_hub(&e, &url, true);
-        let key = subscribed(&e, &url, &[delivered(5), delivered(6), delivered(7)]);
-        let did = e.feed_load_older(&key).await.unwrap();
-        assert_eq!((did.added, did.were_unread), (2, 0));
-        let seen = hub.await.unwrap();
-        assert_eq!((seen[0].body.get("cursor"), seen[1].body["cursor"].as_str()), (None, Some("B5")));
-        let t = e.feed_timeline(&key).unwrap();
-        assert_eq!(t.posts.iter().map(|p| p.seq.as_str()).collect::<Vec<_>>(), ["3", "4", "5", "6", "7"]);
-        assert_eq!((t.older, e.feeds().unwrap()[0].unread), (0, 0), "the read marked the delivered posts it returned");
-        e.shutdown();
-    }
-
-    #[tokio::test]
     async fn unsubscribing_keeps_the_feed_listed_and_removing_a_subscribed_one_unsubscribes_too() {
         let e = test_engine();
         let (url, hub) = mock_hub(vec![
@@ -1422,27 +1415,172 @@ mod open_tests {
         e.shutdown();
     }
 
-    /// Finding 2: a window delivery built with more posts than one walk
-    /// covers keeps walking through the cached range in larger pages until a
-    /// page passes the oldest cached post, also once an edge is known.
+    // ---- K45 (what the window shows from cached posts) and K48 (a subscribed feed's edge)
+
+    fn head_at(mode: &str, at: &str, changes: &str) -> serde_json::Value {
+        let mut h = head(true, mode, "2", at);
+        h["changes"] = json!(changes);
+        h
+    }
+
+    fn seqs_of(e: &Engine, key: &str) -> Vec<String> {
+        e.feed_timeline(key).unwrap().posts.iter().map(|p| p.seq.clone()).collect()
+    }
+
+    /// K45: the change position decides whether the copy is current, not the
+    /// head: a withdrawal moves it and leaves the head alone.
     #[tokio::test]
-    async fn loading_older_walks_through_a_large_delivered_cache_in_larger_pages() {
+    async fn a_post_withdrawn_inside_the_newest_page_is_gone_at_the_next_open_though_the_head_did_not_move() {
         let e = test_engine();
-        let run = |lo: u64, hi: u64, before: Option<&str>| {
-            let posts: Vec<serde_json::Value> = (lo..=hi).map(|n| page_post(n, true)).collect();
-            json!({ "posts": posts, "more": lo - 1, "more_unread": 0, "before_cursor": before })
-        };
-        let (url, hub) = mock_hub(vec![(200, run(145, 400, Some("B145"))), (200, run(69, 144, Some("B69")))]).await;
+        let (url, hub) = mock_hub(vec![
+            (200, head_at("off", "3", "M1")),
+            (200, json!({ "posts": [page_post(1, true), page_post(2, true), page_post(3, true)], "more": 0, "more_unread": 0 })),
+            (200, visit("p3")),
+            (200, head_at("off", "3", "M2")),
+            (200, json!({ "posts": [page_post(1, true), page_post(3, true)], "more": 0, "more_unread": 0 })),
+            (200, visit("p3")),
+        ])
+        .await;
         attach_hub(&e, &url, true);
-        let delivered: Vec<serde_json::Value> = (101..=400).map(delivered).collect();
-        let key = subscribed(&e, &url, &delivered);
-        let did = e.feed_load_older(&key).await.unwrap();
-        assert_eq!(did.added, 32, "69 to 100");
+        let key = listed(&e, &url);
+        e.feed_refresh(ID, "build").await.unwrap();
+        assert_eq!(seqs_of(&e, &key), ["1", "2", "3"]);
+        e.feed_refresh(ID, "build").await.unwrap();
+        assert_eq!(seqs_of(&e, &key), ["1", "3"], "2 was withdrawn: the page is the hub's word for its range");
+        assert_eq!(hub.await.unwrap().len(), 6);
+        e.shutdown();
+    }
+
+    /// K45: when the newest page joins the cached posts, one more page reads
+    /// the window's posts below it (as many as it holds there); a post
+    /// withdrawn there leaves, and the window keeps its other posts.
+    #[tokio::test]
+    async fn a_post_withdrawn_below_the_newest_page_is_gone_at_the_next_open_after_a_change() {
+        let e = test_engine();
+        let (url, hub) = mock_hub(vec![
+            (200, head_at("off", "6", "M4")),
+            (200, json!({ "posts": [page_post(5, true), page_post(6, false)], "more": 3, "more_unread": 0, "before_cursor": "B5" })),
+            (200, json!({ "posts": [page_post(1, true), page_post(3, true), page_post(4, true)], "more": 0, "more_unread": 0, "newer": 2, "newer_unread": 0 })),
+            (200, visit("p6")),
+        ])
+        .await;
+        attach_hub(&e, &url, true);
+        let key = listed(&e, &url);
+        cache(&e, &[page_post(1, true), page_post(2, true), page_post(3, true), page_post(4, true), page_post(5, true)]);
+        e.feed_refresh(ID, "build").await.unwrap();
         let seen = hub.await.unwrap();
-        let asked: Vec<_> = seen.iter().map(|s| (s.body.get("cursor").cloned(), s.body["limit"].clone())).collect();
-        assert_eq!(asked, [(None, json!(256)), (Some(json!("B145")), json!(76))], "the hub's maximum, then what lies below the edge and a page");
+        assert_eq!(seen[2].body, json!({ "hub_id": ID, "feed_id": "build", "cursor": "B5", "limit": 4 }), "the window held 1 to 4 below the page");
+        assert_eq!(seqs_of(&e, &key), ["1", "3", "4", "5", "6"], "2 was withdrawn; the rest stay where they were");
         let t = e.feed_timeline(&key).unwrap();
-        assert_eq!((t.posts.len(), t.older), (332, 68));
+        assert_eq!((t.older, t.unread_behind), (0, 0), "the second page is the older edge");
+        e.shutdown();
+    }
+
+    /// K45: a kept change position that the hub still has reads nothing; a
+    /// change of this account's blocks on that hub forgets it.
+    #[tokio::test]
+    async fn the_same_change_position_reads_nothing_and_a_change_of_blocks_forgets_it() {
+        let e = test_engine();
+        let page = json!({ "posts": [page_post(1, true), page_post(2, true)], "more": 0, "more_unread": 0 });
+        let (url, hub) = mock_hub(vec![
+            (200, head_at("off", "2", "M1")),
+            (200, page.clone()),
+            (200, visit("p2")),
+            (200, head_at("off", "2", "M1")),
+            (200, visit("p2")),
+            (200, head_at("off", "2", "M1")),
+            (200, page),
+            (200, visit("p2")),
+        ])
+        .await;
+        attach_hub(&e, &url, true);
+        listed(&e, &url);
+        e.feed_refresh(ID, "build").await.unwrap();
+        e.feed_refresh(ID, "build").await.unwrap();
+        e.hub_said_blocks(&url, Some(&["blocked.000001".to_string()]), None).unwrap();
+        e.feed_refresh(ID, "build").await.unwrap();
+        let lines: Vec<String> = hub.await.unwrap().iter().map(|s| s.line.split_whitespace().nth(1).unwrap_or("").split('?').next().unwrap_or("").to_owned()).collect();
+        assert_eq!(lines, [
+            "/api/feeds/resolve", "/api/feeds/read", "/api/feeds/mark_read",
+            "/api/feeds/resolve", "/api/feeds/mark_read",
+            "/api/feeds/resolve", "/api/feeds/read", "/api/feeds/mark_read",
+        ].map(|l| l.to_owned()));
+        e.shutdown();
+    }
+
+    /// K45: the window starts again when it holds a skipped stretch below the newest page.
+    #[tokio::test]
+    async fn a_window_with_a_skipped_stretch_below_the_newest_page_starts_again() {
+        let e = test_engine();
+        let (url, hub) = mock_hub(vec![
+            (200, head_at("off", "20", "M9")),
+            (200, json!({ "posts": [page_post(19, true), page_post(20, true)], "more": 18, "more_unread": 0, "before_cursor": "B19" })),
+            (200, visit("p20")),
+        ])
+        .await;
+        attach_hub(&e, &url, true);
+        let key = listed(&e, &url);
+        let page = |posts: Vec<serde_json::Value>, cursor: &str, unread_cursor: Option<&str>| -> crate::hub_feeds::FeedReadPage {
+            serde_json::from_value(json!({ "posts": posts, "more": 10, "more_unread": 0, "before_cursor": cursor, "unread_cursor": unread_cursor })).unwrap()
+        };
+        let me = e.me().address();
+        e.store.put_newest_page(ID, "build", &page(vec![page_post(18, true), page_post(19, true)], "B18", Some("U5")), &me).unwrap();
+        e.store.put_older_page(ID, "build", &page(vec![page_post(4, false), page_post(5, false)], "B4", None), &me).unwrap();
+        e.store.with_gap_for_test(ID, "build", 18, 5, "B18");
+        e.feed_refresh(ID, "build").await.unwrap();
+        hub.await.unwrap();
+        assert_eq!(seqs_of(&e, &key), ["19", "20"], "the older stretches left the cache");
+        e.shutdown();
+    }
+
+    /// K48: a subscribed feed with no older edge takes it from `subscribe`
+    /// with `limit: 0` (it changes nothing, marks nothing), after `resolve`
+    /// says it is still subscribed; it isn't read from the newest page, and an
+    /// empty window loads its first older page.
+    #[tokio::test]
+    async fn a_subscribed_feed_without_an_edge_takes_it_from_a_limit_0_subscribe_and_an_empty_window_loads_a_page() {
+        let e = test_engine();
+        let (url, hub) = mock_hub(vec![
+            (200, head_at("subscribe", "5", "M3")),
+            (200, json!({ "posts": [], "more": 5, "more_unread": 2, "before_cursor": "B6" })),
+            (200, json!({ "posts": [page_post(4, false), page_post(5, false)], "more": 3, "more_unread": 0, "before_cursor": "B4" })),
+            (200, visit("p5")),
+        ])
+        .await;
+        attach_hub(&e, &url, true);
+        let key = subscribed(&e, &url, &[]);
+        e.feed_refresh(ID, "build").await.unwrap();
+        let seen = hub.await.unwrap();
+        assert!(seen[1].line.starts_with("POST /api/feeds/subscribe "), "{}", seen[1].line);
+        assert_eq!(seen[1].body, json!({ "hub_id": ID, "feed_id": "build", "limit": 0 }));
+        assert!(seen[1].headers.contains("idempotency-key:"), "subscribe takes its retry key in the header (K16)");
+        assert_eq!(seen[2].body, json!({ "hub_id": ID, "feed_id": "build", "cursor": "B6" }));
+        assert_eq!(seqs_of(&e, &key), ["4", "5"]);
+        let t = e.feed_timeline(&key).unwrap();
+        assert_eq!((t.older, t.unread_behind), (3, 0));
+        assert_eq!(e.store.feed_ops_held().unwrap(), 0);
+        e.shutdown();
+    }
+
+    /// K48: loading older on a subscribed feed that delivery built: the edge
+    /// from a limit 0 subscribe, then one ordinary page from it; nothing is
+    /// read from the newest page.
+    #[tokio::test]
+    async fn loading_older_on_a_delivered_window_takes_the_edge_from_subscribe_then_reads_from_it() {
+        let e = test_engine();
+        let (url, hub) = mock_hub(vec![
+            (200, head_at("subscribe", "7", "M3")),
+            (200, json!({ "posts": [], "more": 4, "more_unread": 1, "before_cursor": "B5" })),
+            (200, json!({ "posts": [page_post(1, true), page_post(2, true), page_post(3, true), page_post(4, false)], "more": 0, "more_unread": 0 })),
+        ])
+        .await;
+        attach_hub(&e, &url, true);
+        let key = subscribed(&e, &url, &[delivered(5), delivered(6), delivered(7)]);
+        let did = e.feed_load_older(&key).await.unwrap();
+        assert_eq!((did.added, did.were_unread), (4, 1));
+        let lines: Vec<String> = hub.await.unwrap().iter().map(|s| s.line.split_whitespace().nth(1).unwrap_or("").split('?').next().unwrap_or("").to_owned()).collect();
+        assert_eq!(lines, ["/api/feeds/resolve", "/api/feeds/subscribe", "/api/feeds/read"].map(|l| l.to_owned()));
+        assert_eq!(seqs_of(&e, &key), ["1", "2", "3", "4", "5", "6", "7"]);
         e.shutdown();
     }
 }
