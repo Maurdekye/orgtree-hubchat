@@ -95,3 +95,32 @@ test("the feed on screen is in the list even before it was listed", () => {
   const opened = feed("design-review", { listed: false, sort_at: at(58) });
   assert.deepEqual(keys(list({ chats: [chat(BOB, 41)], feeds: [opened], open: opened.key }).rows), [opened.key, BOB]);
 });
+
+// ---------------------------------------------------------------- what a feed row says (lib/feedList.ts)
+import { FEED_POST_REMOVED, feedRowView } from "../src/lib/feedList.ts";
+
+test("a feed row: name or #slug, the last post as \"sender: text\", the time; an inspected row as you left it", () => {
+  const names: Record<string, string> = { [BOB]: "Bob" };
+  const name = (a: string) => names[a] ?? a;
+  const last = (o: Partial<NonNullable<Feed["last"]>> = {}) => ({ post_id: "p1", from: BOB, preview: "Receipts done", files: 0, at: at(52), removed: false, outgoing: false, ...o });
+  const sub = feedRowView(feed("shop-app", { name: "Shop app", state: "subscribed", sort_at: at(52), last: last() }), name);
+  assert.deepEqual(sub, { name: "Shop app", sender: "Bob", text: "Receipts done", muted: false, time: at(52), state: "subscribed" });
+  assert.equal(feedRowView(feed("release-notes", { last: last({ from: "docs.x.123456" }), sort_at: at(5) }), name).name, "#release-notes");
+  assert.equal(feedRowView(feed("release-notes", { last: last({ from: "docs.x.123456" }), sort_at: at(5) }), name).sender, "docs.x.123456", "a sender the directory doesn't name shows its address");
+  // inspected: the time you last read it, not the post's
+  const insp = feedRowView(feed("release-notes", { state: "inspecting", sort_at: at(30), last: last({ at: at(5) }) }), name);
+  assert.equal(insp.time, at(30));
+  assert.equal(insp.state, "inspecting");
+  // your own post reads You:, as in a chat
+  assert.equal(feedRowView(feed("x", { last: last({ outgoing: true }) }), name).sender, "You");
+  // removed by its author (K24): the view's two words, muted, no sender
+  const gone = feedRowView(feed("x", { last: last({ removed: true, preview: "" }) }), name);
+  assert.deepEqual([gone.sender, gone.text, gone.muted], [null, FEED_POST_REMOVED, true]);
+  assert.equal(FEED_POST_REMOVED, "Post removed");
+  // a post of files only
+  assert.equal(feedRowView(feed("x", { last: last({ preview: "", files: 1 }) }), name).text, "1 file");
+  assert.equal(feedRowView(feed("x", { last: last({ preview: "", files: 3 }) }), name).text, "3 files");
+  // nothing yet
+  const none = feedRowView(feed("x", { sort_at: at(1) }), name);
+  assert.deepEqual([none.sender, none.text, none.muted, none.time], [null, "No posts yet", true, at(1)]);
+});
