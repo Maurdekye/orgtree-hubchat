@@ -207,6 +207,47 @@ pub enum Event {
         done: u64,
         total: u64,
     },
+    /// Upload or download progress for one feed file (Mail hub 2.11.0 feeds):
+    /// the window's `transfer` event with the feed's key, `message_id` being
+    /// the post's id and `local_id` the file's (`FeedFile.local_id`).
+    #[serde(rename = "transfer")]
+    FeedTransfer {
+        local_id: String,
+        message_id: String,
+        upload: bool,
+        done: u64,
+        total: u64,
+        feed: String,
+    },
+    /// The feed list changed (engine_feeds): a feed joined or left, or its
+    /// state, name, picture, unread count or last post changed.
+    Feeds,
+    /// A feed's posts or numbers changed: the window re-reads its timeline.
+    /// `full`: rows may have changed anywhere (a reset or rebuild).
+    Feed {
+        key: String,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        full: bool,
+    },
+    /// New posts in a subscribed feed that may notify (the shell decides by
+    /// the notification settings, DND and what is on screen). `count` > 1:
+    /// one summary; `catch_up`: what came while Hubchat was off, at most one
+    /// per feed. Never for own posts, reactions, removals, names, pictures,
+    /// mentions or a subscribe's backlog.
+    FeedIncoming {
+        owner: String,
+        key: String,
+        post_id: String,
+        from: String,
+        count: u64,
+        preview: String,
+        quiet: bool,
+        catch_up: bool,
+    },
+    /// The hub's operator removed a feed (410 / `gone`). Said once.
+    FeedGone { key: String },
+    /// An answer `feedRefs` gave changed: the window re-asks for its chips.
+    FeedRefs,
 }
 
 /// The platform side: events, opening picked files, where downloads go.
@@ -4365,6 +4406,8 @@ mod engine_blocks;
 
 #[path = "engine_threads.rs"]
 mod engine_threads;
+#[path = "engine_feeds.rs"]
+pub mod engine_feeds;
 
 #[path = "engine_reactions.rs"]
 mod engine_reactions;

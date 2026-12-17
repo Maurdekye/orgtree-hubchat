@@ -1,0 +1,99 @@
+//! Feeds (Hubchat 1.9.0, Mail hub 2.11.0 feature `feeds`; the team's
+//! feeds-data-model.md rev 3, contract A1-A8 with contract-clarifications.md).
+//! A feed is one open board on one hub, named by the hub's own id and its
+//! slug; its key is `#<hub_id>/<slug>` (`store_feeds::feed_key`).
+//!
+//! **The bridge.** Every feed command the window has (src/api.ts) comes
+//! through `Engine::feed_call` with its Tauri name and arguments, from the
+//! desktop and Android shell (src-tauri commands.rs) and from Hubchat Web's
+//! (crates/hubchat-web shell.rs) alike, so the shells never change as the
+//! core grows. A command whose core is not written yet answers
+//! `"Feeds: <call> isn't built yet."` (`not_built`), never a pretend success.
+
+use serde_json::{json, Value};
+
+use super::Engine;
+use crate::hub_feeds::NEEDS_FEEDS;
+use crate::store::Feed;
+use crate::{Error, Result};
+
+/// Every feed command: its Tauri name and the api.ts call it serves.
+pub const FEED_COMMANDS: &[(&str, &str)] = &[]; // RED: the commands come in the next commit
+
+/// Whether `cmd` is a feed command (the shells route it to `feed_call`).
+pub fn is_feed_command(cmd: &str) -> bool {
+    FEED_COMMANDS.iter().any(|(c, _)| *c == cmd)
+}
+
+/// What a feed command whose core is not written yet answers.
+pub fn not_built(cmd: &str) -> Error {
+    let call = FEED_COMMANDS.iter().find(|(c, _)| *c == cmd).map(|(_, u)| *u).unwrap_or(cmd);
+    Error::Refused(format!("Feeds: {call} isn't built yet."))
+}
+
+impl Engine {
+    /// One feed command from a shell: its Tauri name and its arguments as the
+    /// window sent them. The answer is what api.ts expects, as JSON.
+    pub async fn feed_call(&self, cmd: &str, _args: &Value) -> Result<Value> {
+        match cmd {
+            "hc_feeds" => Ok(json!(self.feeds()?)),
+            _ => Err(not_built(cmd)),
+        }
+    }
+
+    /// Every feed in this device's list, with why its controls are off now
+    /// (a saved hub whose last /healthz had no `feeds`, or a hub that is
+    /// disabled).
+    pub fn feeds(&self) -> Result<Vec<Feed>> {
+        let me = self.me().address();
+        let mut rows = self.store().feeds(&me)?;
+        let hubs = self.store().hubs()?;
+        for f in &mut rows {
+            if f.gone {
+                continue;
+            }
+            let saved = hubs.iter().find(|h| h.url == f.hub);
+            let name = saved.map(|h| h.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| "This hub".into());
+            f.unavailable = match saved {
+                None => Some(format!("{name} isn't one of your hubs any more.")),
+                Some(h) if !h.enabled => Some(format!("{name} is turned off on this device.")),
+                Some(_) if !self.store().hub_feeds(&f.hub)?.1 => Some(format!("{name} {NEEDS_FEEDS}.")),
+                Some(_) => None,
+            };
+        }
+        Ok(rows)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every feed call the window has (src/api.ts) has a command here, and no
+    /// command here lacks its call: the shells route by this list.
+    #[test]
+    fn every_feed_call_of_the_window_has_its_command() {
+        let api = include_str!("../../../src/api.ts");
+        let mut asked: Vec<&str> = api
+            .split("invoke<")
+            .skip(1)
+            .filter_map(|s| s.split("(\"").nth(1).and_then(|t| t.split('"').next()))
+            .filter(|c| c.starts_with("hc_feed") || *c == "hc_find_feeds" || *c == "hc_resolve_feed" || *c == "hc_open_feed")
+            .collect();
+        asked.sort();
+        asked.dedup();
+        let mut known: Vec<&str> = FEED_COMMANDS.iter().map(|(c, _)| *c).collect();
+        known.sort();
+        assert_eq!(asked, known);
+        for (cmd, call) in FEED_COMMANDS {
+            assert!(api.contains(&format!("  {call}: (")), "api.ts has no call {call} for {cmd}");
+        }
+    }
+
+    #[test]
+    fn a_command_not_built_yet_says_so_by_its_call() {
+        assert_eq!(not_built("hc_feed_send").to_string(), "Feeds: feedSend isn't built yet.");
+        assert!(is_feed_command("hc_feed_jump") && is_feed_command("hc_find_feeds"));
+        assert!(!is_feed_command("hc_threads"));
+    }
+}
