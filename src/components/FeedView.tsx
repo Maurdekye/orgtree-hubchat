@@ -15,7 +15,7 @@ import { errText } from "../lib/native";
 import { toast } from "../lib/toast";
 import { openMenu } from "../lib/ctxmenu";
 import { displayName, hubName, kindOf } from "../lib/peers";
-import { getSnap, useFeedTimeline, useSnap } from "../lib/store";
+import { useFeedTimeline, useSnap } from "../lib/store";
 import { useFollowBottom } from "../lib/usefollowbottom";
 import { nextReactionOp } from "../lib/reactions";
 import { recordRecentEmoji } from "../lib/emojiPicker";
@@ -62,6 +62,8 @@ export function FeedView({ feedKey: key, reading, onBack, onLeave, onOpenAddr, o
   const platform = usePlatform();
   const snap = useSnap();
   const hubs = snap.state?.hubs || [];
+  // the address book: the same map until the directory is re-read, so the rows and the quotes' names follow it
+  const byAddr = snap.byAddr;
   const f = snap.feeds.find((x) => x.key === key) ?? null;
   const picSrc = useFeedPicture(f?.key ?? null, f?.picture);
   // a feed that leaves your list while shown is left (onLeave), on both layouts
@@ -258,7 +260,7 @@ export function FeedView({ feedKey: key, reading, onBack, onLeave, onOpenAddr, o
     api.feedDiscardPost(key, m.id).then((said) => { if (said) toast(said); }, (e) => toast(errText(e)));
   }, [key]);
   const openPrivately = useCallback((address: string) => onOpenAddr(address), [onOpenAddr]);
-  const nameOf = useCallback((address: string) => displayName(getSnap().byAddr.get(address), address), []);
+  const nameOf = useCallback((address: string) => displayName(byAddr.get(address), address), [byAddr]);
   // who wrote each post a quote may name: the loaded posts, and the quotes the core sent for posts not loaded
   const fromOf = useRef(new Map<string, string>());
   for (const p of posts) { fromOf.current.set(p.id, p.from); if (p.quote?.from) fromOf.current.set(p.quote.id, p.quote.from); }
@@ -280,42 +282,51 @@ export function FeedView({ feedKey: key, reading, onBack, onLeave, onOpenAddr, o
   }, [posts, msgs, key, me, hubUrl]);
 
   // the rows' feed props: the SAME object per post until its message changes (MessageView is memoized)
-  const bubbles = useRef(new Map<string, { m: Message; b: FeedBubble }>());
+  const bubbles = useRef(new Map<string, { m: Message; b: FeedBubble; quoteFrom: unknown; onPrivate: unknown; removePost: unknown }>());
   const bubbleOf = (p: FeedPost, m: Message): FeedBubble => {
     const had = bubbles.current.get(p.id);
-    if (had && had.m === m) return had.b;
+    if (had && had.m === m && had.quoteFrom === quoteFrom && had.onPrivate === openPrivately && had.removePost === removePost) return had.b;
     const b: FeedBubble = {
       from: p.from, removed: p.removed, quoteFrom,
       onPrivate: openPrivately,
       onRemove: p.outgoing ? removePost : undefined,
       more: p.body_bytes ? { bytes: p.body_bytes, load: () => api.feedBody(key, p.id) } : undefined,
     };
-    bubbles.current.set(p.id, { m, b });
+    bubbles.current.set(p.id, { m, b, quoteFrom, onPrivate: openPrivately, removePost });
     return b;
   };
   const reactCtx = useMemo(() => ({ hubs, pinnedHub: null, blocked: false, lockedClosed: false, leftover: false, threadGone: !!f?.gone, me }), [hubs, f?.gone, me]);
   const canAct = !!f && !f.gone && !f.unavailable;
 
-  const out: React.ReactNode[] = [];
-  if (loadingTop || (tl?.loading && posts.length)) out.push(<div className="tl-older" key="older" aria-label="Loading earlier posts"><span className="spin" /></div>);
-  for (const r of rows) {
-    if (r.k === "divider") {
-      out.push(<button key="divider" className="newmark feed-divider" onClick={loadUnread} data-unread-behind={r.n}><Icon name="arrow_up" />{dividerText(r.n)}</button>);
-    } else if (r.k === "day") {
-      out.push(<DayRow key={"d" + r.t} t={r.t} />);
-    } else if (r.k === "since") {
-      out.push(<div key="since" className="feed-since" data-since={r.n}>{sinceText(r.n)}</div>);
-    } else if (r.k === "skipped") {
-      out.push(<div key={"gap-" + r.above} className="feed-gap" data-skipped-above={r.above}>{SKIPPED_TEXT} · <button onClick={() => showSkipped(r.above)}>Show</button></div>);
-    } else {
-      const p = r.post, m = msgs.get(p.id)!;
-      const c = getSnap().byAddr.get(p.from);
-      out.push(
-        <MessageView key={p.id} m={m} first={r.first} peerName={p.outgoing ? "You" : nameOf(p.from)} peerKind={kindOf(c)} quoted={quotes.get(p.id)} hover={platform === "desktop"}
-          reactCtx={reactCtx} feed={bubbleOf(p, m)} onReply={reply} onReact={canAct ? react : undefined} onDelete={discardPost} onJump={jump} onOpenAddr={onOpenAddr} onOpenFeed={onOpenFeed} onContactInfo={onContactInfo} />,
-      );
+  // the rows, built once per change of what they show, as Conversation's msgRows: a fresh list of every row on each
+  // keystroke (the box's draft is a new snapshot) lagged (user 2026-11-23). Names and kinds follow the address book.
+  const older = loadingTop || !!(tl?.loading && posts.length);
+  const desktop = platform === "desktop";
+  const out = useMemo(() => {
+    const out: React.ReactNode[] = [];
+    if (older) out.push(<div className="tl-older" key="older" aria-label="Loading earlier posts"><span className="spin" /></div>);
+    for (const r of rows) {
+      if (r.k === "divider") {
+        out.push(<button key="divider" className="newmark feed-divider" onClick={loadUnread} data-unread-behind={r.n}><Icon name="arrow_up" />{dividerText(r.n)}</button>);
+      } else if (r.k === "day") {
+        out.push(<DayRow key={"d" + r.t} t={r.t} />);
+      } else if (r.k === "since") {
+        out.push(<div key="since" className="feed-since" data-since={r.n}>{sinceText(r.n)}</div>);
+      } else if (r.k === "skipped") {
+        out.push(<div key={"gap-" + r.above} className="feed-gap" data-skipped-above={r.above}>{SKIPPED_TEXT} · <button onClick={() => showSkipped(r.above)}>Show</button></div>);
+      } else {
+        const p = r.post, m = msgs.get(p.id)!;
+        const c = byAddr.get(p.from);
+        out.push(
+          <MessageView key={p.id} m={m} first={r.first} peerName={p.outgoing ? "You" : displayName(c, p.from)} peerKind={kindOf(c)} quoted={quotes.get(p.id)} hover={desktop}
+            reactCtx={reactCtx} feed={bubbleOf(p, m)} onReply={reply} onReact={canAct ? react : undefined} onDelete={discardPost} onJump={jump} onOpenAddr={onOpenAddr} onOpenFeed={onOpenFeed} onContactInfo={onContactInfo} />,
+        );
+      }
     }
-  }
+    return out;
+  // bubbleOf keeps each post's feed prop in a ref, new when its message or a handler it holds changes: those are listed
+  }, [older, rows, msgs, byAddr, quotes, desktop, reactCtx, canAct, reply, react, discardPost, jump, onOpenAddr, onOpenFeed, onContactInfo,
+    loadUnread, showSkipped, quoteFrom, openPrivately, removePost, key]);
 
   // ------------------------------------------------------------ header, jump controls, box
   const up = upJump(unreadBehind);

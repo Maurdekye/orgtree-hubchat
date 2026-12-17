@@ -23,7 +23,7 @@ import { mentionReach, mentionWireToken } from "../lib/mentions";
 import { useLocalOrgtree } from "../lib/localOrgtree";
 import { chipMention, chipOpen, chipOpenLabel, chipThread, orefContext, orgMenuEntry } from "../lib/orgtreeRefs";
 import { attachmentMenu } from "../lib/attachmentActions";
-import { discardLocal, isLocalId, retryLocal, useSnap, useTransfer } from "../lib/store";
+import { discardLocal, isLocalId, retryLocal, useContact, useHubs, useSnap, useTransfer } from "../lib/store";
 import { UNSEND_LABEL } from "../lib/cancelsend";
 import { canForward, forwardHead, forwardLabel } from "../lib/forward";
 import { toast } from "../lib/toast";
@@ -181,11 +181,11 @@ export const REMOVED_POST = "Post removed";
 export const QUOTE_UNAVAILABLE = "Original post is not available";
 
 /** The sender's line over a run of a feed's posts: their avatar at 24 px and their name, as their contact row draws them;
- *  a click or a right-click offers what a contact offers, "Message privately" first. Reads the store only when mounted. */
+ *  a click or a right-click offers what a contact offers, "Message privately" first. Reads only its contact and the hubs from
+ *  the store, so a keystroke (a new snapshot for the drafts) doesn't render it again. */
 function SenderLine({ address, onPrivate, onContactInfo }: { address: string; onPrivate?: (a: string) => void; onContactInfo?: (a: string) => void }) {
-  const snap = useSnap();
-  const c = snap.byAddr.get(address);
-  const hubs = snap.state?.hubs || [];
+  const c = useContact(address);
+  const hubs = useHubs();
   const name = displayName(c, address);
   const menu = (e: MouseEvent<HTMLElement>) => {
     e.preventDefault(); e.stopPropagation();

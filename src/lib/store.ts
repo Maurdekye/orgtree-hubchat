@@ -7,7 +7,7 @@ import { typingTracker } from "./typing";
 export { TYPING_WINDOW_MS } from "./typing";
 import { forgetDraftAnswers } from "./answers";
 import { forgetSketches } from "./sketch";
-import { api, type ChatSummary, type Contact, type Feed, type FeedTimeline, type HcEvent, type Message, type NewOutgoing, type OlderPage, type SendRoute, type State, type Thread, type TransferView } from "../api";
+import { api, type ChatSummary, type Contact, type Feed, type FeedTimeline, type HcEvent, type HubStatus, type Message, type NewOutgoing, type OlderPage, type SendRoute, type State, type Thread, type TransferView } from "../api";
 import {
   beginSendDraftCaptures,
   clearAllOutgoingDraftCaptures,
@@ -198,6 +198,15 @@ export function useFeedTimeline(key: string | null): FeedTimeline | null {
   }, [key, tick]);
   return key && t?.key === key ? t.tl : null;
 }
+
+// Narrow reads for components drawn once per row (a feed's sender line): each renders again only when what it shows
+// changes, not on every change of the snapshot (a keystroke sets the drafts: rows that re-rendered per key lagged,
+// user 2026-11-23). Each hands out the SAME value until its part is re-read.
+const NO_HUB_STATUS: HubStatus[] = [];
+/** One contact of the address book; undefined for an address it doesn't hold. */
+export function useContact(address: string): Contact | undefined { return useSyncExternalStore(subscribe, () => snap.byAddr.get(address)); }
+/** The hubs as the state has them (`State.hubs`). */
+export function useHubs(): HubStatus[] { return useSyncExternalStore(subscribe, () => snap.state?.hubs ?? NO_HUB_STATUS); }
 
 /** Where a chat's messages go (the hub picker), re-read when the chat, the
  *  hubs or the directory change. */
