@@ -5,6 +5,7 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { api, type Attachment, type Message } from "../api";
 import { errText } from "./native";
+import { attPreview } from "./attops";
 import { toast } from "./toast";
 import { scanSketch } from "./sketch";
 
@@ -28,7 +29,7 @@ function preview(m: Message, a: Attachment): Promise<{ url: string; blob: Blob }
   const k = m.id + "/" + a.local_id;
   let p = urls.get(k);
   if (p) { urls.delete(k); urls.set(k, p); return p; } // most recently used last
-  p = api.attachmentPreview(m.id, a.local_id).then((buf) => {
+  p = attPreview(m, a).then((buf) => {
     // a sketch made in Hubchat carries its shapes: noted here, from the bytes already in hand (lib/sketch.ts)
     scanSketch(k, a.name, new Uint8Array(buf));
     const blob = new Blob([buf], { type: MIME[ext(a.name)] });

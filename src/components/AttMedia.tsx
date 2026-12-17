@@ -6,7 +6,8 @@
 // player lets go of its file and comes back paused: it never plays on its own. The file row below keeps Download,
 // Open and progress. The bytes come through hcmedia (lib/media.ts), never a download.
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { api, type Attachment, type Message } from "../api";
+import type { Attachment, Message } from "../api";
+import { attMediaUrl } from "../lib/attops";
 import {
   blurEditableForMediaControl,
   createAttMediaLifecycle,
@@ -21,7 +22,7 @@ import { MEDIA_MAX_BYTES, NOT_SUPPORTED, TOO_BIG, UNAVAILABLE, mediaFormat } fro
 export function AttMedia({ a, m, fallback }: { a: Attachment; m: Message; fallback: ReactNode }) {
   const format = mediaFormat(a.name);
   const kind = format?.[0] ?? "video";
-  const src = format ? api.mediaUrl(m.id, a.local_id) : null;
+  const src = format ? attMediaUrl(m, a) : null;
   const tooBig = a.bytes > MEDIA_MAX_BYTES;
   const [error, setError] = useState("");
   const [onScreen, setOnScreen] = useState(typeof IntersectionObserver === "undefined");

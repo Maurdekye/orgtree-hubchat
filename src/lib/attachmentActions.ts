@@ -1,9 +1,10 @@
 // Shared by chat attachments and Contact info's file list.
-import { api, isWeb, type Attachment, type Message } from "../api";
+import { isWeb, type Attachment, type Message } from "../api";
+import { attCancel, attCanRemove, attDownload, attOpen, attRemove, attRetrySend } from "./attops";
 import type { MenuEntry } from "./ctxmenu";
 import { closeImage, copyImage, openImage, previewable } from "./images";
 import { openSketch, sketchAction } from "./sketchOpen";
-import { errText, openAttachment } from "./native";
+import { errText } from "./native";
 import { attView } from "./peers";
 import { toast } from "./toast";
 
@@ -28,14 +29,14 @@ export function attachmentMenu(m: Message, a: Attachment, platform: "desktop" | 
       out.push({ label: act === "edit" ? "Edit sketch" : "Sketch on it", icon: "edit", run: () => void openSketch(m, a, leave) });
     }
   }
-  if (v.download) out.push({ label: "Download", icon: "download", run: () => run(api.download(m.id, a.local_id)) });
-  if (v.retry === "download") out.push({ label: "Retry download", icon: "refresh", run: () => run(api.download(m.id, a.local_id)) });
-  if (v.retry === "send") out.push({ label: "Retry upload", icon: "refresh", run: () => run(api.retry(m.id)) });
+  if (v.download) out.push({ label: "Download", icon: "download", run: () => run(attDownload(m, a)) });
+  if (v.retry === "download") out.push({ label: "Retry download", icon: "refresh", run: () => run(attDownload(m, a)) });
+  if (v.retry === "send") out.push({ label: "Retry upload", icon: "refresh", run: () => run(attRetrySend(m)) });
   if (localAttachment(m, a)) {
-    out.push({ label: "Open", icon: "open_in_new", run: () => run(openAttachment(m.id, a.local_id, false)) });
-    if (platform === "desktop" && !isWeb) out.push({ label: "Show in folder", icon: "folder", run: () => run(openAttachment(m.id, a.local_id, true)) });
+    out.push({ label: "Open", icon: "open_in_new", run: () => run(attOpen(m, a, false)) });
+    if (platform === "desktop" && !isWeb) out.push({ label: "Show in folder", icon: "folder", run: () => run(attOpen(m, a, true)) });
   }
-  if (v.cancel) out.push({ label: m.outgoing && !a.download ? "Cancel upload" : "Cancel download", icon: "close", run: () => run(api.cancelTransfer(a.local_id)) });
-  if (m.outgoing && m.state === "failed" && !a.download) out.push({ label: "Remove file", icon: "close", run: () => run(api.removeAttachment(m.id, a.local_id)) });
+  if (v.cancel) out.push({ label: m.outgoing && !a.download ? "Cancel upload" : "Cancel download", icon: "close", run: () => run(attCancel(m, a)) });
+  if (m.outgoing && m.state === "failed" && !a.download && attCanRemove(m)) out.push({ label: "Remove file", icon: "close", run: () => run(attRemove(m, a)) });
   return out;
 }

@@ -4,15 +4,16 @@
 // it). Without a preview (too big, gone from the hub, none fetched) the
 // file card shows instead.
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode, type WheelEvent as ReactWheelEvent } from "react";
-import { api, isWeb, type Attachment, type Message } from "../api";
+import { isWeb, type Attachment, type Message } from "../api";
+import { attCancel, attDownload, attMessage, attOnChange, attOpen } from "../lib/attops";
 import { bytes } from "../lib/format";
 import { Icon } from "../lib/icons";
 import { attachmentMenu } from "../lib/attachmentActions";
 import { closeMenu, menuIsOpen, openMenu } from "../lib/ctxmenu";
 import { closeImage, openImage, usePreview, useShownImage } from "../lib/images";
-import { errText, openAttachment, openFile } from "../lib/native";
+import { errText, openFile } from "../lib/native";
 import { attView } from "../lib/peers";
-import { onChatChange, useTransfer } from "../lib/store";
+import { useTransfer } from "../lib/store";
 import { toast } from "../lib/toast";
 import { useHasBox, useSketchOf } from "../lib/sketch";
 import { openSketch } from "../lib/sketchOpen";
@@ -45,7 +46,7 @@ export function AttImage({ a, m, fallback }: { a: Attachment; m: Message; fallba
           {v.bar != null ? <span className="att-bar"><i style={{ width: v.bar + "%" }} /></span> : null}
         </span>
       ) : null}
-      {v.cancel ? <button className="icon-btn att-x" title={m.outgoing && !a.download ? "Cancel upload" : "Cancel download"} aria-label="Cancel" onClick={(e) => { e.stopPropagation(); api.cancelTransfer(a.local_id).catch(() => {}); }}><Icon name="close" /></button> : null}
+      {v.cancel ? <button className="icon-btn att-x" title={m.outgoing && !a.download ? "Cancel upload" : "Cancel download"} aria-label="Cancel" onClick={(e) => { e.stopPropagation(); attCancel(m, a).catch(() => {}); }}><Icon name="close" /></button> : null}
     </div>
   );
 }
@@ -63,12 +64,12 @@ function Viewer({ m, a }: { m: Message; a: Attachment }) {
   const [requesting, setRequesting] = useState(false);
   useEffect(() => {
     let live = true;
-    const refresh = () => { void api.message(m.id).then((message) => {
+    const refresh = () => { void attMessage(m).then((message) => {
       const next = message?.attachments.find((x) => x.local_id === a.local_id);
       if (live && next) setCurrent(next);
     }, () => {}); };
     refresh();
-    const off = onChatChange(m.peer, refresh);
+    const off = attOnChange(m, refresh);
     return () => { live = false; off(); };
   }, [m.id, m.peer, a.local_id]);
   const progress = useTransfer(current.local_id);
@@ -170,9 +171,9 @@ function Viewer({ m, a }: { m: Message; a: Attachment }) {
 
   const download = () => {
     setRequesting(true);
-    api.download(m.id, a.local_id).catch((e) => toast("Download failed: " + errText(e))).finally(() => setRequesting(false));
+    attDownload(m, a).catch((e) => toast("Download failed: " + errText(e))).finally(() => setRequesting(false));
   };
-  const open = (reveal: boolean) => openAttachment(m.id, a.local_id, reveal).catch((e) => toast(errText(e)));
+  const open = (reveal: boolean) => attOpen(m, a, reveal).catch((e) => toast(errText(e)));
   const fromHere = m.outgoing && a.source && !a.source.startsWith("content://") && platform === "desktop" ? a.source : null;
   const actions = m.outgoing && a.source && !current.download
     ? (fromHere ? <button className="link" onClick={() => openFile(fromHere).catch((e) => toast(errText(e)))}>Open</button> : null)

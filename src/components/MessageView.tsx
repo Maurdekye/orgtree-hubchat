@@ -7,7 +7,8 @@ import { api, isWeb, type Attachment, type HubStatus, type Message } from "../ap
 import { Icon, iconHTML } from "../lib/icons";
 import { fullWhen, isLong, ms, num, time } from "../lib/format";
 import { esc, md } from "../lib/md";
-import { copyText, errText, openAttachment, openFile, openLink } from "../lib/native";
+import { copyText, errText, openFile, openLink } from "../lib/native";
+import { attCancel, attCanRemove, attDownload, attOpen, attRemove, attRetrySend } from "../lib/attops";
 import { attView, displayName, kindBase, kindInfo, msgTime, preview, tickInfo, type Kind } from "../lib/peers";
 import { contactEntries, copyMentionEntry } from "./ChatList";
 import { foldAt, replyIds } from "../lib/replies";
@@ -55,12 +56,12 @@ function FileCard({ a, m }: { a: Attachment; m: Message }) {
   const platform = usePlatform();
   const prog = useTransfer(a.local_id);
   const v = attView(a, m, prog && (a.state === "uploading" || a.state === "downloading") ? prog : undefined);
-  const remove = m.outgoing && m.state === "failed" && !a.download && !isLocalId(m.id);
-  const download = () => api.download(m.id, a.local_id).catch((e) => toast("Download failed: " + errText(e)));
+  const remove = m.outgoing && m.state === "failed" && !a.download && !isLocalId(m.id) && attCanRemove(m);
+  const download = () => attDownload(m, a).catch((e) => toast("Download failed: " + errText(e)));
   const click = () => {
     if (v.download || v.retry === "download") void download();
-    else if (v.retry === "send") api.retry(m.id).catch((e) => toast(errText(e)));
-    else if (v.open && a.local_path) openAttachment(m.id, a.local_id, false).catch((e) => toast(errText(e)));
+    else if (v.retry === "send") attRetrySend(m).catch((e) => toast(errText(e)));
+    else if (v.open && a.local_path) attOpen(m, a, false).catch((e) => toast(errText(e)));
     else if (m.outgoing && a.source && v.st === "local" && !a.source.startsWith("content://")) openFile(a.source).catch(() => {});
   };
   const sub = v.sub + (v.retry ? " · Retry" : "");
@@ -70,12 +71,12 @@ function FileCard({ a, m }: { a: Attachment; m: Message }) {
       <span className="att-t">
         <span className="att-n">{a.name}</span>
         <span className="att-s" title={sub}>{sub}</span>
-        {remove ? <button className="link" onClick={(e) => { e.stopPropagation(); api.removeAttachment(m.id,a.local_id).catch(err=>toast(errText(err))); }}>Remove file</button> : null}
+        {remove ? <button className="link" onClick={(e) => { e.stopPropagation(); attRemove(m, a).catch(err=>toast(errText(err))); }}>Remove file</button> : null}
         {v.bar != null ? <span className="att-bar"><i style={{ width: v.bar + "%" }} /></span> : null}
-        {v.open && a.local_path && platform === "desktop" && !isWeb ? <button className="link" style={{ fontSize: 12, alignSelf: "flex-start", marginTop: 2 }} onClick={(e) => { e.stopPropagation(); openAttachment(m.id, a.local_id, true).catch((err) => toast(errText(err))); }}>Show in folder</button> : null}
+        {v.open && a.local_path && platform === "desktop" && !isWeb ? <button className="link" style={{ fontSize: 12, alignSelf: "flex-start", marginTop: 2 }} onClick={(e) => { e.stopPropagation(); attOpen(m, a, true).catch((err) => toast(errText(err))); }}>Show in folder</button> : null}
       </span>
       {v.download ? <span className="att-dl"><Icon name="download" /></span> : null}
-      {v.cancel ? <button className="att-x" title={m.outgoing && !a.download ? "Cancel upload" : "Cancel download"} onClick={(e) => { e.stopPropagation(); api.cancelTransfer(a.local_id).catch(e => toast(errText(e))); }}><Icon name="close" /></button> : null}
+      {v.cancel ? <button className="att-x" title={m.outgoing && !a.download ? "Cancel upload" : "Cancel download"} onClick={(e) => { e.stopPropagation(); attCancel(m, a).catch(e => toast(errText(e))); }}><Icon name="close" /></button> : null}
     </div>
   );
 }
@@ -670,7 +671,7 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
     if (translated !== null) items.push({ label: toggleLabel, icon: "translate", run: () => toggleOriginal(m.id) });
     items.push({ label: "Message info", icon: "info", run: () => onInfo(m) });
     if (canCancel && onCancel) items.push("sep", { label: UNSEND_LABEL, icon: "undo", bad: true, run: () => onCancel(m) });
-    if (failed) items.push("sep", { label: "Retry", icon: "refresh", run: () => (local ? retryLocal(m.id) : void api.retry(m.id).catch((er) => toast(errText(er)))) }, local ? { label: "Discard", icon: "delete", bad: true, run: () => discardLocal(m.id) } : { label: "Delete", icon: "delete", bad: true, run: () => onDelete(m) });
+    if (failed) items.push("sep", { label: "Retry", icon: "refresh", run: () => (local ? retryLocal(m.id) : void attRetrySend(m).catch((er) => toast(errText(er)))) }, local ? { label: "Discard", icon: "delete", bad: true, run: () => discardLocal(m.id) } : { label: "Delete", icon: "delete", bad: true, run: () => onDelete(m) });
     const menuReactions: MenuReactions | undefined = onReact && (reactGate.ok || reactGate.needsHubUpdate)
       ? {
           emojis: QUICK_EMOJIS,
@@ -801,7 +802,7 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
           <span>Not sent{m.error ? ": " + m.error.replace(/[.\s]+$/, "") : ""}.</span>
           {/* what is left of a removed thread takes no mail: nothing there can be sent again */}
           {isLeftover(threadOf(m.peer) ?? "") ? null
-            : <button className="link" onClick={() => (local ? retryLocal(m.id) : void api.retry(m.id).catch((e) => toast(errText(e))))}>Retry</button>}
+            : <button className="link" onClick={() => (local ? retryLocal(m.id) : void attRetrySend(m).catch((e) => toast(errText(e))))}>Retry</button>}
           <button className="link" onClick={() => (local ? discardLocal(m.id) : onDelete(m))}>{local ? "Discard" : "Delete"}</button>
         </div>
       ) : null}

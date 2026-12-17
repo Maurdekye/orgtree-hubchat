@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState, type MouseEvent } from "react";
-import { api, type Attachment, type Message } from "../api";
+import type { Attachment, Message } from "../api";
+import { attDownload, attOpen, attRetrySend } from "../lib/attops";
 import { attachmentMenu, localAttachment } from "../lib/attachmentActions";
 import { openMenu } from "../lib/ctxmenu";
 import { shortWhen } from "../lib/format";
 import { openImage, previewable } from "../lib/images";
 import { Icon } from "../lib/icons";
-import { errText, openAttachment } from "../lib/native";
+import { errText } from "../lib/native";
 import { attView, msgTime } from "../lib/peers";
 import { getSnap, useTransfer } from "../lib/store";
 import { toast } from "../lib/toast";
@@ -28,7 +29,7 @@ export function ContactFile({ a, m, owner, onShowMessage }: { a: Attachment; m: 
   useEffect(() => {
     if (!openAfter.current || !current()) return;
     if (v.st === "bad" || v.st === "expired") { openAfter.current = false; return; }
-    if (saved) { openAfter.current = false; void openAttachment(m.id, a.local_id, false).catch(fail); }
+    if (saved) { openAfter.current = false; void attOpen(m, a, false).catch(fail); }
   }, [saved, v.st, owner, m.id, a.local_id]);
   const activate = async () => {
     if (!current() || pending.current) return;
@@ -37,9 +38,9 @@ export function ContactFile({ a, m, owner, onShowMessage }: { a: Attachment; m: 
     if (!saved && !canDownload && v.retry !== "send") return;
     pending.current = true; setRequesting(true);
     try {
-      if (saved) await openAttachment(m.id, a.local_id, false);
-      else if (canDownload) { openAfter.current = true; await api.download(m.id, a.local_id); }
-      else await api.retry(m.id);
+      if (saved) await attOpen(m, a, false);
+      else if (canDownload) { openAfter.current = true; await attDownload(m, a); }
+      else await attRetrySend(m);
     } catch (e) { openAfter.current = false; fail(e); }
     finally { pending.current = false; if (current()) setRequesting(false); }
   };
