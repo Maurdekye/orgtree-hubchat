@@ -11,7 +11,8 @@ app.on('window-all-closed',()=>{});
 const sessionOf=pid=>{try{return Number(execFileSync('powershell',['-NoProfile','-NonInteractive','-Command',`(Get-Process -Id ${pid}).SessionId`],{encoding:'utf8',windowsHide:true}).trim());}catch{return null;}};
 // [platform, view, extra query]
 const all=[['desktop','chip',''],['desktop','chip-menu',''],['desktop','chip-pending','hold=1'],['android','chip-tap',''],
- ['desktop','list',''],['desktop','list-remove',''],['desktop','rows',''],['desktop','rail',''],['android','list','']];
+ ['desktop','list',''],['desktop','list-remove',''],['desktop','rows',''],['desktop','rail',''],['android','list',''],
+ ['desktop','newchat',''],['desktop','newchat-taken','q=design'],['desktop','newchat-one','onehub=1'],['android','newchat','']];
 const views=only.length?all.filter(([p,v])=>only.includes(p+'/'+v)):all;
 // What the source before each piece fails, view by view (and nothing else).
 const expectedRed={
@@ -42,8 +43,10 @@ const expectedRed={
  },
  // before the list rows (ChatList.tsx feed rows, the Feeds filter chip, the remove confirm): recorded from the red run
  list:{},
+ // before New chat's feed part (NewChat.tsx): recorded from the red run
+ newchat:{},
 };
-const shots={'desktop/chip':'desktop-chip','desktop/chip-menu':'desktop-chip-menu','android/chip-tap':'android-chip-tap','desktop/list':'desktop-list','desktop/list-remove':'desktop-list-remove','desktop/rail':'desktop-rail','android/list':'android-list'};
+const shots={'desktop/chip':'desktop-chip','desktop/chip-menu':'desktop-chip-menu','android/chip-tap':'android-chip-tap','desktop/list':'desktop-list','desktop/list-remove':'desktop-list-remove','desktop/rail':'desktop-rail','android/list':'android-list','desktop/newchat-one':'desktop-newchat-taken','android/newchat':'android-newchat'};
 app.whenReady().then(async()=>{
  session.defaultSession.setPermissionRequestHandler((_w,_p,cb)=>cb(false));session.defaultSession.setPermissionCheckHandler(()=>false);
  session.defaultSession.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*']},(_,cb)=>cb({cancel:true}));

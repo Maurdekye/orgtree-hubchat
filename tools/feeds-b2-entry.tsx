@@ -1,9 +1,10 @@
 // Mounted App, synthetic API only: Feeds B2 (Hubchat 1.9.0, Mail hub feeds; design rev 14 sections 5.1, 5.2, 5.4,
 // 5.5). No native calls, files or network; the feed calls are answered here, deterministically.
 // ?platform=desktop|android
-// ?view= desktop: chip | chip-menu | chip-pending | list | list-remove | rows | rail ; android: chip-tap | list
+// ?view= desktop: chip | chip-menu | chip-pending | list | list-remove | rows | rail | newchat | newchat-taken | newchat-one ; android: chip-tap | list | newchat
 import { createRoot } from "react-dom/client";
 import { ChatRows } from "../src/components/ChatList";
+import { NewChatResults } from "../src/components/NewChat";
 import { PlatformCtx } from "../src/components/ui";
 import { chatList } from "../src/lib/threads";
 import App from "../src/App";
@@ -31,7 +32,7 @@ async function run() {
   const contact = (address: string, name: string): Contact => ({ address, kind: "person", org_name: "", username: name, blurb: "", online: true, last_seen: null, hubs: [A], picture: null });
   const directory: Contact[] = [contact(ME, "Scratch"), contact(PAT, "Pat"), contact(BOB, "Bob")];
   const hub = (url: string, name: string, id: string): HubStatus => ({ url, name, state: "connected", error: null, retry_at_ms: null, max_attachment_bytes: 1 << 30, features: ["v2", "feeds"], hub_id: id, max_feed_history: 256 } as HubStatus);
-  const hubs: HubStatus[] = [hub(A, "Studio", HA), hub(B, "Lab", HB)];
+  const hubs: HubStatus[] = [hub(A, "Studio", HA), params.get("onehub") === "1" ? { ...hub(B, "Lab", HB), features: ["v2"] } : hub(B, "Lab", HB)];
   const message = (peer: string, i: number, body: string, outgoing: boolean): Message => ({ id: peer + "-" + i, peer, outgoing, hub: A, body, kind: null, reply_to: null,
     created_at: new Date(1700000000000 + i * 60000).toISOString(), sent_at: null, received_at: null, state: outgoing ? "delivered" : "received", fetched_at: null, delivered_at: null, read_at: null, error: null, attachments: [] } as Message);
   const chat = (peer: string): Message[] => peer === PAT ? [message(PAT, 0, INCOMING, false), message(PAT, 1, `See ${SHOP}.`, true)] : [];
@@ -71,14 +72,30 @@ async function run() {
       if (hold) await new Promise<void>((r) => { release = r; });
       return refs.map((r) => refAnswer(r.mention));
     },
-    openFeed: async (hubUrl: string, slug: string, create = false) => { calls.push("openFeed:" + hubUrl + "/" + slug + (create ? ":create" : "")); return { result: "opened", feed: { key: "#" + HA + "/" + slug } }; },
+    openFeed: async (hubUrl: string, slug: string, create = false, name: string | null = null) => { calls.push("openFeed:" + hubUrl + "/" + slug + (create ? ":create:" + name : "")); return { result: "opened", feed: { key: "#" + (hubUrl === B ? HB : HA) + "/" + slug } }; },
     feedSubscribe: async () => { calls.push("subscribe"); return { added: 0, were_unread: 0 }; },
+    findFeeds: async (q: string) => {
+      calls.push("find:" + q);
+      const all = [
+        { key: DESIGN_FEED.key, hub: A, hub_id: HA, slug: "design", name: "Design", picture: null, listed: true, state: "subscribed", mention: DESIGN_FEED.mention },
+        { key: "#" + HA + "/design-review", hub: A, hub_id: HA, slug: "design-review", name: "Design review", picture: null, listed: false, state: "inspecting", mention: "@feed:96f6f426/design-review" },
+      ];
+      const qq = q.toLowerCase();
+      return { hits: all.filter((h) => h.slug.startsWith(qq) || (h.name ?? "").toLowerCase().startsWith(qq)), unavailable: [] };
+    },
+    resolveFeed: async (hubUrl: string, slug: string) => { calls.push("resolve:" + hubUrl + "/" + slug); return slug === "taken-name" ? { result: "opened", feed: { ...feed("taken-name", { hub: hubUrl, listed: false }) } } : { result: "missing" }; },
     feedPicture: async (key: string) => (key === DESIGN_FEED.key ? { ...PIC, data: picPng } : null),
   });
   const root = createRoot(document.getElementById("root")!);
   if (view === "rows") {
     const { rows } = chatList({ chats: [], threads: [], feeds: FEEDS, open: null, folded: new Set(), draft: null, filter: "all", q: "", name: (a) => a, agent: () => false });
     root.render(<PlatformCtx.Provider value="desktop"><div className="side"><div className="clist"><ChatRows rows={rows} selected={null} onOpen={(k) => calls.push("onOpen:" + k)} onOpenFeed={(k) => calls.push("onOpenFeed:" + k)} /></div></div></PlatformCtx.Provider>);
+  } else if (view.startsWith("newchat")) {
+    const q = params.get("q") ?? "Shop app";
+    root.render(<PlatformCtx.Provider value={platform}><div className="modal"><div className="modal-b"><div className="nc-res"><NewChatResults q={q} r={null} onOpen={(a) => calls.push("onOpen:" + a)} onDirectory={() => {}} onOpenFeed={(k) => calls.push("onOpenFeed:" + k)} /></div></div></div></PlatformCtx.Provider>);
+    // the store's hubs (the results read them from the snapshot)
+    const { refreshAll } = await import("../src/lib/store");
+    await refreshAll();
   } else root.render(<App />);
   await settled(2);
   const click = async (e: Element | null | undefined) => { (e as HTMLElement | null | undefined)?.click(); await settled(2); };
@@ -206,6 +223,50 @@ async function run() {
     const shopR = rr.find((b) => b.getAttribute("title") === "Shop app");
     check("the collapsed list shows a feed as its hexagon with its badge and unread count", !!shopR?.querySelector(".av.k-feed .fst.sub") && shopR.querySelector(".badge")?.textContent === "3", rr.map((b) => b.outerHTML.slice(0, 160)));
     check("an inspected feed in the collapsed list: the crossed bell, no count", !!rr.find((b) => b.getAttribute("title") === "#release-notes")?.querySelector(".fst.inspect") && !rr.find((b) => b.getAttribute("title") === "#release-notes")?.querySelector(".badge"));
+  }
+  if (view.startsWith("newchat")) await settled(6);
+  const secs = () => [...document.querySelectorAll(".nc-sec")].map((e) => e.textContent);
+  const hits = () => [...document.querySelectorAll<HTMLElement>(".nc-feed")];
+  const createRow = () => document.querySelector<HTMLElement>(".nc-feed-create");
+  const step = () => document.querySelector<HTMLElement>(".feed-create");
+  if (view === "newchat") {
+    check("New chat lists the feeds found under their own heading", secs().includes("Feeds") && calls.includes("find:Shop app"), { secs: secs(), calls });
+    check("a slug no feed has gives one Create #slug… entry", createRow()?.textContent?.includes("Create #shop-app\u2026") && !(createRow() as HTMLButtonElement | null)?.disabled, createRow()?.outerHTML);
+    await click(createRow());
+    const st = step();
+    check("Create opens the create step", !!st && /Create a feed/.test(st.textContent ?? ""), st?.outerHTML.slice(0, 200));
+    const nameIn = st?.querySelector<HTMLInputElement>("input");
+    check("the name field holds what was typed, with the slug under it", nameIn?.value === "Shop app" && (st?.textContent ?? "").includes("Its id will be #shop-app. The id never changes; the name can."), st?.textContent);
+    const sel = st?.querySelector<HTMLSelectElement>("select");
+    check("several hubs with feeds: a Hub dropdown of exactly those, set to the first", !!sel && [...sel.options].map((o) => o.textContent).join(",") === "Studio,Lab" && sel.value === A, sel && [...sel.options].map((o) => o.textContent));
+    check("the warning line names the chosen hub", (st?.textContent ?? "").includes("Everyone on Studio can read and post, including future members."), st?.textContent);
+    if (sel) { sel.value = B; sel.dispatchEvent(new Event("change", { bubbles: true })); await settled(2); }
+    check("choosing another hub changes the warning line", (step()?.textContent ?? "").includes("Everyone on Lab can read and post, including future members."), step()?.textContent);
+    await click([...(step()?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((b) => b.textContent === "Create"));
+    await settled(3);
+    check("Create looks the slug up on the chosen hub, then opens the empty feed there, with the typed name, and nothing is posted",
+      calls.includes("resolve:" + B + "/shop-app") && calls.includes("openFeed:" + B + "/shop-app:create:Shop app") && calls.includes("onOpenFeed:#" + HB + "/shop-app") && !step(), calls);
+  } else if (view === "newchat-taken") {
+    check("a typed slug a found feed has: no Create entry", !createRow() && hits().some((h) => h.textContent?.includes("#design")), hits().map((h) => h.textContent));
+    const d = hits().find((h) => (h.textContent ?? "").includes("#design-review"));
+    check("each feed found shows its #slug and its hub", !!d && (d.textContent ?? "").includes("Design review") && (d.textContent ?? "").includes("Studio") && !!d.querySelector(".av.k-feed"), d?.outerHTML.slice(0, 300));
+    await click(d);
+    check("opening a found feed inspects it, never subscribes, never creates", calls.includes("openFeed:" + A + "/design-review") && calls.includes("onOpenFeed:#" + HA + "/design-review") && !calls.includes("subscribe"), calls);
+  } else if (view === "newchat-one") {
+    await click(createRow());
+    const st = step();
+    check("one hub with feeds: a plain label, no dropdown", !!st && !st.querySelector("select") && (st.textContent ?? "").includes("Studio") && !(st.textContent ?? "").includes("Lab"), st?.outerHTML.slice(0, 400));
+    const nameIn = st?.querySelector<HTMLInputElement>("input");
+    if (nameIn) { const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!; set.call(nameIn, "Taken name"); nameIn.dispatchEvent(new Event("input", { bubbles: true })); await settled(2); }
+    await click([...(step()?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((b) => b.textContent === "Create"));
+    await settled(3);
+    const offer = step();
+    check("a slug that exists on the chosen hub: the step offers to open that feed instead", !!offer && (offer.textContent ?? "").includes("#taken-name") && !calls.some((c) => c.includes(":create")) && [...offer.querySelectorAll("button")].some((b) => b.textContent === "Open it"), { calls, text: offer?.textContent });
+    // left open for the capture
+  } else if (platform === "android" && view === "newchat") {
+    check("the phone's New chat lists feeds and the Create entry", secs().includes("Feeds") && !!createRow(), secs());
+    await click(createRow());
+    check("the phone's create step", !!step() && !!step()?.querySelector("select"), step()?.outerHTML.slice(0, 200));
   }
   window.feedsB2Result = { platform, view, checks, calls };
 }
