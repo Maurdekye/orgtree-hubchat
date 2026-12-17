@@ -47,6 +47,16 @@ pub fn feed_mention(hub_id: &str, slug: &str, my_hub_ids: &[String]) -> String {
 }
 
 /// `hubchat://feed?hub=<hub_id>&feed=<slug>` (lead 2026-12-17, question 2 = A).
+/// What `Store::wipe` deletes of the feeds: every feed table, by plain DELETEs
+/// so their triggers queue the on-disk leftovers (`feed_stage_deleted`: staged
+/// copies to staging_gc; `feed_download_partial_deleted` and
+/// `feed_abandon_export_delete`: partials to download_gc, half-done exports to
+/// export_abandoned). The jobs go first, before a cascade could take them.
+pub(super) const WIPE_FEEDS: &str = "DELETE FROM feed_download_jobs; DELETE FROM feed_files;
+     DELETE FROM feed_pending_reactions; DELETE FROM feed_outbox; DELETE FROM feed_marks_owed; DELETE FROM feed_ops;
+     DELETE FROM feed_gaps; DELETE FROM feed_read_runs; DELETE FROM feed_transfer_failures; DELETE FROM feed_posts;
+     DELETE FROM feeds;";
+
 pub fn feed_link(hub_id: &str, slug: &str) -> String {
     format!("hubchat://feed?hub={hub_id}&feed={slug}")
 }

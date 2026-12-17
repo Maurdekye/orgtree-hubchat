@@ -1465,7 +1465,8 @@ impl Store {
                  DELETE FROM attachments; DELETE FROM messages; DELETE FROM roster; DELETE FROM hubs;
                  DELETE FROM drafts; DELETE FROM notification_replies; DELETE FROM meta; DELETE FROM closed_dms;
                  DELETE FROM draft_answers; DELETE FROM reply_links; DELETE FROM threads;",
-            )
+            )?;
+            c.execute_batch(store_feeds::WIPE_FEEDS)
         })
     }
 
