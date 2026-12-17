@@ -77,3 +77,7 @@ impl Store {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "staging_feed_tests.rs"]
+mod feed_tests;
