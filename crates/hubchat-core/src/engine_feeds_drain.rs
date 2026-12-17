@@ -118,16 +118,7 @@ impl Engine {
         let Ok((Some(hub_id), true, _)) = self.store().hub_feeds(url) else { return };
         if news.reset {
             for (slug, _) in self.store().feeds_of_hub(&hub_id).unwrap_or_default() {
-                let r = async {
-                    self.feed_state_hint(url, &hub_id, &slug).await?;
-                    if self.store().feed_window(&hub_id, &slug, &self.me().address())?.is_some_and(|w| w.subscribed) {
-                        self.store().restart_delivery(&hub_id, &slug, true)?;
-                        self.drain_feed(&hub_id, &slug, false).await?;
-                    }
-                    Ok::<(), crate::Error>(())
-                }
-                .await;
-                self.feed_news_failed("reset", &hub_id, &slug, r);
+                self.feed_work(url, &hub_id, &slug, "reset").await;
             }
             return;
         }
@@ -136,26 +127,73 @@ impl Engine {
             if !done.insert((ch.feed_id.as_str(), ch.kind.as_str())) {
                 continue;
             }
-            let slug = ch.feed_id.as_str();
-            let r = match ch.kind.as_str() {
-                "dirty" => self.drain_feed(&hub_id, slug, false).await,
-                "refresh" => match self.store().restart_delivery(&hub_id, slug, true) {
-                    Ok(()) => self.drain_feed(&hub_id, slug, false).await,
-                    Err(e) => Err(e),
-                },
-                "gone" => self.feed_is_gone(&hub_id, slug),
-                "state" => self.feed_state_hint(url, &hub_id, slug).await,
+            match ch.kind.as_str() {
+                "dirty" | "refresh" | "state" => self.feed_work(url, &hub_id, &ch.feed_id, &ch.kind).await,
+                "gone" => {
+                    let r = self.feed_is_gone(&hub_id, &ch.feed_id);
+                    self.feed_news_failed("gone", &hub_id, &ch.feed_id, r);
+                }
                 // a hint kind this build doesn't know
-                _ => Ok(()),
-            };
-            self.feed_news_failed(&ch.kind, &hub_id, slug, r);
+                _ => {}
+            }
         }
+    }
+
+    /// One piece of feed news work: `dirty` (drain), `catch_up` (drain as
+    /// what came while away), `refresh` (a rebuild, then drain), `state`
+    /// (resolve) or `reset` (resolve, then a rebuild if subscribed). A
+    /// failure is logged and kept due (A6: before the news cursor moves on),
+    /// as what is left of it: a drain that fails after its rebuild started is
+    /// due as `dirty`; a success ends the kind's due row.
+    async fn feed_work(&self, url: &str, hub_id: &str, slug: &str, kind: &str) {
+        let mut left = kind;
+        let r = async {
+            match kind {
+                "dirty" => self.drain_feed(hub_id, slug, false).await,
+                "catch_up" => self.drain_feed(hub_id, slug, true).await,
+                "refresh" => {
+                    self.store().restart_delivery(hub_id, slug, true)?;
+                    left = "dirty";
+                    self.drain_feed(hub_id, slug, false).await
+                }
+                "state" => self.feed_state_hint(url, hub_id, slug).await,
+                "reset" => {
+                    self.feed_state_hint(url, hub_id, slug).await?;
+                    if self.store().feed_window(hub_id, slug, &self.me().address())?.is_some_and(|w| w.subscribed) {
+                        self.store().restart_delivery(hub_id, slug, true)?;
+                        left = "dirty";
+                        self.drain_feed(hub_id, slug, false).await?;
+                    }
+                    Ok(())
+                }
+                _ => Ok(()),
+            }
+        }
+        .await;
+        let kept = match &r {
+            Ok(()) => self.store().feed_work_done(hub_id, slug, kind),
+            Err(_) => {
+                if left != kind {
+                    let _ = self.store().feed_work_done(hub_id, slug, kind);
+                }
+                self.store().feed_work_failed(hub_id, slug, left, super::unix_ms() as i64)
+            }
+        };
+        self.feed_news_failed(kind, hub_id, slug, r);
+        self.feed_news_failed("due", hub_id, slug, kept);
     }
 
     /// At a sync answer that isn't a session's first: the feed news work of
     /// this hub that failed earlier and is due now is tried again (A6).
     pub(crate) async fn retry_feed_news(&self, url: &str) {
-        let _ = url;
+        let Ok((Some(hub_id), true, _)) = self.store().hub_feeds(url) else { return };
+        let due = match self.store().feed_work_due(&hub_id, super::unix_ms() as i64) {
+            Ok(d) => d,
+            Err(e) => return self.feed_news_failed("due", &hub_id, "", Err(e)),
+        };
+        for (slug, kind) in due {
+            self.feed_work(url, &hub_id, &slug, &kind).await;
+        }
     }
 
     fn feed_news_failed(&self, kind: &str, hub_id: &str, slug: &str, r: Result<()>) {
@@ -200,8 +238,7 @@ impl Engine {
         let Ok((Some(hub_id), true, _)) = self.store().hub_feeds(url) else { return };
         for (slug, subscribed) in self.store().feeds_of_hub(&hub_id).unwrap_or_default() {
             if subscribed {
-                let r = self.drain_feed(&hub_id, &slug, true).await;
-                self.feed_news_failed("catch-up", &hub_id, &slug, r);
+                self.feed_work(url, &hub_id, &slug, "catch_up").await;
             }
             let r = self.send_feed_marks(&hub_id, &slug).await;
             self.feed_news_failed("marks", &hub_id, &slug, r);

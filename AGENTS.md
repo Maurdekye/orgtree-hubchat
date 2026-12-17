@@ -53,7 +53,9 @@
   with its cursor; a reset starts again at once and the rebuild's end reconciles (K40); a 409 resolves
   and restarts or stops (K4); a page that doesn't parse stores nothing and keeps the cursor; one
   `FeedIncoming` per drain, above max(start, alerted_seq), never own posts. Feed news rides the sync's
-  `feeds` cursor and is acted on before the cursor moves. A new table joins `WIPE_FEEDS` and
+  `feeds` cursor and is acted on before the cursor moves; work that fails stays due
+  (`feed_news_due`, by feed and kind) and is tried again at later sync answers on the
+  reactions' ladder. A connect asks no `read_state` (a `state` hint whose `read_rev` moved does). A new table joins `WIPE_FEEDS` and
   `forget_hub`. [decided: user via feeds design rev 14 5.1-5.3, contract A1-A4/A6, clarifications K4,
   K5, K13, K16, K28, K35, K40, K45-K48, P4, P5, P7; verified: store_feeds.rs and engine_feeds.rs tests]
 - 2026-11-29: A person's profile, newest per field, on every device

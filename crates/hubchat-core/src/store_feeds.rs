@@ -684,20 +684,33 @@ impl Store {
     /// Feed news work that failed (A6): kept by feed and kind before the news
     /// cursor moves on, due again after the next step of the ladder.
     pub(crate) fn feed_work_failed(&self, hub_id: &str, slug: &str, kind: &str, now_ms: i64) -> Result<()> {
-        let _ = (hub_id, slug, kind, now_ms);
-        Ok(())
+        self.with(|c| {
+            let tries: i64 = c
+                .query_row("SELECT tries + 1 FROM feed_news_due WHERE hub_id=?1 AND slug=?2 AND kind=?3", [hub_id, slug, kind], |r| r.get(0))
+                .optional()?
+                .unwrap_or(0);
+            let wait = NEWS_RETRY_MS[(tries as usize).min(NEWS_RETRY_MS.len() - 1)];
+            c.execute(
+                "INSERT INTO feed_news_due(hub_id, slug, kind, tries, next_at) VALUES(?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(hub_id, slug, kind) DO UPDATE SET tries=excluded.tries, next_at=excluded.next_at",
+                params![hub_id, slug, kind, tries, now_ms + wait],
+            )?;
+            Ok(())
+        })
     }
 
     /// The feed news work of a hub that is due at `now_ms`: (slug, kind), in order.
     pub(crate) fn feed_work_due(&self, hub_id: &str, now_ms: i64) -> Result<Vec<(String, String)>> {
-        let _ = (hub_id, now_ms);
-        Ok(vec![])
+        self.with(|c| {
+            c.prepare("SELECT slug, kind FROM feed_news_due WHERE hub_id=?1 AND next_at<=?2 ORDER BY slug, kind")?
+                .query_map(params![hub_id, now_ms], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect()
+        })
     }
 
     /// That work succeeded: no longer due.
     pub(crate) fn feed_work_done(&self, hub_id: &str, slug: &str, kind: &str) -> Result<()> {
-        let _ = (hub_id, slug, kind);
-        Ok(())
+        self.with(|c| c.execute("DELETE FROM feed_news_due WHERE hub_id=?1 AND slug=?2 AND kind=?3", [hub_id, slug, kind]).map(|_| ()))
     }
 }
 

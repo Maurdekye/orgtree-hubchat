@@ -2044,6 +2044,9 @@ impl Engine {
             if feeds_wanted && !feeds_caught_up {
                 feeds_caught_up = true;
                 self.feeds_on_connect(url).await;
+            } else if feeds_wanted {
+                // feed news work that failed earlier and is due now (A6)
+                self.retry_feed_news(url).await;
             }
             // nothing but typing heartbeats (the hub answered from memory):
             // tell the window and sync again after PACE, storing nothing;
