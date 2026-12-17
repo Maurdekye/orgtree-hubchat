@@ -74,6 +74,11 @@ async function run() {
     if (!document.querySelector(".feed-info")) (platform === "android" ? view()?.querySelector<HTMLElement>(".appbar .who") : view()?.querySelector<HTMLElement>('.conv-head [aria-label="Feed info"]'))?.click();
     await until(() => !!document.querySelector(".feed-info"), 3000);
   };
+  // the chat list: always beside the chat on desktop; Android goes back to it
+  const toList = async () => {
+    if (platform !== "android") return;
+    for (let i = 0; i < 4 && !document.querySelector(".fab"); i++) { document.querySelector<HTMLElement>('.appbar [aria-label="Back"]')?.click(); await settle(); }
+  };
   const closeInfo = async () => {
     const info = document.querySelector<HTMLElement>(".feed-info");
     if (info) (platform === "android" ? document.querySelector<HTMLElement>('.appbar [aria-label="Back"]') : info.querySelector<HTMLElement>('[aria-label="Close"]'))?.click();
@@ -242,6 +247,55 @@ async function run() {
       check("a link to a feed that doesn't exist says so and opens nothing", toasts().includes("That feed link names a feed that doesn't exist.") && view()?.dataset.feed === key("build"), { toasts: toasts(), feed: view()?.dataset.feed });
       await settle();
       return { toasts: toasts() };
+    },
+    // B2's list, New chat and chips hand the layout a feed to show (onOpenFeed); the layout shows it
+    "open-from-list": async () => {
+      await toList();
+      const row = () => document.querySelector<HTMLElement>(`.crow.feed[data-chat="${key("release-notes")}"]`);
+      await until(() => !!row(), 3000);
+      row()?.click();
+      await until(() => view()?.dataset.feed === key("release-notes"), 3000);
+      check("a feed's row in the chat list opens the feed", view()?.dataset.feed === key("release-notes"), { row: !!row(), feed: view()?.dataset.feed });
+      await settle();
+      return { feed: view()?.dataset.feed };
+    },
+    "open-from-newchat": async () => {
+      if (platform === "android") { await toList(); document.querySelector<HTMLElement>(".fab")?.click(); }
+      else window.dispatchEvent(new KeyboardEvent("keydown", { key: "n", ctrlKey: true, bubbles: true }));
+      await until(() => !!document.getElementById("nc-q"), 3000);
+      const input = document.getElementById("nc-q") as HTMLInputElement | null;
+      if (input) { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "design"); input.dispatchEvent(new Event("input", { bubbles: true })); }
+      const hit = () => [...document.querySelectorAll<HTMLElement>(".nc-row.nc-feed")].find((h) => h.textContent?.includes("Design review")) ?? null;
+      await until(() => !!hit(), 3000);
+      hit()?.click();
+      await until(() => view()?.dataset.feed === key("design-review"), 3000);
+      check("a feed found in New chat opens the feed, and New chat closes", view()?.dataset.feed === key("design-review") && !document.getElementById("nc-q"), { hit: !!hit(), feed: view()?.dataset.feed, open: !!document.getElementById("nc-q") });
+      await settle();
+      return { feed: view()?.dataset.feed };
+    },
+    "open-from-chip": async () => {
+      // a chat whose newest message mentions #build: its chip opens the feed
+      const mention = (await api.feeds()).find((f) => f.key === key("build"))?.mention ?? "";
+      const peer = (await api.chats()).find((c) => !c.peer.startsWith("#"))?.peer ?? "";
+      const realChat = api.chat;
+      api.chat = async (p: string, o?: Parameters<typeof api.chat>[1]) => {
+        const r = await realChat(p, o);
+        const last = r[r.length - 1];
+        if (p !== peer || !last || o?.before) return r;
+        return [...r, { ...last, id: "fv-chip", body: "Tracked in " + mention + ".", outgoing: false, reply_to: null, attachments: [], created_at: new Date().toISOString() }];
+      };
+      try {
+        await toList();
+        const row = () => document.querySelector<HTMLElement>(`.crow[data-chat="${peer}"]`);
+        await until(() => !!row(), 3000);
+        row()?.click();
+        const chip = () => document.querySelector<HTMLElement>(".msg .mtext a.fref.on");
+        await until(() => !!chip(), 4000);
+        chip()?.click();
+        await until(() => view()?.dataset.feed === key("build"), 3000);
+        check("a feed chip in a chat opens the feed", view()?.dataset.feed === key("build"), { peer, mention, chip: chip()?.outerHTML?.slice(0, 200), feed: view()?.dataset.feed });
+        return { feed: view()?.dataset.feed };
+      } finally { api.chat = realChat; await settle(); }
     },
     "feed-open-reading": async () => {
       // K35: feedOpen means "the reader is looking at this feed now": only while the window is read, once per return
