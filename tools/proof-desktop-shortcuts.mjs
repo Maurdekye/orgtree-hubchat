@@ -11,7 +11,7 @@ const orgdeps=createRequire(path.join(process.env.HUBCHAT_DOM_DEPENDENCY_ROOT,'p
 const deps=process.env.HUBCHAT_DEPENDENCY_ROOT,esbuild=orgdeps('esbuild'),base=process.env.HUBCHAT_SHORTCUT_BASE;
 fs.mkdirSync(out,{recursive:true});
 try{await esbuild.build({entryPoints:[path.join(repo,'tools/desktop-shortcuts-entry.tsx')],outfile:path.join(out,'entry.mjs'),
-  bundle:true,format:'esm',platform:'browser',jsx:'automatic',loader:{'.md':'text'},nodePaths:[path.join(deps,'node_modules')],
+  bundle:true,format:'esm',platform:'browser',jsx:'automatic',loader:{'.md':'text','.woff2':'file','.woff':'file','.ttf':'file'},nodePaths:[path.join(deps,'node_modules'),path.join(process.env.HUBCHAT_DOM_DEPENDENCY_ROOT,'node_modules')],
   plugins:[{name:'shortcut-base-and-native-reload-seam',setup(build){
     build.onLoad({filter:/[/\\]src[/\\](components[/\\](Desktop|TitleBar|Composer|Conversation)\.tsx|lib[/\\]refresh\.ts)$/},args=>{
       const file=path.relative(repo,args.path).replaceAll('\\','/');let text=fs.readFileSync(args.path,'utf8');

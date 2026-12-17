@@ -8,7 +8,7 @@ const deps=createRequire(path.join(process.env.HUBCHAT_DEPENDENCY_ROOT,'package.
 const orgdeps=createRequire(path.join(process.env.HUBCHAT_DOM_DEPENDENCY_ROOT,'package.json'));
 const esbuild=orgdeps('esbuild'), out=process.env.HUBCHAT_RENDERER_OUT;
 fs.mkdirSync(out,{recursive:true});
-await esbuild.build({entryPoints:['tools/download-open-renderer-entry.tsx'],outfile:path.join(out,'entry.mjs'),bundle:true,format:'esm',platform:'browser',jsx:'automatic',plugins:[{name:'existing-dependencies',setup(b){b.onResolve({filter:/^[^./][^:]*/},a=>({path:deps.resolve(a.path==='qrcode'?'qrcode/lib/browser.js':a.path)}));}}]});
+await esbuild.build({entryPoints:['tools/download-open-renderer-entry.tsx'],outfile:path.join(out,'entry.mjs'),bundle:true,format:'esm',platform:'browser',jsx:'automatic',loader:{'.woff2':'file','.woff':'file','.ttf':'file'},plugins:[{name:'existing-dependencies',setup(b){b.onResolve({filter:/^[^./][^:]*/},a=>{if(a.kind==='url-token')return undefined;const n=a.path==='qrcode'?'qrcode/lib/browser.js':a.path;try{return{path:deps.resolve(n)};}catch{return{path:orgdeps.resolve(n)};}});}}]});
 esbuild.stop();
 const {JSDOM}=orgdeps('jsdom');
 const dom=new JSDOM('<div id="root"></div>',{url:'http://scratch.invalid'});

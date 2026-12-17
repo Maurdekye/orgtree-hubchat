@@ -15,7 +15,7 @@ const orgdeps=createRequire(path.join(process.env.HUBCHAT_DOM_DEPENDENCY_ROOT,'p
 const deps=process.env.HUBCHAT_DEPENDENCY_ROOT,esbuild=orgdeps('esbuild');
 fs.mkdirSync(out,{recursive:true});
 try{await esbuild.build({entryPoints:[path.join(repo,'tools/image-zoom-entry.tsx')],outfile:path.join(out,'entry.mjs'),bundle:true,
-  format:'esm',platform:'browser',jsx:'automatic',loader:{'.md':'text','.css':'empty'},nodePaths:[path.join(deps,'node_modules')]});}finally{esbuild.stop();}
+  format:'esm',platform:'browser',jsx:'automatic',loader:{'.md':'text','.css':'empty','.woff2':'file','.woff':'file','.ttf':'file'},nodePaths:[path.join(deps,'node_modules'),path.join(process.env.HUBCHAT_DOM_DEPENDENCY_ROOT,'node_modules')]});}finally{esbuild.stop();}
 const {JSDOM}=orgdeps('jsdom');
 const META='width=device-width, initial-scale=1.0, viewport-fit=cover';
 const dom=new JSDOM(`<head><meta name="viewport" content="${META}"></head><div id="root"></div>`,{url:'http://scratch.invalid/?platform=android',pretendToBeVisual:true});
