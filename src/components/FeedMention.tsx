@@ -1,0 +1,138 @@
+// A feed mention's chip in a message (Hubchat 1.9.0, Mail hub feeds; design rev 14 section 5.5, mockup section 5).
+//
+// md() writes each `@feed:` token as an a.oref.fref carrying the token (lib/feedRefs.ts `feedChipHtml`): that HTML is
+// sanitized and set with dangerouslySetInnerHTML, so the chip's mark lives outside it, as the contact mentions' marks
+// do (MentionMark.tsx): a host is placed in each link after every render and a portal draws into it. The core says
+// what each mention is (`api.feedRefs`, one request per message for all its chips; it caches the answers and tells
+// us with `feed_refs` when one changes, so this file keeps no cache). The token stays the link's text, out of sight
+// (.otok), so a copied selection is the mention as written; the name and the letters are drawn by CSS.
+//
+// A click opens the feed INSPECTED (B1's `openFeed`: it joins the list as inspected and is never subscribed), then
+// the layout shows it (`onOpenFeed`, B3's navigation). A chip that can't open opens nothing: its hover says why, and
+// on Android a tap says it.
+import { useEffect, useLayoutEffect, useState, type ReactNode, type RefObject } from "react";
+import { createPortal } from "react-dom";
+import { api, type FeedRef } from "../api";
+import { FEED_REASONS, feedChipView, parseFeedToken } from "../lib/feedRefs";
+import { initials } from "../lib/format";
+import type { MenuEntry } from "../lib/ctxmenu";
+import { useFeedPicture } from "../lib/pictures";
+import { useSnap } from "../lib/store";
+import { errText } from "../lib/native";
+import { copyMentionEntry } from "./ChatList";
+
+// `feed_refs` (an answer changed), a hub that comes or goes and a re-attach: every chip on screen asks again
+let refsTick = 0;
+const refsSubs = new Set<() => void>();
+let listening = false;
+function onRefsChanged(f: () => void): () => void {
+  if (!listening) {
+    listening = true;
+    void api.onEvent((e) => {
+      if (e.type !== "feed_refs" && e.type !== "hub" && e.type !== "attached") return;
+      refsTick++;
+      refsSubs.forEach((g) => g());
+    }).catch(() => { listening = false; });
+  }
+  refsSubs.add(f);
+  return () => { refsSubs.delete(f); };
+}
+
+/** The chip's mark: the small hexagon (picture, else letters) or, when it can't open, the grey dot; then the name. It
+ *  also sets what the link itself says and does. */
+function FeedChip({ anchor, token, answer }: { anchor: HTMLElement; token: string; answer: FeedRef | undefined }) {
+  const hubs = useSnap().state?.hubs;
+  const t = parseFeedToken(token);
+  const view = t ? feedChipView(t, answer, (url) => hubs?.find((h) => h.url === url)?.name || url || "") : null;
+  const src = useFeedPicture(view?.open ? view.key : null, view?.open ? answer?.picture ?? null : null);
+  const [failed, setFailed] = useState<string | null>(null);
+  useLayoutEffect(() => {
+    anchor.classList.toggle("on", !!view?.open);
+    anchor.classList.toggle("off", !!view && !view.open);
+    if (view) anchor.title = view.title; else anchor.removeAttribute("title");
+    // what a click needs, and keyboard reach for a chip that opens (md()'s HTML carries none of this)
+    if (view?.open && view.key && view.hub) {
+      anchor.dataset.fkey = view.key; anchor.dataset.fhub = view.hub; anchor.dataset.fslug = view.slug;
+      anchor.tabIndex = 0; anchor.setAttribute("role", "link");
+    } else {
+      delete anchor.dataset.fkey; delete anchor.dataset.fhub; delete anchor.dataset.fslug;
+      anchor.removeAttribute("tabindex"); anchor.removeAttribute("role");
+    }
+    if (view) anchor.setAttribute("aria-label", view.text + ", " + token); else anchor.removeAttribute("aria-label");
+    if (view && !view.open) anchor.setAttribute("aria-disabled", "true"); else anchor.removeAttribute("aria-disabled");
+  }, [anchor, token, view?.open, view?.title, view?.text, view?.key, view?.hub, view?.slug]);
+  if (!view) return null;
+  const shown = src && src !== failed ? src : null;
+  return (
+    <>
+      {view.open
+        ? <span className="fav" data-initials={shown ? undefined : initials(view.initialsOf)}>{shown ? <img src={shown} alt="" onError={() => setFailed(shown)} /> : null}</span>
+        : <span className="fmark mdot" />}
+      <span className="fname" data-name={view.text} />
+    </>
+  );
+}
+
+interface Host { host: HTMLElement; anchor: HTMLElement; token: string }
+
+/** Chips for every feed mention inside `root`. `via`: the hub URL that carried the message (a bare `@feed:<slug>`
+ *  means the feed on that hub). Render the result inside the element whose handlers should see clicks on a chip. */
+export function useFeedMentionMarks(root: RefObject<HTMLElement | null>, via: string | null): ReactNode[] {
+  const [hosts, setHosts] = useState<Host[]>([]);
+  useLayoutEffect(() => {
+    const links = root.current ? [...root.current.querySelectorAll<HTMLElement>("a.oref.fref[data-oref]")] : [];
+    const next = links.map((anchor) => {
+      let host = anchor.firstElementChild as HTMLElement | null;
+      if (!host?.classList.contains("fmark-host")) {
+        host = document.createElement("span");
+        host.className = "fmark-host";
+        host.setAttribute("aria-hidden", "true");
+        // the mention as written, kept as the link's text (and its copy)
+        const keep = document.createElement("span");
+        keep.className = "otok";
+        keep.append(...anchor.childNodes);
+        anchor.append(host, keep);
+      }
+      return { host, anchor, token: anchor.dataset.oref || "" };
+    });
+    setHosts((prev) => (prev.length === next.length && prev.every((p, i) => p.host === next[i].host && p.token === next[i].token) ? prev : next));
+  });
+  // what the core says about this message's mentions: one request for all of them, again when an answer changed
+  const [answers, setAnswers] = useState<{ ask: string; refs: Map<string, FeedRef> } | null>(null);
+  const [tick, setTick] = useState(refsTick);
+  useEffect(() => onRefsChanged(() => setTick(refsTick)), []);
+  const tokens = [...new Set(hosts.map((h) => h.token).filter(Boolean))].sort();
+  const ask = tokens.join(" ") + "\n" + (via ?? "");
+  useEffect(() => {
+    if (!tokens.length) return;
+    let live = true;
+    api.feedRefs(tokens.map((mention) => ({ mention, via }))).then((list) => {
+      if (live) setAnswers({ ask, refs: new Map(list.map((r) => [r.mention, r])) });
+    }, (e) => console.warn("hc_feed_refs", e));
+    return () => { live = false; };
+    // `tokens` is `ask`'s content
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ask, tick]);
+  const refs = answers?.ask === ask ? answers.refs : null;
+  return hosts.map((h, i) => createPortal(<FeedChip anchor={h.anchor} token={h.token} answer={refs?.get(h.token)} />, h.host, i + ":" + h.token));
+}
+
+/** A click (or Enter) on a feed chip: open it inspected, then show it. One that can't open: on Android its reason as
+ *  a toast (the hover says it on desktop). */
+export function openFeedChip(chip: HTMLElement, onOpenFeed: ((key: string) => void) | undefined, android: boolean, toast: (text: string) => void): void {
+  const { fhub, fslug } = chip.dataset;
+  if (!fhub || !fslug) { if (android && chip.title) toast(chip.title); return; }
+  void api.openFeed(fhub, fslug).then((res) => {
+    if (res.result === "opened") onOpenFeed?.(res.feed.key);
+    else toast(res.result === "unavailable" ? res.reason : FEED_REASONS.missing);
+  }, (e) => toast(errText(e)));
+}
+
+/** A feed chip's menu (desktop right-click, Android long-press): Open feed where a click would open it, and Copy
+ *  mention, which copies the mention as written. */
+export function feedChipMenu(chip: HTMLElement, onOpenFeed: ((key: string) => void) | undefined, android: boolean, toast: (text: string) => void, open = true): MenuEntry[] {
+  const copy = copyMentionEntry(chip.dataset.oref || "");
+  if (!open) return [copy];
+  const can = !!chip.dataset.fhub;
+  return [{ label: "Open feed", icon: "forum", disabled: !can, title: can ? undefined : chip.title || undefined, run: () => openFeedChip(chip, onOpenFeed, android, toast) }, copy];
+}

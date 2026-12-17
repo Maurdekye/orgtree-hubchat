@@ -52,6 +52,8 @@ interface Props {
   onBack?: () => void;
   onInfo: (m: Message) => void;
   onOpenAddr: (address: string) => void;
+  /** A feed mention chip opened its feed: show it (the layout's, B3). */
+  onOpenFeed?: (key: string) => void;
   /** This chat (`thread`, its key) is a thread that is closed: show its contact's main conversation (`contact`) IN
    *  ITS PLACE. A window with a screen stack gives it (Android.tsx): opening the main conversation on top would
    *  leave the closed thread under it for Back to return to. Without it the contact's conversation is opened as any
@@ -77,7 +79,7 @@ interface Props {
   showMessage?: { id: string; open?: boolean } | null;
 }
 
-export function Conversation({ peer, onBack, onInfo, onOpenAddr, onLeaveClosed, onContactInfo, onContact, infoOn, onMenu, onCloseDm, onForward, showMessage }: Props) {
+export function Conversation({ peer, onBack, onInfo, onOpenAddr, onOpenFeed, onLeaveClosed, onContactInfo, onContact, infoOn, onMenu, onCloseDm, onForward, showMessage }: Props) {
   const platform = usePlatform();
   const isWin = useIsWindowsDesktop();
   const localOrgs = useLocalOrgtree(platform === "desktop").orgs;
@@ -612,13 +614,13 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onLeaveClosed, 
       const first = !prev || prev.outgoing !== m.outgoing || t - msgTime(prev) > GROUP_GAP || m.kind === "question";
       out.push(
         <MessageView key={m.id} m={m} first={first} peerName={name} peerKind={kind} ownThreads={ownThreads} reactCtx={reactCtx} quoted={quotedOf(m.reply_to)} quotes={quoteLists.get(m.id)} card={cards.get(m.id)} picks={pending.picks[m.id]} notes={notes.get(m.id)} hover={platform === "desktop"} selected={sel.includes(m.id)} highlighted={hl === m.id} canCancel={canCancelMessage(m, hubs)}
-          onReply={reply} onReact={react} onMoreReact={openFullPicker} onForward={canForwardHere ? forwardOne : undefined} onSelect={toggleSel} onPick={closed ? undefined : onPick} closed={closed} onInfo={info} onDelete={del} onCancel={cancelOne} onJump={jump} onOpenAddr={onOpenAddr} onContactInfo={onContactInfo} />,
+          onReply={reply} onReact={react} onMoreReact={openFullPicker} onForward={canForwardHere ? forwardOne : undefined} onSelect={toggleSel} onPick={closed ? undefined : onPick} closed={closed} onInfo={info} onDelete={del} onCancel={cancelOne} onJump={jump} onOpenAddr={onOpenAddr} onOpenFeed={onOpenFeed} onContactInfo={onContactInfo} />,
       );
       prev = m;
       if (setup?.reply_id === m.id) out.push(setupNote(setup, platform, isWin));
     }
     return out;
-  }, [msgs, newId, name, kind, byId, extra, quoteLists, cards, pending.picks, notes, platform, sel, hl, hubs, reply, react, openFullPicker, canForwardHere, forwardOne, toggleSel, onPick, info, del, cancelOne, jump, onOpenAddr, onContactInfo, setup, isWin, closed, ownThreads, reactCtx]);
+  }, [msgs, newId, name, kind, byId, extra, quoteLists, cards, pending.picks, notes, platform, sel, hl, hubs, reply, react, openFullPicker, canForwardHere, forwardOne, toggleSel, onPick, info, del, cancelOne, jump, onOpenAddr, onOpenFeed, onContactInfo, setup, isWin, closed, ownThreads, reactCtx]);
   rows.push(...msgRows);
   if (setup && (!setup.outcome || !msgs.some((m) => m.id === setup.reply_id))) rows.push(setupNote(setup, platform, isWin));
   const p = dmPresence(c, hubs, threadInfo);

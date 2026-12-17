@@ -30,6 +30,7 @@ import { languageInEnglish, toggleOriginal, translatedText, untranslatedReason, 
 import { AttImage } from "./AttImage";
 import { AttMedia } from "./AttMedia";
 import { useMentionMarks, useThreadRefMarks } from "./MentionMark";
+import { feedChipMenu, openFeedChip, useFeedMentionMarks } from "./FeedMention";
 import { pressKeys, useIsWindowsDesktop, usePlatform } from "./ui";
 import { chatKey, contactOf, isLeftover, threadOf } from "../lib/chatkey";
 
@@ -118,6 +119,8 @@ export interface MsgHandlers {
   onCancel?: (m: Message) => void;
   onJump: (id: string) => void;
   onOpenAddr: (address: string) => void;
+  /** A feed mention chip was clicked and its feed opened (inspected): show it (the layout's, B3). */
+  onOpenFeed?: (key: string) => void;
   /** Open that address's Contact info (desktop panel or Android screen). */
   onContactInfo?: (address: string) => void;
 }
@@ -273,7 +276,7 @@ const targetElement = (target: EventTarget | null): Element | null => {
   return null;
 };
 
-export const MessageView = memo(function MessageView({ m, first, peerName, peerKind, quoted, quotes, card, picks, notes, hover, selected, highlighted, mentionOpen = true, canCancel = false, ownThreads, reactCtx, onReply, onReact, onMoreReact, onForward, onSelect, onPick, onInfo, onDelete, onCancel, onJump, onOpenAddr, onContactInfo, closed = false }: Props) {
+export const MessageView = memo(function MessageView({ m, first, peerName, peerKind, quoted, quotes, card, picks, notes, hover, selected, highlighted, mentionOpen = true, canCancel = false, ownThreads, reactCtx, onReply, onReact, onMoreReact, onForward, onSelect, onPick, onInfo, onDelete, onCancel, onJump, onOpenAddr, onOpenFeed, onContactInfo, closed = false }: Props) {
   const platform = usePlatform();
   const [open, setOpen] = useState(false);
   const [allQuotes, setAllQuotes] = useState(false);
@@ -290,6 +293,8 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
   const long = !!text && isLong(text);
   const bubble = useRef<HTMLDivElement>(null);
   const marks = useMentionMarks(bubble);
+  // feed mention chips (FeedMention.tsx): a bare `@feed:<slug>` names the feed on the hub that carried this message
+  const feedMarks = useFeedMentionMarks(bubble, m.hub);
   // Orgtree mention chips (lib/orgtreeRefs.ts): this message's org, and whether
   // this PC's Orgtree can open what they name (user 2026-11-08)
   const desktop = platform === "desktop";
@@ -328,6 +333,8 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
     if (copy) { const pre = copy.closest(".code")?.querySelector("pre"); if (pre) void copyText(pre.innerText, "Code copied"); e.stopPropagation(); return; }
     const link = t.closest("a.md-a") as HTMLElement | null;
     if (link) { e.preventDefault(); void openLink(link.dataset.href || ""); return; }
+    const fchip = t.closest("a.fref") as HTMLElement | null;
+    if (fchip) { e.preventDefault(); openFeedChip(fchip, onOpenFeed, platform === "android", toast); return; }
     const chip = t.closest("a.oref") as HTMLElement | null;
     if (chip) { e.preventDefault(); openChip(chip); return; }
     const addr = t.closest("a.addr") as HTMLElement | null;
@@ -341,6 +348,7 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
     if (e.key !== "Enter" && e.key !== " ") return;
     const t = e.target as HTMLElement;
     if (t.matches("a.md-a")) { e.preventDefault(); void openLink(t.dataset.href || ""); }
+    else if (t.matches("a.fref")) { e.preventDefault(); openFeedChip(t, onOpenFeed, platform === "android", toast); }
     else if (t.matches("a.oref")) { e.preventDefault(); openChip(t); }
     else if (t.matches("a.addr")) { e.preventDefault(); openMention(t.dataset.slug || ""); }
   };
@@ -471,6 +479,7 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
     return contactEntries(slug, onOpenAddr, onContactInfo, "Open chat");
   };
   const chipBlock = (chip: HTMLElement): MenuEntry[] => {
+    if (chip.classList.contains("fref")) return feedChipMenu(chip, onOpenFeed, platform === "android", toast, mentionOpen);
     const token = chip.dataset.oref;
     const copy = copyMentionEntry(chipMention(token, chip.textContent || ""));
     // the reader's own thread: what a click does (open it here), on every platform; off, with the chip's own words,
@@ -743,6 +752,7 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
           {body}
           {trLine}
           {marks}
+          {feedMarks}
           {threadMarks}
           {qopts}
           {qfoot}
