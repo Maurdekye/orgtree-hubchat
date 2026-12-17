@@ -410,6 +410,36 @@ async function run() {
         return state;
       } finally { api.feeds = realFeeds; deliver?.({ type: "feeds" }); await settle(); }
     },
+    "discard-failed-post": async () => {
+      // a failed own post's Delete drops it through the core (feedDiscardPost); a sentence the core answers (a try went
+      // out unanswered) is shown as a toast
+      const k = key("shop-app");
+      await open("shop-app");
+      const realTl = api.feedTimeline, realDiscard = api.feedDiscardPost;
+      const calls: string[] = [];
+      let answer: string | null = "It may already be on the hub; if it shows up, remove it for everyone.";
+      api.feedTimeline = async (kk: string) => {
+        const tl = await realTl(kk);
+        if (kk !== k || !tl.posts.length) return tl;
+        const last = tl.posts[tl.posts.length - 1];
+        return { ...tl, posts: [...tl.posts.slice(0, -1), { ...last, id: "failed-own", outgoing: true, state: "failed", error: "No hub took it" }] };
+      };
+      api.feedDiscardPost = async (kk: string, id: string) => { calls.push(kk + " " + id); return answer; };
+      const toasts = () => [...document.querySelectorAll(".toast, .snack")].map((t) => t.textContent ?? "");
+      const del = () => [...(document.getElementById("m-failed-own")?.querySelectorAll<HTMLButtonElement>("button.link") ?? [])].find((b) => b.textContent === "Delete") ?? null;
+      try {
+        deliver?.({ type: "feed", key: k });
+        await until(() => !!del(), 3000);
+        del()?.click();
+        await until(() => toasts().includes(answer!), 3000);
+        check("a failed own post's Delete drops it through feedDiscardPost, once, by the feed's key and the post's id", JSON.stringify(calls) === JSON.stringify([k + " failed-own"]), { calls, del: !!del() });
+        check("a sentence feedDiscardPost answers is shown as a toast", toasts().includes(answer!), { toasts: toasts() });
+        return { calls };
+      } finally {
+        answer = null; api.feedTimeline = realTl; api.feedDiscardPost = realDiscard;
+        deliver?.({ type: "feed", key: k }); await settle();
+      }
+    },
   };
   window.feedFixture = { checks, platform, step: async (name) => { const f = steps[name]; if (!f) throw Error("no step " + name); return f(); } };
 }
