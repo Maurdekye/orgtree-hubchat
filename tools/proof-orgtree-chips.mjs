@@ -16,8 +16,8 @@ const deps = createRequire(path.join(process.env.HUBCHAT_DEPENDENCY_ROOT, 'packa
 const orgdeps = createRequire(path.join(process.env.HUBCHAT_DOM_DEPENDENCY_ROOT, 'package.json'));
 const esbuild = orgdeps('esbuild');
 const out = process.env.HUBCHAT_RENDERER_OUT; fs.mkdirSync(out, { recursive: true });
-await esbuild.build({ entryPoints: [path.join(repo, 'tools/orgtree-chips-entry.tsx')], outfile: path.join(out, 'entry.mjs'), bundle: true, format: 'esm', platform: 'browser', loader: { '.md': 'text' }, jsx: 'automatic',
-  plugins: [{ name: 'existing-dependencies', setup(b) { b.onResolve({ filter: /^[^./][^:]*/ }, a => ({ path: deps.resolve(a.path === 'qrcode' ? 'qrcode/lib/browser.js' : a.path) })); } }] });
+await esbuild.build({ entryPoints: [path.join(repo, 'tools/orgtree-chips-entry.tsx')], outfile: path.join(out, 'entry.mjs'), bundle: true, format: 'esm', platform: 'browser', loader: { '.md': 'text', '.svg': 'text', '.png': 'dataurl', '.woff2': 'file', '.woff': 'file', '.ttf': 'file' }, jsx: 'automatic',
+  plugins: [{ name: 'existing-dependencies', setup(b) { b.onResolve({ filter: /^[^./][^:]*/ }, a => a.kind === 'url-token' ? undefined : ({ path: deps.resolve(a.path === 'qrcode' ? 'qrcode/lib/browser.js' : a.path) })); } }] });
 esbuild.stop();
 const { JSDOM } = orgdeps('jsdom');
 const dom = new JSDOM('<div id="root"></div>', { url: 'http://scratch.invalid' });
