@@ -17,6 +17,7 @@ import { seedFeedPicture, useFeedPicture } from "../lib/pictures";
 import { feedCopyLinkEntry, feedCopyMentionEntry, feedRemoveEntry } from "./ChatList";
 import { ContactFile } from "./ContactFile";
 import { ContactRow } from "./Directory";
+import { unlisted } from "./ForwardTo";
 import { PictureModal } from "./ThreadPictureModal";
 import { FeedAvatar, usePlatform, useWeb } from "./ui";
 
@@ -87,8 +88,11 @@ export function FeedInfo({ feedKey: key, onClose, onContactInfo, onShowPost }: {
   if (!f) return null;
   const subRows = (subs.key === key ? subs.page?.rows : null) ?? [];
   const count = subs.key === key ? subs.page?.count ?? null : null;
-  const contactOf = (a: string): Contact => snap.byAddr.get(a) ?? ({ address: a, kind: "person", org_name: "", username: "", blurb: "", online: false, busy: false, last_seen: null, hubs: [f.hub], picture: null } as unknown as Contact);
+  // a subscriber with no row in the roster may be a person, an agent or a system: drawn as ForwardTo draws such an address
+  const contactOf = (a: string): Contact => snap.byAddr.get(a) ?? unlisted(a);
   const nameLine = changedLine(f.name_by, f.name_at, nameOf), picLine = changedLine(f.picture_by, f.picture_at, nameOf);
+  // a feed not created yet: its name's Change stays on, since feedSetName keeps the name for the first post (K20); only the
+  // picture refuses there
   const canEdit = !f.gone && !f.unavailable;
   const note = (text: ReactNode) => <div className="dim" role="status" style={{ fontSize: 13 }}>{text}</div>;
 

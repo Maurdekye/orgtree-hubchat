@@ -34,7 +34,8 @@ interface Props {
 }
 
 /** A chat whose other side no hub lists any more still shows in the list, as its address. */
-const unlisted = (address: string): Contact => ({ address, kind: "", org_name: "", username: "", blurb: "", online: false, last_seen: null, hubs: [] });
+/** An address with no row in the roster: drawn as an address, with no kind claimed (also FeedInfo's subscribers). */
+export const unlisted = (address: string): Contact => ({ address, kind: "", org_name: "", username: "", blurb: "", online: false, last_seen: null, hubs: [] });
 
 export function ForwardTo({ ids, from, onClose, onDone }: Props) {
   const snap = useSnap();
