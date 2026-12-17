@@ -129,6 +129,11 @@ export function Desktop() {
     setChat(key); setOverlay(null);
     setPanel((i) => (i?.k === "feed" ? i : null));
   }, [intent]);
+  // the shown feed left your list (FeedView's onLeave): the empty state, as closing a chat gives, and its info panel goes
+  const leaveFeed = useCallback(() => {
+    setChat((p) => (p !== null && isFeedKey(p) ? null : p));
+    setPanel((i) => (i?.k === "feed" ? null : i));
+  }, []);
   const open = useCallback((peer: string, contact = false) => {
     if (isFeedKey(peer)) { openFeed(peer); return; }
     setFileJump(null);
@@ -330,7 +335,7 @@ export function Desktop() {
           </div>
         </aside>
         )}
-        {chat && isFeedKey(chat) ? <FeedView key={chat} feedKey={chat} reading={fg && !ov && (IDLE_STOPS_READING ? inUse : fg)} onOpenAddr={open} onOpenFeed={openFeed} onContactInfo={contactInfo}
+        {chat && isFeedKey(chat) ? <FeedView key={chat} feedKey={chat} reading={fg && !ov && (IDLE_STOPS_READING ? inUse : fg)} onLeave={leaveFeed} onOpenAddr={open} onOpenFeed={openFeed} onContactInfo={contactInfo}
           onFeedInfo={() => setInfo((i) => (i?.k === "feed" ? null : { k: "feed" }))} infoOn={info?.k === "feed"} showPost={fileJump?.peer === chat ? fileJump : null} />
         : chat ? <Conversation key={chat} peer={chat} showMessage={fileJump?.peer === chat ? fileJump : null} onInfo={onInfo} onForward={onForward} onOpenAddr={open} onOpenFeed={openFeed} onContactInfo={contactInfo} onContact={toggleContact} infoOn={!!info && (info.k === "contact" || (info.k === "msg" && info.peer === chat))} onCloseDm={() => close(chat)} /> : (
           <section className="conv" role="main">

@@ -496,7 +496,7 @@ export function Android() {
       if (isFeedKey(p)) {
         return (
           <Shell dir={dir} k={"conv:" + p}>
-            <FeedView key={p} feedKey={p} reading={fg} onBack={back} onOpenAddr={openChat} onOpenFeed={openChat} onContactInfo={openContactInfo} onFeedInfo={contact} onMenu={() => openMenu(p)} showPost={fileJump?.peer === p ? fileJump : null} />
+            <FeedView key={p} feedKey={p} reading={fg} onBack={back} onLeave={back} onOpenAddr={openChat} onOpenFeed={openChat} onContactInfo={openContactInfo} onFeedInfo={contact} onMenu={() => openMenu(p)} showPost={fileJump?.peer === p ? fileJump : null} />
             {menu === p ? <FeedMenu feedKey={p} onInfo={() => { closeMenu(); contact(); }} onClose={closeMenu} /> : null}
           </Shell>
         );

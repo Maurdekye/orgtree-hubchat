@@ -39,6 +39,9 @@ interface Props {
   reading: boolean;
   /** Android: back to the list. */
   onBack?: () => void;
+  /** The feed left your list while shown (Remove from list here, from its row or on another device): leave it, as
+   *  closing a chat does (Android: back to the list; desktop: the empty state). */
+  onLeave: () => void;
   /** Open a chat: "Message privately", an address in a post. */
   onOpenAddr: (key: string) => void;
   /** a feed mention chip in a post: show that feed (the core call was the chip's; B2's openFeedChip) */
@@ -55,15 +58,15 @@ interface Props {
   showPost?: { id: string } | null;
 }
 
-export function FeedView({ feedKey: key, reading, onBack, onOpenAddr, onOpenFeed, onContactInfo, onFeedInfo, infoOn, onMenu, showPost }: Props) {
+export function FeedView({ feedKey: key, reading, onBack, onLeave, onOpenAddr, onOpenFeed, onContactInfo, onFeedInfo, infoOn, onMenu, showPost }: Props) {
   const platform = usePlatform();
   const snap = useSnap();
   const hubs = snap.state?.hubs || [];
   const f = snap.feeds.find((x) => x.key === key) ?? null;
   const picSrc = useFeedPicture(f?.key ?? null, f?.picture);
-  // Android: a feed that leaves your list (Remove from list here, from its row or on another device) leaves this screen
+  // a feed that leaves your list while shown is left (onLeave), on both layouts
   const listed = !!f, wasListed = useRef(listed);
-  useEffect(() => { if (wasListed.current && !listed) onBack?.(); wasListed.current = listed; }, [listed, onBack]);
+  useEffect(() => { if (wasListed.current && !listed) onLeave(); wasListed.current = listed; }, [listed, onLeave]);
   const tl = useFeedTimeline(key);
   const posts = tl?.posts ?? NO_POSTS;
   const unreadBehind = tl?.unread_behind ?? 0;
@@ -313,9 +316,10 @@ export function FeedView({ feedKey: key, reading, onBack, onOpenAddr, onOpenFeed
   const replies = replyTo && msgs.get(replyTo) ? [msgs.get(replyTo)!] : NO_MSGS;
   const pos = useMemo(() => new Map(posts.map((p, i) => [p.id, i])), [posts]);
   const list = useMemo(() => posts.map((p) => msgs.get(p.id)!), [posts, msgs]);
-  const box = <Composer ref={comp} peer={key} c={undefined} hubs={hubs} msgs={list} replies={replies} picked={NO_PICKS} cardState={settled} pos={pos}
+  // no feed, no box: a Composer for a feed key without its feed prop would be a chat's box and send to the key as a peer
+  const box = !f ? null : <Composer ref={comp} peer={key} c={undefined} hubs={hubs} msgs={list} replies={replies} picked={NO_PICKS} cardState={settled} pos={pos}
     onRemoveReply={() => setReplyTo(null)} onUnpick={noop} onCancelReply={() => setReplyTo(null)} onSent={() => { setReplyTo(null); feed.follow(); }}
-    via={hubUrl || null} off={why} feed={f ? { slug: f.slug, hubName: hubLabel } : undefined} />;
+    via={hubUrl || null} off={why} feed={{ slug: f.slug, hubName: hubLabel }} />;
   const timeline = (
     <div className="tl-wrap">
       <div className="timeline scroll" ref={setTl} role="region" aria-label={"Posts in " + title}><div className="tl-inner" ref={feed.content}>{out}</div></div>
