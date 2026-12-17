@@ -1,0 +1,127 @@
+// The feed view's pure rules (src/lib/feedview.ts; Feeds B3, design 5.3, mockup sections 3 and 7).
+//   node --test tools/feed-view.test.ts
+import test from "node:test";
+import assert from "node:assert/strict";
+import type { FeedPost } from "../src/api";
+import {
+  feedRows, topAction, fillAction, upJump, feedTitle, feedStatusLine, feedPlaceholder, feedFilesNote,
+  dividerText, sinceText, SKIPPED_TEXT, NEAR_TOP, type FeedRow,
+} from "../src/lib/feedview.ts";
+
+const KEY = "#96f6f426-1c2b-4d5e-9f00-7a1b2c3d4e5f/shop-app";
+let n = 0;
+const post = (o: Partial<FeedPost> & { at: string }): FeedPost => ({
+  id: "p" + ++n, key: KEY, seq: String(n), from: "team.123abc", author_ref: "u1", outgoing: false, body: "x",
+  reply_to: null, files: [], reactions: [], removed: false, unread: false, was_unread: false, ...o,
+}) as FeedPost;
+const at = (hh: number, mm: number, day = 17) => new Date(2026, 11, day, hh, mm).toISOString();
+const kinds = (rows: FeedRow[]) => rows.map((r) => r.k === "post" ? (r.first ? "P" : "p") : r.k);
+
+test("a run of posts from one sender starts once; another sender, a gap of more than 5 minutes or your own post starts a new run", () => {
+  const rows = feedRows({ unread_behind: 0, posts: [
+    post({ at: at(10, 2), from: "itamar.111aaa" }),
+    post({ at: at(10, 3), from: "itamar.111aaa" }),
+    post({ at: at(10, 5), from: "shlomi.222bbb" }),
+    post({ at: at(10, 20), from: "shlomi.222bbb" }),
+    post({ at: at(10, 21), from: "me.333ccc", outgoing: true }),
+    post({ at: at(10, 22), from: "me.333ccc", outgoing: true }),
+  ] });
+  assert.deepEqual(kinds(rows), ["day", "P", "p", "P", "P", "P", "p"]);
+});
+
+test("the same address with another owner (a reused address) starts a new run", () => {
+  const rows = feedRows({ unread_behind: 0, posts: [post({ at: at(9, 0), author_ref: "u1" }), post({ at: at(9, 1), author_ref: "u9" })] });
+  assert.deepEqual(kinds(rows), ["day", "P", "P"]);
+});
+
+test("a new day gets its day row and starts a new run", () => {
+  const rows = feedRows({ unread_behind: 0, posts: [post({ at: at(23, 58, 16) }), post({ at: at(0, 1, 17) })] });
+  assert.deepEqual(kinds(rows), ["day", "P", "day", "P"]);
+});
+
+test("the divider stands above everything loaded while unread posts lie behind, and says how many", () => {
+  const rows = feedRows({ unread_behind: 100, posts: [post({ at: at(13, 48) })] });
+  assert.equal(rows[0].k, "divider");
+  assert.equal(rows[0].k === "divider" && rows[0].n, 100);
+  assert.equal(feedRows({ unread_behind: 0, posts: [post({ at: at(13, 48) })] }).some((r) => r.k === "divider"), false);
+});
+
+test("'N unread since you last looked' stands above the oldest loaded post that was unread and counts every such post", () => {
+  const rows = feedRows({ unread_behind: 0, posts: [
+    post({ at: at(13, 0) }),
+    post({ at: at(13, 48), was_unread: true }),
+    post({ at: at(13, 52), unread: true, from: "shlomi.222bbb" }),
+    post({ at: at(13, 53), unread: true, from: "shlomi.222bbb" }),
+  ] });
+  assert.deepEqual(kinds(rows), ["day", "P", "since", "P", "P", "p"]);
+  const since = rows.find((r) => r.k === "since");
+  assert.equal(since?.k === "since" && since.n, 3);
+});
+
+test("the line is left out where the divider already stands right above the same post (lead question mae83a950a7a1, option A)", () => {
+  const rows = feedRows({ unread_behind: 68, posts: [post({ at: at(12, 31), was_unread: true }), post({ at: at(12, 40), was_unread: true })] });
+  assert.deepEqual(kinds(rows), ["divider", "day", "P", "p"]);
+});
+
+test("with read posts between the divider and the first unread one, both show", () => {
+  const rows = feedRows({ unread_behind: 5, posts: [post({ at: at(12, 0) }), post({ at: at(12, 1), unread: true })] });
+  assert.deepEqual(kinds(rows), ["divider", "day", "P", "since", "P"]);
+});
+
+test("posts a jump skipped stand behind the dashed line above the post that follows them, which starts a new run", () => {
+  const landed = post({ at: at(9, 12), from: "shlomi.222bbb" });
+  const after = post({ at: at(9, 13), from: "shlomi.222bbb", skipped_above: true });
+  const rows = feedRows({ unread_behind: 36, posts: [landed, after] });
+  assert.deepEqual(kinds(rows), ["divider", "day", "P", "skipped", "P"]);
+  const sk = rows.find((r) => r.k === "skipped");
+  assert.equal(sk?.k === "skipped" && sk.above, after.id);
+});
+
+test("scrolling up near the top with unread posts behind loads the next unread page, and never an older page", () => {
+  const base = { prevTop: 900, following: false, older: 50, busy: false };
+  assert.equal(topAction({ ...base, top: NEAR_TOP - 1, unreadBehind: 3 }), "unread");
+  assert.equal(topAction({ ...base, top: NEAR_TOP - 1, unreadBehind: 0 }), "older");
+  assert.equal(topAction({ ...base, top: NEAR_TOP, unreadBehind: 3 }), null);
+});
+
+test("only the reader's own way up loads unread posts: not a move down, not while following, not while a load runs", () => {
+  const base = { top: 100, older: 50, unreadBehind: 3, busy: false };
+  assert.equal(topAction({ ...base, prevTop: 50, following: false }), null, "a move down (a page landing above keeps the row)");
+  assert.equal(topAction({ ...base, prevTop: 300, following: true }), null, "the module's own write while following");
+  assert.equal(topAction({ ...base, prevTop: 300, following: false, busy: true }), null);
+});
+
+test("older pages load as in a chat (any scroll near the top) only with nothing unread behind and more to load", () => {
+  const base = { top: 100, prevTop: 50, following: true, busy: false };
+  assert.equal(topAction({ ...base, unreadBehind: 0, older: 1 }), "older");
+  assert.equal(topAction({ ...base, unreadBehind: 0, older: 0 }), null);
+});
+
+test("a window too short to scroll fills with older pages, never with unread ones (those wait for the reader)", () => {
+  assert.equal(fillAction({ fits: true, unreadBehind: 0, older: 10, busy: false }), "older");
+  assert.equal(fillAction({ fits: true, unreadBehind: 4, older: 10, busy: false }), null);
+  assert.equal(fillAction({ fits: false, unreadBehind: 0, older: 10, busy: false }), null);
+  assert.equal(fillAction({ fits: true, unreadBehind: 0, older: 10, busy: true }), null);
+});
+
+test("the up jump shows with the unread count behind, capped as the down control's at 99+", () => {
+  assert.deepEqual(upJump(0), { show: false, count: 0, label: "Jump to the unread posts further up" });
+  assert.deepEqual(upJump(68), { show: true, count: 68, label: "Jump to the unread posts further up, 68 unread" });
+  assert.deepEqual(upJump(100), { show: true, count: 100, label: "Jump to the unread posts further up, 99+ unread" });
+});
+
+test("the texts of the design, word for word", () => {
+  assert.equal(dividerText(100), "100 unread");
+  assert.equal(sinceText(3), "3 unread since you last looked");
+  assert.equal(sinceText(1), "1 unread since you last looked");
+  assert.equal(SKIPPED_TEXT, "Earlier posts you've read");
+  assert.equal(feedPlaceholder("shop-app", "Studio"), "Message #shop-app. Everyone on Studio can read it.");
+  assert.equal(feedFilesNote("Studio"), "Everyone on Studio can open files you post here.");
+  assert.equal(feedStatusLine("inspecting"), "Inspecting · no notifications");
+  assert.equal(feedStatusLine("subscribed"), "Subscribed");
+});
+
+test("a feed is called by its display name, else by #slug", () => {
+  assert.equal(feedTitle({ name: "Shop app", slug: "shop-app" }), "Shop app");
+  assert.equal(feedTitle({ name: null, slug: "release-notes" }), "#release-notes");
+});
