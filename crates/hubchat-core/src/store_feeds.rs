@@ -868,6 +868,20 @@ impl Store {
         })
     }
 
+    /// How many cached posts lie below the older edge page (all of them while
+    /// no edge is known): a walk back through them asks for that many more.
+    pub fn feed_cached_below_edge(&self, hub_id: &str, slug: &str) -> Result<u64> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT COUNT(*) FROM feed_posts p JOIN feeds f ON f.hub_id=p.hub_id AND f.slug=p.slug
+                  WHERE p.hub_id=?1 AND p.slug=?2 AND (f.edge_more IS NULL OR p.seq < COALESCE(f.edge_lo, -1))",
+                [hub_id, slug],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|n| n as u64)
+        })
+    }
+
     /// A read cursor's scope changed (409, A3): the older edge is unknown
     /// again, and the next load reads from the newest page.
     pub fn forget_feed_edge(&self, hub_id: &str, slug: &str) -> Result<()> {

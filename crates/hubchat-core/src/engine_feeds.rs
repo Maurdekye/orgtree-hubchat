@@ -467,6 +467,15 @@ impl Engine {
         }
     }
 
+    /// The client a feed call goes through now and the hub's
+    /// `max_feed_history` (None: unknown, A1), or why there is none.
+    fn feed_client_max(&self, hub_id: &str, slug: &str) -> Result<(crate::HubClient, Option<u32>)> {
+        match self.feed_route(hub_id)? {
+            Some((url, client, _)) => Ok((client, self.store().hub_feeds(&url)?.2)),
+            None => Err(Error::Refused(self.feed_row(hub_id, slug)?.and_then(|f| f.unavailable).unwrap_or_else(|| LINK_NOT_CONNECTED.into()))),
+        }
+    }
+
     /// The client a feed call goes through now, or why there is none (the
     /// row's own reason, else not connected).
     fn feed_client(&self, hub_id: &str, slug: &str) -> Result<crate::HubClient> {
@@ -539,10 +548,13 @@ impl Engine {
 
     /// `feedLoadOlder`: one page back from the oldest loaded post. Trimmed
     /// posts come back first, from the store; then the hub's next page from
-    /// the older edge (marking what it returns). With no edge known yet (the
-    /// window came by delivery) it reads from the newest page backwards until
-    /// a page reaches below the oldest cached post, at most 8 pages a call.
-    /// One load per feed at a time.
+    /// the older edge (marking what it returns), or from the newest page
+    /// while no edge is known (the window came by delivery). While cached
+    /// posts lie below the edge, it walks back through them in pages of as
+    /// many as lie there plus a page, at most the hub's maximum, until a page
+    /// reaches below the oldest cached post: at most `OLDER_REQUESTS` a call,
+    /// and the next call goes on from the stored edge (lead review
+    /// me62d37abb86f, finding 2). One load per feed at a time.
     pub async fn feed_load_older(&self, key: &str) -> Result<FeedLoaded> {
         let lock = self.paging.lock().unwrap().entry(format!("feed {key}")).or_default().clone();
         let _held = lock.lock().await;
@@ -555,14 +567,20 @@ impl Engine {
         if w.pending_create || (w.edge_known && w.edge_cursor.is_none()) {
             return Ok(FeedLoaded::default());
         }
-        let client = self.feed_client(hub_id, slug)?;
+        let (client, max) = self.feed_client_max(hub_id, slug)?;
         let me = self.me();
-        let (mut cursor, pages) = if w.edge_known { (w.edge_cursor.clone(), 1) } else { (None, 8) };
+        let mut cursor = if w.edge_known { w.edge_cursor.clone() } else { None };
         let mut did = FeedLoaded::default();
-        for _ in 0..pages {
+        for _ in 0..OLDER_REQUESTS {
+            let held = self.store().feed_cached_below_edge(hub_id, slug)?;
+            let limit = match max {
+                Some(m) if held > 0 => Some((held + PAGE as u64).min(m as u64) as u32),
+                _ => None,
+            };
             let fresh = uuid::Uuid::new_v4().simple().to_string();
-            let op = self.store().feed_op(hub_id, slug, "read", &format!("older {}", cursor.as_deref().unwrap_or("")), &fresh, &crate::engine::now())?;
-            let page = match client.read_feed(me, hub_id, slug, cursor.as_deref(), None, &op).await? {
+            let args = format!("older {} {}", cursor.as_deref().unwrap_or(""), limit.map(|l| l.to_string()).unwrap_or_default());
+            let op = self.store().feed_op(hub_id, slug, "read", &args, &fresh, &crate::engine::now())?;
+            let page = match client.read_feed(me, hub_id, slug, cursor.as_deref(), limit, &op).await? {
                 ReadAnswer::Page(p) => p,
                 ReadAnswer::Gone => {
                     self.store().feed_op_done(&op)?;
@@ -654,6 +672,9 @@ enum StateEnd {
 
 /// A page the window loads (design 5.3: 32 posts).
 const PAGE: usize = 32;
+/// The most requests one `feedLoadOlder` makes walking back through cached
+/// posts (each at most the hub's maximum).
+const OLDER_REQUESTS: usize = 4;
 
 /// What one load did (api.ts `FeedLoaded`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
