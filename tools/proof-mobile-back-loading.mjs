@@ -21,7 +21,7 @@ const orgdeps=createRequire(path.join(process.env.HUBCHAT_DOM_DEPENDENCY_ROOT,'p
 const deps=process.env.HUBCHAT_DEPENDENCY_ROOT,esbuild=orgdeps('esbuild');
 fs.mkdirSync(out,{recursive:true});
 try{await esbuild.build({entryPoints:[path.join(repo,'tools/mobile-back-loading-entry.tsx')],outfile:path.join(out,'entry.mjs'),bundle:true,
-  format:'esm',platform:'browser',jsx:'automatic',loader:{'.md':'text','.css':'empty'},nodePaths:[path.join(deps,'node_modules')],
+  format:'esm',platform:'browser',jsx:'automatic',loader:{'.md':'text','.css':'empty','.woff2':'file','.woff':'file','.ttf':'file'},nodePaths:[path.join(deps,'node_modules'),path.join(process.env.HUBCHAT_DOM_DEPENDENCY_ROOT,'node_modules')],
   plugins:[{name:'startup-take-reset',setup(build){
     build.onLoad({filter:/[/\\]src[/\\]lib[/\\]visibility\.ts$/},args=>{
       // Each fresh() models a new page boot: reset only the module's startup take list.

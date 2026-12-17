@@ -10,7 +10,7 @@ const orgdeps=createRequire(path.join(process.env.HUBCHAT_DOM_DEPENDENCY_ROOT,'p
 const deps=process.env.HUBCHAT_DEPENDENCY_ROOT,esbuild=orgdeps('esbuild'),base=process.env.HUBCHAT_MOBILE_BACK_BASE;
 fs.mkdirSync(out,{recursive:true});
 try{await esbuild.build({entryPoints:[path.join(repo,'tools/mobile-back-entry.tsx')],outfile:path.join(out,'entry.mjs'),bundle:true,
-  format:'esm',platform:'browser',jsx:'automatic',loader:{'.md':'text','.css':'empty'},nodePaths:[path.join(deps,'node_modules')],
+  format:'esm',platform:'browser',jsx:'automatic',loader:{'.md':'text','.css':'empty','.woff2':'file','.woff':'file','.ttf':'file'},nodePaths:[path.join(deps,'node_modules'),path.join(process.env.HUBCHAT_DOM_DEPENDENCY_ROOT,'node_modules')],
   plugins:[{name:'synthetic-restored-route-initializer',setup(build){
     build.onLoad({filter:/[/\\]src[/\\]lib[/\\]visibility\.ts$/},args=>{
       // Each fresh() models a new page boot. Reset only the module's startup
