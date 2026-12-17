@@ -162,3 +162,20 @@ export function completeFeedMention(text: string, token: { start: number; end: n
   const inserted = mention + (after.startsWith(" ") ? "" : " ");
   return { text: text.slice(0, token.start) + inserted + after, caret: token.start + inserted.length };
 }
+
+// ---------------------------------------------------------------- the plain-text fallback (design 5.5)
+
+/** A text with its feed mentions as a reader sees them where no chip can be shown (a chat list preview): the display
+ *  name of a feed this device has (`feeds`: B1's `Snap.feeds`; its hub found by the K18 prefix), else `#slug`. A copy
+ *  keeps the mention as written; this is only for showing. */
+export function feedsAsText(text: string, feeds: readonly { hub_id: string; slug: string; name: string | null }[]): string {
+  const refs = scanFeedRefs(text);
+  if (!refs.length) return text;
+  let out = "", at = 0;
+  for (const r of refs) {
+    const same = feeds.filter((f) => f.slug === r.slug && (r.hub === null || f.hub_id.replace(/-/g, "").toLowerCase().startsWith(r.hub)));
+    out += text.slice(at, r.index) + ((same.length === 1 && same[0]!.name) || "#" + r.slug);
+    at = r.index + r.token.length;
+  }
+  return out + text.slice(at);
+}
