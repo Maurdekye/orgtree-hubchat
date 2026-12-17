@@ -457,8 +457,15 @@ impl Engine {
     /// to the hub by id, 100 at a time, with the visit (K35, A4); the core
     /// dedupes. A mark the hub didn't take stays owed for the next call.
     pub async fn feed_shown(&self, key: &str, ids: &[String]) -> Result<()> {
-        let _ = crate::engine::engine_feeds::not_built;
-        Err(not_built("hc_feed_shown"))
+        let (hub_id, slug, w) = self.feed_parts(key)?;
+        if self.store().feed_shown(hub_id, slug, ids, &self.me().address())? > 0 {
+            self.host.event(crate::engine::Event::Feed { key: key.into(), full: false });
+            self.host.event(crate::engine::Event::Feeds);
+        }
+        if w.pending_create {
+            return Ok(());
+        }
+        self.send_feed_marks(hub_id, slug).await
     }
 
     /// Send the read marks owed for a feed, 100 ids a request, each with its
@@ -499,8 +506,11 @@ impl Engine {
     /// `feedTrim` (docs/long-chat.md, K20): keep the newest `keep` loaded
     /// posts; the rest stay cached and come back first on `feedLoadOlder`.
     pub fn feed_trim(&self, key: &str, keep: usize) -> Result<()> {
-        let _ = crate::engine::engine_feeds::not_built;
-        Err(not_built("hc_feed_trim"))
+        let (hub_id, slug, _) = self.feed_parts(key)?;
+        if self.store().feed_trim(hub_id, slug, keep)? {
+            self.host.event(crate::engine::Event::Feed { key: key.into(), full: false });
+        }
+        Ok(())
     }
 
     /// `feedLoadOlder`: one page back from the oldest loaded post. Trimmed
@@ -510,23 +520,87 @@ impl Engine {
     /// a page reaches below the oldest cached post, at most 8 pages a call.
     /// One load per feed at a time.
     pub async fn feed_load_older(&self, key: &str) -> Result<FeedLoaded> {
-        let _ = crate::engine::engine_feeds::not_built;
-        Err(not_built("hc_feed_load_older"))
+        let lock = self.paging.lock().unwrap().entry(format!("feed {key}")).or_default().clone();
+        let _held = lock.lock().await;
+        let (hub_id, slug, w) = self.feed_parts(key)?;
+        let back = self.store().feed_older_cached(hub_id, slug, PAGE)?;
+        if back > 0 {
+            self.host.event(crate::engine::Event::Feed { key: key.into(), full: false });
+            return Ok(FeedLoaded { added: back, were_unread: 0, land: None });
+        }
+        if w.pending_create || (w.edge_known && w.edge_cursor.is_none()) {
+            return Ok(FeedLoaded::default());
+        }
+        let client = self.feed_client(hub_id, slug)?;
+        let me = self.me();
+        let (mut cursor, pages) = if w.edge_known { (w.edge_cursor.clone(), 1) } else { (None, 8) };
+        let mut did = FeedLoaded::default();
+        for _ in 0..pages {
+            let fresh = uuid::Uuid::new_v4().simple().to_string();
+            let op = self.store().feed_op(hub_id, slug, "read", &format!("older {}", cursor.as_deref().unwrap_or("")), &fresh, &crate::engine::now())?;
+            let page = match client.read_feed(me, hub_id, slug, cursor.as_deref(), None, &op).await? {
+                ReadAnswer::Page(p) => p,
+                ReadAnswer::Gone => {
+                    self.store().feed_op_done(&op)?;
+                    self.gone(hub_id, slug)?;
+                    self.host.event(crate::engine::Event::FeedGone { key: key.into() });
+                    return Err(Error::Refused(GONE_WORDS.into()));
+                }
+                ReadAnswer::Missing => {
+                    self.store().feed_op_done(&op)?;
+                    return Err(Error::Refused(MISSING_WORDS.into()));
+                }
+                ReadAnswer::ScopeChanged => {
+                    // the cursor's scope changed (a block, a lockdown): read again from the newest (A3)
+                    self.store().feed_op_done(&op)?;
+                    self.store().forget_feed_edge(hub_id, slug)?;
+                    return Err(Error::Refused(SCOPE_WORDS.into()));
+                }
+            };
+            let put = self.store().put_older_page(hub_id, slug, &page, &me.address())?;
+            self.store().feed_op_done(&op)?;
+            did.added += put.added;
+            did.were_unread += put.were_unread;
+            let lo = page.posts.iter().map(|p| p.seq).min();
+            let below = match (lo, w.lowest) {
+                (Some(lo), Some(l)) => lo < l,
+                _ => true,
+            };
+            if below || page.before_cursor.is_none() {
+                break;
+            }
+            cursor = page.before_cursor;
+        }
+        self.host.event(crate::engine::Event::Feed { key: key.into(), full: false });
+        Ok(did)
     }
 
     /// `feedUnsubscribe`: the feed stays in the list, inspected (`state`
     /// `mode: off`, K28). Delivery's cursor goes with the subscription (K4).
     pub async fn feed_unsubscribe(&self, key: &str) -> Result<()> {
-        let _ = crate::engine::engine_feeds::not_built;
-        Err(not_built("hc_feed_unsubscribe"))
+        let (hub_id, slug, w) = self.feed_parts(key)?;
+        if !w.subscribed {
+            return Ok(());
+        }
+        let client = self.feed_client(hub_id, slug)?;
+        self.put_feed_state(&client, hub_id, slug, "unsubscribe", true, None, w.rev).await?;
+        self.host.event(crate::engine::Event::Feeds);
+        self.host.event(crate::engine::Event::Feed { key: key.into(), full: false });
+        Ok(())
     }
 
     /// `feedRemoveFromList`: out of the list on all the account's devices
     /// (`listed: false`, K28; with `mode: off` while subscribed, which the
     /// window asked about first). The cache stays for the row's next open.
     pub async fn feed_remove_from_list(&self, key: &str) -> Result<()> {
-        let _ = crate::engine::engine_feeds::not_built;
-        Err(not_built("hc_feed_remove_from_list"))
+        let (hub_id, slug, w) = self.feed_parts(key)?;
+        if w.pending_create {
+            return Ok(());
+        }
+        let client = self.feed_client(hub_id, slug)?;
+        self.put_feed_state(&client, hub_id, slug, "unlist", w.subscribed, Some(false), w.rev).await?;
+        self.host.event(crate::engine::Event::Feeds);
+        Ok(())
     }
 }
 

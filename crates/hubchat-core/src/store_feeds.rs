@@ -744,8 +744,22 @@ impl Store {
     /// to the hub (`feed_marks_owed`); one already read, removed or our own
     /// owes nothing (the core dedupes). Returns how many were marked.
     pub fn feed_shown(&self, hub_id: &str, slug: &str, ids: &[String], me: &str) -> Result<u64> {
-        let _ = crate::engine::engine_feeds::not_built;
-        Ok(0)
+        self.with(|c| {
+            let tx = c.transaction()?;
+            let mut n = 0;
+            for id in ids {
+                if tx.execute(
+                    "UPDATE feed_posts SET read=1, was_unread=1 WHERE hub_id=?1 AND slug=?2 AND id=?3 AND read=0 AND removed=0 AND sender<>?4",
+                    params![hub_id, slug, id, me],
+                )? > 0
+                {
+                    tx.execute("INSERT OR IGNORE INTO feed_marks_owed(hub_id, slug, post_id) VALUES(?1, ?2, ?3)", [hub_id, slug, id.as_str()])?;
+                    n += 1;
+                }
+            }
+            tx.commit()?;
+            Ok(n)
+        })
     }
 
     /// Up to `limit` read marks owed to the hub for a feed, in post order.
@@ -777,22 +791,70 @@ impl Store {
     /// first on `feedLoadOlder`. Loaded posts are read, so no unread number
     /// changes. Returns whether the floor moved.
     pub fn feed_trim(&self, hub_id: &str, slug: &str, keep: usize) -> Result<bool> {
-        let _ = crate::engine::engine_feeds::not_built;
-        Ok(false)
+        self.with(|c| {
+            let tx = c.transaction()?;
+            let floor: Option<i64> = match tx.query_row("SELECT win_floor FROM feeds WHERE hub_id=?1 AND slug=?2", [hub_id, slug], |r| r.get(0)).optional()? {
+                Some(f) => f,
+                None => return Ok(false),
+            };
+            let cut: Option<i64> = tx
+                .query_row(
+                    "SELECT seq FROM feed_posts WHERE hub_id=?1 AND slug=?2 AND seq >= ?3 ORDER BY seq DESC LIMIT 1 OFFSET ?4",
+                    params![hub_id, slug, floor.unwrap_or(0), keep.saturating_sub(1) as i64],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let moved = match cut {
+                Some(cut) if keep > 0 && Some(cut) != floor && cut > floor.unwrap_or(0) => {
+                    tx.execute("UPDATE feeds SET win_floor=?3 WHERE hub_id=?1 AND slug=?2", params![hub_id, slug, cut])?;
+                    true
+                }
+                _ => false,
+            };
+            tx.commit()?;
+            Ok(moved)
+        })
     }
 
     /// `feedLoadOlder` from the store: up to `page` cached posts just below
     /// the floor rejoin the window. Returns how many (removed lines too).
     pub fn feed_older_cached(&self, hub_id: &str, slug: &str, page: usize) -> Result<u64> {
-        let _ = crate::engine::engine_feeds::not_built;
-        Ok(0)
+        self.with(|c| {
+            let tx = c.transaction()?;
+            let Some(Some(floor)) = tx.query_row("SELECT win_floor FROM feeds WHERE hub_id=?1 AND slug=?2", [hub_id, slug], |r| r.get::<_, Option<i64>>(0)).optional()? else {
+                return Ok(0);
+            };
+            let below: Vec<i64> = tx
+                .prepare("SELECT seq FROM feed_posts WHERE hub_id=?1 AND slug=?2 AND seq < ?3 ORDER BY seq DESC LIMIT ?4")?
+                .query_map(params![hub_id, slug, floor, page as i64], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            if let Some(lo) = below.last() {
+                tx.execute("UPDATE feeds SET win_floor=?3 WHERE hub_id=?1 AND slug=?2", params![hub_id, slug, lo])?;
+            }
+            tx.commit()?;
+            Ok(below.len() as u64)
+        })
     }
 
     /// An older page `read` returned (it marked them): its posts join the
     /// window, whose floor comes down to them, and it is the older edge now.
     pub fn put_older_page(&self, hub_id: &str, slug: &str, page: &FeedReadPage, me: &str) -> Result<PutPosts> {
-        let _ = crate::engine::engine_feeds::not_built;
-        Ok(PutPosts::default())
+        self.with(|c| {
+            let tx = c.transaction()?;
+            if tx.query_row("SELECT 1 FROM feeds WHERE hub_id=?1 AND slug=?2", [hub_id, slug], |_| Ok(())).optional()?.is_none() {
+                return Ok(PutPosts::default());
+            }
+            let put = put_posts_in(&tx, hub_id, slug, &page.posts, Came::Read, me)?;
+            let lo = page.posts.iter().filter(|p| p.feed_id == slug).map(|p| p.seq as i64).min();
+            tx.execute(
+                "UPDATE feeds SET edge_cursor=?3, edge_more=?4, edge_more_unread=?5, edge_unread_cursor=?6,
+                   win_floor=CASE WHEN ?7 IS NULL THEN win_floor WHEN win_floor IS NULL THEN NULL ELSE MIN(win_floor, ?7) END
+                 WHERE hub_id=?1 AND slug=?2",
+                params![hub_id, slug, page.before_cursor, page.more as i64, page.more_unread as i64, page.unread_cursor, lo],
+            )?;
+            tx.commit()?;
+            Ok(put)
+        })
     }
 
     /// A read cursor's scope changed (409, A3): the older edge is unknown
