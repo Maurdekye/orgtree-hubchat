@@ -826,6 +826,19 @@ mod tests {
         assert_eq!(s.feeds(ME).unwrap().iter().map(|f| f.slug.as_str()).collect::<Vec<_>>(), ["build"]);
     }
 
+    /// Lead review of hand-in 1 (me5943e8f13fb, 3): a subscribed feed with no
+    /// cached post sorts by the last visit, not to the bottom.
+    #[test]
+    fn a_subscribed_feed_with_no_cached_post_sorts_by_its_last_visit() {
+        let s = store();
+        s.hear_feed(HUB, ID, &feed("build", "subscribe", true)).unwrap();
+        let row = s.feeds(ME).unwrap().into_iter().find(|f| f.slug == "build").unwrap();
+        assert_eq!((row.last.is_none(), row.sort_at.as_deref()), (true, Some("2026-12-17T09:00:00.000Z")));
+        s.put_posts(ID, "build", &[post("build", 1, ORG, None)], Came::Delivery, ME).unwrap();
+        let row = s.feeds(ME).unwrap().into_iter().find(|f| f.slug == "build").unwrap();
+        assert_eq!(row.sort_at.as_deref(), Some("2026-12-17T10:01:00.000Z"), "a cached post wins");
+    }
+
     /// Sign-out and adopting another identity wipe the store: the next identity
     /// never gets this one's feeds (lead review m0d332ac305fa / me5943e8f13fb).
     #[test]
