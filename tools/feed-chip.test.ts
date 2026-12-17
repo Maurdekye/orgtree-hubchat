@@ -1,0 +1,118 @@
+// A feed mention's chip (Hubchat 1.9.0, Mail hub feeds; design rev 14 section 5.5, feeds-mockup.html section 5): what
+// it says, its hover, when it opens, and its outline with pointed ends. Pure checks, no DOM:
+//   node --test tools/feed-chip.test.ts
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { FEED_REASONS, feedChipHtml, feedChipView, parseFeedToken } from "../src/lib/feedRefs.ts";
+import { HEX_MASK_URL } from "../src/lib/hexagon.ts";
+
+const read = (p: string) => readFileSync(new URL("../" + p, import.meta.url), "utf8").replace(/\r\n/g, "\n");
+function rules(css: string, selector: string): string {
+  const out: string[] = [];
+  for (const m of css.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    if (m[1]!.split(",").map((s) => s.trim()).includes(selector)) out.push(m[2]!);
+  }
+  return out.join(";");
+}
+const decl = (body: string, prop: string): string | null => {
+  const all = [...body.matchAll(new RegExp("(?:^|[;\\s])" + prop.replace(/[-]/g, "\\-") + "\\s*:\\s*([^;]+)", "g"))];
+  return all.length ? all[all.length - 1]![1]!.trim() : null;
+};
+const fixture = JSON.parse(readFileSync(new URL("./feed-mention-fixture.json", import.meta.url), "utf8"));
+
+const tok = parseFeedToken("@feed:96f6f426/shop-app")!;
+const hubName = (url: string | null) => (url === "https://studio.example" ? "Studio" : url ?? "");
+const ref = (over: Record<string, unknown>) => ({ mention: tok.token, status: "found", key: "#96f6f426-1c2b-4a5d-9e8f-0123456789ab/shop-app", hub: "https://studio.example", name: null, picture: null, reason: null, ...over }) as Parameters<typeof feedChipView>[1];
+
+test("md's markup for a feed token: an Orgtree-chip link that carries the token and shows it as written", () => {
+  assert.equal(feedChipHtml(tok), '<a class="oref fref" data-oref="@feed:96f6f426/shop-app">@feed:96f6f426/shop-app</a>');
+  const bare = parseFeedToken("@feed:build")!;
+  assert.equal(feedChipHtml(bare), '<a class="oref fref" data-oref="@feed:build">@feed:build</a>');
+});
+
+test("before the core answered there is no chip: the mention stays as written", () => {
+  assert.equal(feedChipView(tok, undefined, hubName), null);
+});
+
+test("a feed that opens: its display name, else #slug; hover #slug, the hub, Open feed", () => {
+  const named = feedChipView(tok, ref({ name: "Shop app" }), hubName)!;
+  assert.deepEqual(named, { open: true, text: "Shop app", initialsOf: "Shop app", title: "#shop-app\nvia Studio\nOpen feed", key: ref({}).key, hub: "https://studio.example", slug: "shop-app" });
+  const plain = feedChipView(tok, ref({}), hubName)!;
+  assert.equal(plain.text, "#shop-app");
+  assert.equal(plain.initialsOf, "shop-app", "initials come from the slug when there is no name");
+  assert.equal(plain.title, "#shop-app\nvia Studio\nOpen feed");
+});
+
+test("a feed that can't open: muted, the reason on hover, opens nothing", () => {
+  for (const [status, reason] of [["missing", FEED_REASONS.missing], ["unreachable", FEED_REASONS.no_hub], ["ambiguous", FEED_REASONS.ambiguous]] as const) {
+    const v = feedChipView(tok, ref({ status, key: null, hub: null }), hubName)!;
+    assert.equal(v.open, false, status);
+    assert.equal(v.text, "#shop-app", status);
+    assert.equal(v.title, reason, status + ": the fixture's words when the core gives none");
+  }
+  // the core's own reason wins
+  assert.equal(feedChipView(tok, ref({ status: "missing", key: null, reason: "The hub says no." }), hubName)!.title, "The hub says no.");
+  // a gone feed keeps the last name this device knew
+  const gone = feedChipView(tok, ref({ status: "gone", name: "Shop app", reason: "This feed was removed by the hub's operator." }), hubName)!;
+  assert.equal(gone.open, false);
+  assert.equal(gone.text, "Shop app");
+  assert.equal(gone.title, "This feed was removed by the hub's operator.");
+  assert.equal(FEED_REASONS.no_hub, fixture._reasons.no_hub);
+  assert.equal(FEED_REASONS.ambiguous, fixture._reasons.ambiguous);
+  assert.equal(FEED_REASONS.missing, fixture._reasons.missing);
+});
+
+test("the chip's outline: a stretched hexagon whose points have the hexagon's own 120-degree corner", () => {
+  const css = read("src/styles/base.css");
+  const on = rules(css, ".bubble a.oref.fref.on"), off = rules(css, ".bubble a.oref.fref.off");
+  const onIn = rules(css, ".bubble a.oref.fref.on::before"), offIn = rules(css, ".bubble a.oref.fref.off::before");
+  for (const [name, body] of [["on", on], ["off", off]] as const) {
+    assert.equal(decl(body, "height"), "1.6em", name);
+    assert.equal(decl(body, "clip-path"), "polygon(.46em 0, calc(100% - .46em) 0, 100% 50%, calc(100% - .46em) 100%, .46em 100%, 0 50%)", name);
+    assert.equal(decl(body, "padding"), "0 .8em 0 .65em", name);
+    assert.equal(decl(body, "font-size"), ".92em", name);
+    assert.equal(decl(body, "display"), "inline-flex", name);
+    assert.equal(decl(body, "vertical-align"), "middle", name);
+    assert.equal(decl(body, "text-decoration"), "none", name + ": no link underline on a chip");
+  }
+  // the point: .46em in, half of 1.6em up and down: each edge 60 degrees off the horizontal, 120 at the point
+  const angle = 2 * Math.atan2(0.8, 0.46) * 180 / Math.PI;
+  assert.ok(Math.abs(angle - 120) < 0.5, "corner " + angle.toFixed(2));
+  for (const [name, body] of [["on", onIn], ["off", offIn]] as const) {
+    assert.equal(decl(body, "inset"), "1px", name + ": a 1 px outline");
+    assert.equal(decl(body, "clip-path"), "polygon(.45em 0, calc(100% - .45em) 0, 100% 50%, calc(100% - .45em) 100%, .45em 100%, 0 50%)", name);
+  }
+  // colours: the feed tint when it opens (incoming and outgoing bubbles alike); neutral greys when it can't
+  // (the lead's question 2, option A pending: one class)
+  assert.equal(decl(on, "background"), "var(--k-feed)");
+  assert.equal(decl(on, "color"), "var(--k-feed)");
+  assert.equal(decl(onIn, "background"), "var(--k-feed-bg)");
+  assert.equal(decl(off, "background"), "var(--line)");
+  assert.equal(decl(off, "color"), "var(--dim)");
+  assert.equal(decl(offIn, "background"), "var(--panel-2)");
+  assert.equal(decl(on, "cursor"), "pointer");
+  assert.equal(decl(off, "cursor"), "default");
+  // the existing chip rules it must outweigh come before it in the file
+  const at = (sel: string) => css.indexOf(sel + " {");
+  for (const older of [".bubble a.oref.on", ".msg.out .bubble a.oref.on", ".msg.out .bubble a.oref"]) assert.ok(at(older) >= 0 && at(older) < css.indexOf(".bubble a.oref.fref.on"), older);
+});
+
+test("inside the chip: the small hexagon avatar at text size, the name drawn by CSS, the token kept for copying", () => {
+  const css = read("src/styles/base.css");
+  const url = 'url("' + HEX_MASK_URL + '")';
+  const fav = rules(css, ".fref .fav");
+  assert.equal(decl(fav, "width"), "1.25em");
+  assert.equal(decl(fav, "height"), "1.25em");
+  assert.equal(decl(fav, "background"), "var(--k-feed)");
+  assert.equal(decl(fav, "mask-image"), url, "the list's hexagon");
+  assert.equal(decl(fav, "-webkit-mask-image"), url);
+  const letters = rules(css, ".fref .fav::before");
+  assert.equal(decl(letters, "content"), "attr(data-initials)", "letters from CSS: a copied selection picks none up");
+  assert.equal(decl(letters, "font-size"), ".5em");
+  assert.equal(decl(letters, "color"), "var(--k-feed-bg)");
+  assert.equal(decl(rules(css, ".fref .fname::before"), "content"), "attr(data-name)");
+  const tokRule = rules(css, ".bubble a.oref .otok");
+  assert.equal(decl(tokRule, "position"), "absolute", "the token as written stays in the DOM, out of sight");
+  assert.equal(decl(rules(css, ".fref .fmark.mdot"), "background"), "var(--faint)", "the grey dot of a mention that can't open");
+});
