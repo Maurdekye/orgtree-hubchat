@@ -116,7 +116,7 @@ export function feedChipHtml(t: FeedToken): string {
 
 /** What a feed chip shows (design 5.5). Null until the core answered: the mention stays as written, as a contact
  *  mention does before any directory arrived. `text`: the display name, else `#slug`; `initialsOf`: what the small
- *  hexagon's letters come from (the name, else the slug); `title`: the hover, `#slug`, the hub and "Open feed", or
+ *  hexagon's letters come from (the name, else the slug); `title`: the hover, on one line as every chip's: `#slug · via <hub> · Open feed`, or
  *  for a feed that can't open the reason; `open`: a click opens it (inspected, never subscribed). */
 export function feedChipView(t: FeedToken, ref: FeedRefView | undefined, hubName: (url: string | null) => string):
   { open: boolean; text: string; initialsOf: string; title: string; key: string | null; hub: string | null; slug: string } | null {
@@ -126,7 +126,7 @@ export function feedChipView(t: FeedToken, ref: FeedRefView | undefined, hubName
   const why = ref.status === "ambiguous" ? FEED_REASONS.ambiguous : ref.status === "unreachable" ? FEED_REASONS.no_hub : ref.status === "gone" ? FEED_REASONS.gone : FEED_REASONS.missing;
   return {
     open, text, initialsOf: ref.name || t.slug, key: ref.key, hub: ref.hub, slug: t.slug,
-    title: open ? ["#" + t.slug, "via " + hubName(ref.hub), "Open feed"].join("\n") : ref.reason || why,
+    title: open ? ["#" + t.slug, "via " + hubName(ref.hub), "Open feed"].join(" · ") : ref.reason || why,
   };
 }
 
