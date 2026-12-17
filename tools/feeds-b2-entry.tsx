@@ -1,7 +1,7 @@
 // Mounted App, synthetic API only: Feeds B2 (Hubchat 1.9.0, Mail hub feeds; design rev 14 sections 5.1, 5.2, 5.4,
 // 5.5). No native calls, files or network; the feed calls are answered here, deterministically.
 // ?platform=desktop|android
-// ?view= desktop: chip | chip-menu | chip-pending | list | list-remove | rows | rail | newchat | newchat-taken | newchat-one ; android: chip-tap | list | newchat
+// ?view= desktop: chip | chip-menu | chip-pending | list | list-remove | rows | rail | newchat | newchat-taken | newchat-one | composer ; android: chip-tap | list | newchat | composer
 import { createRoot } from "react-dom/client";
 import { ChatRows } from "../src/components/ChatList";
 import { NewChatResults } from "../src/components/NewChat";
@@ -100,7 +100,7 @@ async function run() {
   await settled(2);
   const click = async (e: Element | null | undefined) => { (e as HTMLElement | null | undefined)?.click(); await settled(2); };
   const row = (name: string) => [...document.querySelectorAll(".crow")].find((e) => e.querySelector(".crow-name")?.textContent === name);
-  if (view.startsWith("chip")) { await click(row("Pat")); await settled(4); } else await settled(4);
+  if (view.startsWith("chip") || view === "composer") { await click(row("Pat")); await settled(4); } else await settled(4);
 
   const chip = (token: string, dir = "in") => document.querySelector<HTMLElement>(`.msg.${dir} .mtext a.fref[data-oref="${token}"]`);
   const shown = (a: HTMLElement | null) => { const n = a?.querySelector(".fname"); return n ? getComputedStyle(n, "::before").content : null; };
@@ -267,6 +267,46 @@ async function run() {
     check("the phone's New chat lists feeds and the Create entry", secs().includes("Feeds") && !!createRow(), secs());
     await click(createRow());
     check("the phone's create step", !!step() && !!step()?.querySelector("select"), step()?.outerHTML.slice(0, 200));
+  }
+  if (view === "composer") {
+    const box = document.querySelector<HTMLTextAreaElement>(".composer textarea");
+    const type = async (text: string) => {
+      if (!box) return;
+      box.focus();
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, text);
+      box.setSelectionRange(text.length, text.length);
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+      box.dispatchEvent(new Event("select", { bubbles: true }));
+      box.dispatchEvent(new KeyboardEvent("keyup", { key: "End", bubbles: true }));
+      await settled(5);
+    };
+    const items = () => [...document.querySelectorAll<HTMLElement>(".mention-list .mention-item")];
+    const list = () => document.querySelector<HTMLElement>(".mention-list");
+    const key = async (k: string) => { box?.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true })); await settled(3); };
+    await type("Look at #sho");
+    check("# at a word's start opens the feed list", list()?.getAttribute("aria-label") === "Mention a feed" && items().length === 1 && items()[0]!.dataset.mentionFeed === SHOP_FEED.key, items().map((i) => i.textContent));
+    check("a feed in the list: its hexagon, its name, its mention", !!items()[0]?.querySelector(".av.k-feed") && (items()[0]?.textContent ?? "").includes("Shop app") && (items()[0]?.textContent ?? "").includes(SHOP_FEED.mention), items()[0]?.outerHTML.slice(0, 300));
+    await key("Enter");
+    check("picking it inserts the full @feed: mention", box?.value === "Look at " + SHOP_FEED.mention + " " && !list(), box?.value);
+    await type("@feed:des");
+    const ds = items().map((i) => i.dataset.mentionFeed);
+    check("@feed: narrows the list to feeds: your own first (next to the box), then the others on your hubs", list()?.getAttribute("aria-label") === "Mention a feed" && JSON.stringify(ds) === JSON.stringify(["#" + HA + "/design-review", DESIGN_FEED.key]) && calls.includes("find:des"), { ds, calls });
+    await type("@d");
+    const mixed = items();
+    check("a plain @ lists feeds among everything else", mixed.some((i) => i.dataset.mentionFeed === DESIGN_FEED.key) && list()?.getAttribute("aria-label") === "Mention a contact", mixed.map((i) => i.textContent));
+    await type("@net:d");
+    check("@net: stays addresses only", !items().some((i) => i.dataset.mentionFeed), items().map((i) => i.textContent));
+    for (const t of ["# ", "## Title", "issue#12", "example.org/page#top", "\\#sho", "`#sho"]) {
+      await type(t);
+      check("no feed list for " + JSON.stringify(t), !list(), items().map((i) => i.textContent));
+    }
+    await type("#zzz");
+    check("typing past the last match closes the list and leaves the text", !list() && box?.value === "#zzz", box?.value);
+    await type("#sh");
+    await key("Escape");
+    check("Escape closes the list and leaves the text", !list() && box?.value === "#sh", box?.value);
+    await type("#sho");
+    // left open for the capture
   }
   window.feedsB2Result = { platform, view, checks, calls };
 }

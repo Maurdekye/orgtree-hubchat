@@ -12,7 +12,8 @@ const sessionOf=pid=>{try{return Number(execFileSync('powershell',['-NoProfile',
 // [platform, view, extra query]
 const all=[['desktop','chip',''],['desktop','chip-menu',''],['desktop','chip-pending','hold=1'],['android','chip-tap',''],
  ['desktop','list',''],['desktop','list-remove',''],['desktop','rows',''],['desktop','rail',''],['android','list',''],
- ['desktop','newchat',''],['desktop','newchat-taken','q=design'],['desktop','newchat-one','onehub=1'],['android','newchat','']];
+ ['desktop','newchat',''],['desktop','newchat-taken','q=design'],['desktop','newchat-one','onehub=1'],['android','newchat',''],
+ ['desktop','composer',''],['android','composer','']];
 const views=only.length?all.filter(([p,v])=>only.includes(p+'/'+v)):all;
 // What the source before each piece fails, view by view (and nothing else).
 const expectedRed={
@@ -45,8 +46,10 @@ const expectedRed={
  list:{},
  // before New chat's feed part (NewChat.tsx): recorded from the red run
  newchat:{},
+ // before the composer's feed list (Composer.tsx): recorded from the red run
+ composer:{},
 };
-const shots={'desktop/chip':'desktop-chip','desktop/chip-menu':'desktop-chip-menu','android/chip-tap':'android-chip-tap','desktop/list':'desktop-list','desktop/list-remove':'desktop-list-remove','desktop/rail':'desktop-rail','android/list':'android-list','desktop/newchat-one':'desktop-newchat-taken','android/newchat':'android-newchat'};
+const shots={'desktop/chip':'desktop-chip','desktop/chip-menu':'desktop-chip-menu','android/chip-tap':'android-chip-tap','desktop/list':'desktop-list','desktop/list-remove':'desktop-list-remove','desktop/rail':'desktop-rail','android/list':'android-list','desktop/newchat-one':'desktop-newchat-taken','android/newchat':'android-newchat','desktop/composer':'desktop-composer','android/composer':'android-composer'};
 app.whenReady().then(async()=>{
  session.defaultSession.setPermissionRequestHandler((_w,_p,cb)=>cb(false));session.defaultSession.setPermissionCheckHandler(()=>false);
  session.defaultSession.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*']},(_,cb)=>cb({cancel:true}));
