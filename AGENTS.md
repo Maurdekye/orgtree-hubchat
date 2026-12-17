@@ -67,6 +67,22 @@
   feed: `list_created_feed`); Remove from list ends it. A new table joins `WIPE_FEEDS` and
   `forget_hub`. [decided: user via feeds design rev 14 5.1-5.3, contract A1-A4/A6, clarifications K4,
   K5, K13, K16, K28, K35, K40, K45-K48, P4, P5, P7; verified: store_feeds.rs and engine_feeds.rs tests]
+- 2026-12-17: Feeds' write path (Mail hub 2.11.0 `feeds`; docs/feeds-write-path.md).
+  Every feed write stores its retry key BEFORE the request (`feed_outbox.op`,
+  `feed_files.upload_op`, `body_op`, `feed_pending_reactions.op_key`,
+  `feed_ops.op`); a retry resends the same key and arguments; 409 `operation`
+  is a refusal, never a new key; no answer for 7 days fails the post (A1).
+  Feed posts go through the chat's sender loop (`launch_feed_sends`, one per
+  feed in order). A feed file is uploaded for one feed only and never shares
+  an id or a table with mail (`feed_download_jobs`, not `download_jobs`); the
+  staging and download sweepers must see the feed tables
+  (`staging_store.rs`, `download_gc_store.rs`). Feed files are fetched only
+  for a post on screen or on open, never in the background; previews, open and
+  the hcmedia `feed/` path serve only a file of a stored post of that feed.
+  Downloads and long bodies have an idle limit (`FEED_IDLE`), never a fixed
+  total. Push registrations say `feeds: true`. [decided: feeds lead
+  @threads-fable 2026-12-17 (design rev 14, K20, K24, K25, K26, K29, K30);
+  verified: engine_feeds_write_tests.rs]
 - 2026-11-29: A person's profile, newest per field, on every device
   (`engine_profile.rs`; hub 2.6.1 `profile_at`). Fields keep set times
   (`profile.name_at`/`about_at`, `language.at`), stamped only when an edit
