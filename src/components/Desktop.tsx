@@ -175,7 +175,7 @@ export function Desktop() {
     // notification's does, docs/threads.md): one this device has opens; one it does not have opens nothing in its
     // place, never the main conversation: the list shows the contact's entry and a line says the thread isn't here
     // a feed link (K19): opened through the core by its hub's id, as a tapped feed notification's
-    const feedLink = feedLinkTarget(input);
+    const feedLink = feedLinkTarget(input, me.address);
     if (feedLink) { const current = intent.begin(); openFeedTarget(feedLink, (k) => openFeed(k), current); return; }
     const go = chatLinkGo(input, me.address, hasChat);
     if (go) {

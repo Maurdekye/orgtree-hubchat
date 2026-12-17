@@ -415,9 +415,9 @@ export function Android() {
     // (docs/threads.md): one this device has opens; one it does not have opens nothing in its place, never the main
     // conversation, and a line says the thread isn't here
     // THREADS-TODO(hubchat-ui): the contact's entry is not brought into view in the list here (desktop searches for it)
-    const feedLink = feedLinkTarget(input);
-    if (feedLink) { const current = intent.begin(); openFeedTarget(feedLink, (k) => go({ s: "conv", p: k }), current); return; }
     const s = getSnap();
+    const feedLink = feedLinkTarget(input, s.state?.me?.address ?? "");
+    if (feedLink) { const current = intent.begin(); openFeedTarget(feedLink, (k) => go({ s: "conv", p: k }), current); return; }
     const link = chatLinkGo(input, s.state?.me?.address ?? "", hasChat);
     if (link) {
       if (link.go === "bad") toast("That chat link doesn't name an address.");

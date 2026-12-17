@@ -59,12 +59,16 @@ export const FEED_LINK_TEXT = {
 const FEED_LINK = /^hubchat:\/\/feed\/?(\?|#|$)/i;
 
 /** A feed link's feed: `hubchat://feed?hub=<hub_id>&feed=<slug>` (feedkey.ts `feedLink`). "bad": a feed link that names no
- *  valid feed; null: not a feed link. */
-export function feedLinkTarget(link: string): { hubId: string; slug: string } | "bad" | null {
+ *  valid feed; null: not a feed link. A link of the tray, the Jump List or Android's shortcuts also names its identity
+ *  (`&owner=`, K53): one that isn't `currentOwner` names no feed here, as chatlink.ts treats such a chat link; a link
+ *  without it, or no `currentOwner` given, is not checked (K19). */
+export function feedLinkTarget(link: string, currentOwner?: string): { hubId: string; slug: string } | "bad" | null {
   const t = link.trim();
   if (!FEED_LINK.test(t)) return null;
   try {
     const u = new URL(t);
+    const owner = u.searchParams.get("owner");
+    if (owner !== null && currentOwner !== undefined && owner !== currentOwner) return "bad";
     const hubId = u.searchParams.get("hub") ?? "", slug = u.searchParams.get("feed") ?? "";
     const f = feedOf(feedKey(hubId, slug));
     return f && f.hubId === hubId && f.slug === slug ? f : "bad";
