@@ -17,14 +17,14 @@ const all=[['desktop','chip',''],['desktop','chip-menu',''],['desktop','chip-pen
 const views=only.length?all.filter(([p,v])=>only.includes(p+'/'+v)):all;
 // What the source before each piece fails, view by view (and nothing else).
 const expectedRed={
- // before the chip's React part (FeedMention.tsx): md() writes the chip's link, nothing draws it or opens it
+ // before the chip's React part (FeedMention.tsx): md() writes the chip's link, nothing draws it or opens it. Observed at
+ // 69a702f (+ edd17c2 d7fc2a3 for the runner). The selection check passes there: nothing hides the token yet
  chip:{
   'desktop/chip':[
    "a bare @feed:<slug> resolves on the message's hub and shows as a chip",
    "a feed that doesn't exist: muted, the grey dot, the reason on hover",
    "a feed that opens shows its display name in a chip with its hexagon's letters",
    "a feed with no display name shows #slug, letters from the slug",
-   "a selection copies the mentions as written, never the names or letters",
    "a sent message's mention is a chip too",
    "an ambiguous hub part says so on hover",
    "clicking a chip opens the feed inspected, never subscribed",
@@ -39,15 +39,111 @@ const expectedRed={
    "on a chip that can't open, Open feed is off and Copy mention stays",
    "right-click on a chip offers Open feed and Copy mention",
   ],
-  'desktop/chip-pending':["then becomes its chip"],
-  'android/chip-tap':["a feed chip shows on the phone","tapping a chip that can't open says why once"],
+  'desktop/chip-pending':[
+   "then becomes its chip",
+  ],
+  'android/chip-tap':[
+   "a feed chip shows on the phone",
+   "tapping a chip that can't open says why once",
+  ],
  },
- // before the list rows (ChatList.tsx feed rows, the Feeds filter chip, the remove confirm): recorded from the red run
- list:{},
- // before New chat's feed part (NewChat.tsx): recorded from the red run
- newchat:{},
- // before the composer's feed list (Composer.tsx): recorded from the red run
- composer:{},
+ // before the list rows (ChatList.tsx feed rows, the Feeds filter chip, the remove confirm): observed at 97f2d70
+ // (+ edd17c2 d7fc2a3)
+ list:{
+  'desktop/list':[
+   "a Feeds filter chip beside the kind filters",
+   "a feed row's menu: Open, Copy mention, Remove from list",
+   "a feed's avatar is the hexagon at the list's size, with its initials",
+   "a picture is cropped to the hexagon",
+   "a subscribed feed: the bell on a solid disc",
+   "an inspected feed: the crossed bell in a hollow ring",
+   "both badges are neutral greys, never the accent",
+   "feeds are rows among the contacts, by their sort time: the subscribed feed's newest post on top, the inspected feed where you left it",
+   "initials from the slug when there is no display name",
+   "the Feeds filter shows only feeds",
+   "the badge sits outside the hexagon, at the lower right",
+   "the last post as sender: text",
+   "the name, else #slug",
+   "the subscribed feed's unread count",
+   "your own post of files: You: 2 files",
+  ],
+  'desktop/list-remove':[
+   "removing a subscribed feed asks first, because it also unsubscribes",
+   "removing an inspected feed asks nothing",
+  ],
+  'desktop/rows':[
+   "a click or Enter on a feed row opens the feed through onOpenFeed, never onOpen",
+  ],
+  'desktop/rail':[
+   "an inspected feed in the collapsed list: the crossed bell, no count",
+   "the collapsed list shows a feed as its hexagon with its badge and unread count",
+  ],
+  'android/list':[
+   "a Feeds filter chip beside the kind filters",
+   "a feed's avatar is the hexagon at the list's size, with its initials",
+   "a picture is cropped to the hexagon",
+   "a subscribed feed: the bell on a solid disc",
+   "an inspected feed: the crossed bell in a hollow ring",
+   "both badges are neutral greys, never the accent",
+   "feeds are rows among the contacts, by their sort time: the subscribed feed's newest post on top, the inspected feed where you left it",
+   "initials from the slug when there is no display name",
+   "the Feeds filter shows only feeds",
+   "the badge sits outside the hexagon, at the lower right",
+   "the last post as sender: text",
+   "the name, else #slug",
+   "the subscribed feed's unread count",
+   "your own post of files: You: 2 files",
+  ],
+ },
+ // before New chat's feed part (NewChat.tsx): observed at fe59266 (+ edd17c2 d7fc2a3)
+ newchat:{
+  'desktop/newchat':[
+   "Create looks the slug up on the chosen hub, then opens the empty feed there, with the typed name, and nothing is posted",
+   "Create opens the create step",
+   "New chat lists the feeds found under their own heading",
+   "a slug no feed has gives one Create #slug… entry",
+   "choosing another hub changes the warning line",
+   "several hubs with feeds: a Hub dropdown of exactly those, set to the first",
+   "the name field holds what was typed, with the slug under it",
+   "the warning line names the chosen hub",
+  ],
+  'desktop/newchat-taken':[
+   "a typed slug a found feed has: no Create entry",
+   "each feed found shows its #slug and its hub",
+   "opening a found feed inspects it, never subscribes, never creates",
+  ],
+  'desktop/newchat-one':[
+   "a slug that exists on the chosen hub: the step offers to open that feed instead",
+   "one hub with feeds: a plain label, no dropdown",
+  ],
+  'android/newchat':[
+   "Create looks the slug up on the chosen hub, then opens the empty feed there, with the typed name, and nothing is posted",
+   "Create opens the create step",
+   "New chat lists the feeds found under their own heading",
+   "a slug no feed has gives one Create #slug… entry",
+   "choosing another hub changes the warning line",
+   "several hubs with feeds: a Hub dropdown of exactly those, set to the first",
+   "the name field holds what was typed, with the slug under it",
+   "the warning line names the chosen hub",
+  ],
+ },
+ // before the composer's feed list (Composer.tsx): observed at dca36c3 (+ edd17c2 d7fc2a3)
+ composer:{
+  'desktop/composer':[
+   "# at a word's start opens the feed list",
+   "@feed: narrows the list to feeds: your own first (next to the box), then the others on your hubs",
+   "a feed in the list: its hexagon, its name, its mention",
+   "a plain @ lists feeds among everything else",
+   "picking it inserts the full @feed: mention",
+  ],
+  'android/composer':[
+   "# at a word's start opens the feed list",
+   "@feed: narrows the list to feeds: your own first (next to the box), then the others on your hubs",
+   "a feed in the list: its hexagon, its name, its mention",
+   "a plain @ lists feeds among everything else",
+   "picking it inserts the full @feed: mention",
+  ],
+ },
 };
 const shots={'desktop/chip':'desktop-chip','desktop/chip-menu':'desktop-chip-menu','android/chip-tap':'android-chip-tap','desktop/list':'desktop-list','desktop/list-remove':'desktop-list-remove','desktop/rail':'desktop-rail','android/list':'android-list','desktop/newchat-one':'desktop-newchat-taken','android/newchat':'android-newchat','desktop/composer':'desktop-composer','android/composer':'android-composer'};
 app.whenReady().then(async()=>{
