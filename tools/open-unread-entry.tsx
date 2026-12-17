@@ -45,6 +45,7 @@ async function run() {
   // Kim's card stays unanswered throughout (nothing replies to it)
   const pending = (peer: string) => (peer === KIM ? { needs_answer: 1, first_question: "k-q" } : peer === ZOE ? { needs_answer: 1, first_question: "z-q" } : { needs_answer: 0, first_question: null });
   let emit: ((e: unknown) => void) | null = null;
+  const listeners: ((e: unknown) => void)[] = [];
   Object.assign(api, mockApi, {
     state: async () => ({ ...await mockApi.state(), me: { id: "scratch", address: ME, name: "Scratch", about: "" }, hubs: [{ url: HUB, name: "Hub A", state: "connected", error: null, retry_at_ms: null, max_attachment_bytes: 1 << 30, features: ["v2"] }], platform, recovery_saved: true, file_background_hint: null }),
     directory: async () => [contact(KIM, "Kim"), contact(LEE, "Lee"), contact(MAX, "Max"), contact(ZOE, "Zoe")],
@@ -61,7 +62,8 @@ async function run() {
     message: async (id: string) => Object.values(chats).flat().find((m) => m.id === id) ?? null,
     picture: async () => null,
     transfers: async () => ({ rows: [], next: null }),
-    onEvent: async (f: (e: unknown) => void) => { emit = f; return () => {}; },
+    // every listener: the store's, and since B2 (48b8d31) each message's feed chips (FeedMention) listen too
+    onEvent: async (f: (e: unknown) => void) => { const all = listeners; all.push(f); emit = (e) => all.forEach((l) => l(e)); return () => {}; },
     openDm: async () => {}, draft: async () => "", setDraft: async () => {}, draftAnswers: async () => ({ replies: [], picks: {} }),
     // opening a chat reads it, as the core does
     markRead: async (peer: string) => { if (!unread[peer]) return; unread[peer] = 0; chats[peer] = chats[peer]!.map((m) => ({ ...m, seen: true })); emit?.({ type: "chat", peer }); },

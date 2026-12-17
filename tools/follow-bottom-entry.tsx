@@ -70,6 +70,7 @@ async function run() {
   const chats: Record<string, Message[]> = { [KIM]: kim, [SAM]: sam, [QUT]: qut, [SHR]: shr, [OLD]: old, [LEE]: lee, [PIC]: pic, [END]: end };
   const unread: Record<string, number> = { [SAM]: 1 };
   let asking = true, emit: ((e: unknown) => void) | null = null;
+  const listeners: ((e: unknown) => void)[] = [];
   // gates: a picture's bytes and SHR's older page come when the step lets them
   const gates = new Map<string, { wait: Promise<void>; open: () => void }>();
   const gate = (id: string) => { let open!: () => void; const wait = new Promise<void>((r) => { open = r; }); gates.set(id, { wait, open }); return open; };
@@ -89,7 +90,8 @@ async function run() {
     message: async (id: string) => Object.values(chats).flat().find((m) => m.id === id) ?? null,
     attachmentPreview: async (_message: string, local: string) => { const g = gates.get(local); if (g) await g.wait; return tall.slice(0); },
     picture: async () => null, transfers: async () => ({ rows: [], next: null }),
-    onEvent: async (f: (e: unknown) => void) => { emit = f; return () => {}; },
+    // every listener: the store's, and since B2 (48b8d31) each message's feed chips (FeedMention) listen too
+    onEvent: async (f: (e: unknown) => void) => { const all = listeners; all.push(f); emit = (e) => all.forEach((l) => l(e)); return () => {}; },
     openDm: async () => {}, draft: async () => "", setDraft: async () => {}, draftAnswers: async () => ({ replies: [], picks: {} }), setupStatus: async () => null, composing: async () => {},
     markRead: async (peer: string) => { if (!unread[peer]) return; unread[peer] = 0; chats[peer] = chats[peer]!.map((m) => ({ ...m, seen: true })); emit?.({ type: "chat", peer }); },
     filePreview: async () => { await gates.get("draft-preview")?.wait; return tall.slice(0); },
