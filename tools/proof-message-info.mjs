@@ -4,7 +4,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { spawnSync } from 'node:child_process';
 const repo = process.cwd(), out = process.env.HUBCHAT_MESSAGE_INFO_OUT;
-if (!process.env.HUBCHAT_JOB_CONTAINED || !/^(?:C:[\\/]orgtree-build|S:[\\/]orgtree[\\/]build)[\\/]hubchat-jumplist-sol[\\/]/i.test(out || '')) throw Error('Own C output and kernel Job required');
+if (!process.env.HUBCHAT_JOB_CONTAINED || !/^(?:C:[\\/]orgtree-build|S:[\\/]orgtree[\\/]build)[\\/][^\\/]+[\\/]/i.test(out || '')) throw Error('Own C output and kernel Job required');
 const req = createRequire(path.join(process.env.HUBCHAT_DOM_DEPENDENCY_ROOT, 'package.json'));
 fs.mkdirSync(out, { recursive: true });
 await req('esbuild').build({ entryPoints: [repo + '/tools/message-info-entry.tsx'], outfile: out + '/entry.js', bundle: true,
