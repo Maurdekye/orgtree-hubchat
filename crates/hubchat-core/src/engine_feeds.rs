@@ -1328,4 +1328,52 @@ mod open_tests {
         ]);
         e.shutdown();
     }
+
+    // ---- lead review of 0e24d55 (me62d37abb86f)
+
+    /// Finding 1: "Remove from list" works on a gone feed, and on one its hub
+    /// answers 404 for: the row and its cache go here, with no hub call for a gone one.
+    #[tokio::test]
+    async fn removing_a_gone_or_missing_feed_from_the_list_is_done_here() {
+        let e = test_engine();
+        let (url, hub) = mock_hub(vec![(404, json!({ "code": "feed_not_found", "detail": "no such feed" }))]).await;
+        attach_hub(&e, &url, true);
+        let key = listed(&e, &url);
+        cache(&e, &[page_post(1, true)]);
+        e.store.feed_gone(ID, "build").unwrap();
+        e.feed_remove_from_list(&key).await.unwrap();
+        assert!(e.feeds().unwrap().is_empty());
+        assert!(e.store.feed_row(ID, "build", &e.me().address()).unwrap().is_none(), "the row and its cache went");
+        let key = listed(&e, &url);
+        e.feed_remove_from_list(&key).await.unwrap();
+        assert!(e.store.feed_row(ID, "build", &e.me().address()).unwrap().is_none(), "the hub doesn't have it: gone here too");
+        let seen = hub.await.unwrap();
+        assert_eq!(seen.len(), 1, "the gone feed asked nothing");
+        assert!(seen[0].line.starts_with("POST /api/feeds/state "));
+        e.shutdown();
+    }
+
+    /// Finding 2: a window delivery built with more posts than one walk
+    /// covers keeps walking through the cached range in larger pages until a
+    /// page passes the oldest cached post, also once an edge is known.
+    #[tokio::test]
+    async fn loading_older_walks_through_a_large_delivered_cache_in_larger_pages() {
+        let e = test_engine();
+        let run = |lo: u64, hi: u64, before: Option<&str>| {
+            let posts: Vec<serde_json::Value> = (lo..=hi).map(|n| page_post(n, true)).collect();
+            json!({ "posts": posts, "more": lo - 1, "more_unread": 0, "before_cursor": before })
+        };
+        let (url, hub) = mock_hub(vec![(200, run(145, 400, Some("B145"))), (200, run(69, 144, Some("B69")))]).await;
+        attach_hub(&e, &url, true);
+        let delivered: Vec<serde_json::Value> = (101..=400).map(delivered).collect();
+        let key = subscribed(&e, &url, &delivered);
+        let did = e.feed_load_older(&key).await.unwrap();
+        assert_eq!(did.added, 32, "69 to 100");
+        let seen = hub.await.unwrap();
+        let asked: Vec<_> = seen.iter().map(|s| (s.body.get("cursor").cloned(), s.body["limit"].clone())).collect();
+        assert_eq!(asked, [(None, json!(256)), (Some(json!("B145")), json!(76))], "the hub's maximum, then what lies below the edge and a page");
+        let t = e.feed_timeline(&key).unwrap();
+        assert_eq!((t.posts.len(), t.older), (332, 68));
+        e.shutdown();
+    }
 }

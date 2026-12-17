@@ -1386,4 +1386,64 @@ mod tests {
         assert_eq!(queued("SELECT COUNT(*) FROM staging_gc WHERE path='staging/s1'"), 1, "the staged copy goes to the staging sweep");
         assert_eq!(queued("SELECT COUNT(*) FROM download_gc WHERE path='downloads/0123.part'"), 1, "the partial goes to the download sweep");
     }
+
+    fn page(posts: Vec<HubFeedPost>, more: u64, more_unread: u64, before: Option<&str>) -> FeedReadPage {
+        FeedReadPage { posts, more, more_unread, newer: None, newer_unread: None, before_cursor: before.map(str::to_owned), unread_cursor: None }
+    }
+
+    /// Lead review of 0e24d55, finding 4: a page whose oldest post is the
+    /// cached top plus one is contiguous with it.
+    #[test]
+    fn a_newest_page_right_above_the_cache_joins_it() {
+        let s = store();
+        s.hear_feed(HUB, ID, &feed("build", "subscribe", true)).unwrap();
+        s.put_posts(ID, "build", &[post("build", 6, ORG, None), post("build", 7, ORG, None)], Came::Delivery, ME).unwrap();
+        let newest: Vec<HubFeedPost> = (8..=11).map(|n| post("build", n, ORG, Some(true))).collect();
+        let did = s.put_newest_page(ID, "build", &page(newest, 7, 0, Some("B8")), ME).unwrap();
+        assert!(!did.restarted, "8 follows 7");
+        let shown: Vec<String> = s.feed_posts(ID, "build", ME).unwrap().into_iter().map(|p| p.seq).collect();
+        assert_eq!(shown, ["6", "7", "8", "9", "10", "11"]);
+    }
+
+    /// Finding 3: delivered posts below the edge page are among the hub's
+    /// `more` and `more_unread` already; the window counts them once.
+    #[test]
+    fn delivered_posts_below_the_edge_page_are_counted_once() {
+        let s = store();
+        s.hear_feed(HUB, ID, &feed("build", "subscribe", true)).unwrap();
+        let newest: Vec<HubFeedPost> = (10..=12).map(|n| post("build", n, ORG, Some(true))).collect();
+        s.put_newest_page(ID, "build", &page(newest, 9, 2, Some("B10")), ME).unwrap();
+        // the first drain brings two older posts, unread, below the edge page
+        s.put_posts(ID, "build", &[post("build", 3, ORG, None), post("build", 4, ORG, None)], Came::Delivery, ME).unwrap();
+        let w = s.feed_window(ID, "build", ME).unwrap().unwrap();
+        assert_eq!((w.older, w.unread_behind), (9, 2), "3 and 4 are two of the hub's 9 and of its 2 unread");
+    }
+
+    /// Lead ruling on choice 2: with no cached post and no edge, `older` is
+    /// the feed's head, so the first page can load.
+    #[test]
+    fn with_nothing_cached_older_is_the_feeds_head() {
+        let s = store();
+        let h = crate::hub_feeds::FeedHead { feed: feed("build", "subscribe", true), head: 40, changes: Some("M7".into()), now: None };
+        s.hear_feed_head(HUB, ID, &h).unwrap();
+        let w = s.feed_window(ID, "build", ME).unwrap().unwrap();
+        assert_eq!(w.older, 40);
+    }
+
+    /// Lead ruling on choice 3 (K46): a post that becomes "Post removed" or
+    /// leaves the cache owes no read mark any more.
+    #[test]
+    fn a_post_removed_or_gone_from_the_cache_owes_no_mark() {
+        let s = store();
+        s.hear_feed(HUB, ID, &feed("build", "subscribe", true)).unwrap();
+        s.put_posts(ID, "build", &[post("build", 5, ORG, None), post("build", 6, ORG, None)], Came::Delivery, ME).unwrap();
+        assert_eq!(s.feed_shown(ID, "build", &["p5".into(), "p6".into()], ME).unwrap(), 2);
+        assert_eq!(s.owed_feed_marks(ID, "build", 100).unwrap(), ["p5", "p6"]);
+        assert!(s.remove_feed_post(ID, "build", "p5").unwrap());
+        assert_eq!(s.owed_feed_marks(ID, "build", 100).unwrap(), ["p6"], "a removed post");
+        // more than a page of new posts: the window starts again and 6 leaves the cache
+        let newest: Vec<HubFeedPost> = (40..=43).map(|n| post("build", n, ORG, Some(true))).collect();
+        assert!(s.put_newest_page(ID, "build", &page(newest, 39, 0, Some("B40")), ME).unwrap().restarted);
+        assert!(s.owed_feed_marks(ID, "build", 100).unwrap().is_empty(), "a post no longer cached");
+    }
 }
