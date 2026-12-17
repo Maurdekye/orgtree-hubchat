@@ -410,6 +410,66 @@ async function run() {
         return state;
       } finally { api.feeds = realFeeds; deliver?.({ type: "feeds" }); await settle(); }
     },
+    "taken-post-reads": async () => {
+      // K52: an own post the hub took (queued or sending in the last timeline, in the outbox no more) while the window
+      // is read asks feedOpen once more, for a feed you aren't subscribed to; unread, or subscribed, nothing is asked;
+      // a failed post that goes (deleted) is no take
+      const realTl = api.feedTimeline, realOpen = api.feedOpen;
+      const calls: string[] = [];
+      api.feedOpen = (k: string) => { calls.push(k); return realOpen(k); };
+      let own: { id: string; state?: "queued" | "sending" | "failed" } | null = null;
+      api.feedTimeline = async (kk: string) => {
+        const tl = await realTl(kk);
+        if (!own || !tl.posts.length) return tl;
+        const last = tl.posts[tl.posts.length - 1];
+        return own.state === undefined && own.id === "gone" ? tl
+          : { ...tl, posts: [...tl.posts, { ...last, id: own.id, seq: own.state ? "" : String(Number(last.seq) + 1), outgoing: true, state: own.state, error: own.state === "failed" ? "No hub took it" : null }] };
+      };
+      const hasFocus = document.hasFocus.bind(document);
+      const away = () => {
+        if (platform === "android") Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+        else document.hasFocus = () => false;
+        window.dispatchEvent(new Event("blur")); document.dispatchEvent(new Event("visibilitychange"));
+      };
+      const back = () => {
+        if (platform === "android") delete (document as unknown as { visibilityState?: string }).visibilityState;
+        else document.hasFocus = hasFocus;
+        window.dispatchEvent(new Event("focus")); document.dispatchEvent(new Event("visibilitychange"));
+      };
+      const step = async (k: string, next: typeof own) => { own = next; deliver?.({ type: "feed", key: k }); await sleep(500); };
+      const out: Record<string, unknown> = {};
+      try {
+        const ins = key("release-notes"), sub = key("shop-app");
+        await open("release-notes");
+        await step(ins, { id: "own-1", state: "sending" });
+        calls.length = 0;
+        await step(ins, { id: "own-1" });
+        out.read = [...calls];
+        check("an own post the hub takes while the window is read asks feedOpen once more (a feed you inspect)", calls.length === 1 && calls[0] === ins, out.read);
+        await step(ins, { id: "own-2", state: "failed" });
+        calls.length = 0;
+        await step(ins, { id: "gone" });
+        out.failed = [...calls];
+        check("a failed own post that goes (deleted) asks nothing", calls.length === 0, out.failed);
+        away(); await sleep(200);
+        await step(ins, { id: "own-3", state: "queued" });
+        calls.length = 0;
+        await step(ins, { id: "own-3" });
+        out.unread = [...calls];
+        back(); await sleep(400);
+        check("an own post the hub takes while nobody reads the window asks nothing", (out.unread as string[]).length === 0, out.unread);
+        await open("shop-app");
+        await step(sub, { id: "own-4", state: "sending" });
+        calls.length = 0;
+        await step(sub, { id: "own-4" });
+        out.subscribed = [...calls];
+        check("an own post the hub takes in a subscribed feed asks nothing (delivery brings it)", calls.length === 0, out.subscribed);
+        return out;
+      } finally {
+        own = null; api.feedTimeline = realTl; api.feedOpen = realOpen; back();
+        deliver?.({ type: "feed", key: key("shop-app") }); await settle();
+      }
+    },
     "discard-failed-post": async () => {
       // a failed own post's Delete drops it through the core (feedDiscardPost); a sentence the core answers (a try went
       // out unanswered) is shown as a toast
