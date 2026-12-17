@@ -2585,24 +2585,28 @@ mod open_tests {
     }
 
     /// On connect: every subscribed feed of that hub is drained ("while
-    /// Hubchat was off": one summary per feed), and the read marks owed there go.
+    /// Hubchat was off": one summary per feed), and the read marks owed there
+    /// go. No `read_state`: the marks of other devices come with a `state`
+    /// hint whose `read_rev` moved (the news cursor is kept across sessions).
     #[tokio::test]
     async fn on_connect_subscribed_feeds_are_drained_as_catch_up_and_owed_marks_go() {
         let (e, host) = rec_engine();
         let (url, hub) = mock_hub(vec![
             (200, json!({ "changes": [delivered_change(5), delivered_change(6)], "cursor": "M1", "more": false, "reset": false, "truncated": false })),
             (200, visit("p6")),
-            (200, json!({ "read_rev": "2", "read_through": "5", "runs": [], "next": null })),
+            (200, head(true, "subscribe", "1", "6")),
         ])
         .await;
         attach_hub(&e, &url, true);
         let key = subscribed(&e, &url, &[delivered(4)]);
         e.store.feed_shown(ID, "build", &["p4".into()], &e.me().address()).unwrap();
         e.feeds_on_connect(&url).await;
+        assert_eq!(e.feeds().unwrap()[0].unread, 2, "5 and 6 are unread");
+        // the next request the hub sees is ours, not a read_state
+        let _ = e.resolve_feed(&url, "build").await;
         let seen = hub.await.unwrap();
         assert!(seen[1].line.starts_with("POST /api/feeds/mark_read "));
-        assert!(seen[2].line.starts_with("GET /api/feeds/read_state?"), "the marks of other devices (P7): {}", seen[2].line);
-        assert_eq!(e.feeds().unwrap()[0].unread, 1, "5 was read on another device; 6 is unread");
+        assert!(seen[2].line.starts_with("GET /api/feeds/resolve?"), "no read_state on connect: {}", seen[2].line);
         assert_eq!(seen[1].body["ids"], json!(["p4"]));
         assert_eq!(seqs_of(&e, &key), ["4", "5", "6"]);
         assert_eq!(incoming(&host), [("p6".to_string(), 2, true)]);
