@@ -657,7 +657,9 @@ export interface Feed {
   /** The hub's operator removed it (410 / `gone`): kept read-only with what this device has; nothing can be sent, and
    *  Remove from list still works. Its mention chips show "can't open". */
   gone: boolean;
-  /** Why the feed controls are off now (the hub has no `feeds`, is disabled or isn't connected); null: usable. */
+  /** Why the feed controls are off now (K20, judged over every saved URL of the hub): it answered without `feeds`,
+   *  every URL of it is turned off on this device, or it isn't one of your hubs any more. Null: usable. A hub that is
+   *  only not connected at the moment stays usable: sends and marks queue as in a chat. */
   unavailable: string | null;
 }
 
