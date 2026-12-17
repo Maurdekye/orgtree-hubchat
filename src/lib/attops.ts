@@ -8,7 +8,9 @@ import { postMessage } from "./feedpost";
 import { openAttachment } from "./native";
 import { onChatChange, onFeedChange } from "./store";
 
-const inFeed = (m: Message) => isFeedKey(m.peer);
+// a message without a string key (data from the bridge or an older row isn't checked against the type) is a chat's:
+// its calls are exactly the chat's calls from before this dispatcher (proof-download-open-renderer mounts one)
+const inFeed = (m: Message) => typeof m.peer === "string" && isFeedKey(m.peer);
 
 /** Download (or download again) a file. */
 export const attDownload = (m: Message, a: Attachment): Promise<void> =>
