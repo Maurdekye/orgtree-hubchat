@@ -47,6 +47,21 @@ pub fn media_ids(path: &str) -> Option<(String, String)> {
     Some((message.to_owned(), local.to_owned()))
 }
 
+/// The feed file a player's hcmedia URL names (Mail hub 2.11.0 feeds; api.ts
+/// `feedMediaUrl`): the path `feed/<key>/<post id>/<local id>`, each part
+/// escaped by the page and the whole escaped once more as one segment.
+/// Only a file of a stored post of that feed is ever served
+/// (`Engine::feed_media_range`).
+pub fn feed_media_ids(path: &str) -> Option<(String, String, String)> {
+    let raw = unescape(path.strip_prefix('/')?)?;
+    let mut parts = raw.strip_prefix("feed/")?.split('/');
+    let (key, post, file) = (unescape(parts.next()?)?, unescape(parts.next()?)?, unescape(parts.next()?)?);
+    if parts.next().is_some() || !key.starts_with('#') || post.is_empty() || file.is_empty() {
+        return None;
+    }
+    Some((key, post, file))
+}
+
 fn unescape(s: &str) -> Option<String> {
     let mut out = Vec::with_capacity(s.len());
     let mut rest = s.as_bytes();
@@ -199,12 +214,18 @@ impl HubClient {
     /// doesn't say. A hub that ignores the range (a 200) has its body read up to
     /// the end of `want` only.
     pub async fn get_range(&self, me: &Identity, attachment_id: &str, want: Span, total: u64) -> Result<Ranged> {
+        let id: String = url::form_urlencoded::byte_serialize(attachment_id.as_bytes()).collect();
+        self.get_range_at(me, self.address().join(&format!("/api/attachments/{id}")), want, total).await
+    }
+
+    /// `get_range` of the file at `url` (an attachment, or a feed file with its
+    /// query: engine_feeds_files.rs).
+    pub(crate) async fn get_range_at(&self, me: &Identity, url: String, want: Span, total: u64) -> Result<Ranged> {
         self.session_work(async {
-            let id: String = url::form_urlencoded::byte_serialize(attachment_id.as_bytes()).collect();
             let resp = self
                 .apply_hub_token(
                     self.http
-                        .get(self.address().join(&format!("/api/attachments/{id}")))
+                        .get(url)
                         .header("X-Org-Auth", me.auth_header())
                         .header("Range", format!("bytes={}-{}", want.start, want.end))
                         .timeout(Duration::from_secs(60)),
@@ -302,6 +323,19 @@ mod tests {
         }
         for name in ["mp4", "clip.mov", "clip.mkv", "song.opus", "x.png", "clip.mp4.zip", "noext", ""] {
             assert_eq!(media_type(name), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_feed_files_media_path_names_the_feed_the_post_and_the_file() {
+        // api.ts feedMediaUrl: "feed/" + encodeURIComponent(key) + "/" + post + "/" + file, then convertFileSrc
+        // escapes the whole path as one segment
+        let path = "/feed%2F%2396f6f426-1c2b%252Fbuild%2Fp9%2Fabc123";
+        assert_eq!(feed_media_ids(path), Some(("#96f6f426-1c2b/build".into(), "p9".into(), "abc123".into())));
+        // a chat's path is not a feed's, and a feed's is not a chat's
+        assert_eq!(feed_media_ids("/m1%2Fl1"), None);
+        for bad in ["/feed%2F%23h%252Fb%2Fp9", "/feed%2Fh%252Fb%2Fp9%2Fl1", "/feed%2F%23h%252Fb%2Fp9%2Fl1%2Fx", "/feed%2F%23h%252Fb%2F%2Fl1", "feed%2F%23h%2Fb%2Fp%2Fl"] {
+            assert_eq!(feed_media_ids(bad), None, "{bad}");
         }
     }
 

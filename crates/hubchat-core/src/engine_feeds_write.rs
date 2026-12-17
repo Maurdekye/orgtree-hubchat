@@ -1,16 +1,677 @@
-//! Feeds: the write path (B4, owned by the write path's seat; a placeholder
-//! from B1 so that `Engine::feed_call` can route to it). Every command it does
-//! not answer says `not_built`.
+//! Feeds: the write path (B4; Mail hub 2.11.0, feature `feeds`; the team's
+//! feeds-data-model.md rev 4 section 3, contract A1, A3, A5, A6 with
+//! contract-clarifications.md, which wins). `Engine::feed_call` (B1's)
+//! routes every command it doesn't answer here; a command not built yet
+//! says `not_built`.
+//!
+//! **Send.** `feedSend` copies the post's files privately (as a chat does,
+//! `crate::staging`), stores the post with its retry key and each upload's
+//! key at once, and the window shows it as pending (`FeedPost.state`). The
+//! chat's sender loop (engine_scheduler.rs) also launches the feed heads due
+//! now (`launch_feed_sends`), one post per feed at a time, through the feed's
+//! hub (`feed_route`), with a file lane when it has files. Each file goes up
+//! for this feed only (design 4.5), then the long text as `body_part` (P1),
+//! then the post. An answer that never came is resent with the same key and
+//! the same arguments; a refusal fails the post with the hub's words; a 409
+//! with reason `operation` is such a refusal, never a reason for a new key
+//! (A1). Uploads the hub dropped unattached (7 days) go up again as new
+//! uploads; the post keeps its key. `feedRetry` puts a failed post back with
+//! its key. Hubchat ignores the unread count a send returns (design 5.3).
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use serde::Deserialize;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use super::engine_feeds::not_built;
-use super::Engine;
-use crate::Result;
+use super::{now, open_source_file, unix_ms, Engine, Event};
+use crate::hub::{CancelFlag, HubClient};
+use crate::hub_feeds::NEEDS_FEEDS;
+use crate::hub_feeds_write::{
+    FeedFail, FeedFault, FeedNameRequest, FeedPictureWrite, FeedReactRequest, FeedRemoveRequest, FeedSendRequest, FeedUploadBody, FeedUploadRequest,
+};
+use crate::pictures::{PictureMeta, PictureRecord};
+use crate::store::{feed_key, feed_of, FeedNameStep, FeedOut, FeedRemoval, NewAttachment, NewOutgoing, StagedFeedFile, FEED_BODY_INLINE_MAX};
+use crate::{Error, Result};
+
+/// A post to send, as the window gives it (api.ts `NewFeedPost`).
+#[derive(Debug, Clone, Deserialize)]
+pub struct NewFeedPost {
+    /// Our own id (api.newId()): a second press is the same post.
+    pub id: String,
+    pub key: String,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub reply_to: Option<String>,
+    #[serde(default)]
+    pub attachments: Vec<NewAttachment>,
+}
+
+/// The name a long post's text goes up under (P1 `body_part`).
+const BODY_PART_NAME: &str = "post.txt";
+
+/// What a refused post says under it.
+pub(crate) fn refusal_words(f: &FeedFault) -> String {
+    if f.is_operation() {
+        return "The hub already took this post's key for a different request, so it wasn't sent.".into();
+    }
+    match f.status {
+        410 => "This feed was removed by the hub's operator.".into(),
+        _ if !f.detail.is_empty() => f.detail.clone(),
+        s => format!("The hub refused this post ({s})."),
+    }
+}
+
+fn arg<'a>(args: &'a Value, k: &str) -> Result<&'a str> {
+    args.get(k).and_then(Value::as_str).ok_or_else(|| Error::Invalid(format!("{k} is required")))
+}
+
+/// How a send attempt ended.
+enum Settled {
+    /// The post is settled (sent, failed or cancelled): nothing to redo now.
+    Done,
+    /// Try again later with the same keys.
+    Later,
+}
 
 impl Engine {
     /// A write-path feed command (send, react, remove, name, picture, files).
-    pub(crate) async fn feed_write_call(&self, cmd: &str, _args: &Value) -> Result<Value> {
-        Err(not_built(cmd))
+    pub(crate) async fn feed_write_call(&self, cmd: &str, args: &Value) -> Result<Value> {
+        match cmd {
+            "hc_feed_send" => {
+                let post: NewFeedPost =
+                    serde_json::from_value(args.get("post").cloned().unwrap_or(Value::Null)).map_err(|e| Error::Invalid(format!("post: {e}")))?;
+                self.feed_send(post).await?;
+                Ok(Value::Null)
+            }
+            "hc_feed_retry" => {
+                self.feed_retry(arg(args, "key")?, arg(args, "id")?)?;
+                Ok(Value::Null)
+            }
+            "hc_feed_react" => {
+                self.feed_react(arg(args, "key")?, arg(args, "id")?, arg(args, "emoji")?, arg(args, "op")?)?;
+                Ok(Value::Null)
+            }
+            "hc_feed_remove_post" => {
+                self.feed_remove_post(arg(args, "key")?, arg(args, "id")?)?;
+                Ok(Value::Null)
+            }
+            "hc_feed_discard_post" => {
+                self.feed_discard_post(arg(args, "key")?, arg(args, "id")?)?;
+                Ok(Value::Null)
+            }
+            "hc_feed_set_name" => {
+                self.feed_set_name(arg(args, "key")?, args.get("name").and_then(Value::as_str)).await?;
+                Ok(Value::Null)
+            }
+            "hc_feed_set_picture" => {
+                let data = args.get("data").and_then(Value::as_str).map(str::to_owned);
+                let crop = match args.get("crop") {
+                    None | Some(Value::Null) => None,
+                    Some(c) => Some(serde_json::from_value(c.clone()).map_err(|e| Error::Invalid(format!("crop: {e}")))?),
+                };
+                Ok(serde_json::to_value(self.feed_set_picture(arg(args, "key")?, data, crop).await?).unwrap_or(Value::Null))
+            }
+            "hc_feed_cancel_transfer" => {
+                self.feed_cancel_transfer(arg(args, "key")?, arg(args, "id")?, arg(args, "file")?)?;
+                Ok(Value::Null)
+            }
+            "hc_feed_body" => Ok(Value::String(self.feed_body(arg(args, "key")?, arg(args, "id")?).await?)),
+            "hc_feed_download" => {
+                let fresh = args.get("freshCopy").and_then(Value::as_bool).unwrap_or(false);
+                self.feed_download(arg(args, "key")?, arg(args, "id")?, arg(args, "file")?, fresh)?;
+                Ok(Value::Null)
+            }
+            _ => Err(not_built(cmd)),
+        }
+    }
+
+    /// `feedSend`: the files are copied privately, the post is stored with its
+    /// retry key and shows at once as pending; the sender loop sends it. A hub
+    /// without feeds refuses it here and nothing is stored (A7: the draft
+    /// stays in the window).
+    pub async fn feed_send(&self, post: NewFeedPost) -> Result<()> {
+        let (hub_id, slug) = feed_of(&post.key).ok_or_else(|| Error::Invalid("not a feed key".into()))?;
+        if post.body.contains('\0') {
+            return Err(Error::Invalid("a post's text can't hold a NUL character".into()));
+        }
+        if post.body.trim().is_empty() && post.attachments.is_empty() {
+            return Err(Error::Invalid("a post needs text or a file".into()));
+        }
+        if post.attachments.len() > 10 {
+            return Err(Error::Invalid("a post carries at most 10 files".into()));
+        }
+        if !self.feed_hub_has_feeds(hub_id)? {
+            return Err(Error::Refused(format!("This hub {NEEDS_FEEDS}.")));
+        }
+        if let Some(had) = self.store().feed_outbox_post(&post.id)? {
+            // a second press: the same post, nothing copied again
+            let _ = had;
+            return Ok(());
+        }
+        // the private copies (a chat's staging): what goes up can't change after Send
+        let prepared = crate::staging::prepare_task(
+            self.host.clone(),
+            NewOutgoing { id: post.id.clone(), peer: post.key.clone(), body: String::new(), kind: None, reply_to: None, attachments: post.attachments.clone() },
+        )
+        .await?;
+        let files: Vec<StagedFeedFile> = post
+            .attachments
+            .iter()
+            .zip(prepared.paths.iter().zip(prepared.digests.iter()))
+            .map(|(a, (path, sha))| StagedFeedFile { name: a.name.clone(), bytes: a.bytes, source: a.source.clone(), staged_path: path.clone(), sha256: sha.clone() })
+            .collect();
+        self.store().queue_feed_post_with(hub_id, slug, &post.id, &post.body, post.reply_to.as_deref(), &files, &now())?;
+        let _ = prepared.commit();
+        if !files.is_empty() || post.body.len() > FEED_BODY_INLINE_MAX {
+            self.host.file_work_changed();
+        }
+        self.host.event(Event::Feed { key: post.key.clone(), full: false });
+        self.queue_changed.notify_one();
+        Ok(())
+    }
+
+    /// `feedRetry`: a failed own post goes back in the queue with its own key.
+    pub fn feed_retry(&self, key: &str, id: &str) -> Result<()> {
+        let (hub_id, slug) = feed_of(key).ok_or_else(|| Error::Invalid("not a feed key".into()))?;
+        if !self.store().feed_post_retry(hub_id, slug, id)? {
+            return Err(Error::Invalid("only a failed post of yours can be retried".into()));
+        }
+        self.host.file_work_changed();
+        self.host.event(Event::Feed { key: key.to_owned(), full: false });
+        self.queue_changed.notify_one();
+        Ok(())
+    }
+
+    /// `feedCancelTransfer`: an own file going up is cancelled and its post
+    /// fails, as in a chat (Retry sends it again); a download stops and can be
+    /// asked for again.
+    pub fn feed_cancel_transfer(&self, key: &str, id: &str, file: &str) -> Result<()> {
+        let (hub_id, slug) = feed_of(key).ok_or_else(|| Error::Invalid("not a feed key".into()))?;
+        let cancelled = if self.store().feed_cancel_upload(hub_id, slug, id, file)? {
+            if let Some(c) = self.transfers.lock().unwrap().get(file) {
+                c.cancel();
+            }
+            true
+        } else {
+            self.feed_cancel_download(file)?
+        };
+        if !cancelled {
+            return Err(Error::Invalid("this transfer can no longer be cancelled".into()));
+        }
+        self.host.file_work_changed();
+        self.host.event(Event::Feed { key: key.to_owned(), full: false });
+        Ok(())
+    }
+
+    /// Whether a saved hub last reported this hub id with `feeds`.
+    fn feed_hub_has_feeds(&self, hub_id: &str) -> Result<bool> {
+        for h in self.store().hubs()? {
+            let (id, feeds, _) = self.store().hub_feeds(&h.url)?;
+            if feeds && id.as_deref() == Some(hub_id) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// The sender loop's feed part: launch the feed posts due now whose hub is
+    /// connected, while a worker lane (and for files, a file lane) is free.
+    /// True when there may be more.
+    pub(super) fn launch_feed_sends(
+        self: &Arc<Self>,
+        workers: &mut crate::rt::task::JoinSet<()>,
+        active: &mut HashMap<crate::rt::task::Id, String>,
+    ) -> bool {
+        let Ok(rows) = self.store().feed_send_heads(unix_ms() as i64) else { return false };
+        for o in &rows {
+            if workers.len() >= 3 {
+                return true;
+            }
+            let key = format!("feed-send:{}", o.id);
+            if active.values().any(|v| v == &key) {
+                continue;
+            }
+            let Ok(Some(route)) = self.feed_route(&o.hub_id) else { continue };
+            let files = self.store().feed_post_files(&o.hub_id, &o.slug, &o.id).map(|f| !f.is_empty()).unwrap_or(false) || o.body.len() > FEED_BODY_INLINE_MAX;
+            if files && self.file_work_paused() {
+                continue;
+            }
+            let permit = if files {
+                let Some(p) = self.file_slots.try_acquire(&route.0) else { continue };
+                Some(p)
+            } else {
+                None
+            };
+            let e = self.clone();
+            let id = o.id.clone();
+            let task = workers.spawn(async move {
+                let _permit = permit;
+                let _ = e.send_feed_post(&id, route).await;
+                if files {
+                    e.host.file_work_changed();
+                }
+            });
+            active.insert(task.id(), key);
+        }
+        rows.len() == 64
+    }
+
+    /// Send one queued post through `route`: its files, its long text, then
+    /// the post; settle it by the answers.
+    pub(crate) async fn send_feed_post(&self, id: &str, route: (String, HubClient, u64)) -> Result<()> {
+        let Some(out) = self.store().feed_outbox_post(id)? else { return Ok(()) };
+        if !self.store().feed_post_start(id)? {
+            return Ok(());
+        }
+        let key = feed_key(&out.hub_id, &out.slug);
+        self.host.event(Event::Feed { key: key.clone(), full: false });
+        let settled = self.send_feed_post_on(&out, &key, &route).await;
+        match settled {
+            Ok(Settled::Done) => {}
+            Ok(Settled::Later) => self.store().feed_post_later(id, unix_ms() as i64)?,
+            Err(e) => {
+                // a local fault (the store, a file this device can't read): the
+                // post fails with it and keeps its key
+                self.store().feed_post_failed(id, &e.to_string())?;
+            }
+        }
+        self.host.event(Event::Feed { key, full: false });
+        Ok(())
+    }
+
+    async fn send_feed_post_on(&self, out: &FeedOut, key: &str, (url, client, max): &(String, HubClient, u64)) -> Result<Settled> {
+        use crate::diag;
+        let id = out.id.as_str();
+        let mut files = self.store().feed_post_files(&out.hub_id, &out.slug, id)?;
+        let total = out.body.len() as u64 + files.iter().map(|f| f.bytes).sum::<u64>();
+        if *max > 0 && total > *max {
+            self.store().feed_post_failed(id, &format!("This post is larger than the hub's limit of {max} bytes for one message."))?;
+            return Ok(Settled::Done);
+        }
+        // uploads the hub drops within the hour go up again now, as new uploads
+        let soon = unix_ms() as i64 + 60 * 60 * 1000;
+        let expiring = |at: &Option<String>| at.as_deref().and_then(ms_of).is_some_and(|t| t <= soon);
+        if files.iter().any(|f| f.file_id.is_some() && expiring(&f.expires_at)) {
+            self.store().feed_uploads_expired(&out.hub_id, &out.slug, id)?;
+            files = self.store().feed_post_files(&out.hub_id, &out.slug, id)?;
+        }
+        // the files, in order
+        let mut ids = Vec::with_capacity(files.len());
+        for f in &files {
+            if let (Some(fid), "uploaded") = (&f.file_id, f.state.as_str()) {
+                ids.push(fid.clone());
+                continue;
+            }
+            if f.state == "cancelled" {
+                return Ok(Settled::Done);
+            }
+            let Some(path) = f.staged_path.as_deref().or(f.source.as_deref()) else {
+                let why = "A file of this post is missing on this device.";
+                self.store().feed_file_stopped(&f.local_id, "failed", Some(why))?;
+                self.store().feed_post_failed(id, why)?;
+                return Ok(Settled::Done);
+            };
+            let file = match open_source_file(self.host.as_ref(), path).await {
+                Ok(file) => file,
+                Err(e) => {
+                    let why = format!("Can't read {}: {e}", f.name);
+                    self.store().feed_file_stopped(&f.local_id, "failed", Some(&why))?;
+                    self.store().feed_post_failed(id, &why)?;
+                    return Ok(Settled::Done);
+                }
+            };
+            if !self.store().feed_file_uploading(&f.local_id)? {
+                return Ok(Settled::Done);
+            }
+            let cancel = CancelFlag::default();
+            self.transfers.lock().unwrap().insert(f.local_id.clone(), cancel.clone());
+            self.host.event(Event::Feed { key: key.to_owned(), full: false });
+            let host = self.host.clone();
+            let (lid, mid, feed) = (f.local_id.clone(), id.to_owned(), key.to_owned());
+            let progress: crate::hub::Progress = Arc::new(move |done, total| {
+                host.event(Event::FeedTransfer { local_id: lid.clone(), message_id: mid.clone(), upload: true, done, total, feed: feed.clone() })
+            });
+            let req = FeedUploadRequest {
+                hub_id: out.hub_id.clone(),
+                feed_id: out.slug.clone(),
+                op: f.upload_op.clone(),
+                name: f.name.clone(),
+                bytes: f.bytes,
+                sha256: f.sha256.clone(),
+                create_if_missing: out.create_if_missing,
+            };
+            let r = self
+                .file_request(async { Ok(client.feed_upload(self.me(), &req, FeedUploadBody::File(file), Some(progress), cancel.clone()).await) })
+                .await;
+            self.transfers.lock().unwrap().remove(&f.local_id);
+            match r {
+                Ok(Ok(u)) => {
+                    self.store().feed_file_uploaded(&f.local_id, &u.file.id, &u.expires_at)?;
+                    ids.push(u.file.id);
+                }
+                Err(Error::FilePaused) => {
+                    self.store().feed_file_stopped(&f.local_id, "pending", None)?;
+                    return Ok(Settled::Later);
+                }
+                Err(e) => return Err(e),
+                Ok(Err(_)) if cancel.is_cancelled() => return Ok(Settled::Done),
+                Ok(Err(FeedFail::Later(e))) => {
+                    diag::failure("feed upload interrupted", &e);
+                    self.store().feed_file_stopped(&f.local_id, "pending", None)?;
+                    return Ok(Settled::Later);
+                }
+                Ok(Err(FeedFail::Refused(x))) => {
+                    let why = refusal_words(&x);
+                    self.store().feed_file_stopped(&f.local_id, "failed", Some(&why))?;
+                    self.store().feed_post_failed(id, &why)?;
+                    return Ok(Settled::Done);
+                }
+            }
+            self.host.event(Event::Feed { key: key.to_owned(), full: false });
+        }
+        // a long text goes up as a file of its own (P1)
+        let body_part = match self.store().feed_body_part(id)? {
+            None => None,
+            Some(bp) if bp.file_id.is_some() => bp.file_id,
+            Some(bp) => {
+                let bytes = out.body.as_bytes().to_vec();
+                let sha = hex::encode(Sha256::digest(&bytes));
+                let req = FeedUploadRequest {
+                    hub_id: out.hub_id.clone(),
+                    feed_id: out.slug.clone(),
+                    op: bp.op,
+                    name: BODY_PART_NAME.into(),
+                    bytes: bytes.len() as u64,
+                    sha256: sha.clone(),
+                    create_if_missing: out.create_if_missing,
+                };
+                match self.file_request(async { Ok(client.feed_upload(self.me(), &req, FeedUploadBody::Bytes(bytes), None, CancelFlag::default()).await) }).await {
+                    Ok(Ok(u)) => {
+                        self.store().feed_body_uploaded(id, &u.file.id, &sha)?;
+                        Some(u.file.id)
+                    }
+                    Err(Error::FilePaused) | Ok(Err(FeedFail::Later(_))) => return Ok(Settled::Later),
+                    Err(e) => return Err(e),
+                    Ok(Err(FeedFail::Refused(x))) => {
+                        self.store().feed_post_failed(id, &refusal_words(&x))?;
+                        return Ok(Settled::Done);
+                    }
+                }
+            }
+        };
+        let req = send_request(out, ids, body_part);
+        let staged = !req.files.is_empty() || req.body_part.is_some();
+        let answer = diag::traced_with(
+            "engine.feed_send",
+            || format!("post={}, hub={}", diag::tag("msg", id), diag::tag("hub", url)),
+            async { Ok(client.feed_send(self.me(), &req).await) },
+            |r| match r {
+                Ok(_) => "sent".into(),
+                Err(FeedFail::Later(_)) => "later".into(),
+                Err(FeedFail::Refused(f)) => format!("refused {}", f.status),
+            },
+        )
+        .await?;
+        match answer {
+            Ok(sent) => {
+                self.store().feed_post_sent(out, &sent, &self.me().address())?;
+                if sent.created {
+                    self.feed_listed_after_create(&out.hub_id, &out.slug).await;
+                }
+                self.host.event(Event::Feeds);
+                Ok(Settled::Done)
+            }
+            Err(FeedFail::Later(_)) => Ok(Settled::Later),
+            // the hub no longer holds an upload this post names (dropped
+            // unattached, or not ours any more): they go up again as new
+            // uploads; a feed that is gone refuses those uploads with 410
+            Err(FeedFail::Refused(f)) if staged && (f.status == 410 || (f.status == 409 && f.reason.as_deref() == Some("upload"))) => {
+                self.store().feed_uploads_expired(&out.hub_id, &out.slug, id)?;
+                Ok(Settled::Later)
+            }
+            Err(FeedFail::Refused(f)) => {
+                self.store().feed_post_failed(id, &refusal_words(&f))?;
+                Ok(Settled::Done)
+            }
+        }
+    }
+
+    /// A first post created the feed: it goes in the list as inspected on all
+    /// our devices through B1's `state` call (K28; B1's
+    /// `feed_listed_after_create`, not landed yet: a stand-in until then).
+    async fn feed_listed_after_create(&self, _hub_id: &str, _slug: &str) {}
+}
+
+impl Engine {
+    /// `feedReact`: queue a reaction (shown as pending, `FeedPost.pending_reactions`);
+    /// the sender loop sends it. A reaction never notifies anyone (design 4.6).
+    pub fn feed_react(&self, key: &str, id: &str, emoji: &str, op: &str) -> Result<()> {
+        let (hub_id, slug) = feed_of(key).ok_or_else(|| Error::Invalid("not a feed key".into()))?;
+        if !matches!(op, "add" | "remove") {
+            return Err(Error::Invalid("op must be add or remove".into()));
+        }
+        let emoji = crate::reactions::canonical_emoji(emoji).map_err(|e| Error::Invalid(e.into()))?;
+        if !self.feed_hub_has_feeds(hub_id)? {
+            return Err(Error::Refused(format!("This hub {NEEDS_FEEDS}.")));
+        }
+        if self.store().queue_feed_reaction(hub_id, slug, id, &emoji, op, &self.me().address())? {
+            self.host.event(Event::Feed { key: key.to_owned(), full: false });
+            self.queue_changed.notify_one();
+        }
+        Ok(())
+    }
+
+    /// `feedDiscardPost(key, id)`: a queued or failed own post leaves this
+    /// device, as a chat's failed message can be deleted (lead m7baa7ea4eda0,
+    /// point 3). `id` is the outbox id the window holds.
+    pub fn feed_discard_post(&self, key: &str, id: &str) -> Result<()> {
+        let (hub_id, slug) = feed_of(key).ok_or_else(|| Error::Invalid("not a feed key".into()))?;
+        self.store().discard_feed_outbox_post(hub_id, slug, id)?;
+        self.host.file_work_changed();
+        self.host.event(Event::Feed { key: key.to_owned(), full: false });
+        self.host.event(Event::Feeds);
+        Ok(())
+    }
+
+    /// `feedRemovePost` ("Remove for everyone", own posts only): a post not on
+    /// the hub yet leaves the queue; one on the hub shows "Post removed" at once
+    /// (K24) and its removal goes out with its retry key.
+    pub fn feed_remove_post(&self, key: &str, id: &str) -> Result<()> {
+        let (hub_id, slug) = feed_of(key).ok_or_else(|| Error::Invalid("not a feed key".into()))?;
+        match self.store().queue_feed_removal(hub_id, slug, id, &self.me().address(), &now())? {
+            FeedRemoval::Unqueued => self.host.file_work_changed(),
+            FeedRemoval::Queued => {
+                self.store().remove_feed_post(hub_id, slug, id)?;
+                self.queue_changed.notify_one();
+            }
+        }
+        self.host.event(Event::Feed { key: key.to_owned(), full: false });
+        self.host.event(Event::Feeds);
+        Ok(())
+    }
+
+    /// `feedSetName`: set, or clear with None (K10), the display name. The
+    /// window gets the hub's answer; a try whose answer never came keeps its
+    /// key for the next try of the same name (A1). On a feed not on the hub
+    /// yet it changes the create step's name (model rev 4).
+    pub async fn feed_set_name(&self, key: &str, name: Option<&str>) -> Result<()> {
+        let (hub_id, slug) = feed_of(key).ok_or_else(|| Error::Invalid("not a feed key".into()))?;
+        let name = name.map(str::trim).filter(|n| !n.is_empty() && *n != slug);
+        if let Some(n) = name {
+            if n.chars().count() > 48 || n.chars().any(char::is_control) {
+                return Err(Error::Invalid("A feed's name is one line of up to 48 characters.".into()));
+            }
+        }
+        let op = match self.store().feed_name_step(hub_id, slug, name, &now())? {
+            FeedNameStep::Pending => {
+                self.host.event(Event::Feeds);
+                return Ok(());
+            }
+            FeedNameStep::Send(op) => op,
+        };
+        let (_, client, _) = self.feed_route(hub_id)?.ok_or_else(|| Error::Refused("This feed's hub isn't connected.".into()))?;
+        let req = FeedNameRequest { hub_id: hub_id.into(), feed_id: slug.into(), name: name.map(str::to_owned), op: op.clone() };
+        match client.feed_set_name(self.me(), &req).await {
+            Ok(named) => {
+                self.store().feed_named(hub_id, slug, &op, &named)?;
+                self.host.event(Event::Feeds);
+                self.host.event(Event::Feed { key: key.to_owned(), full: false });
+                Ok(())
+            }
+            Err(FeedFail::Later(e)) => Err(Error::Refused(format!("The hub didn't answer ({}). Try again.", e))),
+            Err(FeedFail::Refused(f)) => {
+                self.store().feed_op_done(&op)?;
+                Err(Error::Refused(refusal_words(&f)))
+            }
+        }
+    }
+
+    /// `feedSetPicture`: set (a picked image, cropped and made a PNG of at most
+    /// 512 by 512 as a thread's picture is) or clear (None) the picture (K29).
+    /// Returns the picture as it now is.
+    pub async fn feed_set_picture(&self, key: &str, data: Option<String>, crop: Option<crate::picture_image::Crop>) -> Result<PictureRecord> {
+        use base64::Engine as _;
+        let (hub_id, slug) = feed_of(key).ok_or_else(|| Error::Invalid("not a feed key".into()))?;
+        let png = match data {
+            None => None,
+            Some(data) => Some(
+                crate::rt::task::spawn_blocking(move || {
+                    let bytes = crate::picture_image::decode_input(&data)?;
+                    crate::picture_image::normalize(&bytes, crop.unwrap_or_default())
+                })
+                .await
+                .map_err(|e| Error::Invalid(format!("The picture couldn't be read ({e}).")))??,
+            ),
+        };
+        let sha = png.as_ref().map(|(b, _)| hex::encode(Sha256::digest(b)));
+        let op = match self.store().feed_picture_step(hub_id, slug, sha.as_deref(), &now())? {
+            FeedNameStep::Send(op) => op,
+            FeedNameStep::Pending => return Err(Error::Invalid("Send the first post to create this feed, then change it.".into())),
+        };
+        let (_, client, _) = self.feed_route(hub_id)?.ok_or_else(|| Error::Refused("This feed's hub isn't connected.".into()))?;
+        let b64 = png.as_ref().map(|(b, _)| base64::engine::general_purpose::STANDARD.encode(b));
+        let req = FeedPictureWrite { hub_id: hub_id.into(), feed_id: slug.into(), data: b64.clone(), op: op.clone() };
+        match client.feed_set_picture(self.me(), &req).await {
+            Ok(ch) => {
+                let revision = ch.revision.clone().unwrap_or_default();
+                let record = match &png {
+                    None => PictureRecord::removed(revision),
+                    Some((b, side)) => PictureRecord {
+                        meta: PictureMeta { picture_owner: None, revision, sha256: sha.clone(), width: *side, height: *side, bytes: b.len() as u32 },
+                        data: b64,
+                    },
+                };
+                self.store().feed_pictured(hub_id, slug, &op, &record.meta, ch.by.as_deref(), &ch.at)?;
+                self.host.event(Event::Feeds);
+                self.host.event(Event::Feed { key: key.to_owned(), full: false });
+                Ok(record)
+            }
+            Err(FeedFail::Later(e)) => Err(Error::Refused(format!("The hub didn't answer ({}). Try again.", e))),
+            Err(FeedFail::Refused(f)) => {
+                self.store().feed_op_done(&op)?;
+                Err(Error::Refused(refusal_words(&f)))
+            }
+        }
+    }
+
+    /// The sender loop's small feed writes: per connected feed hub with
+    /// reactions or removals due, one lane drains them in order.
+    pub(super) fn launch_feed_controls(
+        self: &Arc<Self>,
+        workers: &mut crate::rt::task::JoinSet<()>,
+        active: &mut HashMap<crate::rt::task::Id, String>,
+    ) {
+        let Ok(hubs) = self.store().feed_control_hubs(unix_ms() as i64) else { return };
+        for hub_id in hubs {
+            if workers.len() >= 3 {
+                return;
+            }
+            let key = format!("feed-ctl:{hub_id}");
+            if active.values().any(|v| v == &key) {
+                continue;
+            }
+            let Ok(Some(route)) = self.feed_route(&hub_id) else { continue };
+            let e = self.clone();
+            let task = workers.spawn(async move {
+                let _ = e.drain_feed_controls(&hub_id, route).await;
+            });
+            active.insert(task.id(), key);
+        }
+    }
+
+    /// Send a hub's due reactions, then its due removals. A request without an
+    /// answer waits with the same key and ends this round for the hub.
+    pub(crate) async fn drain_feed_controls(&self, hub_id: &str, (_, client, _): (String, HubClient, u64)) -> Result<()> {
+        for r in self.store().feed_reactions_due(hub_id, unix_ms() as i64)? {
+            self.store().feed_reaction_attempt(&r)?;
+            let req = FeedReactRequest {
+                hub_id: r.hub_id.clone(),
+                feed_id: r.slug.clone(),
+                post_id: r.post_id.clone(),
+                action: r.op.clone(),
+                emoji: r.emoji.clone(),
+                op: r.op_key.clone(),
+            };
+            let key = feed_key(&r.hub_id, &r.slug);
+            match client.feed_react(self.me(), &req).await {
+                Ok(done) => self.store().feed_reaction_done(&r, done.reactions.as_deref())?,
+                Err(FeedFail::Refused(_)) => self.store().feed_reaction_done(&r, None)?,
+                Err(FeedFail::Later(e)) => {
+                    self.store().feed_reaction_later(&r, unix_ms() as i64, &e.to_string())?;
+                    self.host.event(Event::Feed { key, full: false });
+                    return Ok(());
+                }
+            }
+            self.host.event(Event::Feed { key, full: false });
+        }
+        for o in self.store().feed_ops_due(hub_id, "remove", unix_ms() as i64)? {
+            let Some(post_id) = o.args.get("post_id").and_then(Value::as_str) else {
+                self.store().feed_op_done(&o.op)?;
+                continue;
+            };
+            self.store().feed_op_attempt(&o.op)?;
+            let req = FeedRemoveRequest { hub_id: o.hub_id.clone(), feed_id: o.slug.clone(), post_id: post_id.to_owned(), op: o.op.clone() };
+            match client.feed_remove(self.me(), &req).await {
+                // removed, or the hub says it has no such post of ours: settled either way
+                Ok(_) | Err(FeedFail::Refused(_)) => self.store().feed_op_done(&o.op)?,
+                Err(FeedFail::Later(e)) => {
+                    self.store().feed_op_later(&o, unix_ms() as i64, &e.to_string())?;
+                    return Ok(());
+                }
+            }
+        }
+        Ok(())
     }
 }
+
+fn ms_of(t: &str) -> Option<i64> {
+    let st = humantime::parse_rfc3339_weak(t).ok()?;
+    st.duration_since(std::time::SystemTime::UNIX_EPOCH).ok().map(|d| d.as_millis() as i64)
+}
+
+/// The request a queued post sends, every time: the same key and arguments
+/// (the file ids and the body part are the uploads' own, kept with them).
+pub(crate) fn send_request(out: &FeedOut, files: Vec<String>, body_part: Option<String>) -> FeedSendRequest {
+    FeedSendRequest {
+        hub_id: out.hub_id.clone(),
+        feed_id: out.slug.clone(),
+        op: out.op.clone(),
+        body: if body_part.is_some() { String::new() } else { out.body.clone() },
+        body_part,
+        files,
+        reply_to: out.reply_to.clone(),
+        create_if_missing: out.create_if_missing,
+        name: out.name.clone(),
+    }
+}
+
+#[path = "engine_feeds_files.rs"]
+mod files;
+
+#[cfg(test)]
+#[path = "engine_feeds_write_tests.rs"]
+mod tests;

@@ -33,6 +33,7 @@ impl Engine {
                 clean_at = crate::rt::Instant::now() + Duration::from_secs(30);
             }
             self.deliver_transfer_failures(unix_ms()).await;
+            self.deliver_feed_transfer_failures(unix_ms()).await;
             let mut more = false;
             if !*suspended.borrow_and_update() {
                 if downloads_first {
@@ -105,6 +106,12 @@ impl Engine {
                             send_cursor = None;
                         }
                     }
+                }
+                // feed posts (engine_feeds_write.rs): the same lanes, one post per feed at a time
+                if workers.len() < 3 {
+                    more |= self.launch_feed_sends(&mut workers, &mut active);
+                    self.launch_feed_controls(&mut workers, &mut active);
+                    more |= self.launch_feed_downloads(&mut workers, &mut active);
                 }
                 if !downloads_first {
                     more |= self.launch_downloads(&mut workers, &mut active, &mut download_cursor);

@@ -150,7 +150,7 @@ impl Engine {
 
 /// Metadata of this device's copy of a playable file (same readability/seek
 /// guard as `read_local`): None when it can't be read or seeked here.
-fn read_local_meta(host: &dyn Host, source: &str, content_type: &'static str) -> Option<MediaMeta> {
+pub(super) fn read_local_meta(host: &dyn Host, source: &str, content_type: &'static str) -> Option<MediaMeta> {
     let mut f = host.open_source(source).ok()?;
     let total = f.metadata().ok()?.len();
     if total == 0 || total > MEDIA_MAX_BYTES {
@@ -163,7 +163,7 @@ fn read_local_meta(host: &dyn Host, source: &str, content_type: &'static str) ->
 /// `range` of this device's copy of a playable file, at most a piece of it, or
 /// a 416 past its end. None when it can't be read here (gone, moved, a stream
 /// that can't seek): the next source is tried.
-fn read_local(host: &dyn Host, source: &str, range: Option<&str>, content_type: &'static str) -> Option<MediaAnswer> {
+pub(super) fn read_local(host: &dyn Host, source: &str, range: Option<&str>, content_type: &'static str) -> Option<MediaAnswer> {
     let mut f = host.open_source(source).ok()?;
     let total = f.metadata().ok()?.len();
     if total == 0 || total > MEDIA_MAX_BYTES {
