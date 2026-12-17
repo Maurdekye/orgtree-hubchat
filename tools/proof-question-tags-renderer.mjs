@@ -22,8 +22,8 @@ try {
   await esbuild.build({
     entryPoints: [path.join(repo, 'tools/question-tags-renderer-entry.tsx')],
     outfile: path.join(out, 'entry.mjs'), bundle: true, format: 'esm',
-    platform: 'browser', jsx: 'automatic', loader: { '.md': 'text' },
-    nodePaths: [path.join(process.env.HUBCHAT_DEPENDENCY_ROOT, 'node_modules')],
+    platform: 'browser', jsx: 'automatic', loader: { '.md': 'text', '.woff2': 'file', '.woff': 'file', '.ttf': 'file' },
+    nodePaths: [path.join(process.env.HUBCHAT_DEPENDENCY_ROOT, 'node_modules'), path.join(process.env.HUBCHAT_DOM_DEPENDENCY_ROOT, 'node_modules')],
     plugins: [{ name: 'kind-tag-predecessor', setup(build) {
       build.onLoad({ filter: /[/\\]src[/\\]components[/\\](MessageView|Conversation|MessageInfo)\.tsx$/ }, (args) => {
         if (!predecessor) return;

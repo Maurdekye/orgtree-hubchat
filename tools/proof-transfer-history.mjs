@@ -10,9 +10,9 @@ const hub=createRequire(path.join(process.env.HUBCHAT_DEPENDENCY_ROOT,'package.j
 const deps=createRequire(path.join(process.env.HUBCHAT_DOM_DEPENDENCY_ROOT,'package.json'));
 fs.mkdirSync(out,{recursive:true});
 const esbuild=deps('esbuild');
-try {await esbuild.build({entryPoints:[repo+'/tools/transfer-history-entry.tsx'],outfile:out+'/entry.mjs',bundle:true,
+try {await esbuild.build({entryPoints:[repo+'/tools/transfer-history-entry.tsx'],outfile:out+'/entry.mjs',bundle:true,loader:{'.md':'text','.woff2':'file','.woff':'file','.ttf':'file'},
   format:'esm',platform:'browser',jsx:'automatic',plugins:[{name:'existing-dependencies',setup(b){
-    b.onResolve({filter:/^[^./][^:]*/},a=>({path:hub.resolve(a.path==='qrcode'?'qrcode/lib/browser.js':a.path)}));
+    b.onResolve({filter:/^[^./][^:]*/},a=>{if(a.kind==='url-token')return undefined;const n=a.path==='qrcode'?'qrcode/lib/browser.js':a.path;try{return{path:hub.resolve(n)};}catch{return{path:deps.resolve(n)};}});
   }}]});} finally {await esbuild.stop();}
 const {JSDOM}=deps('jsdom');
 const dom=new JSDOM('<div id="root"></div>',{url:'http://scratch.invalid'});

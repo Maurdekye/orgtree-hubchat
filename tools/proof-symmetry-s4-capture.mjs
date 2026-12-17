@@ -12,9 +12,9 @@ fs.mkdirSync(out, {recursive: true});
 const esbuild = dom('esbuild');
 try {
   await esbuild.build({entryPoints: [repo + '/tools/symmetry-s4-capture-entry.tsx'], outfile: out + '/entry.js', bundle: true, format: 'iife', platform: 'browser',
-    jsx: 'automatic', splitting: false, loader: {'.md': 'text', '.svg': 'text', '.png': 'dataurl'},
+    jsx: 'automatic', splitting: false, loader: {'.md': 'text', '.svg': 'text', '.png': 'dataurl', '.woff2': 'file', '.woff': 'file', '.ttf': 'file'},
     plugins: [{name: 'existing-dependencies', setup(b) {
-      b.onResolve({filter: /^[^./][^:]*/}, a => ({path: hub.resolve(a.path === 'qrcode' ? 'qrcode/lib/browser.js' : a.path)}));
+      b.onResolve({filter: /^[^./][^:]*/}, a => { if (a.kind === 'url-token') return undefined; const n = a.path === 'qrcode' ? 'qrcode/lib/browser.js' : a.path; try { return {path: hub.resolve(n)}; } catch { return {path: dom.resolve(n)}; } });
     }}]});
 } finally { await esbuild.stop(); }
 for (const platform of ['desktop', 'android']) {
