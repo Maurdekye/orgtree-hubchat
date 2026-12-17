@@ -1,26 +1,85 @@
-// The feed view's rules (Feeds B3; design 5.3, mockup sections 3 and 7). Red-test skeleton: the shapes only.
+// The feed view's rules (Feeds B3; design 5.3, mockup sections 3 and 7): what rows the timeline shows, what scrolling
+// near its top loads, the up jump, and the design's texts. FeedView.tsx draws them; the follow-bottom module alone
+// writes the timeline's scrollTop (docs/follow-bottom.md).
 //
 // ⚠ PURE: tools/feed-view.test.ts runs this file in Node, so its imports name their files with the extension.
 import type { FeedPost, FeedState } from "../api";
+import { dayStart } from "./format.ts";
 
+/** A run of posts from one sender: as a chat's run (Conversation's GROUP_GAP). */
+export const FEED_GROUP_GAP = 5 * 60000;
+/** How near the top a scroll loads the next page: as a chat's older history. */
 export const NEAR_TOP = 400;
-export const SKIPPED_TEXT = "";
+/** The dashed line over posts a jump skipped; its "Show" control follows it. */
+export const SKIPPED_TEXT = "Earlier posts you've read";
 
 export type FeedRow =
+  /** The unread divider: `n` unread posts not loaded, across every gap. At the top of what is loaded, one at a time. */
   | { k: "divider"; n: number }
   | { k: "day"; t: number }
+  /** "N unread since you last looked", above the oldest loaded post that was unread. */
   | { k: "since"; n: number }
+  /** Read posts a jump skipped lie between the post before and `above`. */
   | { k: "skipped"; above: string }
+  /** `first`: the post starts a run (its sender's avatar and name). */
   | { k: "post"; post: FeedPost; first: boolean };
 
-export function feedRows(_tl: { posts: readonly FeedPost[]; unread_behind: number }): FeedRow[] { return []; }
+const wasUnread = (p: FeedPost) => p.was_unread || p.unread;
+
+/** The timeline's rows, oldest first. A run is one sender's posts (the same address AND owner, own posts apart), less than
+ *  FEED_GROUP_GAP apart; any row between two posts (a day, the line, the dashed line) starts a new run. The "since" line is
+ *  left out while the divider would stand right above the same post (lead ruling A on mae83a950a7a1): the divider marks
+ *  the place. */
+export function feedRows(tl: { posts: readonly FeedPost[]; unread_behind: number }): FeedRow[] {
+  const out: FeedRow[] = [];
+  if (tl.unread_behind > 0) out.push({ k: "divider", n: tl.unread_behind });
+  const since = tl.posts.filter(wasUnread).length;
+  const sinceAt = tl.posts.findIndex(wasUnread);
+  const showSince = since > 0 && !(tl.unread_behind > 0 && sinceAt === 0);
+  let day = 0;
+  let prev: FeedPost | null = null;
+  tl.posts.forEach((p, i) => {
+    const t = Date.parse(p.at), d = dayStart(t);
+    if (d !== day) { out.push({ k: "day", t }); day = d; prev = null; }
+    if (p.skipped_above) { out.push({ k: "skipped", above: p.id }); prev = null; }
+    if (showSince && i === sinceAt) { out.push({ k: "since", n: since }); prev = null; }
+    const q: FeedPost | null = prev;
+    const first = !q || q.outgoing !== p.outgoing || q.from !== p.from || q.author_ref !== p.author_ref || t - Date.parse(q.at) > FEED_GROUP_GAP;
+    out.push({ k: "post", post: p, first });
+    prev = p;
+  });
+  return out;
+}
+
 export type TopAction = "unread" | "older" | null;
-export function topAction(_o: { top: number; prevTop: number; following: boolean; unreadBehind: number; older: number; busy: boolean }): TopAction { return null; }
-export function fillAction(_o: { fits: boolean; unreadBehind: number; older: number; busy: boolean }): "older" | null { return null; }
-export function upJump(_n: number): { show: boolean; count: number; label: string } { return { show: false, count: 0, label: "" }; }
-export const feedTitle = (_f: { name: string | null; slug: string }): string => "";
-export const feedStatusLine = (_s: FeedState): string => "";
-export const feedPlaceholder = (_slug: string, _hub: string): string => "";
-export const feedFilesNote = (_hub: string): string => "";
-export const dividerText = (_n: number): string => "";
-export const sinceText = (_n: number): string => "";
+
+/** What a scroll event near the top loads. With unread posts behind it is the next unread page, and only when the
+ *  reader moved up themselves (reading, and higher than at the last event): those posts count as read once loaded, so
+ *  no write of the module's (an open, a page kept in place) may load them. Never an older page then: one scroll never
+ *  loads both. With none behind, older history pages back as in a chat, on any scroll near the top. */
+export function topAction(o: { top: number; prevTop: number; following: boolean; unreadBehind: number; older: number; busy: boolean }): TopAction {
+  if (o.busy || o.top >= NEAR_TOP) return null;
+  if (o.unreadBehind > 0) return !o.following && o.top < o.prevTop ? "unread" : null;
+  return o.older > 0 ? "older" : null;
+}
+
+/** A window too short to scroll: the next older page, as a chat does, so it can scroll. Unread posts behind wait for the
+ *  reader (the divider shows, mockup 7 A). */
+export function fillAction(o: { fits: boolean; unreadBehind: number; older: number; busy: boolean }): "older" | null {
+  return o.fits && !o.busy && o.unreadBehind === 0 && o.older > 0 ? "older" : null;
+}
+
+/** The up jump (mockup 7): the jump-to-newest control mirrored, while unread posts lie behind, with their count. */
+export function upJump(n: number): { show: boolean; count: number; label: string } {
+  const label = "Jump to the unread posts further up";
+  return n > 0 ? { show: true, count: n, label: label + ", " + (n > 99 ? "99+" : String(n)) + " unread" } : { show: false, count: 0, label };
+}
+
+/** A feed's name: its display name, else `#slug` (design 5.1). */
+export const feedTitle = (f: { name: string | null; slug: string }): string => f.name || "#" + f.slug;
+/** The header's state line (design 5.3); the hub follows it. */
+export const feedStatusLine = (s: FeedState): string => (s === "subscribed" ? "Subscribed" : "Inspecting · no notifications");
+export const feedPlaceholder = (slug: string, hub: string): string => `Message #${slug}. Everyone on ${hub} can read it.`;
+export const feedFilesNote = (hub: string): string => `Everyone on ${hub} can open files you post here.`;
+export const dividerText = (n: number): string => `${n} unread`;
+export const sinceText = (n: number): string => `${n} unread since you last looked`;
