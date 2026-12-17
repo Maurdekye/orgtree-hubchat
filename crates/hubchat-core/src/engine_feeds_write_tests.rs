@@ -893,3 +893,48 @@ async fn discarding_a_post_whose_try_got_no_answer_says_it_may_be_on_the_hub() {
     assert_eq!(said, json!("It may already be on the hub; if it shows up, remove it for everyone."));
     assert!(s.feed_outbox_post("c1").unwrap().is_none());
 }
+
+#[tokio::test]
+async fn a_download_whose_hub_stops_sending_ends_on_the_idle_bound_and_keeps_what_came() {
+    let (_e, _s, cap, _me) = setup();
+    let data: Vec<u8> = (0..1000u32).map(|i| (i % 251) as u8).collect();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client = HubClient::new(HubAddress::parse(&listener.local_addr().unwrap().to_string()).unwrap());
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nX-Feed-File-Size: {}\r\nX-Feed-File-SHA256: {}\r\nContent-Length: {}\r\n\r\n",
+        data.len(),
+        sha(&data),
+        data.len()
+    );
+    let first = data[..300].to_vec();
+    let hub = tokio::spawn(async move {
+        let (mut s, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 4096];
+        let _ = s.read(&mut buf).await.unwrap();
+        s.write_all(head.as_bytes()).await.unwrap();
+        s.write_all(&first).await.unwrap();
+        s.flush().await.unwrap();
+        // then silence, with the connection open
+        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        drop(s);
+    });
+    let req = crate::hub_feeds_write::FeedDownloadRequest { hub_id: HUB_ID.into(), feed_id: "build".into(), post_id: "p9".into(), file_id: "f1".into() };
+    let partial = cap.1.path().join("stall.part");
+    let saved = Arc::new(Mutex::new(0u64));
+    let keep = saved.clone();
+    let save = move |n: u64| {
+        *keep.lock().unwrap() = n;
+        Ok(())
+    };
+    let me = Identity::generate("idle-proof").unwrap();
+    let started = std::time::Instant::now();
+    let got = client
+        .feed_download_idle(&me, &req, &partial, data.len() as u64, 0, &save, None, CancelFlag::default(), std::time::Duration::from_millis(400))
+        .await;
+    assert!(matches!(&got, Err(FeedFail::Later(_))), "{:?}", got.as_ref().err().map(|f| match f { FeedFail::Later(e) => e.to_string(), FeedFail::Refused(f) => f.detail.clone() }));
+    assert!(started.elapsed() < std::time::Duration::from_secs(4), "it ended on the idle bound, not the hub's hang-up");
+    assert_eq!(*saved.lock().unwrap(), 300, "what came is kept for the resume");
+    assert_eq!(std::fs::read(&partial).unwrap(), data[..300]);
+    hub.abort();
+}
+

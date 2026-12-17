@@ -174,10 +174,29 @@ pub enum FeedUploadBody {
     Bytes(Vec<u8>),
 }
 
-/// A whole-file request has no fixed total time limit (the hub takes files up
-/// to 1 GiB by default): two minutes, and one more second for every 64 KiB.
-pub fn whole_file_limit(bytes: u64) -> Duration {
-    Duration::from_secs(120 + bytes / (64 * 1024))
+/// An upload has no total time limit (the hub takes files up to 1 GiB by
+/// default, on any line): it fails only when the hub took no data and gave no
+/// answer for this long, as the client crate's (`UPLOAD_TIMEOUT`).
+pub const UPLOAD_IDLE: Duration = Duration::from_secs(120);
+
+/// Wait for `fut` while `last` (the time a chunk was last handed to the
+/// connection) moves; fail once nothing moved and no answer came for `idle`.
+async fn idle_bounded<T>(
+    fut: impl std::future::Future<Output = reqwest::Result<T>>,
+    last: &std::sync::Mutex<crate::rt::Instant>,
+    idle: Duration,
+) -> crate::Result<T> {
+    futures_util::pin_mut!(fut);
+    let tick = (idle / 4).max(Duration::from_millis(50));
+    loop {
+        if let Ok(out) = crate::rt::time::timeout(tick, &mut fut).await {
+            return Ok(out?);
+        }
+        let quiet = last.lock().map(|t| t.elapsed()).unwrap_or_default();
+        if quiet >= idle {
+            return Err(Error::Unreachable(format!("the hub took no data and gave no answer for {} s", idle.as_secs())));
+        }
+    }
 }
 
 impl HubClient {
@@ -191,6 +210,19 @@ impl HubClient {
         progress: Option<crate::hub::Progress>,
         cancel: crate::hub::CancelFlag,
     ) -> std::result::Result<FeedUploaded, FeedFail> {
+        self.feed_upload_idle(me, req, source, progress, cancel, UPLOAD_IDLE).await
+    }
+
+    /// `feed_upload` with its idle bound given (tests use a short one).
+    pub(crate) async fn feed_upload_idle(
+        &self,
+        me: &Identity,
+        req: &FeedUploadRequest,
+        source: FeedUploadBody,
+        progress: Option<crate::hub::Progress>,
+        cancel: crate::hub::CancelFlag,
+        idle: Duration,
+    ) -> std::result::Result<FeedUploaded, FeedFail> {
         use futures_util::StreamExt;
         let path = "/api/feeds/files";
         let wire = crate::diag::Wire::start(self.address().as_str(), "POST", path);
@@ -199,12 +231,23 @@ impl HubClient {
         let sent = self
             .session_work(stop.run(async move {
                 let mut done = 0u64;
+                // when a chunk was last handed to the connection
+                let last = std::sync::Arc::new(std::sync::Mutex::new(crate::rt::Instant::now()));
+                let noted = last.clone();
                 let body = match source {
                     FeedUploadBody::Bytes(b) => {
                         if let Some(p) = &progress {
                             p(b.len() as u64, total);
                         }
-                        reqwest::Body::from(b)
+                        // in chunks, so that the idle bound sees it go
+                        let chunks: Vec<std::io::Result<bytes::Bytes>> =
+                            b.chunks(256 * 1024).map(|c| Ok(bytes::Bytes::copy_from_slice(c))).collect();
+                        let stream = futures_util::stream::iter(chunks).inspect(move |_| {
+                            if let Ok(mut t) = noted.lock() {
+                                *t = crate::rt::Instant::now();
+                            }
+                        });
+                        crate::hub::stream_body(stream).await?
                     }
                     FeedUploadBody::File(file) => {
                         let stream = tokio_util::io::ReaderStream::with_capacity(file, 256 * 1024).map(move |chunk| {
@@ -213,6 +256,9 @@ impl HubClient {
                             }
                             if let Ok(c) = &chunk {
                                 done += c.len() as u64;
+                                if let Ok(mut t) = noted.lock() {
+                                    *t = crate::rt::Instant::now();
+                                }
                                 if let Some(p) = &progress {
                                     p(done, total);
                                 }
@@ -224,18 +270,17 @@ impl HubClient {
                 };
                 let mut url = url::Url::parse(&self.address().join(path)).map_err(|e| Error::Invalid(e.to_string()))?;
                 url.query_pairs_mut().extend_pairs(req.query());
-                let resp = self
+                let send = self
                     .apply_hub_token(
                         self.http
                             .post(url)
                             .header("X-Org-Auth", me.auth_header())
                             .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
                             .header(reqwest::header::CONTENT_LENGTH, total)
-                            .timeout(whole_file_limit(total))
                             .body(body),
                     )
-                    .send()
-                    .await?;
+                    .send();
+                let resp = idle_bounded(send, &last, idle).await?;
                 let status = resp.status().as_u16();
                 let text = resp.text().await?;
                 Ok((status, text))
@@ -557,6 +602,23 @@ impl HubClient {
         progress: Option<crate::hub::Progress>,
         cancel: crate::hub::CancelFlag,
     ) -> std::result::Result<FeedDownloaded, FeedFail> {
+        self.feed_download_idle(me, req, partial, total, confirmed, save, progress, cancel, FEED_IDLE).await
+    }
+
+    /// `feed_download` with its idle bound given (tests use a short one).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn feed_download_idle(
+        &self,
+        me: &Identity,
+        req: &FeedDownloadRequest,
+        partial: &std::path::Path,
+        total: u64,
+        confirmed: u64,
+        save: &(dyn Fn(u64) -> crate::Result<()> + Send + Sync),
+        progress: Option<crate::hub::Progress>,
+        cancel: crate::hub::CancelFlag,
+        idle: Duration,
+    ) -> std::result::Result<FeedDownloaded, FeedFail> {
         use futures_util::StreamExt;
         use tokio::io::{AsyncSeekExt, AsyncWriteExt};
         let id: String = url::form_urlencoded::byte_serialize(req.file_id.as_bytes()).collect();
@@ -575,7 +637,7 @@ impl HubClient {
                 if offset > 0 {
                     get = get.header("Range", format!("bytes={offset}-"));
                 }
-                let resp = match crate::rt::time::timeout(FEED_IDLE, get.send()).await {
+                let resp = match crate::rt::time::timeout(idle, get.send()).await {
                     Ok(r) => r?,
                     Err(_) => return Ok(Err(FeedFail::Later(Error::Unreachable("the hub went silent".into())))),
                 };
@@ -619,7 +681,7 @@ impl HubClient {
                 let mut saved = start;
                 let mut body = resp.bytes_stream();
                 loop {
-                    let next = match crate::rt::time::timeout(FEED_IDLE, body.next()).await {
+                    let next = match crate::rt::time::timeout(idle, body.next()).await {
                         Ok(n) => n,
                         Err(_) => {
                             out.flush().await?;
@@ -781,8 +843,6 @@ mod tests {
         assert_eq!(r.query()[4].1, "1040");
         r.create_if_missing = true;
         assert_eq!(r.query().last().unwrap(), &("create_if_missing", "true".to_string()));
-        assert_eq!(whole_file_limit(0), Duration::from_secs(120));
-        assert_eq!(whole_file_limit(1 << 30), Duration::from_secs(120 + 16384), "1 GiB: no fixed total limit, it grows with the size");
     }
 
     #[test]
