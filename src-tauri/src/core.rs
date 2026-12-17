@@ -1237,6 +1237,11 @@ impl Core {
         for c in self.store.chats().unwrap_or_default() {
             self.host.platform.clear_notification(&c.peer);
         }
+        // feeds' notifications are keyed by the feed (K33)
+        let me = self.store.meta("identity.address").ok().flatten().unwrap_or_default();
+        for f in self.store.feeds(&me).unwrap_or_default() {
+            self.host.platform.clear_notification(&f.key);
+        }
     }
 
     async fn leave(&self) -> Result<(), String> {
