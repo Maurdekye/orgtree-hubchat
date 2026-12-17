@@ -1751,3 +1751,167 @@ Connection: close
         assert_eq!(url_of(&p), home);
     }
 }
+
+// ---------------------------------------------------------------- feeds
+// Mail hub 2.11.0 feeds (team model feeds-data-model.md rev 3): every command goes through the core's
+// `Engine::feed_call` with its own name and the window's arguments, so this file stays as it is while the core
+// grows; one not built yet answers "Feeds: <call> isn't built yet." (hubchat_core engine_feeds).
+async fn feed_call(cmd: &'static str, args: serde_json::Value) -> R<serde_json::Value> {
+    let e = engine()?;
+    on_core(async move { e.feed_call(cmd, &args).await.map_err(s) }).await
+}
+
+#[tauri::command]
+pub async fn hc_feeds() -> R<serde_json::Value> {
+    feed_call("hc_feeds", serde_json::json!({  })).await
+}
+
+#[tauri::command]
+pub async fn hc_find_feeds(q: String) -> R<serde_json::Value> {
+    feed_call("hc_find_feeds", serde_json::json!({ "q": q })).await
+}
+
+#[tauri::command]
+pub async fn hc_resolve_feed(hub: String, slug: String) -> R<serde_json::Value> {
+    feed_call("hc_resolve_feed", serde_json::json!({ "hub": hub, "slug": slug })).await
+}
+
+#[tauri::command]
+pub async fn hc_open_feed(hub: String, slug: String, create: Option<bool>) -> R<serde_json::Value> {
+    feed_call("hc_open_feed", serde_json::json!({ "hub": hub, "slug": slug, "create": create })).await
+}
+
+#[tauri::command]
+pub async fn hc_feed_refs(refs: serde_json::Value) -> R<serde_json::Value> {
+    feed_call("hc_feed_refs", serde_json::json!({ "refs": refs })).await
+}
+
+#[tauri::command]
+pub async fn hc_feed_timeline(key: String) -> R<serde_json::Value> {
+    feed_call("hc_feed_timeline", serde_json::json!({ "key": key })).await
+}
+
+#[tauri::command]
+pub async fn hc_feed_open(key: String) -> R<serde_json::Value> {
+    feed_call("hc_feed_open", serde_json::json!({ "key": key })).await
+}
+
+#[tauri::command]
+pub async fn hc_feed_load_older(key: String) -> R<serde_json::Value> {
+    feed_call("hc_feed_load_older", serde_json::json!({ "key": key })).await
+}
+
+#[tauri::command]
+pub async fn hc_feed_load_unread(key: String) -> R<serde_json::Value> {
+    feed_call("hc_feed_load_unread", serde_json::json!({ "key": key })).await
+}
+
+#[tauri::command]
+pub async fn hc_feed_jump(key: String) -> R<serde_json::Value> {
+    feed_call("hc_feed_jump", serde_json::json!({ "key": key })).await
+}
+
+#[tauri::command]
+pub async fn hc_feed_show_skipped(key: String, above: String) -> R<serde_json::Value> {
+    feed_call("hc_feed_show_skipped", serde_json::json!({ "key": key, "above": above })).await
+}
+
+#[tauri::command]
+pub async fn hc_feed_reveal(key: String, id: String) -> R<serde_json::Value> {
+    feed_call("hc_feed_reveal", serde_json::json!({ "key": key, "id": id })).await
+}
+
+#[tauri::command]
+pub async fn hc_feed_trim(key: String, keep: u32) -> R<serde_json::Value> {
+    feed_call("hc_feed_trim", serde_json::json!({ "key": key, "keep": keep })).await
+}
+
+#[tauri::command]
+pub async fn hc_feed_shown(key: String, ids: Vec<String>) -> R<serde_json::Value> {
+    feed_call("hc_feed_shown", serde_json::json!({ "key": key, "ids": ids })).await
+}
+
+#[tauri::command]
+pub async fn hc_feed_subscribe(key: String) -> R<serde_json::Value> {
+    feed_call("hc_feed_subscribe", serde_json::json!({ "key": key })).await
+}
+
+#[tauri::command]
+pub async fn hc_feed_unsubscribe(key: String) -> R<serde_json::Value> {
+    feed_call("hc_feed_unsubscribe", serde_json::json!({ "key": key })).await
+}
+
+#[tauri::command]
+pub async fn hc_feed_remove_from_list(key: String) -> R<serde_json::Value> {
+    feed_call("hc_feed_remove_from_list", serde_json::json!({ "key": key })).await
+}
+
+#[tauri::command]
+pub async fn hc_feed_subscribers(key: String, after: Option<String>) -> R<serde_json::Value> {
+    feed_call("hc_feed_subscribers", serde_json::json!({ "key": key, "after": after })).await
+}
+
+#[tauri::command]
+pub async fn hc_feed_files(key: String, before: Option<String>) -> R<serde_json::Value> {
+    feed_call("hc_feed_files", serde_json::json!({ "key": key, "before": before })).await
+}
+
+#[tauri::command]
+pub async fn hc_feed_picture(key: String) -> R<serde_json::Value> {
+    feed_call("hc_feed_picture", serde_json::json!({ "key": key })).await
+}
+
+#[tauri::command]
+pub async fn hc_feed_send(post: serde_json::Value) -> R<serde_json::Value> {
+    feed_call("hc_feed_send", serde_json::json!({ "post": post })).await
+}
+
+#[tauri::command]
+pub async fn hc_feed_retry(key: String, id: String) -> R<serde_json::Value> {
+    feed_call("hc_feed_retry", serde_json::json!({ "key": key, "id": id })).await
+}
+
+#[tauri::command]
+pub async fn hc_feed_remove_post(key: String, id: String) -> R<serde_json::Value> {
+    feed_call("hc_feed_remove_post", serde_json::json!({ "key": key, "id": id })).await
+}
+
+#[tauri::command]
+pub async fn hc_feed_react(key: String, id: String, emoji: String, op: String) -> R<serde_json::Value> {
+    feed_call("hc_feed_react", serde_json::json!({ "key": key, "id": id, "emoji": emoji, "op": op })).await
+}
+
+#[tauri::command]
+pub async fn hc_feed_set_name(key: String, name: Option<String>) -> R<serde_json::Value> {
+    feed_call("hc_feed_set_name", serde_json::json!({ "key": key, "name": name })).await
+}
+
+#[tauri::command]
+pub async fn hc_feed_set_picture(key: String, data: Option<String>, crop: serde_json::Value) -> R<serde_json::Value> {
+    feed_call("hc_feed_set_picture", serde_json::json!({ "key": key, "data": data, "crop": crop })).await
+}
+
+#[tauri::command]
+pub async fn hc_feed_body(key: String, id: String) -> R<serde_json::Value> {
+    feed_call("hc_feed_body", serde_json::json!({ "key": key, "id": id })).await
+}
+
+#[tauri::command]
+pub async fn hc_feed_download(key: String, id: String, file: String, fresh_copy: Option<bool>) -> R<serde_json::Value> {
+    feed_call("hc_feed_download", serde_json::json!({ "key": key, "id": id, "file": file, "freshCopy": fresh_copy })).await
+}
+
+#[tauri::command]
+pub async fn hc_feed_cancel_transfer(key: String, id: String, file: String) -> R<serde_json::Value> {
+    feed_call("hc_feed_cancel_transfer", serde_json::json!({ "key": key, "id": id, "file": file })).await
+}
+
+#[tauri::command]
+pub async fn hc_feed_open_file(key: String, id: String, file: String, reveal: bool) -> R<serde_json::Value> {
+    feed_call("hc_feed_open_file", serde_json::json!({ "key": key, "id": id, "file": file, "reveal": reveal })).await
+}
+
+#[tauri::command]
+pub async fn hc_feed_file_preview(key: String, id: String, file: String) -> R<serde_json::Value> {
+    feed_call("hc_feed_file_preview", serde_json::json!({ "key": key, "id": id, "file": file })).await
+}

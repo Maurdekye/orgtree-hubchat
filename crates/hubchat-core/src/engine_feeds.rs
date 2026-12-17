@@ -18,7 +18,39 @@ use crate::store::Feed;
 use crate::{Error, Result};
 
 /// Every feed command: its Tauri name and the api.ts call it serves.
-pub const FEED_COMMANDS: &[(&str, &str)] = &[]; // RED: the commands come in the next commit
+pub const FEED_COMMANDS: &[(&str, &str)] = &[
+    ("hc_feeds", "feeds"),
+    ("hc_find_feeds", "findFeeds"),
+    ("hc_resolve_feed", "resolveFeed"),
+    ("hc_open_feed", "openFeed"),
+    ("hc_feed_refs", "feedRefs"),
+    ("hc_feed_timeline", "feedTimeline"),
+    ("hc_feed_open", "feedOpen"),
+    ("hc_feed_load_older", "feedLoadOlder"),
+    ("hc_feed_load_unread", "feedLoadUnread"),
+    ("hc_feed_jump", "feedJump"),
+    ("hc_feed_show_skipped", "feedShowSkipped"),
+    ("hc_feed_reveal", "feedReveal"),
+    ("hc_feed_trim", "feedTrim"),
+    ("hc_feed_shown", "feedShown"),
+    ("hc_feed_subscribe", "feedSubscribe"),
+    ("hc_feed_unsubscribe", "feedUnsubscribe"),
+    ("hc_feed_remove_from_list", "feedRemoveFromList"),
+    ("hc_feed_subscribers", "feedSubscribers"),
+    ("hc_feed_files", "feedFiles"),
+    ("hc_feed_picture", "feedPicture"),
+    ("hc_feed_send", "feedSend"),
+    ("hc_feed_retry", "feedRetry"),
+    ("hc_feed_remove_post", "feedRemovePost"),
+    ("hc_feed_react", "feedReact"),
+    ("hc_feed_set_name", "feedSetName"),
+    ("hc_feed_set_picture", "feedSetPicture"),
+    ("hc_feed_body", "feedBody"),
+    ("hc_feed_download", "feedDownload"),
+    ("hc_feed_cancel_transfer", "feedCancelTransfer"),
+    ("hc_feed_open_file", "feedOpenFile"),
+    ("hc_feed_file_preview", "feedFilePreview"),
+];
 
 /// Whether `cmd` is a feed command (the shells route it to `feed_call`).
 pub fn is_feed_command(cmd: &str) -> bool {
