@@ -1116,6 +1116,9 @@ export const makeApi = ({ invoke, listen, mediaUrl }: Transport) => ({
   feedDownload: (key: string, id: string, file: string, freshCopy = false) => invoke<void>("hc_feed_download", { key, id, file, freshCopy }),
   feedCancelTransfer: (key: string, id: string, file: string) => invoke<void>("hc_feed_cancel_transfer", { key, id, file }),
   feedOpenFile: (key: string, id: string, file: string, reveal: boolean) => invoke<void>("hc_feed_open_file", { key, id, file, reveal }),
+  /** A previewable picture's bytes (the twin of `attachmentPreview`, the chat's PREVIEW_MAX bound; K24): from the saved
+   *  file or the hub. Marks nothing read, starts no download job. Ask only while its post is on screen (design 5.3). */
+  feedFilePreview: (key: string, id: string, file: string) => invoke<ArrayBuffer>("hc_feed_file_preview", { key, id, file }),
   /** Inline video and audio of a feed file: the hcmedia scheme with a feed path (as `mediaUrl` for chats). */
   feedMediaUrl: (key: string, id: string, file: string): string | null =>
     mediaUrl("feed/" + encodeURIComponent(key) + "/" + encodeURIComponent(id) + "/" + encodeURIComponent(file)),

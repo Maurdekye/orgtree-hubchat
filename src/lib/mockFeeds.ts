@@ -216,7 +216,7 @@ export function mockFeeds(ctx: MockFeedsContext) {
   const api: Pick<Api, "feeds" | "findFeeds" | "resolveFeed" | "openFeed" | "feedRefs" | "feedTimeline" | "feedOpen" | "feedLoadOlder" |
     "feedLoadUnread" | "feedJump" | "feedShowSkipped" | "feedReveal" | "feedTrim" | "feedShown" | "feedSubscribe" | "feedUnsubscribe" |
     "feedRemoveFromList" | "feedSubscribers" | "feedFiles" | "feedPicture" | "feedSend" | "feedRetry" | "feedRemovePost" | "feedReact" |
-    "feedSetName" | "feedSetPicture" | "feedBody" | "feedDownload" | "feedCancelTransfer" | "feedOpenFile" | "feedMediaUrl"> = {
+    "feedSetName" | "feedSetPicture" | "feedBody" | "feedDownload" | "feedCancelTransfer" | "feedOpenFile" | "feedFilePreview" | "feedMediaUrl"> = {
     feeds: async () => on ? [...feeds.values()].filter((f) => f.listed).map(feedRow) : [],
     findFeeds: async (q) => {
       if (!on) return { hits: [], unavailable: [] };
@@ -377,6 +377,15 @@ export function mockFeeds(ctx: MockFeedsContext) {
     feedDownload: async () => { throw "Feeds: feedDownload isn't built yet."; },
     feedCancelTransfer: async () => { throw "Feeds: feedCancelTransfer isn't built yet."; },
     feedOpenFile: async () => { throw "Feeds: feedOpenFile isn't built yet."; },
+    // a drawn picture for #shop-app's image file; anything else has no preview
+    feedFilePreview: async (key, id, file) => {
+      const slug = slugOf(key), f = slug ? feeds.get(slug) : undefined;
+      const p = f?.posts.find((x) => x.id === id && !x.removed);
+      const x = p?.files.find((y) => p.id + "-" + y.id === file);
+      const data = x?.mime?.startsWith("image/") ? png("OH") : null;
+      if (!data) throw "no preview";
+      return Uint8Array.from(atob(data), (ch) => ch.charCodeAt(0)).buffer as ArrayBuffer;
+    },
     feedMediaUrl: () => null,
   };
   return { api, on, status: officeStatus };
