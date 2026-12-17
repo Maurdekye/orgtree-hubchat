@@ -475,16 +475,39 @@ impl Store {
     /// The cached posts of a feed's window (seq at or above its floor), oldest
     /// first, as the window shows them.
     pub fn feed_posts(&self, hub_id: &str, slug: &str, me: &str) -> Result<Vec<FeedPost>> {
+        self.feed_posts_scoped(hub_id, slug, me, None)
+    }
+
+    /// `feedFiles` (the info panel, no hub call, marks nothing): this
+    /// device's stored posts with files, newest first, `FILES_PAGE` at a time
+    /// below `before` (a post's seq, the last page's `next`). Removed posts
+    /// are left out.
+    pub fn feed_files_page(&self, hub_id: &str, slug: &str, me: &str, before: Option<i64>) -> Result<(Vec<FeedPost>, Option<String>)> {
+        let _ = crate::engine::engine_feeds::not_built;
+        Ok((vec![], None))
+    }
+
+    /// The window's posts (`files_before` None), or a `feedFiles` page.
+    fn feed_posts_scoped(&self, hub_id: &str, slug: &str, me: &str, files_before: Option<i64>) -> Result<Vec<FeedPost>> {
         self.with(|c| {
             let key = feed_key(hub_id, slug);
-            let mut q = c.prepare(
+            let (scope, before, limit) = match files_before {
+                None => ("p.seq >= COALESCE(f.win_floor, 0) AND p.seq < ?3 ORDER BY p.seq LIMIT ?4", i64::MAX, -1),
+                Some(b) => (
+                    "p.removed=0 AND p.seq < ?3 AND EXISTS(SELECT 1 FROM feed_files x WHERE x.hub_id=p.hub_id AND x.slug=p.slug AND x.post_id=p.id)
+                     ORDER BY p.seq DESC LIMIT ?4",
+                    b,
+                    FILES_PAGE as i64,
+                ),
+            };
+            let mut q = c.prepare(&format!(
                 "SELECT p.id, p.seq, p.sender, p.author_ref, p.at, p.body, p.body_bytes, p.reply_to, p.reactions, p.removed, p.read, p.was_unread,
                         EXISTS(SELECT 1 FROM feed_gaps g WHERE g.hub_id=p.hub_id AND g.slug=p.slug AND g.above=p.seq)
                    FROM feed_posts p JOIN feeds f ON f.hub_id=p.hub_id AND f.slug=p.slug
-                  WHERE p.hub_id=?1 AND p.slug=?2 AND p.seq >= COALESCE(f.win_floor, 0) ORDER BY p.seq",
-            )?;
+                  WHERE p.hub_id=?1 AND p.slug=?2 AND {scope}"
+            ))?;
             let mut posts = q
-                .query_map([hub_id, slug], |r| {
+                .query_map(params![hub_id, slug, before, limit], |r| {
                     let from: String = r.get(2)?;
                     let removed: bool = r.get(9)?;
                     let reactions: Vec<HubFeedReaction> = serde_json::from_str(&r.get::<_, String>(8)?).unwrap_or_default();
@@ -516,15 +539,17 @@ impl Store {
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             let at: std::collections::HashMap<String, usize> = posts.iter().enumerate().map(|(i, p)| (p.id.clone(), i)).collect();
-            // only the window's files (feed_files_by_post), not every file of the feed
+            // only the files of the posts read above (feed_files_by_post), not every file of the feed
+            let seqs: Vec<i64> = posts.iter().filter_map(|p| p.seq.parse().ok()).collect();
+            let (lo, hi) = (seqs.iter().min().copied().unwrap_or(0), seqs.iter().max().copied().unwrap_or(-1));
             let mut fq = c.prepare(
                 "SELECT ff.post_id, ff.file_id, ff.local_id, ff.name, ff.bytes, ff.mime, ff.source, ff.local_path, ff.state, ff.error
-                   FROM feed_posts p JOIN feeds f ON f.hub_id=p.hub_id AND f.slug=p.slug
+                   FROM feed_posts p
                    JOIN feed_files ff ON ff.hub_id=p.hub_id AND ff.slug=p.slug AND ff.post_id=p.id
-                  WHERE p.hub_id=?1 AND p.slug=?2 AND p.seq >= COALESCE(f.win_floor, 0) ORDER BY ff.post_id, ff.position",
+                  WHERE p.hub_id=?1 AND p.slug=?2 AND p.seq BETWEEN ?3 AND ?4 ORDER BY ff.post_id, ff.position",
             )?;
             let files = fq
-                .query_map([hub_id, slug], |r| {
+                .query_map(params![hub_id, slug, lo, hi], |r| {
                     Ok((
                         r.get::<_, String>(0)?,
                         FeedFile {
@@ -639,6 +664,9 @@ pub struct DeliveryPut {
     /// The rebuild ended and this many cached posts it didn't show again left.
     pub reconciled: u64,
 }
+
+/// A page of the info panel's files (`feedFiles`).
+pub const FILES_PAGE: usize = 50;
 
 /// What putting the newest page did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

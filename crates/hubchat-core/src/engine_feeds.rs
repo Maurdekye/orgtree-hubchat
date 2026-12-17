@@ -14,7 +14,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use super::Engine;
-use crate::hub_feeds::{FeedReadPage, MarkAnswer, ReadAnswer, Resolved, StateAnswer, NEEDS_FEEDS};
+use crate::hub_feeds::{FeedReadPage, MarkAnswer, ReadAnswer, Resolved, StateAnswer, SubscribersAnswer, NEEDS_FEEDS};
 use crate::store::Feed;
 use crate::{Error, Result};
 
@@ -80,6 +80,8 @@ impl Engine {
             "hc_feed_show_skipped" => Ok(json!(self.feed_show_skipped(text("key")?, text("above")?).await?)),
             "hc_feed_reveal" => Ok(json!(self.feed_reveal(text("key")?, text("id")?).await?)),
             "hc_feed_subscribe" => Ok(json!(self.feed_subscribe(text("key")?).await?)),
+            "hc_feed_subscribers" => Ok(json!(self.feed_subscribers(text("key")?, _args.get("after").and_then(Value::as_str)).await?)),
+            "hc_feed_files" => Ok(json!(self.feed_files(text("key")?, _args.get("before").and_then(Value::as_str))?)),
             "hc_feed_trim" => {
                 let keep = _args.get("keep").and_then(Value::as_u64).ok_or_else(|| Error::Invalid(format!("{cmd}: `keep` is missing")))?;
                 self.feed_trim(text("key")?, keep as usize).map(|()| Value::Null)
@@ -904,6 +906,22 @@ impl Engine {
         Ok(did)
     }
 
+    /// `feedSubscribers`: the info panel's subscribers, a page at a time
+    /// (`after`: the last page's `next`), as the hub shows them to this
+    /// reader. A changed roster (409) is refused with the window's words, so
+    /// the panel starts again from the first page.
+    pub async fn feed_subscribers(&self, key: &str, after: Option<&str>) -> Result<FeedSubscribers> {
+        let _ = crate::engine::engine_feeds::not_built;
+        Err(not_built("hc_feed_subscribers"))
+    }
+
+    /// `feedFiles`: this device's stored posts with files, newest first; no
+    /// hub call, marks nothing (`before`: the last page's `next`).
+    pub fn feed_files(&self, key: &str, before: Option<&str>) -> Result<FeedFilesPage> {
+        let _ = crate::engine::engine_feeds::not_built;
+        Err(not_built("hc_feed_files"))
+    }
+
     /// `feedUnsubscribe`: the feed stays in the list, inspected (`state`
     /// `mode: off`, K28). Delivery's cursor goes with the subscription (K4).
     pub async fn feed_unsubscribe(&self, key: &str) -> Result<()> {
@@ -992,6 +1010,28 @@ fn block_top(loaded: &mut [(u64, String, Option<bool>, bool)]) -> (Option<String
         }
     }
     (land, false)
+}
+
+/// One row of the info panel's subscribers (api.ts `FeedSubscriber`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct FeedSubscriberRow {
+    pub address: String,
+    pub author_ref: String,
+}
+
+/// A page of subscribers (api.ts `FeedSubscribers`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct FeedSubscribers {
+    pub rows: Vec<FeedSubscriberRow>,
+    pub count: u64,
+    pub next: Option<String>,
+}
+
+/// A page of the info panel's files (api.ts `FeedFilesPage`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct FeedFilesPage {
+    pub posts: Vec<crate::store::FeedPost>,
+    pub next: Option<String>,
 }
 
 /// What one load did (api.ts `FeedLoaded`).
@@ -2342,6 +2382,51 @@ mod open_tests {
         assert_eq!(hub.await.unwrap().len(), 3, "the second hint: resolve only");
         let unread: Vec<String> = e.feed_timeline(&key).unwrap().posts.into_iter().filter(|p| p.unread).map(|p| p.seq).collect();
         assert_eq!(unread, ["3"]);
+        e.shutdown();
+    }
+
+    // ---- feedSubscribers (A3) and feedFiles (store only)
+
+    /// The info panel's subscribers, a page at a time, as the hub shows them;
+    /// a changed roster (409) is refused so the panel starts again.
+    #[tokio::test]
+    async fn subscribers_come_a_page_at_a_time_and_a_changed_roster_starts_again() {
+        let e = test_engine();
+        let (url, hub) = mock_hub(vec![
+            (200, json!({ "items": [{ "from": "dev.11abcd", "author_ref": "u5" }, { "from": "team.123abc", "author_ref": "u2" }], "count": 3, "next": "F1" })),
+            (409, json!({ "code": "feed_conflict", "reason": "scope", "detail": "roster changed" })),
+        ])
+        .await;
+        attach_hub(&e, &url, true);
+        let key = listed(&e, &url);
+        let page = e.feed_subscribers(&key, None).await.unwrap();
+        assert_eq!(page.rows.iter().map(|r| (r.address.as_str(), r.author_ref.as_str())).collect::<Vec<_>>(), [("dev.11abcd", "u5"), ("team.123abc", "u2")]);
+        assert_eq!((page.count, page.next.as_deref()), (3, Some("F1")));
+        assert_eq!(e.feed_subscribers(&key, Some("F1")).await.unwrap_err().to_string(), SCOPE_WORDS);
+        let seen = hub.await.unwrap();
+        assert!(seen[0].line.starts_with("GET /api/feeds/subscribers?"), "{}", seen[0].line);
+        assert!(seen[1].line.contains("cursor=F1"), "{}", seen[1].line);
+        e.shutdown();
+    }
+
+    /// The info panel's files: stored posts with files, newest first, no hub
+    /// call; a post without files or removed is left out.
+    #[tokio::test]
+    async fn the_files_panel_lists_stored_posts_with_files_newest_first() {
+        let e = test_engine();
+        let (url, _hub) = mock_hub(vec![]).await;
+        attach_hub(&e, &url, true);
+        let key = listed(&e, &url);
+        let with_file = |seq: u64| {
+            let mut p = page_post(seq, true);
+            p["files"] = json!([{ "id": format!("a{seq}"), "name": format!("f{seq}.txt"), "bytes": "10", "mime": "text/plain", "sha256": "0".repeat(64) }]);
+            p
+        };
+        cache(&e, &[with_file(1), page_post(2, true), with_file(3), with_file(4)]);
+        e.store.remove_feed_post(ID, "build", "p4").unwrap();
+        let page = e.feed_files(&key, None).unwrap();
+        assert_eq!(page.posts.iter().map(|p| (p.id.as_str(), p.files.len())).collect::<Vec<_>>(), [("p3", 1), ("p1", 1)]);
+        assert_eq!(page.next, None);
         e.shutdown();
     }
 }

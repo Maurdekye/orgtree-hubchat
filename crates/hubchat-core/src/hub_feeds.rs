@@ -293,6 +293,36 @@ pub enum ReadAnswer {
     ScopeChanged,
 }
 
+/// One subscriber (A3 `FeedSubscriber`): the public address and the
+/// ownership reference, as on a post.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct FeedSubscriber {
+    pub from: String,
+    #[serde(default)]
+    pub author_ref: String,
+}
+
+/// A page of subscribers (A3).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct FeedSubscribersPage {
+    #[serde(default)]
+    pub items: Vec<FeedSubscriber>,
+    #[serde(default)]
+    pub count: u64,
+    #[serde(default)]
+    pub next: Option<String>,
+}
+
+/// What a `subscribers` request came to: a page; missing (404); removed
+/// (410); or start again (409: the roster or the scope changed).
+#[derive(Debug, Clone, PartialEq)]
+pub enum SubscribersAnswer {
+    Page(FeedSubscribersPage),
+    Missing,
+    Gone,
+    Restart,
+}
+
 /// What a `read_state` request came to (P7): a page; the feed isn't there
 /// (404); removed (410); or start again (409 `revision` or `scope`).
 #[derive(Debug, Clone, PartialEq)]
@@ -505,6 +535,29 @@ impl crate::HubClient {
             410 => Ok(ReadStateAnswer::Gone),
             409 => Ok(ReadStateAnswer::Restart),
             _ if a.ok() => a.json().map(ReadStateAnswer::Page),
+            _ => Err(a.error()),
+        }
+    }
+
+    /// `GET /api/feeds/subscribers` (A3): who is subscribed, as this reader
+    /// sees them (blocks and lockdown filter it), a page at a time (`cursor`:
+    /// the last page's `next`). No side effects. A 409 (the roster or the
+    /// visibility scope changed) means start again from the first page.
+    pub async fn feed_subscribers(&self, me: &crate::Identity, hub_id: &str, feed_id: &str, cursor: Option<&str>, limit: Option<u32>) -> crate::Result<SubscribersAnswer> {
+        let limit = limit.map(|l| l.to_string());
+        let mut q = vec![("feed_id", feed_id)];
+        if let Some(l) = limit.as_deref() {
+            q.push(("limit", l));
+        }
+        if let Some(c) = cursor {
+            q.push(("cursor", c));
+        }
+        let a = self.feed_request(me, hub_id, "/api/feeds/subscribers", &q, None, None).await?;
+        match a.status {
+            404 => Ok(SubscribersAnswer::Missing),
+            410 => Ok(SubscribersAnswer::Gone),
+            409 => Ok(SubscribersAnswer::Restart),
+            _ if a.ok() => a.json().map(SubscribersAnswer::Page),
             _ => Err(a.error()),
         }
     }
