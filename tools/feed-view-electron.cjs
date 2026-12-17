@@ -8,9 +8,9 @@ app.commandLine.appendSwitch('mute-audio');app.disableHardwareAcceleration();app
 app.on('window-all-closed',()=>{});
 const sessionOf=pid=>{try{return Number(execFileSync('powershell',['-NoProfile','-NonInteractive','-Command',`(Get-Process -Id ${pid}).SessionId`],{encoding:'utf8',windowsHide:true}).trim());}catch{return null;}};
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-const STEPS=['subscribed-header','posts','info-panel','info-subscribers','info-picture','feed-menu','feed-link','feed-open-reading','inspecting-header','divider','scroll-to-divider','jump','jump-to-the-end','show-skipped'];
+const STEPS=['subscribed-header','posts','info-panel','info-subscribers','info-picture','info-picture-states','feed-menu','feed-link','feed-open-reading','inspecting-header','divider','scroll-to-divider','jump','jump-to-the-end','show-skipped'];
 const SHOTS=new Set(['subscribed-header','inspecting-header','divider','jump']);
-const COUNT={desktop:32,android:31};
+const COUNT={desktop:34,android:33};
 app.whenReady().then(async()=>{
  const s=session.defaultSession;
  s.setPermissionRequestHandler((_w,_p,cb)=>cb(false));s.setPermissionCheckHandler(()=>false);

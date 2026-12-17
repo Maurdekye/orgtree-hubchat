@@ -182,6 +182,35 @@ async function run() {
         await closeInfo();
       }
     },
+    "info-picture-states": async () => {
+      // a cleared picture is the clear's record, a meta with sha256 null (K29): it reads None; a feed not created yet
+      // (pending_create) can't take a picture, and the editor says so when it opens
+      const k = key("shop-app");
+      const realFeeds = api.feeds;
+      let shape: (r: Awaited<ReturnType<typeof api.feeds>>[number]) => Awaited<ReturnType<typeof api.feeds>>[number] = (r) => r;
+      api.feeds = async () => (await realFeeds()).map((r) => (r.key === k ? shape(r) : r));
+      const refeed = async () => { deliver?.({ type: "feeds" }); await settle(); };
+      const pic = () => document.querySelector<HTMLElement>(".feed-info .feed-picture");
+      const dlg = () => document.querySelector<HTMLElement>(".tpic-body");
+      try {
+        await openInfo();
+        shape = (r) => ({ ...r, picture: { revision: "3-shop-app", sha256: null, width: 0, height: 0, bytes: 0 } });
+        await refeed();
+        await until(() => !pic()?.querySelector("img"), 2000);
+        check("a cleared picture (its record, sha256 null) reads None with the initials", !pic()?.querySelector("img") && !!pic()?.textContent?.includes("None"), pic()?.textContent);
+        shape = (r) => ({ ...r, pending_create: true });
+        await refeed();
+        [...(pic()?.querySelectorAll<HTMLElement>("button") ?? [])].find((b) => b.textContent === "Change")?.click();
+        await until(() => !!dlg(), 2000);
+        const alert = dlg()?.querySelector<HTMLElement>('[role="alert"]')?.textContent ?? null;
+        check("a feed not created yet: the editor says 'Send the first post to create this feed, then change it.' when it opens", alert === "Send the first post to create this feed, then change it.", alert);
+        return { alert };
+      } finally {
+        if (dlg()) [...(dlg()?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((b) => b.textContent?.trim() === "Cancel")?.click();
+        api.feeds = realFeeds; await refeed();
+        await closeInfo();
+      }
+    },
     "feed-menu": async () => {
       // Android: the app bar's menu is the feed's (desktop has none: its header carries the buttons)
       if (platform !== "android") return { skipped: "desktop" };
