@@ -451,6 +451,9 @@ pub struct Engine {
     /// Each feed window's load in flight and its last failure, by feed key
     /// (engine_feeds `feed_open`; memory only).
     feed_loads: Mutex<HashMap<String, engine_feeds::FeedLoad>>,
+    /// `feedRefs`' answers by (mention, via), kept for the window's life
+    /// (engine_feeds; memory only).
+    feed_refs: Mutex<HashMap<(String, Option<String>), engine_feeds::FeedRef>>,
 }
 
 struct SendWriter<'a> {
@@ -511,6 +514,7 @@ impl Engine {
             refetch_limits: Mutex::new((REFETCH_PAGES, FILL_PAGE)),
             last_stamp: Mutex::new(0),
             feed_loads: Mutex::new(HashMap::new()),
+            feed_refs: Mutex::new(HashMap::new()),
             device: Mutex::new((
                 format!("hc-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]),
                 "Hubchat".into(),

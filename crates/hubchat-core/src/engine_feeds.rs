@@ -80,6 +80,16 @@ impl Engine {
             "hc_feed_show_skipped" => Ok(json!(self.feed_show_skipped(text("key")?, text("above")?).await?)),
             "hc_feed_reveal" => Ok(json!(self.feed_reveal(text("key")?, text("id")?).await?)),
             "hc_feed_subscribe" => Ok(json!(self.feed_subscribe(text("key")?).await?)),
+            "hc_feed_refs" => {
+                let refs: Vec<(String, Option<String>)> = _args
+                    .get("refs")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| Error::Invalid(format!("{cmd}: `refs` is missing")))?
+                    .iter()
+                    .filter_map(|r| Some((r.get("mention")?.as_str()?.to_owned(), r.get("via").and_then(Value::as_str).map(str::to_owned))))
+                    .collect();
+                Ok(json!(self.feed_refs(&refs).await?))
+            }
             "hc_find_feeds" => Ok(json!(self.find_feeds(_args.get("q").and_then(Value::as_str).unwrap_or("")).await?)),
             "hc_feed_subscribers" => Ok(json!(self.feed_subscribers(text("key")?, _args.get("after").and_then(Value::as_str)).await?)),
             "hc_feed_files" => Ok(json!(self.feed_files(text("key")?, _args.get("before").and_then(Value::as_str))?)),
@@ -907,6 +917,96 @@ impl Engine {
         Ok(did)
     }
 
+    /// `feedRefs`: mention chips resolved in one batch (K18, K19, K23; the
+    /// shared fixture's `resolve` rows). A hub part (8 to 32 hex digits)
+    /// names the reader's hub whose id starts with it; a bare `@feed:<slug>`
+    /// is the hub that carried the message (`via`) when given, else whichever
+    /// one of the reader's hubs has the feed. Answers are kept for the
+    /// window's life; one that changes later (a hub connects, the feed goes)
+    /// emits `feed_refs`. Never creates a feed or connects to a hub.
+    pub async fn feed_refs(&self, refs: &[(String, Option<String>)]) -> Result<Vec<FeedRef>> {
+        let _ = refs;
+        Err(not_built("hc_feed_refs"))
+    }
+
+    async fn resolve_ref(&self, mention: &str, via: Option<&str>) -> Result<FeedRef> {
+        let none = |status: &str, reason: String| FeedRef { mention: mention.into(), status: status.into(), reason: Some(reason), ..Default::default() };
+        let Some((part, slug)) = parse_feed_mention(mention) else {
+            return Ok(none("missing", "That isn't a feed mention.".into()));
+        };
+        let saved = self.reach()?;
+        let ids = ref_candidates(part.as_deref(), via, &saved);
+        if ids.is_empty() {
+            return Ok(none("unreachable", "That feed's hub isn't one of yours.".into()));
+        }
+        if part.is_some() && ids.len() > 1 {
+            return Ok(none("ambiguous", "More than one of your hubs could be meant.".into()));
+        }
+        let (mut found, mut why) = (Vec::new(), None);
+        for h in &ids {
+            let hub_id = h.hub_id.clone().unwrap_or_default();
+            if !h.feeds {
+                why.get_or_insert_with(|| format!("{} {NEEDS_FEEDS}.", hub_name(h)));
+                continue;
+            }
+            let Some((url, client, _)) = self.feed_route(&hub_id)? else {
+                why.get_or_insert_with(|| format!("{} isn't connected.", hub_name(h)));
+                continue;
+            };
+            let key = crate::store::feed_key(&hub_id, &slug);
+            let row = self.feed_row(&hub_id, &slug)?;
+            match client.resolve_feed(self.me(), &hub_id, &slug).await {
+                Ok(Resolved::Found(head)) => found.push(FeedRef {
+                    mention: mention.into(),
+                    status: "found".into(),
+                    key: Some(key),
+                    hub: Some(url),
+                    name: head.feed.name.clone(),
+                    picture: row.and_then(|r| r.picture),
+                    reason: None,
+                }),
+                Ok(Resolved::Gone) => found.push(FeedRef {
+                    mention: mention.into(),
+                    status: "gone".into(),
+                    key: Some(key),
+                    hub: Some(url),
+                    name: row.and_then(|r| r.name),
+                    picture: None,
+                    reason: Some(GONE_WORDS.into()),
+                }),
+                Ok(Resolved::Missing) => {
+                    if ids.len() == 1 {
+                        return Ok(none("missing", format!("There is no #{slug} on {}.", hub_name(h))));
+                    }
+                }
+                Err(e) => {
+                    why.get_or_insert_with(|| e.to_string());
+                }
+            }
+        }
+        Ok(match (found.len(), why) {
+            (1, _) => found.remove(0),
+            (0, Some(why)) => none("unreachable", why),
+            (0, None) => none("missing", format!("There is no #{slug} on your hubs.")),
+            _ => none("ambiguous", "More than one of your hubs could be meant.".into()),
+        })
+    }
+
+    /// A hub connected or a feed's state changed: the kept mention answers
+    /// that could change are dropped and the window re-asks (`feed_refs`).
+    pub(crate) fn forget_feed_refs(&self, gone_key: Option<&str>) {
+        let mut refs = self.feed_refs.lock().unwrap();
+        let before = refs.len();
+        refs.retain(|_, r| match gone_key {
+            Some(k) => r.key.as_deref() != Some(k),
+            None => r.status == "found" || r.status == "gone",
+        });
+        if refs.len() != before {
+            drop(refs);
+            self.host.event(crate::engine::Event::FeedRefs);
+        }
+    }
+
     /// `findFeeds` (`@feed:` and `#`, K36): the feeds of the list whose slug
     /// or display name starts with `q` first, then the other feeds on the
     /// hubs (the hub's `list` with `q`, K12, one page each), each hub's in slug
@@ -1095,6 +1195,48 @@ fn block_top(loaded: &mut [(u64, String, Option<bool>, bool)]) -> (Option<String
         }
     }
     (land, false)
+}
+
+/// A mention resolved for a chip (api.ts `FeedRef`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct FeedRef {
+    pub mention: String,
+    /// found | missing | gone | unreachable | ambiguous
+    pub status: String,
+    pub key: Option<String>,
+    pub hub: Option<String>,
+    pub name: Option<String>,
+    pub picture: Option<crate::pictures::PictureMeta>,
+    pub reason: Option<String>,
+}
+
+/// `@feed:` then an optional hub part of 8 to 32 lowercase hex digits and
+/// `/`, then a slug (K18; the shared fixture's `parse` rows): the hub part
+/// and the slug, or None when the whole string isn't one mention.
+pub(crate) fn parse_feed_mention(s: &str) -> Option<(Option<String>, String)> {
+    let _ = s;
+    None
+}
+
+/// The reader's hubs a mention may name (the shared fixture's `resolve`
+/// rows): with a hub part, those whose id (hyphens removed) starts with it;
+/// a bare one, the hub that carried the message (`via`, a saved URL) or every
+/// hub. Enabled hubs with a known id only, each id once.
+pub(crate) fn ref_candidates<'a>(part: Option<&str>, via: Option<&str>, saved: &'a [Reach]) -> Vec<&'a Reach> {
+    let mut ids: Vec<&Reach> = Vec::new();
+    for h in saved.iter().filter(|h| h.enabled) {
+        let Some(id) = h.hub_id.as_deref() else { continue };
+        let hex = id.to_ascii_lowercase().replace('-', "");
+        let wanted = match (part, via) {
+            (Some(p), _) => hex.starts_with(p),
+            (None, Some(v)) => h.url == v,
+            (None, None) => true,
+        };
+        if wanted && !ids.iter().any(|o| o.hub_id == h.hub_id) {
+            ids.push(h);
+        }
+    }
+    ids
 }
 
 /// A feed `findFeeds` found (api.ts `FeedHit`): always usable, since it
@@ -2570,6 +2712,89 @@ mod open_tests {
         assert!(seen[0].line.starts_with("GET /api/feeds?"), "{}", seen[0].line);
         assert!(seen[0].line.contains("q=bu"), "{}", seen[0].line);
         assert_eq!(e.feeds().unwrap().len(), 1, "a search lists nothing");
+        e.shutdown();
+    }
+
+    // ---- feedRefs (K18, K19, K23; the shared fixture)
+
+    /// Every `parse` row of the shared fixture: a feed mention or not one.
+    #[test]
+    fn the_mention_parser_follows_every_parse_row_of_the_shared_fixture() {
+        let fx: serde_json::Value = serde_json::from_str(include_str!("../../../tools/feed-mention-fixture.json")).unwrap();
+        let rows = fx["parse"].as_object().unwrap();
+        assert!(rows.len() >= 12);
+        for (text, want) in rows {
+            let got = parse_feed_mention(text);
+            match want.get("kind").and_then(|k| k.as_str()) {
+                Some("feed") => {
+                    let (hub, slug) = got.unwrap_or_else(|| panic!("{text} is a feed mention"));
+                    assert_eq!(hub.as_deref(), want["hub"].as_str(), "{text}");
+                    assert_eq!(slug, want["id"].as_str().unwrap(), "{text}");
+                }
+                _ => assert!(got.is_none(), "{text} is not one"),
+            }
+        }
+    }
+
+    /// Every `resolve` row that the reader's hubs decide (a hub part, or the
+    /// hub that carried the message); the bare rows that need the hubs'
+    /// answers are the next test's.
+    #[test]
+    fn the_hub_a_mention_names_follows_the_shared_fixtures_resolve_rows() {
+        let fx: serde_json::Value = serde_json::from_str(include_str!("../../../tools/feed-mention-fixture.json")).unwrap();
+        let id = |h: &str| fx["_hubs"][h].as_str().unwrap().to_owned();
+        let mut ran = 0;
+        for row in fx["resolve"].as_array().unwrap() {
+            if row.get("feeds").is_some() {
+                continue;
+            }
+            let saved: Vec<Reach> = row["hubs"].as_array().unwrap().iter().enumerate()
+                .map(|(i, h)| Reach { url: format!("http://{}-{i}/", h.as_str().unwrap()), name: String::new(), enabled: true, hub_id: Some(id(h.as_str().unwrap())), feeds: true })
+                .collect();
+            let via = row["via"].as_str().map(|v| saved.iter().find(|r| r.hub_id.as_deref() == Some(id(v).as_str())).unwrap().url.clone());
+            let (part, _) = parse_feed_mention(row["mention"].as_str().unwrap()).unwrap();
+            let got = ref_candidates(part.as_deref(), via.as_deref(), &saved);
+            let got = match (got.len(), part.is_some()) {
+                (0, _) => "no_hub".to_owned(),
+                (1, _) => got[0].hub_id.clone().unwrap(),
+                (_, true) => "ambiguous".to_owned(),
+                _ => "ask".to_owned(),
+            };
+            let want = match row["result"].get("hub").and_then(|h| h.as_str()) {
+                Some(h) => id(h),
+                None => row["result"]["error"].as_str().unwrap().to_owned(),
+            };
+            assert_eq!(got, want, "{row}");
+            ran += 1;
+        }
+        assert!(ran >= 13);
+    }
+
+    /// A chip's answer comes from its hub's `resolve`, is kept for the
+    /// window's life (asked once), and a feed the operator removed answers gone.
+    #[tokio::test]
+    async fn mention_chips_resolve_once_and_say_missing_or_gone_with_the_windows_words() {
+        let e = test_engine();
+        let (url, hub) = mock_hub(vec![
+            (200, head(true, "off", "1", "3")),
+            (404, json!({ "code": "feed_not_found", "detail": "no such feed" })),
+            (410, json!({ "code": "feed_gone", "detail": "removed" })),
+        ])
+        .await;
+        attach_hub(&e, &url, true);
+        e.store.hub_ok(&url, "Office", None, "2026-12-17T10:00:00Z").unwrap();
+        let asks = |m: &str| (m.to_owned(), Some(url.clone()));
+        let refs = e.feed_refs(&[asks("@feed:build"), asks("@feed:build"), asks("@feed:nope"), asks("@feed:old"), (String::from("@feed:Bad"), None)]).await.unwrap();
+        let got: Vec<(&str, Option<&str>, Option<&str>)> = refs.iter().map(|r| (r.status.as_str(), r.name.as_deref(), r.reason.as_deref())).collect();
+        assert_eq!(got, [
+            ("found", Some("Build updates"), None),
+            ("found", Some("Build updates"), None),
+            ("missing", None, Some("There is no #nope on Office.")),
+            ("gone", None, Some(GONE_WORDS)),
+            ("missing", None, Some("That isn't a feed mention.")),
+        ]);
+        assert_eq!(refs[0].key.as_deref(), Some(format!("#{ID}/build").as_str()));
+        assert_eq!(hub.await.unwrap().len(), 3, "the second chip came from the kept answer");
         e.shutdown();
     }
 }

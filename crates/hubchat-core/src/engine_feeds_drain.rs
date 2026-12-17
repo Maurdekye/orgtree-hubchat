@@ -188,6 +188,8 @@ impl Engine {
     /// cursor (`catch_up`: at most one summary per feed, A4 "While away"),
     /// and the read marks owed for any of its feeds go (lead me62d37abb86f).
     pub(crate) async fn feeds_on_connect(&self, url: &str) {
+        // chips that couldn't be resolved may resolve now
+        self.forget_feed_refs(None);
         let Ok((Some(hub_id), true, _)) = self.store().hub_feeds(url) else { return };
         for (slug, subscribed) in self.store().feeds_of_hub(&hub_id).unwrap_or_default() {
             if subscribed {
@@ -247,6 +249,7 @@ impl Engine {
         if self.store().feed_gone(hub_id, slug)? {
             self.host.event(Event::Feeds);
         }
+        self.forget_feed_refs(Some(&crate::store::feed_key(hub_id, slug)));
         self.host.event(Event::FeedGone { key: crate::store::feed_key(hub_id, slug) });
         Ok(())
     }
