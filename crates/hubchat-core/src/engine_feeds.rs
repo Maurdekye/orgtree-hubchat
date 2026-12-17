@@ -700,21 +700,52 @@ impl Engine {
     /// through the older edge's `unread_cursor` (read posts between stay
     /// behind a dashed line) or its `before_cursor`. Marks what it loads.
     pub async fn feed_load_unread(&self, key: &str) -> Result<FeedLoaded> {
-        let _ = crate::engine::engine_feeds::not_built;
-        Err(not_built("hc_feed_load_unread"))
+        self.load_unread(key, false).await
     }
 
     /// `feedJump`: the jump button. The next unread block, a page at a time,
     /// at most `JUMP` posts a press; `land` is its oldest unread post loaded.
     /// Everything it loads is read (A8 3).
     pub async fn feed_jump(&self, key: &str) -> Result<FeedLoaded> {
-        let _ = crate::engine::engine_feeds::not_built;
-        Err(not_built("hc_feed_jump"))
+        self.load_unread(key, true).await
     }
 
     async fn load_unread(&self, key: &str, jump: bool) -> Result<FeedLoaded> {
-        let _ = crate::engine::engine_feeds::not_built;
-        Err(not_built("hc_feed_load_unread"))
+        let lock = self.paging.lock().unwrap().entry(format!("feed {key}")).or_default().clone();
+        let _held = lock.lock().await;
+        let (hub_id, slug, w) = self.feed_parts(key)?;
+        let me = self.me().address();
+        let cap = if jump { JUMP } else { PAGE };
+        if let Some((added, land)) = self.store().feed_restore_unread(hub_id, slug, &me, cap)? {
+            self.host.event(crate::engine::Event::Feed { key: key.into(), full: false });
+            return Ok(FeedLoaded { added, were_unread: 0, land: jump.then_some(land) });
+        }
+        if w.pending_create || w.edge_cursor.is_none() || w.unread_behind == 0 {
+            return Ok(FeedLoaded::default());
+        }
+        let client = self.feed_client(hub_id, slug)?;
+        let restored = self.store().feed_restore_all(hub_id, slug)?;
+        let mut skipped = w.unread_cursor.as_ref().and(w.edge_cursor.clone());
+        let mut cursor = w.unread_cursor.clone().or_else(|| w.edge_cursor.clone());
+        let mut did = FeedLoaded { added: restored, ..Default::default() };
+        let mut loaded: Vec<(u64, String, Option<bool>, bool)> = Vec::new();
+        for _ in 0..if jump { JUMP_PAGES } else { 1 } {
+            let (page, op) = self.read_page(&client, hub_id, slug, cursor.as_deref(), None, if jump { "jump" } else { "unread" }).await?;
+            let put = self.store().put_unread_page(hub_id, slug, &page, &me, skipped.take().as_deref())?;
+            self.store().feed_op_done(&op)?;
+            did.added += put.added;
+            did.were_unread += put.were_unread;
+            loaded.extend(page.posts.iter().filter(|p| p.feed_id == slug).map(|p| (p.seq, p.id.clone(), p.read, p.from == me)));
+            if !jump || block_top(&mut loaded).1 || loaded.len() >= JUMP || page.more_unread == 0 || page.before_cursor.is_none() {
+                break;
+            }
+            cursor = page.before_cursor;
+        }
+        if jump {
+            did.land = block_top(&mut loaded).0;
+        }
+        self.host.event(crate::engine::Event::Feed { key: key.into(), full: false });
+        Ok(did)
     }
 
     /// `feedShowSkipped`: "Earlier posts you've read · Show" above post
@@ -722,8 +753,28 @@ impl Engine {
     /// stretch below (contract A3), at most `FILL_PAGES` a press; the line
     /// moves down with what is left. Marks what it loads (all read before).
     pub async fn feed_show_skipped(&self, key: &str, above: &str) -> Result<FeedLoaded> {
-        let _ = crate::engine::engine_feeds::not_built;
-        Err(not_built("hc_feed_show_skipped"))
+        let lock = self.paging.lock().unwrap().entry(format!("feed {key}")).or_default().clone();
+        let _held = lock.lock().await;
+        let (hub_id, slug, _) = self.feed_parts(key)?;
+        let Some((mut at, _, mut cursor)) = self.store().feed_gap_of(hub_id, slug, above)? else {
+            return Ok(FeedLoaded::default());
+        };
+        let client = self.feed_client(hub_id, slug)?;
+        let me = self.me().address();
+        let mut did = FeedLoaded::default();
+        for _ in 0..FILL_PAGES {
+            let (page, op) = self.read_page(&client, hub_id, slug, Some(&cursor), None, "skipped").await?;
+            let (put, next) = self.store().put_gap_page(hub_id, slug, at, &page, &me)?;
+            self.store().feed_op_done(&op)?;
+            did.added += put.added;
+            did.were_unread += put.were_unread;
+            match next {
+                Some((a, c)) => (at, cursor) = (a, c),
+                None => break,
+            }
+        }
+        self.host.event(crate::engine::Event::Feed { key: key.into(), full: false });
+        Ok(did)
     }
 
     /// `feedReveal`: a quote's target that isn't loaded. Loaded: land on it.
@@ -732,8 +783,60 @@ impl Engine {
     /// reads in all; `land` is the post once loaded, else null. Marks what
     /// it loads.
     pub async fn feed_reveal(&self, key: &str, id: &str) -> Result<FeedLoaded> {
-        let _ = crate::engine::engine_feeds::not_built;
-        Err(not_built("hc_feed_reveal"))
+        let lock = self.paging.lock().unwrap().entry(format!("feed {key}")).or_default().clone();
+        let _held = lock.lock().await;
+        let (hub_id, slug, w) = self.feed_parts(key)?;
+        let here = |e: &Self| -> Result<bool> { Ok(e.store().feed_post_place(hub_id, slug, id)?.is_some_and(|(_, shown)| shown)) };
+        match self.store().feed_post_place(hub_id, slug, id)? {
+            Some((_, true)) => return Ok(FeedLoaded { land: Some(id.into()), ..Default::default() }),
+            Some((seq, false)) => {
+                let added = self.store().feed_lower_floor(hub_id, slug, seq)?;
+                self.host.event(crate::engine::Event::Feed { key: key.into(), full: false });
+                return Ok(FeedLoaded { added, were_unread: 0, land: Some(id.into()) });
+            }
+            None => {}
+        }
+        if w.pending_create {
+            return Ok(FeedLoaded::default());
+        }
+        let client = self.feed_client(hub_id, slug)?;
+        let me = self.me().address();
+        let mut did = FeedLoaded::default();
+        let mut budget = REVEAL_PAGES;
+        'gaps: for (above, _, cursor) in self.store().feed_gaps(hub_id, slug)? {
+            let (mut at, mut cursor) = (above, cursor);
+            while budget > 0 {
+                budget -= 1;
+                let (page, op) = self.read_page(&client, hub_id, slug, Some(&cursor), None, "reveal").await?;
+                let (put, next) = self.store().put_gap_page(hub_id, slug, at, &page, &me)?;
+                self.store().feed_op_done(&op)?;
+                did.added += put.added;
+                did.were_unread += put.were_unread;
+                if here(self)? {
+                    break 'gaps;
+                }
+                match next {
+                    Some((a, c)) => (at, cursor) = (a, c),
+                    None => break,
+                }
+            }
+        }
+        let mut cursor = self.store().feed_window(hub_id, slug, &me)?.and_then(|w| w.edge_cursor);
+        while budget > 0 && !here(self)? {
+            let Some(c) = cursor.take() else { break };
+            budget -= 1;
+            let (page, op) = self.read_page(&client, hub_id, slug, Some(&c), None, "reveal").await?;
+            let put = self.store().put_older_page(hub_id, slug, &page, &me)?;
+            self.store().feed_op_done(&op)?;
+            did.added += put.added;
+            did.were_unread += put.were_unread;
+            cursor = page.before_cursor;
+        }
+        if here(self)? {
+            did.land = Some(id.into());
+        }
+        self.host.event(crate::engine::Event::Feed { key: key.into(), full: false });
+        Ok(did)
     }
 
     /// `feedSubscribe` (K47): `subscribe` with `unread_only: false`, `limit`
@@ -745,8 +848,60 @@ impl Engine {
     /// step fails the subscription stands and the divider is there to tap.
     /// `land` is null: the reader's place stays.
     pub async fn feed_subscribe(&self, key: &str) -> Result<FeedLoaded> {
-        let _ = crate::engine::engine_feeds::not_built;
-        Err(not_built("hc_feed_subscribe"))
+        let (hub_id, slug, w) = self.feed_parts(key)?;
+        let (url, client, max) = self.feed_client_max(hub_id, slug)?;
+        let me = self.me();
+        let mut did = FeedLoaded::default();
+        {
+            let lock = self.paging.lock().unwrap().entry(format!("feed {key}")).or_default().clone();
+            let _held = lock.lock().await;
+            let fresh = uuid::Uuid::new_v4().simple().to_string();
+            let op = self.store().feed_op(hub_id, slug, "subscribe", &format!("newest {PAGE}"), &fresh, &crate::engine::now())?;
+            let page = match client.subscribe_feed(me, hub_id, slug, Some(false), Some(PAGE as u32), &op).await? {
+                ReadAnswer::Page(p) => p,
+                ReadAnswer::Gone => {
+                    self.store().feed_op_done(&op)?;
+                    self.gone(hub_id, slug)?;
+                    self.host.event(crate::engine::Event::FeedGone { key: key.into() });
+                    return Err(Error::Refused(GONE_WORDS.into()));
+                }
+                ReadAnswer::Missing | ReadAnswer::ScopeChanged => {
+                    self.store().feed_op_done(&op)?;
+                    return Err(Error::Refused(MISSING_WORDS.into()));
+                }
+            };
+            let newest = self.store().put_newest_page(hub_id, slug, &page, &me.address())?;
+            if let (Some(c), Some(lo)) = (w.unread_cursor.as_deref(), w.edge_lo) {
+                if !newest.restarted {
+                    self.store().keep_edge_unread_cursor(hub_id, slug, c, lo)?;
+                }
+            }
+            self.store().feed_op_done(&op)?;
+            did.added += newest.put.added;
+            did.were_unread += newest.put.were_unread;
+            let put = self.read_below(&client, hub_id, slug, &page, newest.below, max).await?;
+            did.added += put.added;
+            did.were_unread += put.were_unread;
+            match client.resolve_feed(me, hub_id, slug).await? {
+                Resolved::Found(h) => self.store().hear_feed_head(&url, hub_id, &h)?,
+                Resolved::Gone => {
+                    self.gone(hub_id, slug)?;
+                    self.host.event(crate::engine::Event::FeedGone { key: key.into() });
+                    return Err(Error::Refused(GONE_WORDS.into()));
+                }
+                Resolved::Missing => return Err(Error::Refused(MISSING_WORDS.into())),
+            }
+            self.host.event(crate::engine::Event::Feeds);
+            self.host.event(crate::engine::Event::Feed { key: key.into(), full: newest.restarted });
+        }
+        let behind = self.store().feed_window(hub_id, slug, &me.address())?.is_some_and(|w| w.unread_behind > 0);
+        if behind {
+            if let Ok(more) = self.feed_load_unread(key).await {
+                did.added += more.added;
+                did.were_unread += more.were_unread;
+            }
+        }
+        Ok(did)
     }
 
     /// `feedUnsubscribe`: the feed stays in the list, inspected (`state`

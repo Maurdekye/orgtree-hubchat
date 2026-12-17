@@ -994,16 +994,52 @@ impl Store {
     /// posts of it). Returns how many posts joined the window and that post;
     /// None when no cached post below the floor is unread.
     pub fn feed_restore_unread(&self, hub_id: &str, slug: &str, me: &str, cap: usize) -> Result<Option<(u64, String)>> {
-        let _ = crate::engine::engine_feeds::not_built;
-        Ok(None)
+        self.with(|c| {
+            let tx = c.transaction()?;
+            let Some(Some(floor)) = tx.query_row("SELECT win_floor FROM feeds WHERE hub_id=?1 AND slug=?2", [hub_id, slug], |r| r.get::<_, Option<i64>>(0)).optional()? else {
+                return Ok(None);
+            };
+            let rows: Vec<(String, i64, bool, bool, String)> = tx
+                .prepare("SELECT id, seq, read, removed, sender FROM feed_posts WHERE hub_id=?1 AND slug=?2 AND seq < ?3 ORDER BY seq DESC")?
+                .query_map(params![hub_id, slug, floor], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+            let unread = |r: &(String, i64, bool, bool, String)| !r.2 && !r.3 && r.4 != me;
+            let Some(first) = rows.iter().position(unread) else { return Ok(None) };
+            let mut land: Option<(String, i64)> = None;
+            for r in rows[first..].iter().take(cap.max(1)) {
+                if r.3 || r.4 == me {
+                    continue;
+                }
+                if !unread(r) {
+                    break;
+                }
+                land = Some((r.0.clone(), r.1));
+            }
+            let Some((id, seq)) = land else { return Ok(None) };
+            let added = rows.iter().filter(|r| r.1 >= seq).count() as u64;
+            tx.execute("UPDATE feeds SET win_floor=?3 WHERE hub_id=?1 AND slug=?2", params![hub_id, slug, seq])?;
+            tx.commit()?;
+            Ok(Some((added, id)))
+        })
     }
 
     /// Before the divider or a jump reads from the hub: every trimmed post
     /// comes back first (they lie between the window and the older edge).
     /// Returns how many joined the window.
     pub fn feed_restore_all(&self, hub_id: &str, slug: &str) -> Result<u64> {
-        let _ = crate::engine::engine_feeds::not_built;
-        Ok(0)
+        self.with(|c| {
+            let tx = c.transaction()?;
+            let Some(Some(floor)) = tx.query_row("SELECT win_floor FROM feeds WHERE hub_id=?1 AND slug=?2", [hub_id, slug], |r| r.get::<_, Option<i64>>(0)).optional()? else {
+                return Ok(0);
+            };
+            let (n, lowest): (i64, Option<i64>) =
+                tx.query_row("SELECT COUNT(*), MIN(seq) FROM feed_posts WHERE hub_id=?1 AND slug=?2 AND seq < ?3", params![hub_id, slug, floor], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            if let Some(lo) = lowest {
+                tx.execute("UPDATE feeds SET win_floor=?3 WHERE hub_id=?1 AND slug=?2", params![hub_id, slug, lo])?;
+            }
+            tx.commit()?;
+            Ok(n as u64)
+        })
     }
 
     /// A page the divider or a jump read (it marked them): as an older page,
@@ -1012,22 +1048,46 @@ impl Store {
     /// behind a dashed line: a skipped stretch below the window's oldest post,
     /// filled later from that cursor (design 5.3, contract A3).
     pub fn put_unread_page(&self, hub_id: &str, slug: &str, page: &FeedReadPage, me: &str, skipped: Option<&str>) -> Result<PutPosts> {
-        let _ = crate::engine::engine_feeds::not_built;
-        Ok(PutPosts::default())
+        if let Some(cursor) = skipped {
+            let hi = page.posts.iter().filter(|p| p.feed_id == slug).map(|p| p.seq as i64).max();
+            self.with(|c| {
+                let lowest: Option<i64> = c.query_row("SELECT MIN(seq) FROM feed_posts WHERE hub_id=?1 AND slug=?2", [hub_id, slug], |r| r.get(0))?;
+                if let (Some(hi), Some(lowest)) = (hi, lowest) {
+                    if hi + 1 < lowest {
+                        c.execute(
+                            "INSERT OR REPLACE INTO feed_gaps(hub_id, slug, above, floor, cursor) VALUES(?1, ?2, ?3, ?4, ?5)",
+                            params![hub_id, slug, lowest, hi, cursor],
+                        )?;
+                    }
+                }
+                Ok(())
+            })?;
+        }
+        self.put_older_page(hub_id, slug, page, me)
     }
 
     /// The skipped stretch whose dashed line stands above post `above_id`:
     /// (its upper post's seq, the newest seq of the stretch below it, the
     /// cursor that fills it).
     pub fn feed_gap_of(&self, hub_id: &str, slug: &str, above_id: &str) -> Result<Option<(i64, i64, String)>> {
-        let _ = crate::engine::engine_feeds::not_built;
-        Ok(None)
+        self.with(|c| {
+            c.query_row(
+                "SELECT g.above, g.floor, g.cursor FROM feed_gaps g JOIN feed_posts p ON p.hub_id=g.hub_id AND p.slug=g.slug AND p.seq=g.above
+                  WHERE g.hub_id=?1 AND g.slug=?2 AND p.id=?3",
+                [hub_id, slug, above_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+        })
     }
 
     /// Every skipped stretch of a feed, the newest first.
     pub fn feed_gaps(&self, hub_id: &str, slug: &str) -> Result<Vec<(i64, i64, String)>> {
-        let _ = crate::engine::engine_feeds::not_built;
-        Ok(vec![])
+        self.with(|c| {
+            c.prepare("SELECT above, floor, cursor FROM feed_gaps WHERE hub_id=?1 AND slug=?2 ORDER BY above DESC")?
+                .query_map([hub_id, slug], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect()
+        })
     }
 
     /// A page that fills the skipped stretch below post `above` (it marked
@@ -1036,22 +1096,64 @@ impl Store {
     /// page's oldest post, with the page's cursor. Returns what was put and,
     /// unless filled, the stretch's new (above, cursor).
     pub fn put_gap_page(&self, hub_id: &str, slug: &str, above: i64, page: &FeedReadPage, me: &str) -> Result<(PutPosts, Option<(i64, String)>)> {
-        let _ = crate::engine::engine_feeds::not_built;
-        Ok((PutPosts::default(), None))
+        self.with(|c| {
+            let tx = c.transaction()?;
+            let Some(floor) = tx.query_row("SELECT floor FROM feed_gaps WHERE hub_id=?1 AND slug=?2 AND above=?3", params![hub_id, slug, above], |r| r.get::<_, i64>(0)).optional()? else {
+                return Ok((PutPosts::default(), None));
+            };
+            let mine: Vec<&HubFeedPost> = page.posts.iter().filter(|p| p.feed_id == slug).collect();
+            let lo = mine.iter().map(|p| p.seq as i64).min();
+            if let (Some(lo), Some(hi)) = (lo, mine.iter().map(|p| p.seq as i64).max()) {
+                drop_unreturned(&tx, hub_id, slug, lo, hi, &mine)?;
+            }
+            let put = put_posts_in(&tx, hub_id, slug, &page.posts, Came::Read, me)?;
+            if let Some(lo) = lo {
+                tx.execute("UPDATE feeds SET win_floor=MIN(win_floor, ?3) WHERE hub_id=?1 AND slug=?2 AND win_floor IS NOT NULL", params![hub_id, slug, lo])?;
+            }
+            tx.execute("DELETE FROM feed_gaps WHERE hub_id=?1 AND slug=?2 AND above=?3", params![hub_id, slug, above])?;
+            let filled = page.before_cursor.is_none() || lo.is_some_and(|lo| lo <= floor + 1);
+            let next = match (&page.before_cursor, filled) {
+                (Some(cursor), false) => {
+                    let to = lo.unwrap_or(above);
+                    tx.execute(
+                        "INSERT OR REPLACE INTO feed_gaps(hub_id, slug, above, floor, cursor) VALUES(?1, ?2, ?3, ?4, ?5)",
+                        params![hub_id, slug, to, floor, cursor],
+                    )?;
+                    Some((to, cursor.clone()))
+                }
+                _ => None,
+            };
+            tx.commit()?;
+            Ok((put, next))
+        })
     }
 
     /// Where a cached post is: its seq, and whether the window shows it
     /// (at or above the floor). None: not cached.
     pub fn feed_post_place(&self, hub_id: &str, slug: &str, id: &str) -> Result<Option<(i64, bool)>> {
-        let _ = crate::engine::engine_feeds::not_built;
-        Ok(None)
+        self.with(|c| {
+            c.query_row(
+                "SELECT p.seq, p.seq >= COALESCE(f.win_floor, 0) FROM feed_posts p JOIN feeds f ON f.hub_id=p.hub_id AND f.slug=p.slug
+                  WHERE p.hub_id=?1 AND p.slug=?2 AND p.id=?3",
+                [hub_id, slug, id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+        })
     }
 
     /// The window comes down to `seq` (a trimmed post revealed). Returns how
     /// many posts joined it.
     pub fn feed_lower_floor(&self, hub_id: &str, slug: &str, seq: i64) -> Result<u64> {
-        let _ = crate::engine::engine_feeds::not_built;
-        Ok(0)
+        self.with(|c| {
+            let tx = c.transaction()?;
+            let floor: Option<i64> = tx.query_row("SELECT win_floor FROM feeds WHERE hub_id=?1 AND slug=?2", [hub_id, slug], |r| r.get(0)).optional()?.flatten();
+            let Some(floor) = floor.filter(|f| *f > seq) else { return Ok(0) };
+            let n: i64 = tx.query_row("SELECT COUNT(*) FROM feed_posts WHERE hub_id=?1 AND slug=?2 AND seq >= ?3 AND seq < ?4", params![hub_id, slug, seq, floor], |r| r.get(0))?;
+            tx.execute("UPDATE feeds SET win_floor=?3 WHERE hub_id=?1 AND slug=?2", params![hub_id, slug, seq])?;
+            tx.commit()?;
+            Ok(n as u64)
+        })
     }
 
     /// K47: subscribe's page never carries `unread_cursor`. When it ended at
@@ -1059,8 +1161,13 @@ impl Store {
     /// stays valid (A3: "Ordinary read marks and new posts do not invalidate
     /// the boundary") and is kept.
     pub fn keep_edge_unread_cursor(&self, hub_id: &str, slug: &str, cursor: &str, edge_lo: i64) -> Result<()> {
-        let _ = crate::engine::engine_feeds::not_built;
-        Ok(())
+        self.with(|c| {
+            c.execute(
+                "UPDATE feeds SET edge_unread_cursor=?3 WHERE hub_id=?1 AND slug=?2 AND edge_lo=?4 AND edge_unread_cursor IS NULL",
+                params![hub_id, slug, cursor, edge_lo],
+            )
+            .map(|_| ())
+        })
     }
 
     /// A read cursor's scope changed (409, A3): the older edge is unknown
