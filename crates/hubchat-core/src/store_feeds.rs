@@ -626,7 +626,7 @@ impl Store {
                             pending_create, gone,
                             (SELECT MIN(seq) FROM feed_posts p WHERE p.hub_id=f.hub_id AND p.slug=f.slug),
                             (SELECT MAX(seq) FROM feed_posts p WHERE p.hub_id=f.hub_id AND p.slug=f.slug),
-                            edge_cursor, mode='subscribe', rev
+                            edge_cursor, mode='subscribe', rev, head, edge_lo
                        FROM feeds f WHERE hub_id=?1 AND slug=?2",
                     [hub_id, slug],
                     |r| {
@@ -643,21 +643,26 @@ impl Store {
                             r.get::<_, Option<String>>(9)?,
                             r.get::<_, bool>(10)?,
                             r.get::<_, String>(11)?,
+                            r.get::<_, Option<i64>>(12)?,
+                            r.get::<_, Option<i64>>(13)?,
                         ))
                     },
                 )
                 .optional()?;
-            let Some((floor, more, more_unread, unread_cursor, delivering, pending_create, gone, lowest, top, edge_cursor, subscribed, rev)) = row else {
+            let Some((floor, more, more_unread, unread_cursor, delivering, pending_create, gone, lowest, top, edge_cursor, subscribed, rev, head, edge_lo)) = row else {
                 return Ok(None);
             };
             let floor = floor.unwrap_or(0);
+            // posts below the edge page are among its `more` already: count the cache only above it
+            let from = if more.is_some() { edge_lo.unwrap_or(i64::MIN) } else { i64::MIN };
             let (below, below_unread): (i64, i64) = c.query_row(
                 "SELECT COUNT(*), COALESCE(SUM(read=0 AND sender<>?4), 0) FROM feed_posts
-                  WHERE hub_id=?1 AND slug=?2 AND seq < ?3 AND removed=0",
-                params![hub_id, slug, floor, me],
+                  WHERE hub_id=?1 AND slug=?2 AND seq < ?3 AND seq >= ?5 AND removed=0",
+                params![hub_id, slug, floor, me, from],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
-            let hub_older = more.unwrap_or_else(|| lowest.map(|l| l - 1).unwrap_or(0));
+            // no edge yet: an upper bound from the oldest cached post, or the head with none cached
+            let hub_older = more.unwrap_or_else(|| lowest.map(|l| l - 1).unwrap_or_else(|| head.unwrap_or(0)));
             Ok(Some(FeedWindow {
                 older: (below + hub_older.max(0)) as u64,
                 unread_behind: (below_unread + more_unread.unwrap_or(0).max(0)) as u64,
@@ -710,7 +715,7 @@ impl Store {
             let page_hi = mine.iter().max_by_key(|p| p.seq);
             let reaches = match (top, page_lo) {
                 (None, _) | (_, None) => true,
-                (Some(t), Some(lo)) => lo <= t || page.before_cursor.is_none(),
+                (Some(t), Some(lo)) => lo <= t + 1 || page.before_cursor.is_none(),
             };
             let restarted = top.is_some() && !reaches;
             if restarted {
@@ -723,8 +728,8 @@ impl Store {
             let is_edge = restarted || top.is_none() || matches!((page_lo, lowest), (Some(lo), Some(l)) if lo <= l) || page.before_cursor.is_none();
             if is_edge {
                 tx.execute(
-                    "UPDATE feeds SET edge_cursor=?3, edge_more=?4, edge_more_unread=?5, edge_unread_cursor=?6 WHERE hub_id=?1 AND slug=?2",
-                    params![hub_id, slug, page.before_cursor, page.more as i64, page.more_unread as i64, page.unread_cursor],
+                    "UPDATE feeds SET edge_cursor=?3, edge_more=?4, edge_more_unread=?5, edge_unread_cursor=?6, edge_lo=?7 WHERE hub_id=?1 AND slug=?2",
+                    params![hub_id, slug, page.before_cursor, page.more as i64, page.more_unread as i64, page.unread_cursor, page_lo],
                 )?;
             }
             let floor_now = match (restarted || top.is_none(), floor, page_lo) {
@@ -853,7 +858,7 @@ impl Store {
             let put = put_posts_in(&tx, hub_id, slug, &page.posts, Came::Read, me)?;
             let lo = page.posts.iter().filter(|p| p.feed_id == slug).map(|p| p.seq as i64).min();
             tx.execute(
-                "UPDATE feeds SET edge_cursor=?3, edge_more=?4, edge_more_unread=?5, edge_unread_cursor=?6,
+                "UPDATE feeds SET edge_cursor=?3, edge_more=?4, edge_more_unread=?5, edge_unread_cursor=?6, edge_lo=COALESCE(?7, edge_lo),
                    win_floor=CASE WHEN ?7 IS NULL THEN win_floor WHEN win_floor IS NULL THEN NULL ELSE MIN(win_floor, ?7) END
                  WHERE hub_id=?1 AND slug=?2",
                 params![hub_id, slug, page.before_cursor, page.more as i64, page.more_unread as i64, page.unread_cursor, lo],
@@ -868,7 +873,7 @@ impl Store {
     pub fn forget_feed_edge(&self, hub_id: &str, slug: &str) -> Result<()> {
         self.with(|c| {
             c.execute(
-                "UPDATE feeds SET edge_cursor=NULL, edge_more=NULL, edge_more_unread=NULL, edge_unread_cursor=NULL WHERE hub_id=?1 AND slug=?2",
+                "UPDATE feeds SET edge_cursor=NULL, edge_more=NULL, edge_more_unread=NULL, edge_unread_cursor=NULL, edge_lo=NULL WHERE hub_id=?1 AND slug=?2",
                 [hub_id, slug],
             )
             .map(|_| ())
