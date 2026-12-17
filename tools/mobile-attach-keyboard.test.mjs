@@ -632,6 +632,10 @@ function makeModuleLoader(dom, React, ReactDOM, opts = {}) {
         useRefreshState: () => {},
       };
     }
+    if (id.endsWith("/feedview")) {
+      // a feed's composer words (Feeds B3); these tests open chats only
+      return { feedPlaceholder: (slug, hub) => "Message #" + slug + ". Everyone on " + hub + " can read it.", feedFilesNote: (hub) => "Everyone on " + hub + " can open files you post here." };
+    }
     if (id.endsWith("/enterKey")) {
       return { sendsOnEnter: () => false, useEnterKey: () => "send" };
     }
