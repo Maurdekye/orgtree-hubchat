@@ -9,7 +9,7 @@ import type { FeedHit, HubStatus } from "../src/api";
 const hub = (url: string, name: string, o: Partial<HubStatus> = {}): HubStatus => ({ url, name, state: "connected", error: null, retry_at_ms: null, max_attachment_bytes: 1, features: ["v2", "feeds"], hub_id: url + "-id", ...o } as HubStatus);
 const STUDIO = hub("wss://studio.invalid", "Studio"), LAB = hub("wss://lab.invalid", "Lab"), OLD = hub("wss://old.invalid", "Old", { features: ["v2"] });
 const DOWN = hub("wss://down.invalid", "Down", { state: "connecting" as HubStatus["state"] }), OFF = hub("wss://off.invalid", "Off", { state: "disabled" });
-const hit = (slug: string, o: Partial<FeedHit> = {}): FeedHit => ({ key: "#studio/" + slug, hub: STUDIO.url, hub_id: "studio", slug, name: null, picture: null, listed: false, state: "inspecting", mention: "@feed:x/" + slug, ...o } as FeedHit);
+const hit = (slug: string, o: Partial<FeedHit> = {}): FeedHit => ({ key: "#studio/" + slug, hub: STUDIO.url, hub_id: STUDIO.hub_id!, slug, name: null, picture: null, listed: false, state: "inspecting", mention: "@feed:x/" + slug, ...o } as FeedHit);
 
 test("the hubs a feed can be created on: connected, enabled, with feeds; in the hubs' own order", () => {
   assert.deepEqual(feedHubs([OLD, DOWN, LAB, OFF, STUDIO]).map((h) => h.name), ["Lab", "Studio"]);
@@ -107,7 +107,8 @@ test("K34: the Name takes at most 48 characters; a longer text from the search b
   assert.equal(v.hint, "A feed's name is one line of up to 48 characters.", "the core's words (B4's set-name)");
   assert.equal(feedCreateView("x".repeat(48), [STUDIO], null).can, true);
   assert.equal(feedCreateView("é".repeat(48), [STUDIO], null).can, true, "characters, not bytes");
-  assert.equal(feedCreateView("😀".repeat(48), [STUDIO], null).can, true, "characters, not UTF-16 units");
+  assert.equal(feedCreateView("a" + "😀".repeat(47), [STUDIO], null).can, true, "characters, not UTF-16 units");
+  assert.equal(feedCreateView("a" + "😀".repeat(48), [STUDIO], null).can, false);
   const { FEED_NAME_MAX } = await import("../src/lib/feedList.ts") as { FEED_NAME_MAX?: number };
   assert.equal(FEED_NAME_MAX, 48, "the input's maxLength comes from it");
 });
