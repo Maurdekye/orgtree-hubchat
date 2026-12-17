@@ -140,3 +140,7 @@ impl Store {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "download_gc_feed_tests.rs"]
+mod feed_tests;
