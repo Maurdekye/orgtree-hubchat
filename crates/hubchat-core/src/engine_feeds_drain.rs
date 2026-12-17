@@ -206,7 +206,39 @@ impl Engine {
     /// last one with its revision; a 409 (they changed between pages) starts
     /// again, at most `READ_STATE_TRIES` times.
     pub(crate) async fn sync_read_state(&self, hub_id: &str, slug: &str) -> Result<()> {
-        let _ = crate::engine::engine_feeds::not_built;
+        let Some((_, client, _)) = self.feed_route(hub_id)? else { return Ok(()) };
+        let me = self.me();
+        'again: for _ in 0..READ_STATE_TRIES {
+            let (mut after, mut runs, mut rev) = (None::<String>, Vec::new(), None::<u64>);
+            for _ in 0..READ_STATE_PAGES {
+                match client.feed_read_state(me, hub_id, slug, after.as_deref(), Some(100)).await? {
+                    ReadStateAnswer::Page(p) => {
+                        let Some(r) = p.runs() else {
+                            return Err(crate::Error::Invalid("the hub's read marks are out of order".into()));
+                        };
+                        if rev.is_some_and(|v| v != p.read_rev) {
+                            continue 'again;
+                        }
+                        rev = Some(p.read_rev);
+                        runs.extend(r);
+                        match p.next {
+                            Some(n) => after = Some(n),
+                            None => {
+                                if self.store().put_read_state(hub_id, slug, &p.read_rev.to_string(), p.read_through, &runs)? {
+                                    self.host.event(Event::Feed { key: crate::store::feed_key(hub_id, slug), full: false });
+                                    self.host.event(Event::Feeds);
+                                }
+                                return Ok(());
+                            }
+                        }
+                    }
+                    ReadStateAnswer::Restart => continue 'again,
+                    ReadStateAnswer::Missing => return Ok(()),
+                    ReadStateAnswer::Gone => return self.feed_is_gone(hub_id, slug),
+                }
+            }
+            return Ok(());
+        }
         Ok(())
     }
 

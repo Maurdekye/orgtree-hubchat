@@ -1285,8 +1285,21 @@ impl Store {
     /// (newer local marks and owed ones are kept: nothing is unmarked).
     /// Returns whether a cached post changed.
     pub fn put_read_state(&self, hub_id: &str, slug: &str, read_rev: &str, through: u64, runs: &[(u64, u64)]) -> Result<bool> {
-        let _ = crate::engine::engine_feeds::not_built;
-        Ok(false)
+        self.with(|c| {
+            let tx = c.transaction()?;
+            tx.execute("UPDATE feeds SET read_rev=?3, read_through=?4 WHERE hub_id=?1 AND slug=?2", params![hub_id, slug, read_rev, through as i64])?;
+            tx.execute("DELETE FROM feed_read_runs WHERE hub_id=?1 AND slug=?2", [hub_id, slug])?;
+            for (lo, hi) in runs {
+                tx.execute("INSERT OR REPLACE INTO feed_read_runs(hub_id, slug, lo, hi) VALUES(?1, ?2, ?3, ?4)", params![hub_id, slug, *lo as i64, *hi as i64])?;
+            }
+            let n = tx.execute(
+                "UPDATE feed_posts SET read=1 WHERE hub_id=?1 AND slug=?2 AND read=0
+                   AND (seq <= ?3 OR EXISTS(SELECT 1 FROM feed_read_runs r WHERE r.hub_id=?1 AND r.slug=?2 AND feed_posts.seq BETWEEN r.lo AND r.hi))",
+                params![hub_id, slug, through as i64],
+            )?;
+            tx.commit()?;
+            Ok(n > 0)
+        })
     }
 
     /// The feeds this device holds on a hub (by its id), with whether each is
