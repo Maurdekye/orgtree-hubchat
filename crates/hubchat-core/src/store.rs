@@ -763,6 +763,7 @@ impl Store {
                     touched.push(p);
                 }
             }
+            store_feeds::forget_hub(&tx, url)?;
             tx.execute("DELETE FROM hubs WHERE url=?", [url])?;
             tx.commit()?;
             Ok(touched)
@@ -2456,6 +2457,11 @@ fn forget_hub_sync(tx: &rusqlite::Transaction, url: &str) -> rusqlite::Result<()
         store_reactions::reactions_cursor_key(url),
         store_reactions::hub_reactions_key(url),
         store_hub_enabled::disabled_key(url),
+        store_feeds::hub_id_key(url),
+        store_feeds::hub_feeds_key(url),
+        store_feeds::hub_max_feed_history_key(url),
+        store_feeds::feeds_news_key(url),
+        store_feeds::feeds_news_rebuild_key(url),
     ] {
         tx.execute("DELETE FROM meta WHERE key=?", [key])?;
     }

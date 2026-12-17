@@ -9,12 +9,47 @@ use super::*;
 use crate::hub_feeds::{HubFeed, HubFeedPost, HubFeedReaction};
 use crate::pictures::PictureMeta;
 
-// RED STUB (tests first): the real bodies come in the next commit.
-pub fn feed_key(_hub_id: &str, _slug: &str) -> String { String::new() }
-pub fn feed_of(_key: &str) -> Option<(&str, &str)> { None }
-pub fn feed_mention_hub(_hub_id: &str, _my_hub_ids: &[String]) -> String { String::new() }
-pub fn feed_mention(_hub_id: &str, _slug: &str, _my_hub_ids: &[String]) -> String { String::new() }
-pub fn feed_link(_hub_id: &str, _slug: &str) -> String { String::new() }
+/// A feed's key: `#<hub_id>/<slug>`. A client address never holds `#`, so a
+/// feed key is never a chat key (src/lib/feedkey.ts is its twin).
+pub fn feed_key(hub_id: &str, slug: &str) -> String {
+    format!("#{hub_id}/{slug}")
+}
+
+/// A feed key split back into the hub's id and the slug.
+pub fn feed_of(key: &str) -> Option<(&str, &str)> {
+    let rest = key.strip_prefix('#')?;
+    let (hub_id, slug) = rest.rsplit_once('/')?;
+    let hub_ok = !hub_id.is_empty() && !hub_id.chars().any(|c| c.is_whitespace() || matches!(c, '/' | '#' | '?' | '&'));
+    (hub_ok && crate::chat::valid_thread(slug)).then_some((hub_id, slug))
+}
+
+/// The hub part of a mention of a feed on `hub_id` (clarification K18): the
+/// first 8 lowercase hex digits of the id without hyphens, written longer, 4
+/// at a time up to 32, while another of the writer's hubs shares them.
+pub fn feed_mention_hub(hub_id: &str, my_hub_ids: &[String]) -> String {
+    let hex = |s: &str| s.to_ascii_lowercase().replace('-', "");
+    let own = hex(hub_id);
+    let others: Vec<String> = my_hub_ids.iter().map(|h| hex(h)).filter(|h| *h != own).collect();
+    let mut n = 8;
+    while n < 32 && n < own.len() {
+        let p = &own[..n];
+        if !others.iter().any(|o| o.starts_with(p)) {
+            return p.to_owned();
+        }
+        n += 4;
+    }
+    own.chars().take(32).collect()
+}
+
+/// `@feed:<h>/<slug>` (K18).
+pub fn feed_mention(hub_id: &str, slug: &str, my_hub_ids: &[String]) -> String {
+    format!("@feed:{}/{slug}", feed_mention_hub(hub_id, my_hub_ids))
+}
+
+/// `hubchat://feed?hub=<hub_id>&feed=<slug>` (lead 2026-12-17, question 2 = A).
+pub fn feed_link(hub_id: &str, slug: &str) -> String {
+    format!("hubchat://feed?hub={hub_id}&feed={slug}")
+}
 
 /// The last post a feed row shows.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -149,17 +184,361 @@ pub(crate) fn feeds_news_rebuild_key(url: &str) -> String {
     format!("feeds.news_rebuild.{url}")
 }
 
-pub(super) fn forget_hub(_tx: &rusqlite::Transaction, _url: &str) -> rusqlite::Result<()> { Ok(()) }
+/// Every hub id a saved URL has reported, once each (the K18 writer's hubs).
+fn known_hub_ids(c: &Connection) -> rusqlite::Result<Vec<String>> {
+    let mut q = c.prepare("SELECT DISTINCT m.value FROM meta m JOIN hubs h ON m.key = 'hub.hub_id.' || h.url ORDER BY m.value")?;
+    let v = q.query_map([], |r| r.get(0))?.collect();
+    v
+}
+
+fn preview(body: &str) -> String {
+    let one: String = body.split_whitespace().collect::<Vec<_>>().join(" ");
+    one.chars().take(120).collect()
+}
+
+/// Remove a saved URL's feeds (called with `remove_hub`): a feed reached
+/// through it moves to another saved URL with the same hub id; with none left,
+/// the feed and everything kept for it go.
+pub(super) fn forget_hub(tx: &rusqlite::Transaction, url: &str) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE feeds SET hub = (SELECT h.url FROM hubs h JOIN meta m ON m.key = 'hub.hub_id.' || h.url
+                                  WHERE m.value = feeds.hub_id AND h.url <> ?1 ORDER BY h.added_at, h.url LIMIT 1)
+         WHERE hub = ?1 AND EXISTS (SELECT 1 FROM hubs h JOIN meta m ON m.key = 'hub.hub_id.' || h.url
+                                    WHERE m.value = feeds.hub_id AND h.url <> ?1)",
+        [url],
+    )?;
+    tx.execute("DELETE FROM feeds WHERE hub = ?1", [url])?;
+    Ok(())
+}
 
 impl Store {
-    pub fn set_hub_feeds(&self, _url: &str, _hub_id: Option<&str>, _feeds: bool, _max_feed_history: Option<u32>) -> Result<()> { Ok(()) }
-    pub fn hub_feeds(&self, _url: &str) -> Result<(Option<String>, bool, Option<u32>)> { Ok((None, false, None)) }
-    pub fn hear_feed(&self, _url: &str, _hub_id: &str, _f: &HubFeed) -> Result<bool> { Ok(false) }
-    pub fn feeds(&self, _me: &str) -> Result<Vec<Feed>> { Ok(vec![]) }
-    pub fn put_posts(&self, _hub_id: &str, _slug: &str, _posts: &[HubFeedPost], _came: Came, _me: &str) -> Result<PutPosts> { Ok(PutPosts::default()) }
-    pub fn remove_feed_post(&self, _hub_id: &str, _slug: &str, _id: &str) -> Result<bool> { Ok(false) }
-    pub fn set_feed_reactions(&self, _hub_id: &str, _slug: &str, _id: &str, _reactions: &[HubFeedReaction]) -> Result<bool> { Ok(false) }
-    pub fn feed_posts(&self, _hub_id: &str, _slug: &str, _me: &str) -> Result<Vec<FeedPost>> { Ok(vec![]) }
+    /// What a saved URL's /healthz said for feeds: the hub's own id, whether it
+    /// has `feeds`, and its `max_feed_history` (A1). Kept per URL.
+    pub fn set_hub_feeds(&self, url: &str, hub_id: Option<&str>, feeds: bool, max_feed_history: Option<u32>) -> Result<()> {
+        self.with(|c| {
+            let tx = c.transaction()?;
+            let put = |k: String, v: Option<String>| match v {
+                Some(v) => tx.execute("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [k, v]).map(|_| ()),
+                None => tx.execute("DELETE FROM meta WHERE key=?", [k]).map(|_| ()),
+            };
+            put(hub_id_key(url), hub_id.map(str::to_owned))?;
+            put(hub_feeds_key(url), feeds.then(|| "yes".to_owned()))?;
+            put(hub_max_feed_history_key(url), max_feed_history.map(|m| m.to_string()))?;
+            tx.commit()
+        })
+    }
+
+    /// The hub id a saved URL last reported, whether it has feeds, and its cap.
+    pub fn hub_feeds(&self, url: &str) -> Result<(Option<String>, bool, Option<u32>)> {
+        Ok((
+            self.meta(&hub_id_key(url))?,
+            self.meta(&hub_feeds_key(url))?.is_some(),
+            self.meta(&hub_max_feed_history_key(url))?.and_then(|m| m.parse().ok()),
+        ))
+    }
+
+    /// The hub's word on a feed (list, resolve, open): its name, picture time
+    /// and our own state. `url` is the saved URL it came through: the row is
+    /// routed through it unless another enabled one already routes it. Returns
+    /// whether anything the list shows changed.
+    pub fn hear_feed(&self, url: &str, hub_id: &str, f: &HubFeed) -> Result<bool> {
+        self.with(|c| {
+            let tx = c.transaction()?;
+            let before = feed_row_sig(&tx, hub_id, &f.id)?;
+            tx.execute(
+                "INSERT INTO feeds(hub_id, slug, hub) VALUES(?,?,?) ON CONFLICT(hub_id, slug) DO NOTHING",
+                params![hub_id, f.id, url],
+            )?;
+            tx.execute(
+                "UPDATE feeds SET name=?3, name_by=?4, name_at=?5, picture_at=?6, gone=0 WHERE hub_id=?1 AND slug=?2",
+                params![hub_id, f.id, f.name, f.name_by, f.name_at, f.picture_at],
+            )?;
+            if let Some(s) = &f.state {
+                let subscribed = s.mode == "subscribe";
+                tx.execute(
+                    "UPDATE feeds SET mode=?3, listed=?4, rev=?5, start=?6, last_inspected_at=COALESCE(?7, last_inspected_at),
+                       last_seen_post=COALESCE(?8, last_seen_post) WHERE hub_id=?1 AND slug=?2",
+                    params![hub_id, f.id, if subscribed { "subscribe" } else { "off" }, s.listed || subscribed, s.rev, s.start.map(|v| v as i64),
+                        s.last_inspected_at, s.last_seen_post],
+                )?;
+            }
+            let after = feed_row_sig(&tx, hub_id, &f.id)?;
+            tx.commit()?;
+            Ok(before != after)
+        })
+    }
+
+    /// Every feed in this device's list (listed, or subscribed), all hubs, in
+    /// key order. `me`: our own address (own posts are never unread).
+    pub fn feeds(&self, me: &str) -> Result<Vec<Feed>> {
+        self.with(|c| {
+            let ids = known_hub_ids(c)?;
+            let mut q = c.prepare(
+                "SELECT hub_id, slug, hub, name, name_by, name_at, picture_meta, picture_by, picture_at, mode, listed, gone, last_inspected_at, last_seen_post
+                   FROM feeds WHERE listed=1 OR mode='subscribe' ORDER BY hub_id, slug",
+            )?;
+            let rows = q
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, Option<String>>(3)?,
+                        r.get::<_, Option<String>>(4)?, r.get::<_, Option<String>>(5)?, r.get::<_, Option<String>>(6)?,
+                        r.get::<_, Option<String>>(7)?, r.get::<_, Option<String>>(8)?, r.get::<_, String>(9)?, r.get::<_, bool>(10)?,
+                        r.get::<_, bool>(11)?, r.get::<_, Option<String>>(12)?, r.get::<_, Option<String>>(13)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut out = Vec::with_capacity(rows.len());
+            for (hub_id, slug, hub, name, name_by, name_at, pic, picture_by, picture_at, mode, listed, gone, inspected_at, seen) in rows {
+                let subscribed = mode == "subscribe";
+                let unread: u64 = if subscribed {
+                    c.query_row(
+                        "SELECT COUNT(*) FROM feed_posts WHERE hub_id=? AND slug=? AND read=0 AND removed=0 AND sender<>?",
+                        params![hub_id, slug, me],
+                        |r| r.get::<_, i64>(0),
+                    )? as u64
+                } else {
+                    0
+                };
+                // subscribed: the newest post; inspecting: the last one you saw (`?3` stands for any id when subscribed)
+                let last = c
+                    .query_row(
+                        "SELECT id, sender, body, removed, at, (SELECT COUNT(*) FROM feed_files f WHERE f.hub_id=p.hub_id AND f.slug=p.slug AND f.post_id=p.id)
+                           FROM feed_posts p WHERE hub_id=?1 AND slug=?2 AND (?4 OR id=?3) ORDER BY seq DESC LIMIT 1",
+                        params![hub_id, slug, seen.as_deref().unwrap_or(""), subscribed],
+                        |r| {
+                        let removed: bool = r.get(3)?;
+                        let from: String = r.get(1)?;
+                        Ok(FeedLast {
+                            post_id: r.get(0)?,
+                            outgoing: from == me,
+                            from,
+                            preview: if removed { String::new() } else { preview(&r.get::<_, String>(2)?) },
+                            files: r.get::<_, i64>(5)? as u64,
+                            at: r.get(4)?,
+                            removed,
+                        })
+                    })
+                    .optional()?;
+                let sort_at = if subscribed { last.as_ref().map(|l| l.at.clone()) } else { inspected_at };
+                out.push(Feed {
+                    key: feed_key(&hub_id, &slug),
+                    mention: feed_mention(&hub_id, &slug, &ids),
+                    link: feed_link(&hub_id, &slug),
+                    hub,
+                    name,
+                    name_by,
+                    name_at,
+                    picture: pic.and_then(|j| serde_json::from_str(&j).ok()),
+                    picture_by,
+                    picture_at,
+                    state: if subscribed { "subscribed" } else { "inspecting" }.into(),
+                    listed: listed || subscribed,
+                    unread,
+                    sort_at,
+                    last,
+                    pending_create: false,
+                    gone,
+                    unavailable: None,
+                    hub_id,
+                    slug,
+                });
+            }
+            Ok(out)
+        })
+    }
+
+    /// Cache posts of a feed this device has a row for. `Came::Read`: the hub
+    /// marked them by returning them, so they are read here, and each that its
+    /// pre-read flag (P5 `read: false`) says was unread is `was_unread`.
+    /// `Came::Delivery`: unread unless ours or already read here; a delivered
+    /// `read: false` never undoes a mark this device holds (P5). Text, files
+    /// and reactions are the hub's newest word; a removed post stays removed.
+    pub fn put_posts(&self, hub_id: &str, slug: &str, posts: &[HubFeedPost], came: Came, me: &str) -> Result<PutPosts> {
+        self.with(|c| {
+            let tx = c.transaction()?;
+            let mut did = PutPosts::default();
+            if tx.query_row("SELECT 1 FROM feeds WHERE hub_id=? AND slug=?", [hub_id, slug], |_| Ok(())).optional()?.is_none() {
+                return Ok(did);
+            }
+            for p in posts {
+                if p.feed_id != slug {
+                    continue;
+                }
+                let had: Option<(bool, bool)> = tx
+                    .query_row("SELECT read, removed FROM feed_posts WHERE hub_id=? AND slug=? AND id=?", [hub_id, slug, p.id.as_str()], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .optional()?;
+                if had.map(|(_, removed)| removed).unwrap_or(false) {
+                    continue;
+                }
+                let own = p.from == me;
+                let was_read_here = had.map(|(read, _)| read).unwrap_or(false);
+                let (read, was_unread) = match came {
+                    Came::Read => (true, !own && !was_read_here && p.read == Some(false)),
+                    Came::Delivery => (own || was_read_here, false),
+                };
+                if came == Came::Read && was_unread {
+                    did.were_unread += 1;
+                }
+                let reactions = serde_json::to_string(&p.reactions).unwrap_or_else(|_| "[]".into());
+                if had.is_none() {
+                    did.added += 1;
+                    tx.execute(
+                        "INSERT INTO feed_posts(hub_id, slug, id, seq, sender, author_ref, at, body, body_bytes, reply_to, reactions, read, was_unread, delivered)
+                         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        params![hub_id, slug, p.id, p.seq as i64, p.from, p.author_ref, p.at, p.body, p.body_bytes.map(|b| b as i64), p.reply_to,
+                            reactions, read, was_unread, came == Came::Delivery],
+                    )?;
+                } else {
+                    tx.execute(
+                        "UPDATE feed_posts SET body=?4, body_bytes=?5, reactions=?6, read=MAX(read, ?7), was_unread=MAX(was_unread, ?8)
+                         WHERE hub_id=?1 AND slug=?2 AND id=?3",
+                        params![hub_id, slug, p.id, p.body, p.body_bytes.map(|b| b as i64), reactions, read, was_unread],
+                    )?;
+                }
+                for (i, f) in p.files.iter().enumerate() {
+                    tx.execute(
+                        "INSERT INTO feed_files(local_id, hub_id, slug, post_id, position, file_id, name, bytes, mime, sha256, state)
+                         VALUES(?,?,?,?,?,?,?,?,?,?,'remote')
+                         ON CONFLICT(hub_id, slug, post_id, position) DO UPDATE SET file_id=excluded.file_id, name=excluded.name,
+                           bytes=excluded.bytes, mime=excluded.mime, sha256=excluded.sha256",
+                        params![uuid::Uuid::new_v4().simple().to_string(), hub_id, slug, p.id, i as i64, f.id, f.name, f.bytes as i64, f.mime, f.sha256],
+                    )?;
+                }
+                tx.execute("UPDATE feeds SET head=MAX(COALESCE(head, 0), ?3) WHERE hub_id=?1 AND slug=?2", params![hub_id, slug, p.seq as i64])?;
+            }
+            tx.commit()?;
+            Ok(did)
+        })
+    }
+
+    /// A post its author removed (delivery's `removed`, or our own removal):
+    /// its line stays, without text, files or reactions. A post this device
+    /// never had leaves nothing. Returns whether a cached post changed.
+    pub fn remove_feed_post(&self, hub_id: &str, slug: &str, id: &str) -> Result<bool> {
+        self.with(|c| {
+            let tx = c.transaction()?;
+            let n = tx.execute(
+                "UPDATE feed_posts SET removed=1, body='', body_bytes=NULL, reply_to=NULL, reactions='[]', read=1 WHERE hub_id=? AND slug=? AND id=? AND removed=0",
+                [hub_id, slug, id],
+            )?;
+            tx.execute("DELETE FROM feed_files WHERE hub_id=? AND slug=? AND post_id=?", [hub_id, slug, id])?;
+            tx.commit()?;
+            Ok(n > 0)
+        })
+    }
+
+    /// A post's current reactions, as the hub says them (P4).
+    pub fn set_feed_reactions(&self, hub_id: &str, slug: &str, id: &str, reactions: &[HubFeedReaction]) -> Result<bool> {
+        let json = serde_json::to_string(reactions).unwrap_or_else(|_| "[]".into());
+        self.with(|c| {
+            c.execute(
+                "UPDATE feed_posts SET reactions=?4 WHERE hub_id=?1 AND slug=?2 AND id=?3 AND removed=0 AND reactions<>?4",
+                params![hub_id, slug, id, json],
+            )
+            .map(|n| n > 0)
+        })
+    }
+
+    /// The cached posts of a feed's window (seq at or above its floor), oldest
+    /// first, as the window shows them.
+    pub fn feed_posts(&self, hub_id: &str, slug: &str, me: &str) -> Result<Vec<FeedPost>> {
+        self.with(|c| {
+            let key = feed_key(hub_id, slug);
+            let mut q = c.prepare(
+                "SELECT p.id, p.seq, p.sender, p.author_ref, p.at, p.body, p.body_bytes, p.reply_to, p.reactions, p.removed, p.read, p.was_unread,
+                        EXISTS(SELECT 1 FROM feed_gaps g WHERE g.hub_id=p.hub_id AND g.slug=p.slug AND g.above=p.seq)
+                   FROM feed_posts p JOIN feeds f ON f.hub_id=p.hub_id AND f.slug=p.slug
+                  WHERE p.hub_id=?1 AND p.slug=?2 AND p.seq >= COALESCE(f.win_floor, 0) ORDER BY p.seq",
+            )?;
+            let mut posts = q
+                .query_map([hub_id, slug], |r| {
+                    let from: String = r.get(2)?;
+                    let removed: bool = r.get(9)?;
+                    let reactions: Vec<HubFeedReaction> = serde_json::from_str(&r.get::<_, String>(8)?).unwrap_or_default();
+                    Ok(FeedPost {
+                        id: r.get(0)?,
+                        key: key.clone(),
+                        seq: r.get::<_, i64>(1)?.to_string(),
+                        outgoing: from == me,
+                        unread: !removed && from != me && !r.get::<_, bool>(10)?,
+                        from,
+                        author_ref: r.get(3)?,
+                        at: r.get(4)?,
+                        body: r.get(5)?,
+                        body_bytes: r.get::<_, Option<i64>>(6)?.map(|b| b as u64),
+                        reply_to: r.get(7)?,
+                        quote: None,
+                        files: vec![],
+                        reactions: reactions
+                            .into_iter()
+                            .map(|x| FeedReaction { mine: x.actors.iter().any(|a| a == me), emoji: x.emoji, count: x.count, actors: x.actors })
+                            .collect(),
+                        removed,
+                        was_unread: r.get(11)?,
+                        skipped_above: r.get(12)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut fq = c.prepare(
+                "SELECT post_id, file_id, local_id, name, bytes, mime, source, local_path, state, error FROM feed_files WHERE hub_id=? AND slug=? ORDER BY post_id, position",
+            )?;
+            let files = fq
+                .query_map([hub_id, slug], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        FeedFile {
+                            id: r.get(1)?,
+                            local_id: r.get(2)?,
+                            name: r.get(3)?,
+                            bytes: r.get::<_, i64>(4)? as u64,
+                            mime: r.get(5)?,
+                            source: r.get(6)?,
+                            local_path: r.get(7)?,
+                            state: r.get(8)?,
+                            error: r.get(9)?,
+                        },
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            for (post, f) in files {
+                if let Some(p) = posts.iter_mut().find(|p| p.id == post) {
+                    p.files.push(f);
+                }
+            }
+            let quoted: Vec<(usize, String)> = posts.iter().enumerate().filter_map(|(i, p)| p.reply_to.clone().map(|r| (i, r))).collect();
+            for (i, parent) in quoted {
+                let q = c
+                    .query_row(
+                        "SELECT seq, sender, body, removed FROM feed_posts WHERE hub_id=? AND slug=? AND id=?",
+                        [hub_id, slug, parent.as_str()],
+                        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, bool>(3)?)),
+                    )
+                    .optional()?;
+                posts[i].quote = Some(match q {
+                    Some((seq, from, body, false)) => FeedQuote { id: parent, seq: Some(seq.to_string()), from: Some(from), preview: Some(preview(&body)) },
+                    Some((seq, _, _, true)) => FeedQuote { id: parent, seq: Some(seq.to_string()), from: None, preview: None },
+                    None => FeedQuote { id: parent, seq: None, from: None, preview: None },
+                });
+            }
+            Ok(posts)
+        })
+    }
+}
+
+/// What the list shows of one feed row, to tell whether a hub's word changed it.
+fn feed_row_sig(tx: &rusqlite::Transaction, hub_id: &str, slug: &str) -> rusqlite::Result<Option<String>> {
+    tx.query_row(
+        "SELECT name, name_by, name_at, picture_at, mode, listed, gone, last_inspected_at, last_seen_post FROM feeds WHERE hub_id=? AND slug=?",
+        [hub_id, slug],
+        |r| {
+            let mut sig = String::new();
+            for i in 0..9 {
+                sig.push_str(&format!("{:?}|", r.get_ref(i)?));
+            }
+            Ok(sig)
+        },
+    )
+    .optional()
 }
 
 #[cfg(test)]
