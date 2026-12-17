@@ -36,6 +36,26 @@
   clarifications K18, K23, K24, K34, K36; verified: tools/feed-shape.test.ts, feed-mentions.test.ts,
   feed-chip.test.ts, feeds-list.test.ts, feeds-newchat.test.ts, feeds-composer.test.ts,
   tools/proof-feeds-b2.mjs]
+- 2026-12-17: Feeds core (Hubchat 1.9.0, Mail hub feeds; B1). One migration (`feeds.sql`, migration 33),
+  `store_feeds.rs`, Hubchat's own hub client `hub_feeds.rs`, `engine_feeds.rs` (window calls) and
+  `engine_feeds_drain.rs` (delivery, news, catch-up). Every hub retry key (`op`, the Idempotency-Key of
+  read and subscribe) is stored in `feed_ops` BEFORE the request and ended only after its answer is
+  stored (A1). A `read` marks what it returns: read only pages shown or about to be shown; delivered
+  posts are marked by `feedShown` (owed in `feed_marks_owed`, 100 ids a request, sent on connect too;
+  a removed or uncached post owes none, by trigger). The window (K45): the newest page is read when
+  resolve's change position isn't the one kept (`read_changes`), never by the head; every ordinary page
+  is the hub's word for its range (`drop_unreturned`); a newest page that joins is followed by one page
+  for the window's posts below it, and the window starts again when it doesn't reach them or holds a
+  skipped stretch (`feed_gaps`) below. Posts leave the cache only through `drop_cached_posts` (B4's
+  rule: a running download, a finished local copy, an owed failed-file notice and pending reactions
+  stay). A subscribed feed is never read from the newest page: its edge comes from `subscribe` limit 0,
+  sent only when resolve says subscribed at the held `rev` (K48). Delivery: one transaction per page
+  with its cursor; a reset starts again at once and the rebuild's end reconciles (K40); a 409 resolves
+  and restarts or stops (K4); a page that doesn't parse stores nothing and keeps the cursor; one
+  `FeedIncoming` per drain, above max(start, alerted_seq), never own posts. Feed news rides the sync's
+  `feeds` cursor and is acted on before the cursor moves. A new table joins `WIPE_FEEDS` and
+  `forget_hub`. [decided: user via feeds design rev 14 5.1-5.3, contract A1-A4/A6, clarifications K4,
+  K5, K13, K16, K28, K35, K40, K45-K48, P4, P5, P7; verified: store_feeds.rs and engine_feeds.rs tests]
 - 2026-11-29: A person's profile, newest per field, on every device
   (`engine_profile.rs`; hub 2.6.1 `profile_at`). Fields keep set times
   (`profile.name_at`/`about_at`, `language.at`), stamped only when an edit
