@@ -8,9 +8,9 @@ app.commandLine.appendSwitch('mute-audio');app.disableHardwareAcceleration();app
 app.on('window-all-closed',()=>{});
 const sessionOf=pid=>{try{return Number(execFileSync('powershell',['-NoProfile','-NonInteractive','-Command',`(Get-Process -Id ${pid}).SessionId`],{encoding:'utf8',windowsHide:true}).trim());}catch{return null;}};
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-const STEPS=['subscribed-header','posts','info-panel','inspecting-header','divider','scroll-to-divider','jump','jump-to-the-end','show-skipped'];
+const STEPS=['subscribed-header','posts','info-panel','feed-menu','inspecting-header','divider','scroll-to-divider','jump','jump-to-the-end','show-skipped'];
 const SHOTS=new Set(['subscribed-header','inspecting-header','divider','jump']);
-const COUNT=21;
+const COUNT={desktop:21,android:22};
 app.whenReady().then(async()=>{
  const s=session.defaultSession;
  s.setPermissionRequestHandler((_w,_p,cb)=>cb(false));s.setPermissionCheckHandler(()=>false);
@@ -33,7 +33,7 @@ app.whenReady().then(async()=>{
    r.checks=await js('window.feedFixture.checks');
    r.session={main:sessionOf(process.pid),renderer:sessionOf(win.webContents.getOSProcessId())};
    r.failed=r.checks.filter(c=>!c.ok).map(c=>c.name).sort();
-   r.verdict=r.checks.length===COUNT&&(red?r.failed.length===COUNT:r.failed.length===0);
+   r.verdict=r.checks.length===COUNT[platform]&&(red?r.failed.length===COUNT[platform]:r.failed.length===0);
    results.push(r);win.destroy();win=null;
   }
   const passed=results.length===2&&results.every(r=>r.verdict&&r.session.renderer===0&&r.session.main===0);

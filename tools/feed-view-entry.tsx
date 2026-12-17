@@ -97,6 +97,18 @@ async function run() {
       await settle();
       return { h, rows };
     },
+    "feed-menu": async () => {
+      // Android: the app bar's menu is the feed's (desktop has none: its header carries the buttons)
+      if (platform !== "android") return { skipped: "desktop" };
+      document.querySelector<HTMLElement>('.appbar [aria-label="More"]')?.click();
+      await until(() => !!document.querySelector('.sheet[aria-label="Feed menu"]'), 3000);
+      const sheet = document.querySelector<HTMLElement>('.sheet[aria-label="Feed menu"]');
+      const items = [...(sheet?.querySelectorAll<HTMLElement>(".mi") ?? [])].map((b) => b.textContent);
+      check("Android: the app bar's menu is the feed's: Feed info, Copy mention, Remove from list", JSON.stringify(items) === JSON.stringify(["Feed info", "Copy mention", "Remove from list"]), items);
+      document.querySelector<HTMLElement>(".sheet-scrim")?.click();
+      await settle();
+      return { items };
+    },
     "inspecting-header": async () => {
       await open("release-notes");
       const n2 = text(".conv-head .n2, .appbar .s") ?? "";
