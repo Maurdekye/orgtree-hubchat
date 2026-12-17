@@ -2,6 +2,8 @@
 //! hub on 127.0.0.1 that answers the push registration; never a real hub or
 //! a real push service.
 use super::*;
+use crate::store::webpush_said_key;
+use sha2::{Digest, Sha256};
 
 struct Events(Mutex<Vec<Event>>);
 impl Host for Events {
@@ -129,7 +131,10 @@ async fn a_hub_is_handed_the_subscription_once_and_again_when_it_changes() {
             "threads": true,
             // 1.7.0: service worker supports quiet retraction pushes (`clear: true`, `silent: true`) on unsend
             "cancel_send": true,
-            "reactions": false})
+            "reactions": false,
+            // 1.9.0: this app opens a feed from a notification and wants new posts of its subscribed feeds
+            // pushed (Mail hub 2.11.0, P3, K26; an older hub ignores the key)
+            "feeds": true})
     );
     assert_eq!(state(&e), ["registered"]);
     // the same again is not sent again
@@ -206,4 +211,22 @@ async fn a_removed_hub_that_could_not_be_told_means_a_new_subscription() {
     // the new one clears it
     e.set_web_push(Some(&WebPush { endpoint: "https://push.example/another".into(), ..subscription(true) })).unwrap();
     assert!(!e.web_push_must_resubscribe());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hub_told_by_an_earlier_build_is_told_once_more_so_it_learns_of_feeds() {
+    let hub = fake_hub(200, 200).await;
+    let (e, s) = engine_with(&[&hub.url]);
+    let client = HubClient::new(HubAddress::parse(&hub.url).unwrap());
+    let sub = subscription(true);
+    e.set_web_push(Some(&sub)).unwrap();
+    // what Hubchat 1.8 kept after registering: the subscription's mark alone
+    let json = serde_json::to_string(&sub).unwrap();
+    let before = hex::encode(&Sha256::digest(json.as_bytes())[..8]);
+    s.set_meta(&webpush_said_key(&hub.url), &format!("registered:{before}")).unwrap();
+    e.tell_web_push(&client, &hub.url, &features(WITH)).await.unwrap();
+    assert_eq!(hub.seen("POST").len(), 1, "told again once");
+    assert!(hub.seen("POST")[0].contains(r#""feeds":true"#));
+    e.tell_web_push(&client, &hub.url, &features(WITH)).await.unwrap();
+    assert_eq!(hub.seen("POST").len(), 1, "and only once");
 }
