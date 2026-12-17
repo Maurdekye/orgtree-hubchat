@@ -175,7 +175,7 @@ export function FeedInfo({ feedKey: key, onClose, onContactInfo, onShowPost }: {
     <PictureModal resetKey={owner + "/" + key} kind="feed" name={feedTitle(f)} mark={<FeedMark name={f.name} slug={f.slug} size={72} src={picSrc} />}
       hasPic={!!f.picture?.sha256} help={"Static PNG, JPEG or WebP · up to 5 MiB and 16 megapixels. Everyone on " + hub + " can see it."}
       off={f.unavailable ?? (f.gone ? "This feed was removed by the hub's operator." : f.pending_create ? "Send the first post to create this feed, then change it." : null)} onClose={() => setPicOpen(false)}
-      save={async (data, crop) => {
+      store={async (data, crop) => {
         const rec = await api.feedSetPicture(key, data, crop);
         seedFeedPicture(owner, key, rec);
         return data === null ? "Feed picture removed" : "Feed picture saved";

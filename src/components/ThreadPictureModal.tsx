@@ -13,11 +13,11 @@ import { Modal, ModalHead, ThreadMark, usePlatform } from "./ui";
 const MAX_INPUT_BYTES = 5 * 1024 * 1024;
 
 /** The picture editor of a thread and of a feed (one editor, UX symmetry): the current mark, a file chosen and its square
- *  crop, Save and Remove. `save` stores the picture (data and crop) or clears it (null) and answers the toast's words;
+ *  crop, Save and Remove. `store` keeps the picture (data and crop) or clears it (null) and answers the toast's words;
  *  `resetKey` starts it afresh for another target; `off` says why it can't change now. */
-export function PictureModal({ resetKey, kind, name, mark, hasPic, help, off, save, onClose }: {
+export function PictureModal({ resetKey, kind, name, mark, hasPic, help, off, store, onClose }: {
   resetKey: string; kind: "thread" | "feed"; name: string; mark: ReactNode; hasPic: boolean; help: string; off: string | null;
-  save: (data: string | null, crop?: PictureCrop) => Promise<string>; onClose: () => void;
+  store: (data: string | null, crop?: PictureCrop) => Promise<string>; onClose: () => void;
 }) {
   const platform = usePlatform();
   const [selected, setSelected] = useState<{ data: string; preview: string; width: number; height: number } | null>(null);
@@ -82,7 +82,7 @@ export function PictureModal({ resetKey, kind, name, mark, hasPic, help, off, sa
     setBusy(true);
     setError("");
     try {
-      const said = await save(remove ? null : selected!.data, remove ? undefined : crop);
+      const said = await store(remove ? null : selected!.data, remove ? undefined : crop);
       if (request === intent.current) {
         toast(said);
         onClose();
@@ -183,7 +183,7 @@ export function ThreadPictureModal({ thread, onClose }: { thread: Thread; onClos
     <PictureModal resetKey={JSON.stringify([thread.key, thread.of])} kind="thread" name={thread.thread} mark={<ThreadMark t={thread} size="modal" />}
       hasPic={!!thread.picture?.sha256} help="Static PNG, JPEG or WebP · up to 5 MiB and 16 megapixels. Visible to both sides of this thread."
       off={threadPictureWhyNot(thread, hubs)} onClose={onClose}
-      save={async (data, crop) => {
+      store={async (data, crop) => {
         const rec = await api.setThreadPicture(thread.contact, thread.thread, thread.of, data, crop);
         seedThreadPicture(owner, thread.contact, thread.thread, thread.of, rec);
         await refreshThreads();
