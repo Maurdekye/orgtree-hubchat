@@ -46,8 +46,8 @@ pub struct Recent { view: Mutex<View>, pending: AtomicBool }
 
 fn core() -> Result<&'static crate::core::Core, String> { crate::core::get() }
 
-/// A feed of the list as a tray row (K20): the hexagon (`kind` "feed") with initials until the write path's
-/// `feedPicture` lands; unread only when subscribed.
+/// A feed of the list as a tray row (K20): the hexagon (`kind` "feed"), unread only when subscribed; `sync`
+/// gives it its picture key when the row has a picture (`feedPicture`, through `hc_tray_recent_picture`).
 fn feed_row(f: hubchat_core::store::RecentFeed) -> RecentRow {
     RecentRow { peer: f.key, name: f.name, kind: "feed".into(), unread: f.unread, typing: false, picture: None, picture_key: None }
 }
@@ -97,7 +97,15 @@ pub fn sync(app: &AppHandle) {
             (chat.at, RecentRow { peer: chat.peer, name, kind, unread: chat.unread, typing: false, picture: None, picture_key })
         }).collect::<Vec<_>>();
         // the list's feeds among the chats by time (K20)
-        let rows = hubchat_core::store::merge_recent(chats, feeds.into_iter().map(|f| (f.at.clone(), feed_row(f))).collect());
+        let feeds = feeds.into_iter().map(|f| {
+            let at = f.at.clone();
+            let mut row = feed_row(f);
+            // the feed's picture through feedPicture (hc_tray_recent_picture), once the row says it has one
+            row.picture_key = c.store.recent_picture_meta(owner, &row.peer).ok().flatten().filter(|m|m.sha256.is_some())
+                .and_then(|m|serde_json::to_string(&m).ok());
+            (at, row)
+        }).collect();
+        let rows = hubchat_core::store::merge_recent(chats, feeds);
         let taskbar = c.store.taskbar_attention().map_err(|e|e.to_string())?;
         let counts = c.store.taskbar_counts().map_err(|e|e.to_string())?;
         let (dot, taskbar, counts) = with_feeds(dot, taskbar, counts, feed_unread);
@@ -279,12 +287,12 @@ pub async fn hc_tray_recent_picture(window: WebviewWindow, app: AppHandle, gener
     let c = core()?; let e = c.engine()?;
     if e.me().address() != owner { return Err("Identity changed".into()); }
     let fetching = peer.clone();
-    let _ = c.rt.spawn(async move { e.picture(&fetching).await.map_err(|e|e.to_string()) }).await.map_err(|e|e.to_string())??;
+    let _ = c.rt.spawn(async move { e.recent_picture_fetch(&fetching).await.map_err(|e|e.to_string()) }).await.map_err(|e|e.to_string())??;
     if crate::tray_popup::recent_owner(&app, generation)? != owner { return Err("Popup changed".into()); }
     c.tray_with_identity(Some(&owner), |_| {
-        let meta = c.store.picture_meta(&peer).map_err(|e|e.to_string())?;
+        let meta = c.store.recent_picture_meta(&owner, &peer).map_err(|e|e.to_string())?;
         if meta.as_ref().and_then(|m|serde_json::to_string(m).ok()).as_ref() != Some(&key) { return Err("Picture changed".into()); }
-        Ok(c.store.picture(&peer).map_err(|e|e.to_string())?.and_then(|p|p.data))
+        Ok(c.store.recent_picture(&owner, &peer).map_err(|e|e.to_string())?.and_then(|p|p.data))
     })
 }
 
@@ -314,7 +322,7 @@ fn set_dot(app: &AppHandle, dot: bool) {
 #[cfg(test)]
 mod tests {
     use super::{attention_dot, Clicks, Instant, Duration, typing_live, feed_row, with_feeds};
-    /// K20: a feed's tray row is the hexagon with its name, unread when subscribed, no picture yet.
+    /// K20: a feed's tray row is the hexagon with its name, unread when subscribed; its picture key comes in `sync`.
     #[test]
     fn a_feed_is_a_hexagon_row_and_subscribed_unread_lights_the_dots_and_counts() {
         let f = hubchat_core::store::RecentFeed { key: "#96f6f426-1c2b-4d5e-9f00-7a1b2c3d4e5f/build".into(), name: "#build".into(), unread: 3, at: None };

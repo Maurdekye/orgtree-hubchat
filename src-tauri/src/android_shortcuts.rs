@@ -24,7 +24,7 @@ struct ContactIcon {
 
 /// `project` for one identity: feed rows get their feed link with the owner (K20, K53).
 fn project_owned(store: &Store, owner: &str, rows: Vec<ShortcutContact>) -> Result<(Vec<ContactIcon>, Vec<String>), String> {
-    let (mut icons, missing) = project(store, rows)?;
+    let (mut icons, missing) = project_for(store, owner, rows)?;
     for icon in &mut icons {
         icon.link = hubchat_core::store::owned_feed_link(&icon.peer, owner);
     }
@@ -32,14 +32,19 @@ fn project_owned(store: &Store, owner: &str, rows: Vec<ShortcutContact>) -> Resu
 }
 
 fn project(store: &Store, rows: Vec<ShortcutContact>) -> Result<(Vec<ContactIcon>, Vec<String>), String> {
+    project_for(store, "", rows)
+}
+
+/// The rows' icons for `owner`: a feed's picture is the one kept for that identity (`feedPicture`).
+fn project_for(store: &Store, owner: &str, rows: Vec<ShortcutContact>) -> Result<(Vec<ContactIcon>, Vec<String>), String> {
     let directory = store.directory().map_err(|e| e.to_string())?;
     let mut missing = vec![];
     let icons = rows.into_iter().take(4).map(|row| {
         // a feed row is the hexagon (K20; LauncherAvatar draws kind "feed")
         let feed = hubchat_core::store::feed_of(&row.peer).is_some();
         let kind = directory.iter().find(|c| c.address == row.peer).map(|c| c.kind.as_str()).unwrap_or("person");
-        let meta = store.picture_meta(&row.peer).map_err(|e| e.to_string())?;
-        let record = store.picture(&row.peer).map_err(|e| e.to_string())?;
+        let meta = store.recent_picture_meta(owner, &row.peer).map_err(|e| e.to_string())?;
+        let record = store.recent_picture(owner, &row.peer).map_err(|e| e.to_string())?;
         let png = record.filter(|r| Some(&r.meta) == meta.as_ref())
             .filter(|r| r.decoded().ok().flatten().is_some()).and_then(|r| r.data);
         if png.is_none() && meta.as_ref().is_some_and(|m| m.sha256.is_some()) { missing.push(row.peer.clone()); }
@@ -79,7 +84,7 @@ pub fn changed() {
                 for (owner, peer) in jobs {
                     if fetched.insert((owner.clone(), peer.clone())) {
                         if let Ok(engine) = c.engine() {
-                            if engine.me().address() == owner { let _ = engine.picture(&peer).await; }
+                            if engine.me().address() == owner { let _ = engine.recent_picture_fetch(&peer).await; }
                         }
                     }
                 }

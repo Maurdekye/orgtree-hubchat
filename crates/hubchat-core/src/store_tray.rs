@@ -60,15 +60,19 @@ impl Store {
     /// A recent row's picture word (the tray, the Jump List, Android's shortcuts): a feed key's from its row
     /// (the write path keeps `feeds.picture_meta` current, K29), a chat's from its contact's picture.
     pub fn recent_picture_meta(&self, owner: &str, peer: &str) -> Result<Option<crate::pictures::PictureMeta>> {
-        let _ = owner;
-        self.picture_meta(peer)
+        match super::feed_of(peer) {
+            Some((hub_id, slug)) => Ok(self.feed_picture_kept(owner, hub_id, slug)?.row.and_then(|(meta, _)| meta)),
+            None => self.picture_meta(peer),
+        }
     }
 
     /// A recent row's picture bytes as kept here: a feed's as the write path keeps them for `owner`
     /// (`feedPicture`), a chat's contact's picture. Fetching is `Engine::recent_picture_fetch`.
     pub fn recent_picture(&self, owner: &str, peer: &str) -> Result<Option<crate::pictures::PictureRecord>> {
-        let _ = owner;
-        self.picture(peer)
+        match super::feed_of(peer) {
+            Some((hub_id, slug)) => Ok(self.feed_picture_kept(owner, hub_id, slug)?.kept.map(|(record, _)| record)),
+            None => self.picture(peer),
+        }
     }
 }
 

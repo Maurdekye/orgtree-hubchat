@@ -59,7 +59,7 @@ pub fn admit_avatar(app: &AppHandle, owner: &str, peer: &str, name: &str, kind: 
     if app.try_state::<Avatars>().is_none() { app.manage(Avatars::default()); }
     c.tray_with_identity(Some(owner), |_| {
         let rows = c.store.shortcut_rows(true, None, owner).map_err(|e|e.to_string())?;
-        let meta = c.store.picture_meta(peer).map_err(|e|e.to_string())?;
+        let meta = c.store.recent_picture_meta(owner, peer).map_err(|e|e.to_string())?;
         let directory = c.store.directory().map_err(|e|e.to_string())?;
         let eligible = if background { rows.iter().any(|r| r.peer == peer && r.name == name) && meta.as_ref().is_some_and(|m|m.sha256.is_some()) }
             else { avatar_eligible(&rows, peer, name, meta.as_ref()) };
@@ -194,7 +194,7 @@ fn publish(app: &AppHandle, owner: &str, rows: &[ShortcutContact], pictures: &[P
                 if removed_args.contains(&format!("\"{target}\"")) { continue; }
                 let stamp = pictures.iter().find(|p|p.peer == row.peer);
                 let icon = stamp.and_then(|p|p.meta.as_ref()).and_then(|meta| {
-                    let record = c.store.picture(&row.peer).ok().flatten();
+                    let record = c.store.recent_picture(owner, &row.peer).ok().flatten();
                     stamp.and_then(|p|p.background.as_deref()).and_then(|background|
                         crate::jumplist_icons::profile_on(&c.dir, meta, record.as_ref(), background))
                 }).or_else(||stamp.and_then(|p|p.avatar.clone()));
@@ -239,8 +239,8 @@ pub fn changed(app: &AppHandle) {
                     Ok(PictureStamp {
                         avatar: rendered.as_ref().filter(|(_,bg)| !bg).map(|(p,_)|p.clone()),
                         background: rendered.filter(|(_,bg)| *bg).map(|(p,_)|p),
-                        meta: c.store.picture_meta(&row.peer).map_err(|e|e.to_string())?,
-                        available: c.store.picture(&row.peer).map_err(|e|e.to_string())?.is_some_and(|r|r.data.is_some()),
+                        meta: c.store.recent_picture_meta(&owner, &row.peer).map_err(|e|e.to_string())?,
+                        available: c.store.recent_picture(&owner, &row.peer).map_err(|e|e.to_string())?.is_some_and(|r|r.data.is_some()),
                         peer: row.peer,
                     })
                 }).collect()
@@ -297,7 +297,7 @@ fn fetch_missing(app: &AppHandle, c: &'static crate::core::Core, jobs: Vec<(Stri
                 }
             };
             if let Ok(engine) = c.engine() {
-                if engine.me().address() == job.0 { let _ = engine.picture(&job.1).await; }
+                if engine.me().address() == job.0 { let _ = engine.recent_picture_fetch(&job.1).await; }
             }
             app.state::<Pictures>().fetch.lock().unwrap().known.remove(&job);
         }

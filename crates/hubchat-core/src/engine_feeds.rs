@@ -373,6 +373,16 @@ impl Engine {
         }
     }
 
+    /// A recent row's picture, fetched (the tray, the Jump List, Android's shortcuts): a feed key's through
+    /// `feedPicture`, which keeps it per identity; a chat's through its contact's picture.
+    pub async fn recent_picture_fetch(&self, peer: &str) -> Result<()> {
+        if crate::store::feed_of(peer).is_some() {
+            self.feed_picture(peer).await.map(|_| ())
+        } else {
+            self.picture(peer).await.map(|_| ())
+        }
+    }
+
     /// `feedTimeline`: what the feed's window shows, from the store, without
     /// asking the hub: the cached posts, then the outbox's, with each file's
     /// download state. A key this device has no row for answers an empty
