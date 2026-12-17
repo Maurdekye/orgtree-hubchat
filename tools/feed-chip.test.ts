@@ -123,3 +123,18 @@ test("inside the chip: the small hexagon avatar at text size, the name drawn by 
   assert.equal(decl(tokRule, "position"), "absolute", "the token as written stays in the DOM, out of sight");
   assert.equal(decl(rules(css, ".fref .fmark.mdot"), "background"), "var(--faint)", "the grey dot of a mention that can't open");
 });
+
+// ---------------------------------------------------------------- the plain-text fallback (design 5.5)
+import { feedsAsText } from "../src/lib/feedRefs.ts";
+
+test("where no chip can be shown (a list preview), a mention reads as the feed's display name, else #slug", () => {
+  const feeds = [
+    { hub_id: "96f6f426-1c2b-4a5d-9e8f-0123456789ab", slug: "shop-app", name: "Shop app" },
+    { hub_id: "96f6f426-1c2b-4a5d-9e8f-0123456789ab", slug: "release-notes", name: null },
+  ];
+  assert.equal(feedsAsText("See @feed:96f6f426/shop-app and @feed:96f6f426/release-notes.", feeds), "See Shop app and #release-notes.");
+  assert.equal(feedsAsText("Also @feed:3e7a9b10/build and @feed:design", feeds), "Also #build and #design", "a feed this device doesn't have: #slug");
+  assert.equal(feedsAsText("a 12-digit @feed:96f6f4261c2b/shop-app", feeds), "a 12-digit Shop app");
+  assert.equal(feedsAsText("x@feed:96f6f426/shop-app stays", feeds), "x@feed:96f6f426/shop-app stays", "not a token: as written");
+  assert.equal(feedsAsText("no mentions here", feeds), "no mentions here");
+});
