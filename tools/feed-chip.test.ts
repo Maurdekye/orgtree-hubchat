@@ -67,9 +67,10 @@ test("the chip's outline: a stretched hexagon whose points have the hexagon's ow
   const css = read("src/styles/base.css");
   const on = rules(css, ".bubble a.oref.fref.on"), off = rules(css, ".bubble a.oref.fref.off");
   const onIn = rules(css, ".bubble a.oref.fref.on::before"), offIn = rules(css, ".bubble a.oref.fref.off::before");
+  const OUTER = ".46em 0, calc(100% - .46em) 0, 100% 50%, calc(100% - .46em) 100%, .46em 100%, 0 50%";
+  assert.equal(decl(on, "clip-path"), "polygon(" + OUTER + ")");
   for (const [name, body] of [["on", on], ["off", off]] as const) {
     assert.equal(decl(body, "height"), "1.6em", name);
-    assert.equal(decl(body, "clip-path"), "polygon(.46em 0, calc(100% - .46em) 0, 100% 50%, calc(100% - .46em) 100%, .46em 100%, 0 50%)", name);
     assert.equal(decl(body, "padding"), "0 .8em 0 .65em", name);
     assert.equal(decl(body, "font-size"), ".92em", name);
     assert.equal(decl(body, "display"), "inline-flex", name);
@@ -79,18 +80,24 @@ test("the chip's outline: a stretched hexagon whose points have the hexagon's ow
   // the point: .46em in, half of 1.6em up and down: each edge 60 degrees off the horizontal, 120 at the point
   const angle = 2 * Math.atan2(0.8, 0.46) * 180 / Math.PI;
   assert.ok(Math.abs(angle - 120) < 0.5, "corner " + angle.toFixed(2));
-  for (const [name, body] of [["on", onIn], ["off", offIn]] as const) {
-    assert.equal(decl(body, "inset"), "1px", name + ": a 1 px outline");
-    assert.equal(decl(body, "clip-path"), "polygon(.45em 0, calc(100% - .45em) 0, 100% 50%, calc(100% - .45em) 100%, .45em 100%, 0 50%)", name);
-  }
-  // colours: the feed tint when it opens (incoming and outgoing bubbles alike); neutral greys when it can't
-  // (the lead's question 2, option A pending: one class)
+  // open: the mockup's two stacked cuts, the outer showing 1px around the inner
+  assert.equal(decl(onIn, "inset"), "1px", "a 1 px outline");
+  assert.equal(decl(onIn, "clip-path"), "polygon(.45em 0, calc(100% - .45em) 0, 100% 50%, calc(100% - .45em) 100%, .45em 100%, 0 50%)");
   assert.equal(decl(on, "background"), "var(--k-feed)");
   assert.equal(decl(on, "color"), "var(--k-feed)");
   assert.equal(decl(onIn, "background"), "var(--k-feed-bg)");
-  assert.equal(decl(off, "background"), "var(--line)");
+  // can't open (K23): the same outline with NO fill, so whatever it sits on shows through: one ring, the outer cut
+  // minus the same inner cut (even-odd), in the line colour; --dim text; in an outgoing bubble both --out-dim
+  const INNER = "calc(1px + .45em) 1px, calc(100% - 1px - .45em) 1px, calc(100% - 1px) 50%, calc(100% - 1px - .45em) calc(100% - 1px), calc(1px + .45em) calc(100% - 1px), 1px 50%";
+  assert.equal(decl(off, "background"), "none");
+  assert.equal(decl(off, "clip-path"), "none");
   assert.equal(decl(off, "color"), "var(--dim)");
-  assert.equal(decl(offIn, "background"), "var(--panel-2)");
+  assert.equal(decl(offIn, "inset"), "0");
+  assert.equal(decl(offIn, "background"), "var(--line)");
+  assert.equal(decl(offIn, "clip-path"), "polygon(evenodd, " + OUTER + ", .46em 0, calc(1px + .45em) 1px, " + INNER + ", calc(1px + .45em) 1px, .46em 0)");
+  const outOff = rules(css, ".msg.out .bubble a.oref.fref.off"), outOffIn = rules(css, ".msg.out .bubble a.oref.fref.off::before");
+  assert.equal(decl(outOff, "color"), "var(--out-dim)");
+  assert.equal(decl(outOffIn, "background"), "var(--out-dim)");
   assert.equal(decl(on, "cursor"), "pointer");
   assert.equal(decl(off, "cursor"), "default");
   // the existing chip rules it must outweigh come before it in the file
