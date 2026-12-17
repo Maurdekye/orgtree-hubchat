@@ -1639,4 +1639,23 @@ mod open_tests {
         assert_eq!(seqs_of(&e, &key), ["1", "2", "3", "4", "5", "6", "7"]);
         e.shutdown();
     }
+
+    /// K48 (lead m6a5af2162917): the limit 0 subscribe goes only when resolve
+    /// says subscribed at the `rev` this device holds. On one that isn't,
+    /// subscribe would subscribe the account again; a moved `rev` is applied
+    /// first and nothing more is asked until the next open.
+    #[tokio::test]
+    async fn a_moved_rev_sends_no_edge_subscribe() {
+        let e = test_engine();
+        let mut moved = head(true, "subscribe", "3", "5");
+        moved["changes"] = json!("M3");
+        let (url, hub) = mock_hub(vec![(200, moved), (200, visit("p5"))]).await;
+        attach_hub(&e, &url, true);
+        let _key = subscribed(&e, &url, &[]);
+        e.feed_refresh(ID, "build").await.unwrap();
+        let lines: Vec<String> = hub.await.unwrap().iter().map(|s| s.line.split_whitespace().nth(1).unwrap_or("").split('?').next().unwrap_or("").to_owned()).collect();
+        assert_eq!(lines, ["/api/feeds/resolve", "/api/feeds/mark_read"].map(|l| l.to_owned()));
+        assert_eq!(e.store.feed_window(ID, "build", &e.me().address()).unwrap().unwrap().rev, "3", "the hub's state was applied");
+        e.shutdown();
+    }
 }
