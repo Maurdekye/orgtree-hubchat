@@ -1379,6 +1379,12 @@ impl Store {
         })
     }
 
+    /// Tests: keep `record` as the picture of a feed for `owner`, as `feedPicture` does.
+    #[cfg(test)]
+    pub(crate) fn keep_feed_picture_for_test(&self, owner: &str, hub_id: &str, slug: &str, record: &crate::pictures::PictureRecord) {
+        self.keep_feed_picture(owner, hub_id, slug, record, None, "2026-12-17T10:00:00.000Z").unwrap();
+    }
+
     /// Keep a verified picture (or a clear's record) the hub gave or took,
     /// at most 80 feeds' pictures as for threads, and move the feed's row
     /// to it unless the row already knows a later one. Returns whether the

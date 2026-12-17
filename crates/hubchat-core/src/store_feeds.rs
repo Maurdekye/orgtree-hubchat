@@ -1953,6 +1953,29 @@ mod tests {
         assert_eq!(rows[0].name, "#build");
     }
 
+    /// Hand-in 3 (K20): a feed row's picture in the recent lists is its row's word and the bytes the write
+    /// path keeps for this identity (`feedPicture`); a chat row's stays its contact's.
+    #[test]
+    fn a_recent_rows_picture_is_the_feeds_kept_picture_for_this_identity() {
+        let s = store();
+        s.hear_feed(HUB, ID, &feed("build", "off", true)).unwrap();
+        let key = feed_key(ID, "build");
+        assert_eq!(s.recent_picture_meta(ME, &key).unwrap(), None, "no picture yet");
+        let mut bytes = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut bytes, 1, 1);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            enc.write_header().unwrap().write_image_data(&[1, 2, 3, 255]).unwrap();
+        }
+        let record = crate::pictures::from_png(crate::pictures::next_revision(None).unwrap(), bytes, 1).unwrap();
+        s.keep_feed_picture_for_test(ME, ID, "build", &record);
+        assert_eq!(s.recent_picture_meta(ME, &key).unwrap().as_ref(), Some(&record.meta), "the row's word");
+        assert_eq!(s.recent_picture(ME, &key).unwrap().and_then(|r| r.data), record.data.clone(), "the kept bytes");
+        assert!(s.recent_picture("other.111111", &key).unwrap().is_none(), "kept per identity");
+        assert_eq!(s.recent_picture_meta(ME, "pat.4d5e6f").unwrap(), s.picture_meta("pat.4d5e6f").unwrap(), "a chat row's picture is its contact's");
+    }
+
     #[test]
     fn a_subscribed_row_sorts_by_its_newest_post_and_an_inspected_one_by_your_last_visit() {
         let s = store();
