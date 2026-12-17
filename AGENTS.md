@@ -1,6 +1,22 @@
 # Hubchat development invariants
 
 - Rules for changes: threads docs/threads.md, rich messages docs/rich-messages.md, sketches docs/sketches.md, reactions docs/reactions.md, client kinds docs/client-kinds.md, take a photo docs/take-a-photo.md, Android 17 LAN docs/android-local-network.md, secure hubs docs/secure-hubs.md.
+- 2026-12-17: The open feed (Hubchat 1.9.0, Mail hub feeds; B3). `FeedView.tsx` is a SIBLING of
+  `Conversation.tsx`, not a mode of it: both take `Timeline.tsx` (the fit, the jump button, the day and divider
+  rows), MessageView (a post drawn as a message through `lib/feedpost.ts`; a `feed` prop adds the sender line
+  and "Post removed", K24) and Composer (a `feed` prop). The timeline's scrollTop stays the follow-bottom
+  module's alone. The rules are pure in `lib/feedview.ts` (runs, the divider's load under itself, the up jump,
+  the texts). `api.feedOpen` means "the reader is looking now" and marks what it reads: call it only while the
+  window is read (the layouts' `reading`), once per return, never at a restore behind other windows (K35).
+  The chat's file components call through `lib/attops.ts` by the message's key, so a feed's files use the
+  same components (a chat's key makes exactly the calls it made before). FeedInfo reads the subscribers (a hub
+  call) on open and on your own state's changes only, never per feed event; its files are local. Feed and
+  thread pictures share one editor, `PictureModal`. A feed link, Web's `#/feed/<hub_id>/<slug>` and a tapped
+  notification open through `lib/feedopen.ts` (the core's openFeed by hub id; K19's words when it can't). A
+  feed that leaves the list closes its info panel and Android's feed screen. Layouts show a feed handed to
+  them by B2's `onOpenFeed`; Alt+Up/Down walks feeds too. [decided: user via feeds design rev 14 5.3,
+  clarifications K19, K24, K29, K33, K35, P3, K26; verified: tools/feed-view.test.ts, feed-post.test.ts,
+  feed-web-push.test.ts, feed-links.test.ts, tools/proof-feed-view.mjs]
 - 2026-12-17: Feeds outside the feed's own view (Hubchat 1.9.0, Mail hub feeds; B2). ONE hexagon
   geometry, `lib/hexagon.ts` (the mockup's polygon plus its 10-unit round-joined stroke, lying flat), drawn
   by every shape site: `.av.k-feed` (an SVG mask on its own `::after` layer and on the picture, never on
