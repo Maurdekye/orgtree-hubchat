@@ -1281,8 +1281,19 @@ impl Store {
     /// rebuild, reconciled at its end as after a reset (K40, K45), and the
     /// kept change position is forgotten.
     pub fn restart_delivery(&self, hub_id: &str, slug: &str, rebuild: bool) -> Result<()> {
-        let _ = crate::engine::engine_feeds::not_built;
-        Ok(())
+        self.with(|c| {
+            let tx = c.transaction()?;
+            tx.execute(
+                "UPDATE feeds SET delivery_cursor=CASE WHEN mode='subscribe' THEN '' ELSE NULL END, rebuild=(?3 AND mode='subscribe'),
+                   read_changes=CASE WHEN ?3 THEN NULL ELSE read_changes END
+                 WHERE hub_id=?1 AND slug=?2",
+                params![hub_id, slug, rebuild],
+            )?;
+            if rebuild {
+                tx.execute("UPDATE feed_posts SET rebuilt=0 WHERE hub_id=?1 AND slug=?2", [hub_id, slug])?;
+            }
+            tx.commit()
+        })
     }
 
     /// A read cursor's scope changed (409, A3): the older edge is unknown

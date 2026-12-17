@@ -23,8 +23,80 @@ impl Engine {
     /// over. `catch_up`: what came while this device was away (K33: one
     /// summary per feed).
     pub(crate) async fn drain_feed(&self, hub_id: &str, slug: &str, catch_up: bool) -> Result<()> {
-        let _ = crate::engine::engine_feeds::not_built;
-        Err(crate::engine::engine_feeds::not_built("drain"))
+        let key = crate::store::feed_key(hub_id, slug);
+        let Some((url, client, _)) = self.feed_route(hub_id)? else { return Ok(()) };
+        let me = self.me();
+        let addr = me.address();
+        let mut alerts = Vec::new();
+        let (mut changed, mut meta, mut full, mut restarted) = (false, false, false, false);
+        for _ in 0..DRAIN_PAGES {
+            let Some(w) = self.store().feed_window(hub_id, slug, &addr)? else { return Ok(()) };
+            if !w.subscribed || w.gone {
+                break;
+            }
+            let cursor = w.delivery_cursor.clone().unwrap_or_default();
+            match client.feed_delivery(me, hub_id, slug, &w.rev, &cursor, None).await? {
+                DeliveryAnswer::Page(p) => {
+                    let did = self.store().hear_delivery_page(hub_id, slug, &p, &addr)?;
+                    alerts.extend(did.alerts);
+                    changed |= did.changed;
+                    meta |= did.meta;
+                    if did.reset {
+                        full = true;
+                        continue;
+                    }
+                    full |= did.reconciled > 0;
+                    if !p.more {
+                        break;
+                    }
+                }
+                DeliveryAnswer::Stale => {
+                    if restarted {
+                        break;
+                    }
+                    restarted = true;
+                    match client.resolve_feed(me, hub_id, slug).await? {
+                        Resolved::Found(h) => {
+                            self.store().hear_feed_head(&url, hub_id, &h)?;
+                            self.store().restart_delivery(hub_id, slug, false)?;
+                            self.host.event(Event::Feeds);
+                        }
+                        Resolved::Gone => {
+                            self.feed_is_gone(hub_id, slug)?;
+                            return Ok(());
+                        }
+                        Resolved::Missing => break,
+                    }
+                }
+                DeliveryAnswer::Missing => break,
+                DeliveryAnswer::Gone => {
+                    self.feed_is_gone(hub_id, slug)?;
+                    return Ok(());
+                }
+            }
+        }
+        if meta {
+            if let Resolved::Found(h) = client.resolve_feed(me, hub_id, slug).await? {
+                self.store().hear_feed_head(&url, hub_id, &h)?;
+            }
+        }
+        if changed || full || meta {
+            self.host.event(Event::Feed { key: key.clone(), full });
+            self.host.event(Event::Feeds);
+        }
+        if let Some(last) = alerts.last() {
+            self.host.event(Event::FeedIncoming {
+                owner: addr,
+                key,
+                post_id: last.post_id.clone(),
+                from: last.from.clone(),
+                count: alerts.len() as u64,
+                preview: last.preview.clone(),
+                quiet: false,
+                catch_up,
+            });
+        }
+        Ok(())
     }
 
     /// The operator removed the feed (410): kept read-only, said once.
