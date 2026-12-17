@@ -377,8 +377,9 @@ impl Store {
     /// Cache posts of a feed this device has a row for. `Came::Read`: the hub
     /// marked them by returning them, so they are read here, and each that its
     /// pre-read flag (P5 `read: false`) says was unread is `was_unread`.
-    /// `Came::Delivery`: unread unless ours or already read here; a delivered
-    /// `read: false` never undoes a mark this device holds (P5). Text, files
+    /// `Came::Delivery`: unread unless ours, already read here or delivered
+    /// `read: true` (read on another device); a delivered `read: false` never
+    /// undoes a mark this device holds (P5). Text, files
     /// and reactions are the hub's newest word; a removed post stays removed.
     pub fn put_posts(&self, hub_id: &str, slug: &str, posts: &[HubFeedPost], came: Came, me: &str) -> Result<PutPosts> {
         self.with(|c| {
@@ -401,7 +402,8 @@ impl Store {
                 let was_read_here = had.map(|(read, _)| read).unwrap_or(false);
                 let (read, was_unread) = match came {
                     Came::Read => (true, !own && !was_read_here && p.read == Some(false)),
-                    Came::Delivery => (own || was_read_here, false),
+                    // P5: a delivered post carries the account's read state at that moment
+                    Came::Delivery => (own || was_read_here || p.read == Some(true), false),
                 };
                 if came == Came::Read && was_unread {
                     did.were_unread += 1;
