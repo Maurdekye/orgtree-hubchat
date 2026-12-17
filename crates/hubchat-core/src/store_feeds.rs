@@ -533,8 +533,13 @@ impl Store {
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
+            let at: std::collections::HashMap<String, usize> = posts.iter().enumerate().map(|(i, p)| (p.id.clone(), i)).collect();
+            // only the window's files (feed_files_by_post), not every file of the feed
             let mut fq = c.prepare(
-                "SELECT post_id, file_id, local_id, name, bytes, mime, source, local_path, state, error FROM feed_files WHERE hub_id=? AND slug=? ORDER BY post_id, position",
+                "SELECT ff.post_id, ff.file_id, ff.local_id, ff.name, ff.bytes, ff.mime, ff.source, ff.local_path, ff.state, ff.error
+                   FROM feed_posts p JOIN feeds f ON f.hub_id=p.hub_id AND f.slug=p.slug
+                   JOIN feed_files ff ON ff.hub_id=p.hub_id AND ff.slug=p.slug AND ff.post_id=p.id
+                  WHERE p.hub_id=?1 AND p.slug=?2 AND p.seq >= COALESCE(f.win_floor, 0) ORDER BY ff.post_id, ff.position",
             )?;
             let files = fq
                 .query_map([hub_id, slug], |r| {
@@ -556,8 +561,8 @@ impl Store {
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             for (post, f) in files {
-                if let Some(p) = posts.iter_mut().find(|p| p.id == post) {
-                    p.files.push(f);
+                if let Some(&i) = at.get(&post) {
+                    posts[i].files.push(f);
                 }
             }
             let quoted: Vec<(usize, String)> = posts.iter().enumerate().filter_map(|(i, p)| p.reply_to.clone().map(|r| (i, r))).collect();
@@ -579,9 +584,10 @@ impl Store {
         })
         .and_then(|mut posts| {
             // reactions queued to go out (B4's store_feeds_write.rs); `reactions` stays the hub's word
+            let at: std::collections::HashMap<String, usize> = posts.iter().enumerate().map(|(i, p)| (p.id.clone(), i)).collect();
             for (post, r) in self.feed_pending_reactions(hub_id, slug)? {
-                if let Some(p) = posts.iter_mut().find(|p| p.id == post) {
-                    p.pending_reactions.push(r);
+                if let Some(&i) = at.get(&post) {
+                    posts[i].pending_reactions.push(r);
                 }
             }
             Ok(posts)
@@ -825,6 +831,27 @@ mod tests {
         // the last URL of a hub: its feeds go with it
         s.remove_hub(OTHER).unwrap();
         assert_eq!(s.feeds(ME).unwrap().iter().map(|f| f.slug.as_str()).collect::<Vec<_>>(), ["build"]);
+    }
+
+    /// Each window post carries its own files in order; the window's floor
+    /// bounds what is read (lead review me5943e8f13fb, 2).
+    #[test]
+    fn the_windows_posts_carry_their_own_files_in_order() {
+        let s = store();
+        s.hear_feed(HUB, ID, &feed("build", "subscribe", true)).unwrap();
+        let with_files = |seq: u64, names: &[&str]| {
+            let mut p = post("build", seq, ORG, None);
+            p.files = names
+                .iter()
+                .map(|n| serde_json::from_value(serde_json::json!({ "id": format!("{n}-id"), "name": n, "bytes": "3" })).unwrap())
+                .collect();
+            p
+        };
+        s.put_posts(ID, "build", &[with_files(1, &["old.txt"]), with_files(2, &[]), with_files(3, &["b.png", "a.txt"])], Came::Delivery, ME).unwrap();
+        s.with(|c| c.execute("UPDATE feeds SET win_floor=2 WHERE hub_id=?1 AND slug='build'", [ID])).unwrap();
+        let posts = s.feed_posts(ID, "build", ME).unwrap();
+        let shown: Vec<(&str, Vec<&str>)> = posts.iter().map(|p| (p.seq.as_str(), p.files.iter().map(|f| f.name.as_str()).collect())).collect();
+        assert_eq!(shown, [("2", vec![]), ("3", vec!["b.png", "a.txt"])]);
     }
 
     /// Lead review of hand-in 1 (me5943e8f13fb, 3): a subscribed feed with no
