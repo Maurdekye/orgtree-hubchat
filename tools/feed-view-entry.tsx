@@ -26,9 +26,12 @@ async function run() {
   const checks: Check[] = [];
   const check = (name: string, ok: unknown, detail?: unknown) => { checks.push({ name, ok: !!ok, ...(ok ? {} : { detail }) }); };
   let pending: string | null = null, pendingLink: string | null = null;
+  // the store's event listener, so a step can deliver a core event (a post, a reaction) as the core would
+  let deliver: ((e: Parameters<Parameters<typeof api.onEvent>[0]>[0]) => void) | null = null;
   Object.assign(api, mockApi, {
     takePendingChat: async () => { const p = pending; pending = null; return p; },
     takePendingLink: async () => { const l = pendingLink; pendingLink = null; return l; },
+    onEvent: async (f: Parameters<typeof api.onEvent>[0]) => { deliver = f; return mockApi.onEvent(f); },
   });
   localStorage.clear(); sessionStorage.clear();
   const me = (await api.state()).me?.address ?? "";
@@ -60,6 +63,16 @@ async function run() {
   };
   const divider = () => { const d = view()?.querySelector<HTMLElement>(".feed-divider"); return d ? Number(d.dataset.unreadBehind) : 0; };
   const upJump = () => view()?.querySelector<HTMLElement>(".jump.up") ?? null;
+  // the feed's info: the header's info button on desktop, the header itself on Android; closed again as it opened
+  const openInfo = async () => {
+    if (!document.querySelector(".feed-info")) (platform === "android" ? view()?.querySelector<HTMLElement>(".appbar .who") : view()?.querySelector<HTMLElement>('.conv-head [aria-label="Feed info"]'))?.click();
+    await until(() => !!document.querySelector(".feed-info"), 3000);
+  };
+  const closeInfo = async () => {
+    const info = document.querySelector<HTMLElement>(".feed-info");
+    if (info) (platform === "android" ? document.querySelector<HTMLElement>('.appbar [aria-label="Back"]') : info.querySelector<HTMLElement>('[aria-label="Close"]'))?.click();
+    await settle();
+  };
 
   const steps: Record<string, () => Promise<unknown>> = {
     "subscribed-header": async () => {
@@ -99,6 +112,75 @@ async function run() {
       (platform === "android" ? document.querySelector<HTMLElement>('.appbar [aria-label="Back"]') : info?.querySelector<HTMLElement>('[aria-label="Close"]'))?.click();
       await settle();
       return { h, rows };
+    },
+    "info-subscribers": async () => {
+      // the contract: the subscribers are read when the panel opens and when your own state on the feed changes, not on
+      // every post, reaction or removal while it is open (one hub call each)
+      const calls: string[] = [];
+      const real = api.feedSubscribers;
+      api.feedSubscribers = (k: string, c?: string | null) => { calls.push(k); return real(k, c); };
+      const k = key("shop-app");
+      try {
+        await openInfo();
+        await until(() => !!document.querySelector(".feed-info .feed-subs .nc-row"), 3000);
+        const opened = calls.length;
+        for (let i = 0; i < 3; i++) { deliver?.({ type: "feed", key: k }); await sleep(150); }
+        await settle();
+        check("posts, reactions and removals while the panel is open read no subscribers (one read at the panel's open)", opened === 1 && calls.length === 1, { opened, after: calls.length });
+        await api.feedUnsubscribe(k);
+        await until(() => calls.length > 1, 3000); await settle();
+        const afterUnsub = calls.length;
+        const rows = document.querySelectorAll(".feed-info .feed-subs .nc-row").length;
+        await api.feedSubscribe(k);
+        await until(() => calls.length > afterUnsub, 3000); await settle();
+        const rows2 = document.querySelectorAll(".feed-info .feed-subs .nc-row").length;
+        check("unsubscribing and subscribing again read them once each, and the list follows (you leave it, then come back)", afterUnsub === 2 && calls.length === 3 && rows2 === rows + 1, { afterUnsub, calls: calls.length, rows, rows2 });
+        return { calls: calls.length };
+      } finally { api.feedSubscribers = real; await closeInfo(); }
+    },
+    "info-picture": async () => {
+      // design 5.3: the picture with a Change control, as the name has; the thread picture's editor (a file, the crop,
+      // Remove), through feedSetPicture; the picture itself in the section and in the hero
+      const k = key("shop-app");
+      const sets: { key: string; data: string | null; crop: unknown }[] = [];
+      const realSet = api.feedSetPicture, realPrev = api.picturePreview;
+      const cv = document.createElement("canvas"); cv.width = 80; cv.height = 60;
+      const g = cv.getContext("2d")!; g.fillStyle = "#3a7"; g.fillRect(0, 0, 80, 60); g.fillStyle = "#fff"; g.fillRect(20, 10, 30, 30);
+      const b64 = cv.toDataURL("image/png").split(",")[1];
+      api.picturePreview = async () => ({ data: b64, width: 80, height: 60 }) as Awaited<ReturnType<typeof api.picturePreview>>;
+      api.feedSetPicture = async (kk: string, data: string | null, crop?: unknown) => {
+        sets.push({ key: kk, data: data ? "png" : null, crop: crop ?? null });
+        return { revision: "2-shop-app", sha256: data ? "new" : null, width: 64, height: 64, bytes: data ? 900 : 0, data: data ? b64 : null } as Awaited<ReturnType<typeof api.feedSetPicture>>;
+      };
+      const dlg = () => document.querySelector<HTMLElement>(".tpic-body");
+      const btn = (label: string) => [...(dlg()?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((b) => b.textContent?.trim() === label) ?? null;
+      try {
+        await openInfo();
+        const info = () => document.querySelector<HTMLElement>(".feed-info");
+        await until(() => !!info()?.querySelector(".feed-picture img") && !!info()?.querySelector(".info-hero img"), 3000);
+        const secImg = info()?.querySelector<HTMLImageElement>(".feed-picture img"), heroImg = info()?.querySelector<HTMLImageElement>(".info-hero img");
+        check("the Picture section shows the feed's picture, and the hero too (not 'Set' or 'None')", !!secImg?.src.startsWith("data:image/png;base64,") && !!heroImg?.src.startsWith("data:image/png;base64,") && !/^(Set|None)$/.test(info()?.querySelector(".feed-picture .addrbox span")?.textContent ?? ""), { sec: secImg?.src.slice(0, 30), hero: heroImg?.src.slice(0, 30), text: info()?.querySelector(".feed-picture")?.textContent });
+        [...(info()?.querySelectorAll<HTMLElement>(".feed-picture button") ?? [])].find((b) => b.textContent === "Change")?.click();
+        await until(() => !!dlg(), 2000);
+        check("Change opens the picture editor: Choose new image, and Remove for a feed that has one", !!btn("Choose new image") && !!btn("Remove"), dlg()?.textContent);
+        const input = dlg()?.querySelector<HTMLInputElement>('input[type="file"]');
+        const blob = await new Promise<Blob>((r) => cv.toBlob((x) => r(x!), "image/png"));
+        if (input) { const dt = new DataTransfer(); dt.items.add(new File([blob], "pic.png", { type: "image/png" })); input.files = dt.files; input.dispatchEvent(new Event("change", { bubbles: true })); }
+        await until(() => !!btn("Save picture") && !!dlg()?.querySelector(".tpic-preview-box img"), 3000);
+        btn("Save picture")?.click();
+        await until(() => sets.length > 0 && !dlg(), 3000);
+        check("a chosen file shows its crop, and Save picture sets it through feedSetPicture with the crop; the editor closes", sets.length === 1 && sets[0].key === k && sets[0].data === "png" && !!sets[0].crop && !dlg(), { sets, open: !!dlg() });
+        [...(info()?.querySelectorAll<HTMLElement>(".feed-picture button") ?? [])].find((b) => b.textContent === "Change")?.click();
+        await until(() => !!btn("Remove"), 2000);
+        btn("Remove")?.click();
+        await until(() => sets.length > 1 && !dlg(), 3000);
+        check("Remove clears it: feedSetPicture with null", sets.length === 2 && sets[1].key === k && sets[1].data === null && !dlg(), { sets, open: !!dlg() });
+        return { sets };
+      } finally {
+        api.feedSetPicture = realSet; api.picturePreview = realPrev;
+        if (dlg()) btn("Cancel")?.click();
+        await closeInfo();
+      }
     },
     "feed-menu": async () => {
       // Android: the app bar's menu is the feed's (desktop has none: its header carries the buttons)
