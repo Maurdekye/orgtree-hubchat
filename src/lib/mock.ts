@@ -35,6 +35,7 @@ import { contactOf as chatContact, threadOf } from "./chatkey";
 import { cardStates } from "./questions";
 import { repliesTo, replyIds } from "./replies";
 import { photoName } from "./photo";
+import { mockFeeds, MOCK_FEEDS_HUB_ID } from "./mockFeeds";
 
 const params = new URLSearchParams(location.search);
 const intent = { link: "", peer: "" };
@@ -101,7 +102,10 @@ const st: State = {
 
 function seedHubs(): HubStatus[] {
   return [
-    { url: OFFICE, name: "office", state: "connected", error: null, retry_at_ms: null, max_attachment_bytes: GB, features: ["v2", "threads", "thread_pictures", "reactions"], version: "2.9.0" },
+    // feeds (Mail hub 2.11.0; ./mockFeeds): ?feeds=0 leaves them out
+    params.get("feeds") === "0"
+      ? { url: OFFICE, name: "office", state: "connected", error: null, retry_at_ms: null, max_attachment_bytes: GB, features: ["v2", "threads", "thread_pictures", "reactions"], version: "2.9.0", hub_id: MOCK_FEEDS_HUB_ID }
+      : { url: OFFICE, name: "office", state: "connected", error: null, retry_at_ms: null, max_attachment_bytes: GB, features: ["v2", "threads", "thread_pictures", "reactions", "feeds"], version: "2.11.0", hub_id: MOCK_FEEDS_HUB_ID, max_feed_history: 256 },
     params.get("lab") === "up"
       ? { url: LAB, name: "lab", state: "connected", error: null, retry_at_ms: null, max_attachment_bytes: 25 * 1048576, features: [] }
       : { url: LAB, name: "lab", state: "disconnected", error: "connection refused (os error 10061)", retry_at_ms: now() + 14000, max_attachment_bytes: 25 * 1048576, features: [] },
@@ -688,7 +692,11 @@ let mockOwnLockdown: string[] = [];
 /** The threads made in this run (docs/threads.md). */
 const mockThreads: Thread[] = [];
 
+/** Feeds on the office hub (./mockFeeds). */
+const feedMock = mockFeeds({ params, emit, me: () => st.me?.address ?? null, hubs: () => st.hubs, office: OFFICE, now });
+
 export const mockApi: Api = {
+  ...feedMock.api,
   // an identity arrived (any way): nothing is lost any more
   state: async () => { if (st.me) st.key_lost = null; return clone(st); },
   retryKey: async () => {

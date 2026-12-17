@@ -9,6 +9,8 @@ const cache = new Map<string, string>();
 const pending = new Map<string, Promise<string | null>>();
 const threadCache = new Map<string, string>();
 const threadPending = new Map<string, Promise<string | null>>();
+const feedCache = new Map<string, string>();
+const feedPending = new Map<string, Promise<string | null>>();
 let cacheOwner: string | null = null;
 function scope(owner: string | null) {
   if (cacheOwner !== owner) {
@@ -17,6 +19,8 @@ function scope(owner: string | null) {
     pending.clear();
     threadCache.clear();
     threadPending.clear();
+    feedCache.clear();
+    feedPending.clear();
   }
 }
 export function usePicture(peer: string | undefined, meta: PictureMeta | null | undefined): string | null {
@@ -103,4 +107,39 @@ export function useThreadPicture(
     return () => { live = false; };
   }, [key, contact, thread, revision, hash, owner, hubs]);
   return cached ?? (key && shown?.key === key ? shown.src : null);
+}
+
+/** A feed picture's src (Mail hub 2.11.0 feeds; feeds-data-model.md), like useThreadPicture: `api.feedPicture(key)`
+ *  underneath, for any feed on a connected hub with feeds (listed or not), cached per identity, feed key, revision and
+ *  hash, and asked again when the picture's revision changes or a hub with feeds comes or goes. */
+export function useFeedPicture(key: string | null | undefined, meta: PictureMeta | null | undefined): string | null {
+  const snap = useSnap();
+  const owner = snap.state?.me?.address ?? null;
+  const revision = meta?.revision;
+  const hash = meta?.sha256;
+  const hubs = pictureHubsKey(snap.state?.hubs, "feeds");
+  const ck = owner && key && revision && hash ? JSON.stringify([owner, key, revision, hash]) : null;
+  const [shown, setShown] = useState<{ key: string; src: string } | null>(null);
+  scope(owner);
+  const cached = ck ? feedCache.get(ck) ?? null : null;
+  useEffect(() => {
+    let live = true;
+    if (!ck || !key) return;
+    if (feedCache.has(ck)) { setShown({ key: ck, src: feedCache.get(ck)! }); return; }
+    let promise = feedPending.get(ck);
+    if (!promise) {
+      promise = api.feedPicture(key).then(p => {
+        if (!p?.data || p.revision !== revision || p.sha256 !== hash || getSnap().state?.me?.address !== owner) return null;
+        const src = "data:image/png;base64," + p.data;
+        scope(owner);
+        feedCache.set(ck, src);
+        while (feedCache.size > 80) feedCache.delete(feedCache.keys().next().value!);
+        return src;
+      }, () => null).finally(() => { if (feedPending.get(ck) === promise) feedPending.delete(ck); });
+      feedPending.set(ck, promise);
+    }
+    promise.then(src => { if (live && src && getSnap().state?.me?.address === owner) setShown({ key: ck, src }); });
+    return () => { live = false; };
+  }, [ck, key, revision, hash, owner, hubs]);
+  return cached ?? (ck && shown?.key === ck ? shown.src : null);
 }

@@ -7,7 +7,7 @@ import { typingTracker } from "./typing";
 export { TYPING_WINDOW_MS } from "./typing";
 import { forgetDraftAnswers } from "./answers";
 import { forgetSketches } from "./sketch";
-import { api, type ChatSummary, type Contact, type HcEvent, type Message, type NewOutgoing, type OlderPage, type SendRoute, type State, type Thread, type TransferView } from "../api";
+import { api, type ChatSummary, type Contact, type Feed, type FeedTimeline, type HcEvent, type Message, type NewOutgoing, type OlderPage, type SendRoute, type State, type Thread, type TransferView } from "../api";
 import {
   beginSendDraftCaptures,
   clearAllOutgoingDraftCaptures,
@@ -43,9 +43,14 @@ export interface Snap {
   /** `threads` has loaded once for this identity: only then does a thread's chat key that is not in it mean a thread
    *  none of our hubs holds any more (history only), and not one that has not been read yet. */
   threadsReady: boolean;
+  /** Every feed in this device's list (Mail hub 2.11.0 feeds; team model feeds-data-model.md rev 2), all hubs. The SAME
+   *  list until a re-read finds something changed (`refreshFeeds`). */
+  feeds: Feed[];
+  /** `feeds` has loaded once for this identity. */
+  feedsReady: boolean;
 }
 
-let snap: Snap = { ready: false, error: null, state: null, chats: [], directory: [], byAddr: new Map(), onboarding: false, drafts: {}, chatsReady: false, threads: [], threadsReady: false };
+let snap: Snap = { ready: false, error: null, state: null, chats: [], directory: [], byAddr: new Map(), onboarding: false, drafts: {}, chatsReady: false, threads: [], threadsReady: false, feeds: [], feedsReady: false };
 const subs = new Set<() => void>();
 function set(p: Partial<Snap>) { snap = { ...snap, ...p }; subs.forEach((f) => f()); }
 const subscribe = (f: () => void) => { subs.add(f); return () => { subs.delete(f); }; };
@@ -108,25 +113,35 @@ export async function refreshThreads(): Promise<void> {
     void releaseGone();
   } catch (e) { console.warn("hc_threads", e); }
 }
+/** The feeds (feeds-data-model.md). A re-read that found nothing changed keeps the list it had. */
+export async function refreshFeeds(): Promise<void> {
+  if (!snap.state?.me) return;
+  try {
+    const feeds = await api.feeds();
+    if (snap.feedsReady && JSON.stringify(feeds) === JSON.stringify(snap.feeds)) return;
+    set({ feeds, feedsReady: true });
+  } catch (e) { console.warn("hc_feeds", e); }
+}
 export async function refreshAll(): Promise<void> {
   await refreshState();
-  await Promise.all([refreshChats(), refreshDirectory(), refreshTransfers(), refreshThreads()]);
+  await Promise.all([refreshChats(), refreshDirectory(), refreshTransfers(), refreshThreads(), refreshFeeds()]);
 }
 
 /** Coalesce bursts of events into one re-read per kind. */
-const pending = { state: false, chats: false, dir: false, transfers: false, threads: false };
+const pending = { state: false, chats: false, dir: false, transfers: false, threads: false, feeds: false };
 let timer: ReturnType<typeof setTimeout> | null = null;
 function schedule(k: keyof typeof pending) {
   pending[k] = true;
   if (timer) return;
   timer = setTimeout(() => {
     timer = null;
-    const p = { ...pending }; pending.state = pending.chats = pending.dir = pending.transfers = pending.threads = false;
+    const p = { ...pending }; pending.state = pending.chats = pending.dir = pending.transfers = pending.threads = pending.feeds = false;
     if (p.state) void refreshState();
     if (p.chats) void refreshChats();
     if (p.dir) void refreshDirectory();
     if (p.transfers) void refreshTransfers();
     if (p.threads) void refreshThreads();
+    if (p.feeds) void refreshFeeds();
   }, 40);
 }
 
@@ -152,6 +167,37 @@ export function dropMessageLocal(peer: string, id: string) {
   dropSubs.get(peer)?.forEach((f) => f(id));
 }
 function chatChanged(peer: string, full = false) { chatSubs.get(peer)?.forEach((f) => f(full)); }
+
+// ------------------------------------------------------- per-feed changes
+const feedSubs = new Map<string, Set<(full: boolean) => void>>();
+/** `f(full)` on every `feed` event for `key` (a feed's window: feeds-data-model.md). */
+export function onFeedChange(key: string, f: (full: boolean) => void): () => void {
+  let s = feedSubs.get(key); if (!s) feedSubs.set(key, (s = new Set()));
+  s.add(f);
+  return () => { s!.delete(f); };
+}
+function feedChanged(key: string, full = false) { feedSubs.get(key)?.forEach((f) => f(full)); }
+
+/** A feed's window as the core holds it (`api.feedTimeline`), re-read on every `feed` event for its key. Null until the
+ *  first read for this key answers (the same null every render: AGENTS.md 2026-10-16), and for no key. An answer that
+ *  changed nothing keeps the object it had. Reading it asks no hub and marks nothing: opening the window
+ *  (`api.feedOpen`) and the loads are the caller's. */
+export function useFeedTimeline(key: string | null): FeedTimeline | null {
+  const [t, setT] = useState<{ key: string; tl: FeedTimeline } | null>(null);
+  const [tick, setTick] = useState(0);
+  useEffect(() => key ? onFeedChange(key, () => setTick((n) => n + 1)) : undefined, [key]);
+  useEffect(() => {
+    if (!key) return;
+    let live = true;
+    const owner = getSnap().state?.me?.address ?? null;
+    api.feedTimeline(key).then((tl) => {
+      if (!live || (getSnap().state?.me?.address ?? null) !== owner) return;
+      setT((had) => had?.key === key && JSON.stringify(had.tl) === JSON.stringify(tl) ? had : { key, tl });
+    }, (e) => console.warn("hc_feed_timeline", e));
+    return () => { live = false; };
+  }, [key, tick]);
+  return key && t?.key === key ? t.tl : null;
+}
 
 /** Where a chat's messages go (the hub picker), re-read when the chat, the
  *  hubs or the directory change. */
@@ -564,7 +610,7 @@ export async function reloadAfterSwitch(): Promise<void> {
   transfers.clear(); tsubs.forEach((f) => f());
   active.clear(); activeChanged();
   typing.clear();
-  set({ chats: [], directory: [], byAddr: new Map(), drafts: {}, onboarding: false, chatsReady: false, threads: [], threadsReady: false });
+  set({ chats: [], directory: [], byAddr: new Map(), drafts: {}, onboarding: false, chatsReady: false, threads: [], threadsReady: false, feeds: [], feedsReady: false });
   await refreshAll();
 }
 export function noteDraft(peer: string, body: string) {
@@ -608,9 +654,9 @@ function onEvent(e: HcEvent) {
     case "incoming": typingEnded(e.peer); schedule("chats"); chatChanged(e.peer); break;
     case "file_lifecycle": schedule("state"); schedule("transfers"); break;
     // a hub that connects brings its threads, one that goes takes them: the list follows either
-    case "hub": schedule("state"); schedule("transfers"); schedule("threads"); break;
+    case "hub": schedule("state"); schedule("transfers"); schedule("threads"); schedule("feeds"); break;
     case "directory": schedule("dir"); schedule("state"); break;
-    case "attached": schedule("state"); schedule("chats"); schedule("dir"); schedule("transfers"); schedule("threads"); break;
+    case "attached": schedule("state"); schedule("chats"); schedule("dir"); schedule("transfers"); schedule("threads"); schedule("feeds"); feedSubs.forEach((_, k) => feedChanged(k, true)); break;
     case "typing": noteTyping(e.peer); break;
     case "status": schedule("state"); break;
     case "profile": schedule("state"); break;
@@ -621,6 +667,11 @@ function onEvent(e: HcEvent) {
       schedule("threads");
       break;
     case "reaction": break;
+    // feeds (feeds-data-model.md): the list, one feed's window; the notification surfaces and chips listen themselves
+    case "feeds": schedule("feeds"); break;
+    case "feed": feedChanged(e.key, !!e.full); break;
+    case "feed_gone": schedule("feeds"); feedChanged(e.key, true); break;
+    case "feed_incoming": case "feed_refs": break;
     case "reaction_failed": toast(e.reason); break;
     case "transfer":
       transfers.set(e.local_id, { done: e.done, total: e.total, upload: e.upload, message_id: e.message_id });
@@ -641,6 +692,6 @@ export async function startStore(): Promise<void> {
   try { await api.onEvent(onEvent); } catch (e) { console.warn("hc events", e); }
   await refreshState();
   if (snap.state && !snap.state.me) set({ onboarding: true });
-  await Promise.all([refreshChats(), refreshDirectory(), refreshTransfers(), refreshThreads()]);
+  await Promise.all([refreshChats(), refreshDirectory(), refreshTransfers(), refreshThreads(), refreshFeeds()]);
   set({ ready: true });
 }

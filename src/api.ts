@@ -100,6 +100,12 @@ export interface HubStatus {
   token_hint?: string | null;
   /** Structured `hub_token_*` error code while in `token_required`. */
   token_error?: string | null;
+  /** The hub's own stable id from /healthz (feeds: Mail hub 2.11.0). Kept per URL once the hub has answered; absent:
+   *  never answered, or a hub before it. Feeds and feed mentions name the hub by it (src/lib/feedkey.ts). */
+  hub_id?: string | null;
+  /** The largest page of posts the hub accepts (Mail hub 2.11.0 `max_feed_history`); null: unknown. Feeds need "feeds"
+   *  in `features`. */
+  max_feed_history?: number | null;
 }
 
 /** What one step back through a chat's hub history did (lazy history). */
@@ -595,6 +601,227 @@ export interface Devices {
   devices: DeviceEntry[];
 }
 
+// ------------------------------------------------------------------ feeds
+// Mail hub feeds (Hubchat 1.9.0, Mail hub 2.11.0 feature `feeds`): the team's data model, feeds-data-model.md rev 2.
+// The core keeps every hub cursor, `op` and Idempotency-Key; the UI asks for actions. Only feedOpen, feedLoadOlder,
+// feedLoadUnread, feedJump, feedShowSkipped and feedReveal (which read through the hub's `read`, marking what they
+// return) and feedShown mark anything read: call them only for posts shown or about to be shown.
+
+/** The last post a feed row shows ("sender: text", and the time). */
+export interface FeedLast {
+  post_id: string;
+  /** The sender's hub address (the row shows the directory's name for it, else the address). */
+  from: string;
+  /** One-line preview of the text (a file-only post: empty; `files` says how many). */
+  preview: string;
+  files: number;
+  at: string;
+  /** Its author removed it: the row reads "removed". */
+  removed: boolean;
+  outgoing: boolean;
+}
+
+export type FeedState = "inspecting" | "subscribed";
+
+/** One feed in this device's list (design 5.1): a row among the contacts. Its key is `#<hub_id>/<slug>` (lib/feedkey.ts). */
+export interface Feed {
+  key: string;
+  /** The URL Hubchat routes it through (HubStatus.url): one row per hub id, however many saved URLs reach that hub. */
+  hub: string;
+  hub_id: string;
+  slug: string;
+  /** Display name; null: none (show `#slug`). Masked to null when its setter is filtered for us (K15). */
+  name: string | null;
+  name_by: string | null;
+  name_at: string | null;
+  /** Picture metadata (bytes through `feedPicture` / `useFeedPicture`); null: none. */
+  picture: PictureMeta | null;
+  picture_by: string | null;
+  picture_at: string | null;
+  state: FeedState;
+  /** On the hub's list for this account (all its devices). */
+  listed: boolean;
+  /** Unread posts: SUBSCRIBED feeds only, always 0 while inspecting. Exact however many (design 5.3). */
+  unread: number;
+  /** Sort time. Subscribed: its newest post. Inspecting: when you last opened and read it (the visit time, also for a
+   *  feed opened just now with no post). Null: never. */
+  sort_at: string | null;
+  /** Subscribed: the newest post. Inspecting: the last post you saw, as you left it. Null: none yet. */
+  last: FeedLast | null;
+  /** `@feed:<h>/<slug>` (K18). */
+  mention: string;
+  /** `hubchat://feed?hub=<hub_id>&feed=<slug>` (Hubchat Web copies its own `#/feed/...` form). */
+  link: string;
+  /** Confirmed in the create step, not on the hub yet: the first post creates it. Only while its window is open. */
+  pending_create: boolean;
+  /** The hub's operator removed it (410 / `gone`): kept read-only with what this device has; nothing can be sent, and
+   *  Remove from list still works. Its mention chips show "can't open". */
+  gone: boolean;
+  /** Why the feed controls are off now (the hub has no `feeds`, is disabled or isn't connected); null: usable. */
+  unavailable: string | null;
+}
+
+/** A file on a feed post, shaped like `Attachment` so the chat's file components can be reused. Download, open and
+ *  upload are the write path's. */
+export interface FeedFile {
+  /** The hub's file id (null on an own post's file not uploaded yet). */
+  id: string | null;
+  /** This device's id for it: transfers and `transfer` events name it. */
+  local_id: string;
+  name: string;
+  bytes: number;
+  mime: string | null;
+  /** Own post: the local file it was picked from (shown before upload, as in chats). */
+  source: string | null;
+  local_path: string | null;
+  /** As Attachment.state: pending | uploading | uploaded | remote | downloading | done | failed | cancelled | expired. */
+  state: string;
+  error: string | null;
+  download?: DownloadStatus | null;
+}
+
+/** One emoji on a post with who reacted (visible actors only, filtered by our blocks: P4, P5). */
+export interface FeedReaction {
+  emoji: string;
+  count: number;
+  /** Hub addresses of the visible actors. */
+  actors: string[];
+  mine: boolean;
+}
+
+/** What a reply quotes. */
+export interface FeedQuote {
+  id: string;
+  /** Its sequence number when known (which stretch it is in); null: unknown. */
+  seq: string | null;
+  /** Null: the post can't be shown to us (removed, filtered, or not loaded): an unavailable quote without text or sender. */
+  from: string | null;
+  preview: string | null;
+}
+
+export interface FeedPost {
+  id: string;
+  /** The feed's key. */
+  key: string;
+  /** The hub's per-feed sequence number (decimal string). */
+  seq: string;
+  from: string;
+  /** The hub's public owner reference (tells a reused address apart). */
+  author_ref: string;
+  /** From us (our address on that hub). */
+  outgoing: boolean;
+  at: string;
+  /** The text. A long post (P1) has only its first 20,000 characters here, with `body_bytes` set: `feedBody` fetches it all. */
+  body: string;
+  body_bytes?: number | null;
+  reply_to: string | null;
+  quote?: FeedQuote | null;
+  files: FeedFile[];
+  reactions: FeedReaction[];
+  /** Locally queued reactions waiting to go out (write path). */
+  pending_reactions?: { emoji: string; op: "add" | "remove" }[];
+  /** Removed by its author: a "removed" line in its place, without text, files or reactions. */
+  removed: boolean;
+  /** Unread on this device: delivered and not shown here yet. Counted in `Feed.unread`. */
+  unread: boolean;
+  /** It was unread for you when this device first loaded or showed it (the hub's pre-read flag on a read page, or a
+   *  delivered post marked by `feedShown`). Kept until the feed is opened again. "N unread since you last looked" counts
+   *  `was_unread || unread`. A delivered post not yet shown: unread true, was_unread false; once shown: false, true. */
+  was_unread: boolean;
+  /** Own post not on the hub yet (write path); absent: on the hub. */
+  state?: "queued" | "sending" | "failed";
+  error?: string | null;
+  /** The posts just older than this one were skipped by a jump (you had read them): the dashed "Earlier posts you've
+   *  read · Show" line stands above this post, and `feedShowSkipped(key, id)` fills them in. */
+  skipped_above?: boolean;
+}
+
+/** What a feed's window shows, as the core holds it; cursors stay in the core. The window always ends at the newest post
+ *  the core knows (delivery when subscribed; the newest page read on open when inspecting): there is no "load newer". */
+export interface FeedTimeline {
+  key: string;
+  /** Loaded posts, oldest first; several stretches when a jump skipped read posts (`skipped_above`). */
+  posts: FeedPost[];
+  /** Retained posts older than the oldest loaded one (the hub's shared, unfiltered `more`: paging back can show fewer). */
+  older: number;
+  /** Your unread posts not loaded, across every gap: the divider's and the jump button's number. 0: no divider, no button. */
+  unread_behind: number;
+  /** The next unread posts aren't right behind the loaded ones (the hub's `unread_cursor`): the divider or jump skips read posts. */
+  unread_skips: boolean;
+  /** A load is running (the first read on open, a page, a jump). */
+  loading: boolean;
+  /** The last load failed: its reason (a refusal, unreachable, an older hub). */
+  error: string | null;
+}
+
+/** What one load did. */
+export interface FeedLoaded {
+  /** Posts new to this window. */
+  added: number;
+  /** Of those, the ones that were unread before (they are read now). */
+  were_unread: number;
+  /** feedJump: the oldest unread post loaded. feedReveal: the post itself. Null: nothing to land on. */
+  land?: string | null;
+}
+
+/** A feed found by `findFeeds`. Hits come only from hubs that answered the search just now (the others are in
+ *  `FeedSearch.unavailable`), so a hit is always usable. */
+export interface FeedHit {
+  key: string;
+  hub: string;
+  hub_id: string;
+  slug: string;
+  name: string | null;
+  picture: PictureMeta | null;
+  /** In this device's list (then `state` is ours). */
+  listed: boolean;
+  state: FeedState;
+  mention: string;
+}
+export interface FeedSearch {
+  /** Yours first (in your list), then the other feeds on your hubs; each hub's in slug order. */
+  hits: FeedHit[];
+  unavailable: { hub: string; reason: string }[];
+}
+
+/** What opening a slug on a hub found (`resolveFeed`, `openFeed`). */
+export type FeedOpened =
+  | { result: "opened"; feed: Feed }
+  | { result: "missing" }
+  /** Removed by the hub's operator; the slug stays reserved. */
+  | { result: "gone" }
+  | { result: "unavailable"; reason: string };
+
+/** A mention resolved for a chip (`feedRefs`). */
+export interface FeedRef {
+  /** The mention as asked. */
+  mention: string;
+  status: "found" | "missing" | "gone" | "unreachable" | "ambiguous";
+  /** Set when found or gone. */
+  key: string | null;
+  hub: string | null;
+  name: string | null;
+  picture: PictureMeta | null;
+  /** For every status but found: the hover's reason. */
+  reason: string | null;
+}
+
+export interface FeedSubscriber { address: string; author_ref: string }
+export interface FeedSubscribers { rows: FeedSubscriber[]; count: number; next: string | null }
+
+/** The info panel's files: stored posts with files, newest first. */
+export interface FeedFilesPage { posts: FeedPost[]; next: string | null }
+
+/** A post to send (write path; provisional for its owner). */
+export interface NewFeedPost {
+  /** Our own id (newId()): a retry is the same post. */
+  id: string;
+  key: string;
+  body: string;
+  reply_to?: string | null;
+  attachments: NewAttachment[];
+}
+
 export type HcEvent =
   | { type: "file_lifecycle" }
   | { type: "chat"; peer: string }
@@ -626,7 +853,22 @@ export type HcEvent =
   | { type: "reaction"; owner: string; peer: string; message_id: string; of?: string; actor: string; emoji: string; quiet: boolean }
   | { type: "reaction_failed"; peer: string; message_id: string; reason: string }
   | { type: "preparing"; message_id: string; peer: string; name: string; done: number; total: number }
-  | { type: "transfer"; local_id: string; message_id: string; upload: boolean; done: number; total: number };
+  /** Upload or download progress. `feed`: a feed file's (the feed key; `message_id` is then the post id). */
+  | { type: "transfer"; local_id: string; message_id: string; upload: boolean; done: number; total: number; feed?: string }
+  /** The feed list changed: a feed joined or left, or its state, name, picture, unread count or last post changed. */
+  | { type: "feeds" }
+  /** A feed's posts or numbers changed (delivery, a load, a removal, reactions): re-read `feedTimeline(key)`. `full`:
+   *  rows may have changed anywhere (a reset or rebuild), not only at the edges. */
+  | { type: "feed"; key: string; full?: boolean }
+  /** New posts in a subscribed feed that may notify (the shell decides by the notification settings, DND and what is on
+   *  screen). `from`: the newest post's sender. `count` > 1: one summary ("12 new in #shop-app"). `catch_up`: what came
+   *  while Hubchat was off (at most one per feed). Never for own posts, reactions, removals, names, pictures, mentions or
+   *  a subscribe's backlog. */
+  | { type: "feed_incoming"; owner: string; key: string; post_id: string; from: string; count: number; preview: string; quiet: boolean; catch_up: boolean }
+  /** The hub's operator removed the feed. Said once. */
+  | { type: "feed_gone"; key: string }
+  /** An answer `feedRefs` gave changed (a feed appeared, went or was renamed): re-ask for the chips on screen. */
+  | { type: "feed_refs" };
 
 /** What hc_link_start (new device) and hc_link_offer (signed-in device)
  *  return: the one-time code, its QR text and the hub it goes through. */
@@ -812,6 +1054,71 @@ export const makeApi = ({ invoke, listen, mediaUrl }: Transport) => ({
   setThreadPicture: (contact: string, thread: string, of: string | null, data: string | null, crop?: PictureCrop) =>
     invoke<PictureRecord>("hc_set_thread_picture", { contact, thread, of, data, crop: crop ?? null }),
   /** Hide a DM from the chat list, keeping every message and file. */
+  // Feeds (Mail hub 2.11.0; feeds-data-model.md rev 2). A feed's `key` is `#<hub_id>/<slug>` (lib/feedkey.ts); `hub` is a
+  // HubStatus.url. Drafts are the ordinary draft/setDraft with the feed key; uiState takes a feed key as its chat.
+  /** Every feed in this device's list, all hubs. */
+  feeds: () => invoke<Feed[]>("hc_feeds"),
+  /** Search every hub of ours with feeds by slug or display-name prefix (K12); `q` empty: each hub's first page. */
+  findFeeds: (q: string) => invoke<FeedSearch>("hc_find_feeds", { q }),
+  /** Look a slug up on one hub without adding it to the list (the create step's "open that feed instead"). Creates nothing. */
+  resolveFeed: (hub: string, slug: string) => invoke<FeedOpened>("hc_resolve_feed", { hub, slug }),
+  /** Open a feed (New chat, a chip, a link): it joins the list as inspected on all your devices, never subscribed.
+   *  `create`: the create step's Confirm; a slug that doesn't exist opens as `pending_create`, nothing goes to the hub. */
+  openFeed: (hub: string, slug: string, create = false) => invoke<FeedOpened>("hc_open_feed", { hub, slug, create }),
+  /** Resolve mention chips in one batch (`via`: the hub URL that carried the message, for the bare `@feed:<slug>`). Cached
+   *  by the core for the window's life; a changed answer emits `feed_refs`. Never creates a feed or connects to a hub. */
+  feedRefs: (refs: { mention: string; via?: string | null }[]) => invoke<FeedRef[]>("hc_feed_refs", { refs }),
+  /** What the feed's window shows, from the store, without asking the hub. */
+  feedTimeline: (key: string) => invoke<FeedTimeline>("hc_feed_timeline", { key }),
+  /** The window opened or came back: answers at once, reads the newest page through `read` when it isn't current (that
+   *  marks what it returns), and emits `feed` events. */
+  feedOpen: (key: string) => invoke<FeedTimeline>("hc_feed_open", { key }),
+  /** One page back from the oldest loaded post (trimmed posts first, from the store; then the hub). Marks what it loads. */
+  feedLoadOlder: (key: string) => invoke<FeedLoaded>("hc_feed_load_older", { key }),
+  /** The divider: the next page of unread posts under it, skipping read posts when `unread_skips`. Marks what it loads. */
+  feedLoadUnread: (key: string) => invoke<FeedLoaded>("hc_feed_load_unread", { key }),
+  /** The jump button: the next unread block, a page at a time, at most 256 posts a press; `land` is its oldest unread post
+   *  loaded. Everything it loads is read. */
+  feedJump: (key: string) => invoke<FeedLoaded>("hc_feed_jump", { key }),
+  /** "Earlier posts you've read · Show": fill the stretch above post `above` (marks what it loads). */
+  feedShowSkipped: (key: string, above: string) => invoke<FeedLoaded>("hc_feed_show_skipped", { key, above }),
+  /** A quote's target that isn't loaded: load until `id` is (bounded); `land` is the post, or null. Marks what it loads. */
+  feedReveal: (key: string, id: string) => invoke<FeedLoaded>("hc_feed_reveal", { key, id }),
+  /** Long-chat rule (docs/long-chat.md): keep the newest `keep` loaded posts; the rest stay cached and come back first on
+   *  feedLoadOlder. Never changes an unread number. */
+  feedTrim: (key: string, keep: number) => invoke<void>("hc_feed_trim", { key, keep }),
+  /** These posts are on screen now (as rows come into view while the window is in use): delivered posts are marked read
+   *  (mark_read by id, 100 at a time) and the visit is recorded for the list order. The core dedupes. */
+  feedShown: (key: string, ids: string[]) => invoke<void>("hc_feed_shown", { key, ids }),
+  /** Subscribe: the newest unread page comes with it, quietly; returns what was loaded. */
+  feedSubscribe: (key: string) => invoke<FeedLoaded>("hc_feed_subscribe", { key }),
+  /** Unsubscribe; the feed stays in the list as inspected. */
+  feedUnsubscribe: (key: string) => invoke<void>("hc_feed_unsubscribe", { key }),
+  /** "Remove from list" on all your devices (unsubscribes too: ask first when subscribed). Works on a gone feed. */
+  feedRemoveFromList: (key: string) => invoke<void>("hc_feed_remove_from_list", { key }),
+  /** The info panel's subscribers, a page at a time (`after`: the previous page's `next`). */
+  feedSubscribers: (key: string, after: string | null = null) => invoke<FeedSubscribers>("hc_feed_subscribers", { key, after }),
+  /** The info panel's files: this device's stored posts with files, newest first; no hub call, marks nothing. */
+  feedFiles: (key: string, before: string | null = null) => invoke<FeedFilesPage>("hc_feed_files", { key, before }),
+  /** The picture's bytes for any feed on a connected hub with feeds (listed or not): cached and verified, or fetched. */
+  feedPicture: (key: string) => invoke<PictureRecord | null>("hc_feed_picture", { key }),
+  // Feeds, the write path (signatures provisional for its owner; `file` is FeedFile.local_id).
+  /** Post (a `pending_create` feed: the first post creates it). */
+  feedSend: (post: NewFeedPost) => invoke<void>("hc_feed_send", { post }),
+  feedRetry: (key: string, id: string) => invoke<void>("hc_feed_retry", { key, id }),
+  /** "Remove for everyone" on an own post. */
+  feedRemovePost: (key: string, id: string) => invoke<void>("hc_feed_remove_post", { key, id }),
+  feedReact: (key: string, id: string, emoji: string, op: "add" | "remove") => invoke<void>("hc_feed_react", { key, id, emoji, op }),
+  feedSetName: (key: string, name: string | null) => invoke<void>("hc_feed_set_name", { key, name }),
+  feedSetPicture: (key: string, data: string | null, crop?: PictureCrop) => invoke<PictureRecord>("hc_feed_set_picture", { key, data, crop: crop ?? null }),
+  /** The whole text of a long post (P1). */
+  feedBody: (key: string, id: string) => invoke<string>("hc_feed_body", { key, id }),
+  feedDownload: (key: string, id: string, file: string, freshCopy = false) => invoke<void>("hc_feed_download", { key, id, file, freshCopy }),
+  feedCancelTransfer: (key: string, id: string, file: string) => invoke<void>("hc_feed_cancel_transfer", { key, id, file }),
+  feedOpenFile: (key: string, id: string, file: string, reveal: boolean) => invoke<void>("hc_feed_open_file", { key, id, file, reveal }),
+  /** Inline video and audio of a feed file: the hcmedia scheme with a feed path (as `mediaUrl` for chats). */
+  feedMediaUrl: (key: string, id: string, file: string): string | null =>
+    mediaUrl("feed/" + encodeURIComponent(key) + "/" + encodeURIComponent(id) + "/" + encodeURIComponent(file)),
   closeDm: (peer: string) => invoke<void>("hc_close_dm", { peer }),
   /** Explicitly opening a DM restores its chat-list entry. */
   openDm: (peer: string) => invoke<void>("hc_open_dm", { peer }),
