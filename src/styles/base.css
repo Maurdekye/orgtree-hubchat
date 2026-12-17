@@ -693,6 +693,13 @@ input:focus-visible, textarea:focus-visible { outline: none; }
 /* a feed's row (ChatList.tsx): its hub when another feed row shows the same name; a removed post or none, muted */
 .crow-hub { flex: none; font-size: 11.5px; color: var(--dim); white-space: nowrap; }
 .crow-prev .t.muted { color: var(--faint); }
+/* New chat's feeds (NewChat.tsx): the Create #slug… entry and the create step's hub label and warning line (mockup 6) */
+.nc-feed-create { width: 100%; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.nc-feed-create:disabled { cursor: default; opacity: .6; }
+.nc-feed-add { width: 40px; height: 40px; flex: none; display: grid; place-items: center; border-radius: 50%; background: var(--panel-2); color: var(--dim); }
+.nc-feed-add .ic { width: 22px; height: 22px; fill: currentColor; }
+.feed-create-hub { font-size: 14px; color: var(--ink-strong); }
+.feed-warn { font-size: 12.5px; color: var(--ink); background: var(--panel-2); border-radius: 8px; padding: 8px 10px; margin: 4px 0 14px; }
 /* before the core has answered a mention stays as written */
 .bubble a.oref.fref:not(.on):not(.off) .otok { position: static; width: auto; height: auto; overflow: visible; clip-path: none; }
 .fref .fav, .fref .fname, .fref .fmark { position: relative; }

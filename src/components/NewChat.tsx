@@ -2,13 +2,17 @@
 // live against the directory. Starting a chat only opens it; nothing is sent
 // until you write.
 import { useEffect, useState } from "react";
-import { api, type Contact, type Resolved } from "../api";
+import { api, type Contact, type FeedHit, type FeedSearch, type Resolved } from "../api";
+import { feedCreateView, newChatFeeds } from "../lib/feedList";
+import { useFeedPicture } from "../lib/pictures";
+import { errText } from "../lib/native";
+import { toast } from "../lib/toast";
 import { Icon } from "../lib/icons";
 import { displayName, kindInfo, kindOf, presence, viaHub } from "../lib/peers";
 import { useSnap } from "../lib/store";
 import { ContactRow, isLinkWaiting, listed } from "./Directory";
 import { scanSetup } from "../lib/setup";
-import { Addr, PeerAvatar, pressKeys, usePlatform, useSeenTick } from "./ui";
+import { Addr, FeedAvatar, Modal, ModalHead, PeerAvatar, pressKeys, usePlatform, useSeenTick } from "./ui";
 import { contactOf } from "../lib/chatkey";
 
 export function useResolve(q: string): Resolved | null {
@@ -35,7 +39,144 @@ export function NewChatInput({ q, setQ, onEnter }: { q: string; setQ: (v: string
   );
 }
 
-export function NewChatResults({ q, r, onOpen, onInfo, onDirectory }: { q: string; r: Resolved | null; onOpen: (address: string) => void; onInfo?: (address: string) => void; onDirectory: () => void }) {
+// ---------------------------------------------------------------- feeds (Mail hub feeds, design 5.2, mockup section 6)
+
+/** The feeds on your hubs whose slug or display name starts with what was typed (B1's `findFeeds`), asked a moment
+ *  after typing stops, as the address lookup is. A leading `#` is the slug's mark. */
+function useFeedSearch(q: string): FeedSearch | null {
+  const [r, setR] = useState<{ q: string; found: FeedSearch } | null>(null);
+  const qq = q.trim().replace(/^#/, "");
+  useEffect(() => {
+    if (!qq) return;
+    let live = true;
+    const t = setTimeout(() => { api.findFeeds(qq).then((found) => { if (live) setR({ q: qq, found }); }, () => {}); }, 180);
+    return () => { live = false; clearTimeout(t); };
+  }, [qq]);
+  return qq && r?.q === qq ? r.found : null;
+}
+
+/** A feed found: its hexagon (with its badge when it is in your list), its name or #slug, then its #slug and hub. */
+function FeedHitRow({ h, hub, onOpen }: { h: FeedHit; hub: string; onOpen: () => void }) {
+  const platform = usePlatform();
+  const src = useFeedPicture(h.key, h.picture);
+  return (
+    <div className="nc-row nc-feed" role="button" tabIndex={0} onClick={onOpen} onKeyDown={pressKeys(onOpen)}>
+      <FeedAvatar name={h.name} slug={h.slug} size={platform === "android" ? 52 : 40} src={src} state={h.listed ? h.state : null} />
+      <div className="t"><div className="t1">{h.name || "#" + h.slug}</div><div className="t2">#{h.slug} · {hub}</div></div>
+    </div>
+  );
+}
+
+/** The create step (design 5.2, mockup 6): the name with the slug it gets under it, the Hub (a dropdown of the hubs you
+ *  are connected to that support feeds, set to the first; a plain label for one), the warning line naming it, Cancel
+ *  and Create. Create looks the slug up on that hub first: one that exists is offered to open instead; otherwise the
+ *  empty feed opens there (`openFeed` with create and the name: the first post creates it, with the name). */
+function FeedCreateStep({ initial, onCancel, onOpenFeed }: { initial: string; onCancel: () => void; onOpenFeed?: (key: string) => void }) {
+  const platform = usePlatform();
+  const hubs = useSnap().state?.hubs || [];
+  const [name, setName] = useState(initial);
+  const [chosen, setChosen] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [taken, setTaken] = useState<{ hub: string; slug: string; name: string } | null>(null);
+  const v = feedCreateView(name, hubs, chosen);
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); onCancel(); } };
+    window.addEventListener("keydown", k);
+    return () => window.removeEventListener("keydown", k);
+  }, [onCancel]);
+  const opened = (key: string) => { onCancel(); onOpenFeed?.(key); };
+  const create = async () => {
+    if (!v.can || !v.hub || busy) return;
+    setBusy(true);
+    try {
+      const found = await api.resolveFeed(v.hub.url, v.slug);
+      if (found.result === "opened") { setTaken({ hub: v.hub.url, slug: v.slug, name: v.hub.name }); return; }
+      if (found.result === "unavailable") { toast(found.reason); return; }
+      if (found.result === "gone") { toast("#" + v.slug + " was removed from " + v.hub.name + " and can't be used again."); return; }
+      const res = await api.openFeed(v.hub.url, v.slug, true, v.name);
+      if (res.result === "opened") opened(res.feed.key); else toast(res.result === "unavailable" ? res.reason : "#" + v.slug + " can't be created on " + v.hub.name + ".");
+    } catch (e) { toast(errText(e)); } finally { setBusy(false); }
+  };
+  const openTaken = async () => {
+    if (!taken) return;
+    try { const res = await api.openFeed(taken.hub, taken.slug); if (res.result === "opened") opened(res.feed.key); } catch (e) { toast(errText(e)); }
+  };
+  const body = taken ? (
+    <p>A feed named <b>#{taken.slug}</b> already exists on {taken.name}. Open it instead?</p>
+  ) : (
+    <>
+      <div className="field">
+        <label className="lbl" htmlFor="fc-name">Name</label>
+        <label className="input"><input id="fc-name" autoFocus value={name} onChange={(e) => setName(e.target.value)} autoComplete="off" spellCheck={false}
+          onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void create(); } }} /></label>
+        {v.hint ? <div className={"help" + (v.slug ? "" : " bad")}>{v.slug ? <>Its id will be <span className="mono">#{v.slug}</span>. The id never changes; the name can.</> : v.hint}</div> : null}
+      </div>
+      <div className="field">
+        <label className="lbl" htmlFor="fc-hub">Hub</label>
+        {v.pick
+          ? <label className="input"><select id="fc-hub" value={v.hub?.url ?? ""} onChange={(e) => setChosen(e.target.value)}>{v.hubs.map((h) => <option key={h.url} value={h.url}>{h.name}</option>)}</select></label>
+          : <div className="feed-create-hub">{v.hub?.name ?? ""}</div>}
+      </div>
+      <div className="feed-warn">{v.warning}</div>
+    </>
+  );
+  const acts = taken
+    ? <><button className="btn ghost" onClick={() => setTaken(null)}>Back</button><button className="btn primary" onClick={() => void openTaken()}>Open it</button></>
+    : <><button className="btn ghost" onClick={onCancel}>Cancel</button><button className="btn primary" disabled={!v.can || busy} onClick={() => void create()}>Create</button></>;
+  if (platform === "android") {
+    return (
+      <>
+        <div className="sheet-scrim" onClick={onCancel} />
+        <div className="dialog feed-create" role="dialog" aria-modal="true" aria-labelledby="fc-title"><h4 id="fc-title">Create a feed</h4>{body}<div className="acts">{acts}</div></div>
+      </>
+    );
+  }
+  // `confirm` lets the desktop's Escape close this step alone, not New chat behind it (Desktop.tsx)
+  return (
+    <Modal onClose={onCancel} className="confirm feed-create">
+      <ModalHead title="Create a feed" />
+      <div className="modal-b">{body}</div>
+      <div className="modal-f">{acts}</div>
+    </Modal>
+  );
+}
+
+/** New chat's feed part (design 5.2): the feeds found, under their own heading, each with its #slug and hub, and, for
+ *  a slug none of them has, one "Create #slug…" entry that opens the create step. Opening a feed adds it to your list
+ *  as inspected; it never subscribes you. */
+function FeedResults({ q, onOpenFeed }: { q: string; onOpenFeed?: (key: string) => void }) {
+  const hubs = useSnap().state?.hubs || [];
+  const found = useFeedSearch(q);
+  const [creating, setCreating] = useState<string | null>(null);
+  const view = newChatFeeds(q, found?.hits ?? [], hubs);
+  const hubName = (url: string) => hubs.find((h) => h.url === url)?.name ?? url;
+  const open = (h: FeedHit) => void api.openFeed(h.hub, h.slug).then((res) => {
+    if (res.result === "opened") onOpenFeed?.(res.feed.key);
+    else toast(res.result === "unavailable" ? res.reason : "#" + h.slug + " isn't on " + hubName(h.hub) + " any more.");
+  }, (e) => toast(errText(e)));
+  if (!found && !view.create) return null;
+  const c = view.create;
+  return (
+    <>
+      <div className="nc-sec">Feeds</div>
+      {view.hits.map((h) => <FeedHitRow key={h.key} h={h} hub={hubName(h.hub)} onOpen={() => open(h)} />)}
+      {found?.unavailable.map((u) => <div key={u.hub} className="help">{hubName(u.hub)}: {u.reason}</div>)}
+      {c ? (
+        <button type="button" className="nc-row nc-feed-create" disabled={!!c.off} title={c.off ?? undefined} onClick={() => setCreating(c.name)}>
+          <span className="nc-feed-add"><Icon name="add" /></span><div className="t"><div className="t1">{c.label}</div>{c.off ? <div className="t2">{c.off}</div> : null}</div>
+        </button>
+      ) : null}
+      {creating !== null ? <FeedCreateStep initial={creating} onCancel={() => setCreating(null)} onOpenFeed={onOpenFeed} /> : null}
+    </>
+  );
+}
+
+export function NewChatResults(props: { q: string; r: Resolved | null; onOpen: (address: string) => void; onInfo?: (address: string) => void; onDirectory: () => void; /** a feed was opened (inspected): show it (the layout's, B3) */ onOpenFeed?: (key: string) => void }) {
+  // the address part is as it always was; the feeds follow it once something is typed
+  return <><AddressResults {...props} />{props.q.trim() ? <FeedResults q={props.q} onOpenFeed={props.onOpenFeed} /> : null}</>;
+}
+
+function AddressResults({ q, r, onOpen, onInfo, onDirectory }: { q: string; r: Resolved | null; onOpen: (address: string) => void; onInfo?: (address: string) => void; onDirectory: () => void }) {
   const snap = useSnap();
   const platform = usePlatform();
   const hubs = snap.state?.hubs || [];
