@@ -99,19 +99,19 @@ impl Engine {
     pub fn feeds(&self) -> Result<Vec<Feed>> {
         let me = self.me().address();
         let mut rows = self.store().feeds(&me)?;
-        let hubs = self.store().hubs()?;
+        let mut saved = vec![];
+        for h in self.store().hubs()? {
+            let (hub_id, feeds, _) = self.store().hub_feeds(&h.url)?;
+            saved.push(Reach { url: h.url, name: h.name, enabled: h.enabled, hub_id, feeds });
+        }
         for f in &mut rows {
-            if f.gone {
-                continue;
+            // `Feed.hub` is the URL the row routes through now; the stored
+            // `feeds.hub` stays the URL it was last heard through
+            let (url, why) = row_reach(&f.hub_id, &f.hub, &saved);
+            f.hub = url;
+            if !f.gone {
+                f.unavailable = why;
             }
-            let saved = hubs.iter().find(|h| h.url == f.hub);
-            let name = saved.map(|h| h.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| "This hub".into());
-            f.unavailable = match saved {
-                None => Some(format!("{name} isn't one of your hubs any more.")),
-                Some(h) if !h.enabled => Some(format!("{name} is turned off on this device.")),
-                Some(_) if !self.store().hub_feeds(&f.hub)?.1 => Some(format!("{name} {NEEDS_FEEDS}.")),
-                Some(_) => None,
-            };
         }
         Ok(rows)
     }
@@ -128,18 +128,25 @@ pub(crate) struct Reach {
     pub feeds: bool,
 }
 
-/// Which saved URL a feed's row goes through, and why its controls are off.
-/// RED STUB: the stored URL alone.
-pub(crate) fn row_reach(_hub_id: &str, stored: &str, saved: &[Reach]) -> (String, Option<String>) {
-    let h = saved.iter().find(|h| h.url == stored);
-    let name = h.map(|h| h.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| "This hub".into());
-    let why = match h {
-        None => Some(format!("{name} isn't one of your hubs any more.")),
-        Some(h) if !h.enabled => Some(format!("{name} is turned off on this device.")),
-        Some(h) if !h.feeds => Some(format!("{name} {NEEDS_FEEDS}.")),
-        Some(_) => None,
-    };
-    (stored.to_owned(), why)
+/// Which saved URL a feed's row goes through, and why its controls are off,
+/// by `feed_route`'s rule without the connection (K20): the first enabled URL
+/// in saved order that reported this hub id with `feeds`. Otherwise the
+/// reason: an enabled URL of that hub without feeds, then every URL of it
+/// turned off, then none left (`stored`, the URL it was last heard through,
+/// names the row then).
+pub(crate) fn row_reach(hub_id: &str, stored: &str, saved: &[Reach]) -> (String, Option<String>) {
+    let of_hub: Vec<&Reach> = saved.iter().filter(|h| h.hub_id.as_deref() == Some(hub_id)).collect();
+    let name = |h: &Reach| if h.name.is_empty() { "This hub".to_owned() } else { h.name.clone() };
+    if let Some(h) = of_hub.iter().find(|h| h.enabled && h.feeds) {
+        return (h.url.clone(), None);
+    }
+    if let Some(h) = of_hub.iter().find(|h| h.enabled) {
+        return (h.url.clone(), Some(format!("{} {NEEDS_FEEDS}.", name(h))));
+    }
+    if let Some(h) = of_hub.iter().find(|h| h.url == stored).or(of_hub.first()) {
+        return (h.url.clone(), Some(format!("{} is turned off on this device.", name(h))));
+    }
+    (stored.to_owned(), Some("This hub isn't one of your hubs any more.".to_owned()))
 }
 
 #[cfg(test)]
