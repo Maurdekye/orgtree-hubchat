@@ -4,6 +4,7 @@
 // ?view= desktop: chip | chip-menu | chip-pending | list | list-remove | rows | rail | newchat | newchat-taken | newchat-one | composer ; android: chip-tap | list | newchat | composer
 import { createRoot } from "react-dom/client";
 import { ChatRows } from "../src/components/ChatList";
+import { CtxMenu } from "../src/components/CtxMenu";
 import { NewChatResults } from "../src/components/NewChat";
 import { PlatformCtx } from "../src/components/ui";
 import { chatList } from "../src/lib/threads";
@@ -23,6 +24,9 @@ const SHOP = "@feed:96f6f426/shop-app", NOTES = "@feed:96f6f426/release-notes", 
 const INCOMING = `Tracked in ${SHOP}, notes in ${NOTES}. Not here: ${MISSING} and ${AMBIG}. Bare: ${BARE}. Text: #release-notes and issue#12. Code: \`${SHOP}\`.`;
 
 async function run() {
+  // each view starts fresh: the views share one browser profile, and Hubchat reopens the chat that was open last
+  // (lib/visibility.ts useLastChat), so a chip view's open chat would cover the next view's list
+  localStorage.clear();
   const params = new URLSearchParams(location.search);
   const platform = params.get("platform") === "android" ? "android" : "desktop";
   const view = params.get("view") || "chip";
@@ -53,7 +57,8 @@ async function run() {
   const NOTES_FEED = feed("release-notes", { state: "inspecting", unread: 0, sort_at: T(-30), last: { post_id: "p1", from: "docs.x.123456", preview: "4.13.0 notes are up", files: 0, at: T(-31), removed: false, outgoing: false } });
   const FEEDS = params.get("nofeeds") === "1" ? [] : [SHOP_FEED, DESIGN_FEED, NOTES_FEED];
   const picPng = (() => { const c = document.createElement("canvas"); c.width = c.height = 64; const g = c.getContext("2d")!; g.fillStyle = "#3a7bd5"; g.fillRect(0, 0, 64, 64); g.fillStyle = "#f6d365"; g.fillRect(0, 32, 64, 32); return c.toDataURL("image/png").slice(22); })();
-  let release: (() => void) | null = null;
+  const held: (() => void)[] = [];
+  const release = () => { for (const f of held.splice(0)) f(); };
   const hold = params.get("hold") === "1";
   Object.assign(api, mockApi, {
     state: async () => ({ ...await mockApi.state(), me: { id: "scratch", address: ME, name: "Scratch", about: "" }, hubs, platform, recovery_saved: true, file_background_hint: null }),
@@ -69,7 +74,7 @@ async function run() {
     feedRemoveFromList: async (key: string) => { calls.push("remove:" + key); },
     feedRefs: async (refs: { mention: string; via?: string | null }[]) => {
       calls.push("feedRefs:" + refs.map((r) => r.mention + "@" + (r.via ?? "")).sort().join(","));
-      if (hold) await new Promise<void>((r) => { release = r; });
+      if (hold) await new Promise<void>((r) => { held.push(r); });
       return refs.map((r) => refAnswer(r.mention));
     },
     openFeed: async (hubUrl: string, slug: string, create = false, name: string | null = null) => { calls.push("openFeed:" + hubUrl + "/" + slug + (create ? ":create:" + name : "")); return { result: "opened", feed: { key: "#" + (hubUrl === B ? HB : HA) + "/" + slug } }; },
@@ -89,7 +94,7 @@ async function run() {
   const root = createRoot(document.getElementById("root")!);
   if (view === "rows") {
     const { rows } = chatList({ chats: [], threads: [], feeds: FEEDS, open: null, folded: new Set(), draft: null, filter: "all", q: "", name: (a) => a, agent: () => false });
-    root.render(<PlatformCtx.Provider value="desktop"><div className="side"><div className="clist"><ChatRows rows={rows} selected={null} onOpen={(k) => calls.push("onOpen:" + k)} onOpenFeed={(k) => calls.push("onOpenFeed:" + k)} /></div></div></PlatformCtx.Provider>);
+    root.render(<PlatformCtx.Provider value="desktop"><div className="side"><div className="clist"><ChatRows rows={rows} selected={null} onOpen={(k) => calls.push("onOpen:" + k)} onOpenFeed={(k) => calls.push("onOpenFeed:" + k)} /></div></div><CtxMenu /></PlatformCtx.Provider>);
   } else if (view.startsWith("newchat")) {
     const q = params.get("q") ?? "Shop app";
     root.render(<PlatformCtx.Provider value={platform}><div className="modal"><div className="modal-b"><div className="nc-res"><NewChatResults q={q} r={null} onOpen={(a) => calls.push("onOpen:" + a)} onDirectory={() => {}} onOpenFeed={(k) => calls.push("onOpenFeed:" + k)} /></div></div></div></PlatformCtx.Provider>);
@@ -133,7 +138,9 @@ async function run() {
     const code = [...document.querySelectorAll(".msg.in .mtext code")].find((c) => c.textContent === SHOP);
     check("a mention in code stays code", !!code && !code.querySelector("a"), code?.outerHTML);
     const text = [...document.querySelectorAll(".msg.in .mtext")].map((e) => e.innerHTML).join("");
-    check("#word and issue#12 stay text", !/fref[^>]*#release/.test(text) && text.includes("#release-notes and issue#12"), text.slice(0, 400));
+    const tokens = [...document.querySelectorAll<HTMLElement>(".msg.in .mtext a.fref")].map((a) => a.dataset.oref ?? "");
+    const plain = [...document.querySelectorAll(".msg.in .mtext")].map((e) => e.textContent ?? "").join(" ");
+    check("#word and issue#12 stay text", tokens.every((t) => t.startsWith("@feed:")) && plain.includes("#release-notes and issue#12"), { tokens, text: text.slice(0, 200) });
     const body = document.querySelector(".msg.in .mtext");
     const sel = getSelection()!; const range = document.createRange(); if (body) range.selectNodeContents(body); sel.removeAllRanges(); sel.addRange(range);
     const copied = sel.toString().replace(/\s+/g, " "); sel.removeAllRanges();
@@ -158,7 +165,7 @@ async function run() {
   } else if (platform === "desktop" && view === "chip-pending") {
     const shop = chip(SHOP);
     check("before the core answers, a mention stays as written", !!shop && !shop.classList.contains("on") && !shop.classList.contains("off") && (shop.textContent ?? "").trim() === SHOP && shop.getBoundingClientRect().width > 60, shop?.outerHTML);
-    (release as (() => void) | null)?.(); await settled(4);
+    release(); await settled(4);
     check("then becomes its chip", !!chip(SHOP)?.classList.contains("on"), chip(SHOP)?.outerHTML);
   }
   const frow = (key: string) => document.querySelector<HTMLElement>(`.crow.feed[data-chat="${key}"]`);
@@ -185,8 +192,9 @@ async function run() {
     check("the subscribed feed's unread count", shop?.querySelector(".badge")?.textContent === "3" && shop.classList.contains("unread"), shop?.outerHTML.slice(0, 300));
     check("no count and no dot of any kind on an inspected feed", !notes?.querySelector(".badge") && !notes?.classList.contains("unread"), notes?.outerHTML.slice(0, 300));
     check("the name, else #slug", shop?.querySelector(".crow-name")?.textContent === "Shop app" && notes?.querySelector(".crow-name")?.textContent === "#release-notes");
-    check("the last post as sender: text", (shop?.querySelector(".crow-prev")?.textContent ?? "") === "Bob: Receipts done" && (notes?.querySelector(".crow-prev")?.textContent ?? "") === "docs.x.123456: 4.13.0 notes are up", [shop?.querySelector(".crow-prev")?.textContent, notes?.querySelector(".crow-prev")?.textContent]);
-    check("your own post of files: You: 2 files", (design?.querySelector(".crow-prev")?.textContent ?? "") === "You: 2 files", design?.querySelector(".crow-prev")?.textContent);
+    const prev = (row: HTMLElement | null) => [row?.querySelector(".crow-prev .you")?.textContent ?? null, row?.querySelector(".crow-prev .t")?.textContent ?? null];
+    check("the last post as sender: text", JSON.stringify([prev(shop), prev(notes)]) === JSON.stringify([["Bob:", "Receipts done"], ["docs.x.123456:", "4.13.0 notes are up"]]), [prev(shop), prev(notes)]);
+    check("your own post of files: You: 2 files", JSON.stringify(prev(design)) === JSON.stringify(["You:", "2 files"]), prev(design));
     const img = design?.querySelector<HTMLImageElement>(".av.k-feed img");
     check("a picture is cropped to the hexagon", !!img && /svg/.test(getComputedStyle(img).maskImage || getComputedStyle(img).webkitMaskImage || ""), design?.querySelector(".av")?.outerHTML.slice(0, 300));
     const chips = [...document.querySelectorAll<HTMLElement>(platform === "android" ? ".fchips .fchip" : ".filters .fchip")];
@@ -202,7 +210,8 @@ async function run() {
     if (platform === "desktop") {
       await rightClick(frow(SHOP_FEED.key));
       const items = menuItems().map((m) => m.text); await closeMenu();
-      check("a feed row's menu: Open, Copy mention, Remove from list", JSON.stringify(items.filter((t) => ["Open", "Copy mention", "Remove from list"].includes(t))) === JSON.stringify(["Open", "Copy mention", "Remove from list"]) && !items.includes("Close DM") && !items.includes("Block"), items);
+      // Open comes with the layout's onOpenFeed (B3); the rows view, which passes one, checks it
+      check("a feed row's menu: Copy mention, Remove from list, nothing of a chat's", JSON.stringify(items.filter((t) => ["Copy mention", "Remove from list"].includes(t))) === JSON.stringify(["Copy mention", "Remove from list"]) && !items.includes("Close DM") && !items.includes("Block"), items);
     }
   } else if (platform === "desktop" && view === "list-remove") {
     await rightClick(frow(NOTES_FEED.key));
@@ -217,6 +226,12 @@ async function run() {
     await click(frow(SHOP_FEED.key));
     frow(NOTES_FEED.key)?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); await settled(2);
     check("a click or Enter on a feed row opens the feed through onOpenFeed, never onOpen", calls.includes("onOpenFeed:" + SHOP_FEED.key) && calls.includes("onOpenFeed:" + NOTES_FEED.key) && !calls.some((c) => c.startsWith("onOpen:")), calls);
+    await rightClick(frow(SHOP_FEED.key));
+    const items = menuItems().map((m) => m.text);
+    check("a feed row's menu: Open, Copy mention, Remove from list", JSON.stringify(items.filter((t) => ["Open", "Copy mention", "Remove from list"].includes(t))) === JSON.stringify(["Open", "Copy mention", "Remove from list"]), items);
+    const n = calls.filter((c) => c === "onOpenFeed:" + SHOP_FEED.key).length;
+    [...document.querySelectorAll<HTMLElement>(".pop.ctx .mi")].find((b) => b.textContent === "Open")?.click(); await settled(2);
+    check("its Open opens the feed", calls.filter((c) => c === "onOpenFeed:" + SHOP_FEED.key).length === n + 1, calls);
   } else if (platform === "desktop" && view === "rail") {
     await click(document.querySelector('[aria-label="Shrink the chat list"]'));
     const rr = [...document.querySelectorAll<HTMLElement>(".rrow")];
@@ -247,7 +262,11 @@ async function run() {
     check("Create looks the slug up on the chosen hub, then opens the empty feed there, with the typed name, and nothing is posted",
       calls.includes("resolve:" + B + "/shop-app") && calls.includes("openFeed:" + B + "/shop-app:create:Shop app") && calls.includes("onOpenFeed:#" + HB + "/shop-app") && !step(), calls);
   } else if (view === "newchat-taken") {
-    check("a typed slug a found feed has: no Create entry", !createRow() && hits().some((h) => h.textContent?.includes("#design")), hits().map((h) => h.textContent));
+    check("K34: a slug found on one hub only: the feed is listed and Create #design… stays, for the other hub", !!createRow() && (createRow()?.textContent ?? "").includes("Create #design…") && hits().some((h) => h.textContent?.includes("#design")), { create: createRow()?.textContent, hits: hits().map((h) => h.textContent) });
+    await click(createRow());
+    const kst = step(), ksel = kst?.querySelector<HTMLSelectElement>("select");
+    check("K34: the create step's Hub starts on the first hub without it; the one that has it stays in the list", !!ksel && ksel.value === B && [...ksel.options].map((o) => o.textContent).join(",") === "Studio,Lab", ksel && { value: ksel.value, options: [...ksel.options].map((o) => o.textContent) });
+    [...(step()?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((b) => b.textContent === "Cancel")?.click(); await settled(2);
     const d = hits().find((h) => (h.textContent ?? "").includes("#design-review"));
     check("each feed found shows its #slug and its hub", !!d && (d.textContent ?? "").includes("Design review") && (d.textContent ?? "").includes("Studio") && !!d.querySelector(".av.k-feed"), d?.outerHTML.slice(0, 300));
     await click(d);
