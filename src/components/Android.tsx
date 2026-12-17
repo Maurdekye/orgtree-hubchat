@@ -28,6 +28,7 @@ import { MARK_READ_LABEL, markChatRead } from "../lib/markread";
 import { REFETCH_LABEL, refetchChat } from "../lib/refetch";
 import { Conversation } from "./Conversation";
 import { FeedView } from "./FeedView";
+import { FeedInfo } from "./FeedInfo";
 import { isFeedKey } from "../lib/feedkey";
 import { Directory } from "./Directory";
 import { ForwardTo } from "./ForwardTo";
@@ -469,7 +470,7 @@ export function Android() {
       if (isFeedKey(p)) {
         return (
           <Shell dir={dir} k={"conv:" + p}>
-            <FeedView key={p} feedKey={p} reading={fg} onBack={back} onOpenAddr={openChat} onContactInfo={openContactInfo} onFeedInfo={contact} onMenu={() => openMenu(p)} />
+            <FeedView key={p} feedKey={p} reading={fg} onBack={back} onOpenAddr={openChat} onContactInfo={openContactInfo} onFeedInfo={contact} onMenu={() => openMenu(p)} showPost={fileJump?.peer === p ? fileJump : null} />
           </Shell>
         );
       }
@@ -489,7 +490,7 @@ export function Android() {
     // Contact info is the CONTACT's, also from one of its threads. "Show in chat" opens a file's message in its own
     // chat (docs/threads.md): back to the conversation under this screen when that is the one, else that chat takes
     // this screen's place, as the chat a forward went to does
-    case "info": screen = <ContactInfo peer={contactOf(top.p)} onClose={back} onShowMessage={(id, key) => {
+    case "info": screen = isFeedKey(top.p) ? <FeedInfo feedKey={top.p} onClose={back} onContactInfo={openContactInfo} onShowPost={(id) => { const k = top.p; back(); setFileJump({ peer: k, id }); }} /> : <ContactInfo peer={contactOf(top.p)} onClose={back} onShowMessage={(id, key) => {
       const under = stack[stack.length - 2];
       if (under?.s === "conv" && under.p === key) { back(); setFileJump({ peer: key, id }); } else forwarded({ peer: key, id });
     }} />; break;

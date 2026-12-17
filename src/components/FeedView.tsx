@@ -48,9 +48,11 @@ interface Props {
   infoOn?: boolean;
   /** Android: the app bar's menu. */
   onMenu?: () => void;
+  /** A post to show (the info panel's file "Show in chat"); a new object repeats the same post. */
+  showPost?: { id: string } | null;
 }
 
-export function FeedView({ feedKey: key, reading, onBack, onOpenAddr, onContactInfo, onFeedInfo, infoOn, onMenu }: Props) {
+export function FeedView({ feedKey: key, reading, onBack, onOpenAddr, onContactInfo, onFeedInfo, infoOn, onMenu, showPost }: Props) {
   const platform = usePlatform();
   const snap = useSnap();
   const hubs = snap.state?.hubs || [];
@@ -137,6 +139,14 @@ export function FeedView({ feedKey: key, reading, onBack, onOpenAddr, onContactI
     if (reveal(id)) return;
     run(() => api.feedReveal(key, id), (r) => { if (!r.land) toast("That post isn't available"); else if (!reveal(r.land)) land.current = r.land; });
   }, [run, key, reveal]);
+
+  // the info panel's "Show in chat": as a quote's jump
+  const shown = useRef<typeof showPost>(null);
+  useEffect(() => {
+    if (!showPost || shown.current === showPost || !tl || tl.loading) return;
+    shown.current = showPost;
+    jump(showPost.id);
+  }, [showPost, tl, jump]);
 
   // scrolling near the top: the next unread page on the reader's own way up while unread posts lie behind, else an
   // older page as in a chat; never both (lib/feedview.ts topAction)

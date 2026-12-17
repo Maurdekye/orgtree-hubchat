@@ -26,6 +26,7 @@ import { ChatRows, EmptyChats, RailRows, useFilteredChats, type ChatFilter } fro
 import { ContactInfo } from "./ContactInfo";
 import { Conversation } from "./Conversation";
 import { FeedView } from "./FeedView";
+import { FeedInfo } from "./FeedInfo";
 import { isFeedKey } from "../lib/feedkey";
 import { Directory } from "./Directory";
 import { ForwardTo } from "./ForwardTo";
@@ -325,7 +326,7 @@ export function Desktop() {
         </aside>
         )}
         {chat && isFeedKey(chat) ? <FeedView key={chat} feedKey={chat} reading={fg && !ov && (IDLE_STOPS_READING ? inUse : fg)} onOpenAddr={open} onContactInfo={contactInfo}
-          onFeedInfo={() => setInfo((i) => (i?.k === "feed" ? null : { k: "feed" }))} infoOn={info?.k === "feed"} />
+          onFeedInfo={() => setInfo((i) => (i?.k === "feed" ? null : { k: "feed" }))} infoOn={info?.k === "feed"} showPost={fileJump?.peer === chat ? fileJump : null} />
         : chat ? <Conversation key={chat} peer={chat} showMessage={fileJump?.peer === chat ? fileJump : null} onInfo={onInfo} onForward={onForward} onOpenAddr={open} onContactInfo={contactInfo} onContact={toggleContact} infoOn={!!info && (info.k === "contact" || info.peer === chat)} onCloseDm={() => close(chat)} /> : (
           <section className="conv" role="main">
             <div className="conv-empty">
@@ -339,6 +340,7 @@ export function Desktop() {
         )}
         {/* Contact info is the CONTACT's, also from one of its threads; its Files are the main conversation's and its
             threads', and "Show in chat" opens the message in its own chat (docs/threads.md) */}
+        {chat && isFeedKey(chat) && info?.k === "feed" ? <FeedInfo feedKey={chat} onClose={() => setInfo(null)} onContactInfo={contactInfo} onShowPost={(id) => setFileJump({ peer: chat, id })} /> : null}
         {chat && !isFeedKey(chat) && info?.k === "contact" ? <ContactInfo peer={contactOf(chat)} onClose={() => setInfo(null)} onShowMessage={(id, key) => { setInfo(null); if (key !== chat) open(key); setFileJump({peer:key,id}); }} /> : null}
         {chat && info?.k === "msg" && info.peer === chat ? <InfoPanel id={info.id} peer={info.peer} onClose={() => setInfo(null)} onShowReply={(id) => setFileJump({ peer: info.peer, id })} /> : null}
       </div>
