@@ -66,10 +66,11 @@ test("an unread post is unseen", () => {
   assert.equal(postMessage(base(), HUB).seen, true);
 });
 
-test("postsById maps the loaded posts' messages by id: the same message for the same post object, so memoized rows stay", () => {
-  const p = base();
-  const a = postsById([p], HUB), b = postsById([p], HUB);
-  assert.equal(a.get("p9"), b.get("p9"));
-  assert.notEqual(postsById([base({ body: "changed" })], HUB).get("p9"), a.get("p9"));
-  assert.notEqual(postsById([p], "https://other.example").get("p9"), a.get("p9"), "another hub is another message");
+test("postsById keeps the message of a post that didn't change, also as a new object (a re-read of the window)", () => {
+  const a = postsById([base()], HUB);
+  const b = postsById([base()], HUB, a);
+  assert.equal(b.get("p9"), a.get("p9"));
+  assert.notEqual(postsById([base({ body: "changed" })], HUB, a).get("p9"), a.get("p9"));
+  assert.notEqual(postsById([base()], "https://other.example", a).get("p9"), a.get("p9"), "another hub is another message");
+  assert.equal(postsById([base()], HUB).get("p9")?.body, "Ready", "without prev every message is new");
 });
