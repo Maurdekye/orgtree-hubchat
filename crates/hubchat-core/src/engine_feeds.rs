@@ -2329,6 +2329,30 @@ mod open_tests {
         e.shutdown();
     }
 
+    /// Lead m002448dbbe7e item 3: Reveal (a reply's parent) on a subscribed
+    /// feed that delivery built, with no edge known: the edge from a limit 0
+    /// subscribe first (K48), then pages back from it to the post.
+    #[tokio::test]
+    async fn revealing_a_post_below_a_delivered_window_takes_the_edge_from_subscribe_first() {
+        let e = test_engine();
+        let (url, hub) = mock_hub(vec![
+            (200, head_at("subscribe", "7", "M3")),
+            (200, json!({ "posts": [], "more": 4, "more_unread": 1, "before_cursor": "B5" })),
+            (200, json!({ "posts": [page_post(1, true), page_post(2, true), page_post(3, true), page_post(4, false)], "more": 0, "more_unread": 0 })),
+        ])
+        .await;
+        attach_hub(&e, &url, true);
+        let key = subscribed(&e, &url, &[delivered(5), delivered(6), delivered(7)]);
+        let did = e.feed_reveal(&key, "p3").await.unwrap();
+        assert_eq!(did.land.as_deref(), Some("p3"), "{did:?}");
+        let seen = hub.await.unwrap();
+        let lines: Vec<String> = seen.iter().map(|s| s.line.split_whitespace().nth(1).unwrap_or("").split('?').next().unwrap_or("").to_owned()).collect();
+        assert_eq!(lines, ["/api/feeds/resolve", "/api/feeds/subscribe", "/api/feeds/read"].map(|l| l.to_owned()));
+        assert_eq!(seen[2].body["cursor"].as_str(), Some("B5"), "read back from the edge");
+        assert_eq!(seqs_of(&e, &key), ["1", "2", "3", "4", "5", "6", "7"]);
+        e.shutdown();
+    }
+
     /// K48 (lead m6a5af2162917): the limit 0 subscribe goes only when resolve
     /// says subscribed at the `rev` this device holds. On one that isn't,
     /// subscribe would subscribe the account again; a moved `rev` is applied
