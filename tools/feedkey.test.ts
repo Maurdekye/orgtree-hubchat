@@ -45,3 +45,13 @@ test("K18: two of the writer's hubs sharing those 8: both written longer, 4 digi
 test("the link names the hub by its full id", () => {
   assert.equal(feedLink(A, "shop-app"), "hubchat://feed?hub=96f6f426-1c2b-4d5e-9f00-7a1b2c3d4e5f&feed=shop-app");
 });
+
+test("K18: every write row of the team's shared mention fixture (tools/feed-mention-fixture.json)", async () => {
+  const { readFileSync } = await import("node:fs");
+  const fx = JSON.parse(readFileSync(new URL("./feed-mention-fixture.json", import.meta.url), "utf8")) as {
+    _hubs: Record<string, string>; write: { hubs: string[]; hub: string; slug: string; mention: string }[];
+  };
+  const id = (h: string) => fx._hubs[h] ?? h;
+  assert.ok(fx.write.length >= 13);
+  for (const row of fx.write) assert.equal(feedMention(id(row.hub), row.slug, row.hubs.map(id)), row.mention, JSON.stringify(row));
+});
