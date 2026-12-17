@@ -7,7 +7,7 @@ import { api, type Message, type SetupState } from "../api";
 import { shownText } from "../lib/translation";
 import { Icon } from "../lib/icons";
 import { useFileDrop } from "../lib/drop";
-import { bytes, dayLabel, dayStart, MAX_FILES } from "../lib/format";
+import { bytes, dayStart, MAX_FILES } from "../lib/format";
 import { copyText, errText } from "../lib/native";
 import { isOverlayOrMenuOpen, openMenu } from "../lib/ctxmenu";
 import { mentionWireToken } from "../lib/mentions";
@@ -30,6 +30,7 @@ import { useFollowBottom } from "../lib/usefollowbottom";
 import { HubHelpLink } from "./HubHelp";
 import { HubChip, pickMoveTarget, routeLabel, routeVia } from "./HubPicker";
 import { MessageView } from "./MessageView";
+import { DayRow, JumpButton, NewMark, capCount, useTimelineFit } from "./Timeline";
 import { Addr, KindChip, KindGlyph, NoteCard, PeerAvatar, PresText, ThreadMark, pressKeys, useIsWindowsDesktop, useNow, useOs, usePlatform, useSeenTick } from "./ui";
 import { contactOf, isLeftover, shownThread, threadOf } from "../lib/chatkey";
 import { chatLink } from "../lib/chatlink";
@@ -242,30 +243,8 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onOpenFeed, onL
   const placed = useRef(false);
   const known = useRef<Set<string>>(new Set());
   const { changed: feedChanged, open: feedOpen, restore: feedRestore } = feed;
-  // Measuring a multiline draft briefly shrinks the textarea to one line. Android keyboard
-  // insets can also change twice before paint. A temporarily taller timeline clamps scrollTop
-  // upward, which looks like a reader scrolling up once the timeline shrinks again.
-  // Let .tl-wrap flex freely and give the scroller only the observed heights before paint.
-  useLayoutEffect(() => {
-    const el = tl.current, wrap = el?.parentElement;
-    if (!el || !wrap || typeof ResizeObserver === "undefined") return;
-    // Mobile uses a flex child. Desktop positions the same scroller absolutely.
-    const prop = platform === "android" ? "flex" : "height";
-    const prior = el.style[prop];
-    const fit = (h: number) => { el.style[prop] = (prop === "flex" ? "0 0 " : "") + h + "px"; };
-    let height = wrap.getBoundingClientRect().height;
-    fit(height);
-    const observer = new ResizeObserver(([entry]) => {
-      const next = entry.contentRect.height;
-      if (next === height) return;
-      feedChanged(); // see any pending reader movement before a larger view can clamp it
-      height = next;
-      fit(height);
-      feedChanged();
-    });
-    observer.observe(wrap);
-    return () => { observer.disconnect(); el.style[prop] = prior; };
-  }, [platform, feedChanged]);
+  // Let .tl-wrap flex freely and give the scroller only the observed heights before paint (Timeline.tsx).
+  useTimelineFit(tl, platform, feedChanged);
 
   useLayoutEffect(() => {
     if (!loaded) { feedChanged(); return; }
@@ -606,10 +585,10 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onOpenFeed, onL
     let day = 0; let prev: Message | null = null;
     for (const m of msgs) {
       const t = msgTime(m); const d = dayStart(t);
-      if (d !== day) { out.push(<div className="day" key={"d" + d}><span>{dayLabel(t)}</span></div>); day = d; prev = null; }
+      if (d !== day) { out.push(<DayRow key={"d" + d} t={t} />); day = d; prev = null; }
       if (newId === m.id) {
         const n = msgs.filter((x) => !x.outgoing && msgTime(x) >= t).length;
-        out.push(<div className="newmark" key="new">{n} new message{n > 1 ? "s" : ""}</div>);
+        out.push(<NewMark key="new">{n} new message{n > 1 ? "s" : ""}</NewMark>);
       }
       const first = !prev || prev.outgoing !== m.outgoing || t - msgTime(prev) > GROUP_GAP || m.kind === "question";
       out.push(
@@ -760,8 +739,8 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onOpenFeed, onL
   const bottom = blockBar ?? (leftover ? leftBar : threadGone ? threadBar(THREAD_GONE_NOTE) : threadInfo && !threadInfo.open ? <>{threadBar(THREAD_CLOSED_NOTE)}{composer}</> : composer);
   // one rule in every feed (docs/follow-bottom.md): it shows while the reader reads and the end is further than the
   // blank bottom padding or something new is below, and it counts the new messages
-  const newBelow = feed.newBelow > 99 ? "99+" : String(feed.newBelow);
-  const jumpBtn = <button className={"jump" + (feed.showJump ? "" : " hide")} onClick={toBottom} title="Jump to the newest message" aria-label={"Jump to the newest message" + (feed.newBelow ? ", " + newBelow + " new" : "")}><Icon name="arrow_down" />{feed.newBelow ? <span className="badge" data-new-below={feed.newBelow}>{newBelow}</span> : null}</button>;
+  const jumpBtn = <JumpButton show={feed.showJump} count={feed.newBelow} onClick={toBottom} icon="arrow_down" badge="data-new-below" title="Jump to the newest message"
+    label={"Jump to the newest message" + (feed.newBelow ? ", " + capCount(feed.newBelow) + " new" : "")} />;
   const copyAddr = () => copyText("@net:" + contact, "Address copied");
   // desktop right-click on the header's avatar or name (user 2026-11-10): what a click does, Copy mention, Mark read (when unread), Re-fetch, Close DM
   // Inside a thread: Copy mention (org-contact, non-leftover threads only) right next to Copy link (non-leftover).
