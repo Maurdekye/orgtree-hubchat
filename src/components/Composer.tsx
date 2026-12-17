@@ -35,6 +35,7 @@ import {
 } from "../lib/mentions";
 import { foldAt } from "../lib/replies";
 import { cardOf, type CardKnown } from "../lib/questions";
+import { feedFilesNote, feedPlaceholder } from "../lib/feedview";
 import { noteDraft, usePreparation, getPreparation, submitOutgoing, clearPreparation, getSnap, useSnap, usePendingRestore, takeRestore, holdsDraft } from "../lib/store";
 import { addReplies, setReplies } from "../lib/answers";
 import { isSketchName, registerBox, requestSketch, type Made } from "../lib/sketch";
@@ -81,6 +82,9 @@ interface Props {
   /** Attached Options draft for asking a question (persisted beside replies/picks in DraftAnswers). */
   draftQuestion?: DraftQuestion | null;
   onChangeQuestion?: (q: DraftQuestion | null) => void;
+  /** A feed's box (Feeds B3; `peer` is the feed's key): its own words, no typing heartbeats, no question options, and the
+   *  post goes to the feed (`api.feedSend`). Absent in a chat, and then nothing here changes. */
+  feed?: { slug: string; hubName: string };
 }
 
 /** For the conversation: files dropped on the chat join the attachments;
@@ -155,7 +159,7 @@ function FeedMentionAvatar({ f }: { f: FeedMentionRow }) {
   return <FeedAvatar name={f.name} slug={f.slug} size={24} src={src} state={f.own ? f.state : null} />;
 }
 
-export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos, onRemoveReply, onUnpick, onCancelReply, onSent, ref, off, of, via, onUnsendLast, draftQuestion = null, onChangeQuestion }: Props) {
+export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos, onRemoveReply, onUnpick, onCancelReply, onSent, ref, off, of, via, onUnsendLast, draftQuestion = null, onChangeQuestion, feed }: Props) {
   // which thread each chat this box showed was (a draft save says it: one that comes after that thread went and
   // another took its name is not kept for the other; second review batch, finding 5)
   const ofs = useRef(new Map<string, string>());
@@ -216,6 +220,7 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
   const typingOn = useRef(false);
   const typingAt = useRef(0);
   const composing = (on: boolean, to = peer) => {
+    if (feed) return; // a feed has no typing (design 5.3)
     if (!on) {
       if (typingOn.current) { typingOn.current = false; void api.composing(to, false).catch(() => {}); }
       return;
@@ -633,7 +638,7 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
       onAttach: () => void attach(),
       onTakePhoto: () => void capturePhoto(),
       onSketch: () => requestSketch({ peer, mode: "blank" }),
-      onOptions: openOptions,
+      onOptions: feed ? undefined : openOptions,
       hasOptions: !!draftQuestionRef.current,
     }));
     // On mobile layouts, dismiss the soft keyboard once the tap lands so the
@@ -687,7 +692,16 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
     setAtts([]); setErr(null); setOptionsOpen(false);
     void handoffDraftCapturesToSend(draftKey, message.id, (message.attachments ?? []).map((a) => a.source), syncDrafts);
     noteDraft(peer, "");
-    submitOutgoing(message);
+    if (feed) {
+      // a feed's post: the core keeps it (queued, sending, failed) and the feed's window shows it; a refusal before it is
+      // kept puts the draft back into an empty box
+      const kept = { body: text, atts };
+      void api.feedSend({ id: message.id, key: peer, body: message.body, reply_to: message.reply_to ?? null, attachments: message.attachments ?? [] }).catch((e) => {
+        if (peerRef.current !== peer) return;
+        setErr(errText(e));
+        if (!textRef.current && !attsRef.current.length) { setText(kept.body); setAtts(kept.atts); }
+      });
+    } else submitOutgoing(message);
     onSent(message);
     if (platform !== "android" || document.activeElement === ta.current) ta.current?.focus();
   };
@@ -878,6 +892,7 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
         {platform === "desktop" ? (enter === "newline"
           ? <span><kbd>Ctrl</kbd>+<kbd>Enter</kbd> send · <kbd>Enter</kbd> new line</span>
           : <span><kbd>Enter</kbd> send · <kbd>Shift</kbd>+<kbd>Enter</kbd> new line</span>) : null}
+        {feed && atts.length ? <span className="feed-files-note">{feedFilesNote(feed.hubName)}</span> : null}
         {picked.length ? <span className="answer-note">Picked cards use their options; other reply targets use your message.</span> : null}
         {checking ? <span className="skipnote">Checking whether {checking === 1 ? "the question you reply to is" : checking + " questions you reply to are"} still open</span>
           : skips && !text.trim() ? <span className="skipnote">Sending with no text skips {skips === 1 ? "the question" : skips + " questions"} you reply to</span> : null}
@@ -888,7 +903,7 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
       <div className="comp-box">
         {/* keep focus through mousedown (as Send does) so a soft keyboard cannot hide mid-press and shift the button */}
         <button className="icon-btn" disabled={sending} onMouseDown={(e) => e.preventDefault()} onClick={clip} title="Attach" aria-label="Attach" aria-haspopup="menu"><Icon name="attach" /></button>
-        <textarea disabled={sending} ref={ta} rows={1} value={text} spellCheck dir="auto" aria-label={draftQuestion ? "Ask " + displayName(c, contactOf(peer)) + " a question" : "Message " + displayName(c, contactOf(peer))} placeholder={draftQuestion ? "Ask " + displayName(c, contactOf(peer)) + " a question…" : "Message " + displayName(c, contactOf(peer))}
+        <textarea disabled={sending} ref={ta} rows={1} value={text} spellCheck dir="auto" aria-label={feed ? feedPlaceholder(feed.slug, feed.hubName) : draftQuestion ? "Ask " + displayName(c, contactOf(peer)) + " a question" : "Message " + displayName(c, contactOf(peer))} placeholder={feed ? feedPlaceholder(feed.slug, feed.hubName) : draftQuestion ? "Ask " + displayName(c, contactOf(peer)) + " a question…" : "Message " + displayName(c, contactOf(peer))}
           onChange={(e) => { setCaret(e.target.selectionStart ?? e.target.value.length); setDismissedAt(null); change(e.target.value); }}
           onSelect={syncCaret}
           onClick={syncCaret}
