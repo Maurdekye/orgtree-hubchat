@@ -25,7 +25,7 @@ test("a feed that can't open says why", () => {
   assert.equal(feedOpenFailText({ result: "missing" }), FEED_LINK_TEXT.missing);
   assert.equal(feedOpenFailText({ result: "gone" }), FEED_LINK_TEXT.gone);
   assert.equal(feedOpenFailText({ result: "unavailable", reason: "This hub has no feeds." }), "This hub has no feeds.");
-  assert.equal(FEED_LINK_TEXT.missing, "That feed isn't on your hubs.");
-  assert.equal(FEED_LINK_TEXT.gone, "That feed was removed by its hub's operator.");
+  assert.equal(FEED_LINK_TEXT.missing, "That feed link names a feed that doesn't exist.");
+  assert.equal(FEED_LINK_TEXT.gone, "That feed was removed.");
   assert.equal(FEED_LINK_TEXT.bad, "That feed link doesn't name a feed.");
 });

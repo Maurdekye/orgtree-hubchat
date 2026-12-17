@@ -48,11 +48,11 @@ export function feedTagsToClose(prev: ReadonlyMap<string, number>, feeds: readon
 
 // ---- a feed link (K19, K33)
 
-/** What a link or a tapped notification says when its feed can't open (lead question m100088ab8558, option A until
- *  answered): a toast, as a chat link's. `unavailable` says the core's own reason. */
+/** What a link or a tapped notification says when its feed can't open (clarification K19): a
+ *  toast, as a chat link's; nothing opens and the list stays. `unavailable` says the core's own reason. */
 export const FEED_LINK_TEXT = {
-  missing: "That feed isn't on your hubs.",
-  gone: "That feed was removed by its hub's operator.",
+  missing: "That feed link names a feed that doesn't exist.",
+  gone: "That feed was removed.",
   bad: "That feed link doesn't name a feed.",
 } as const;
 
