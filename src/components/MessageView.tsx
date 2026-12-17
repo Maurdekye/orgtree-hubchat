@@ -23,7 +23,7 @@ import { mentionReach, mentionWireToken } from "../lib/mentions";
 import { useLocalOrgtree } from "../lib/localOrgtree";
 import { chipMention, chipOpen, chipOpenLabel, chipThread, orefContext, orgMenuEntry } from "../lib/orgtreeRefs";
 import { attachmentMenu } from "../lib/attachmentActions";
-import { discardLocal, isLocalId, retryLocal, useContact, useHubs, useSnap, useTransfer } from "../lib/store";
+import { discardLocal, isLocalId, retryLocal, useContact, useFeeds, useHubs, useSnap, useTransfer } from "../lib/store";
 import { UNSEND_LABEL } from "../lib/cancelsend";
 import { canForward, forwardHead, forwardLabel } from "../lib/forward";
 import { toast } from "../lib/toast";
@@ -325,7 +325,8 @@ const targetElement = (target: EventTarget | null): Element | null => {
 /** A quote's line: the message as plain text, its feed mentions as names. Only a quote reads the store's feeds, so a
  *  bubble without one keeps no store subscription. */
 function QuoteText({ m }: { m: Message }) {
-  return <>{preview(m, useSnap().feeds).slice(0, 140)}</>;
+  // the feeds alone, never the whole snapshot: a quote must not render again on every keystroke (long-chat)
+  return <>{preview(m, useFeeds()).slice(0, 140)}</>;
 }
 
 export const MessageView = memo(function MessageView({ m, first, peerName, peerKind, quoted, quotes, card, picks, notes, hover, selected, highlighted, mentionOpen = true, canCancel = false, ownThreads, reactCtx, onReply, onReact, onMoreReact, onForward, onSelect, onPick, onInfo, onDelete, onCancel, onJump, onOpenAddr, onOpenFeed, onContactInfo, closed = false, feed }: Props) {

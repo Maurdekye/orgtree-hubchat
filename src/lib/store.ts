@@ -207,6 +207,8 @@ const NO_HUB_STATUS: HubStatus[] = [];
 export function useContact(address: string): Contact | undefined { return useSyncExternalStore(subscribe, () => snap.byAddr.get(address)); }
 /** The hubs as the state has them (`State.hubs`). */
 export function useHubs(): HubStatus[] { return useSyncExternalStore(subscribe, () => snap.state?.hubs ?? NO_HUB_STATUS); }
+/** The feeds of the list (`Snap.feeds`), for a quote's plain-text fallback: `set` keeps the array while anything else changes. */
+export function useFeeds(): Feed[] { return useSyncExternalStore(subscribe, () => snap.feeds); }
 
 /** Where a chat's messages go (the hub picker), re-read when the chat, the
  *  hubs or the directory change. */
