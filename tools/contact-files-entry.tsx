@@ -20,6 +20,8 @@ async function run() {
   messages[5].attachments=[att("expired","old.txt",{state:"expired"})];
   messages[6].outgoing=true; messages[6].state="sent"; messages[6].attachments=[att("source","sent.txt",{state:"uploaded",source:"content://synthetic/sent"})];
   let listener:Parameters<typeof api.onEvent>[0]=()=>{},olderCalls=0;
+  // every listener: the store's, and since B2 (48b8d31) each message's feed chips (FeedMention) listen too
+  const listeners:Parameters<typeof api.onEvent>[0][]=[];
   Object.assign(api,mockApi,{
     state:async()=>({...await mockApi.state(),me:{id:"scratch",address:"scratch.abcdef",name:"Scratch",about:""},hubs:[],platform,recovery_saved:true,file_background_hint:null}),
     directory:async()=>[{address:peer,name:"Casey",kind:"person",org_name:"",blurb:"",hubs:[]}],
@@ -30,7 +32,7 @@ async function run() {
       return messages.slice(-(o?.limit??50));
     },
     message:async(id:string)=>messages.find(m=>m.id===id)??null,
-    transfers:async()=>({rows:[],next:null}),onEvent:async(f:typeof listener)=>{listener=f;return()=>{};},
+    transfers:async()=>({rows:[],next:null}),onEvent:async(f:typeof listener)=>{listeners.push(f);listener=(e)=>listeners.forEach((l)=>l(e));return()=>{};},
     openDm:async()=>{},markRead:async()=>{},draft:async()=>"",setDraft:async()=>{},draftAnswers:async()=>({replies:[],picks:{}}),
     setupStatus:async()=>null,sendRoute:async()=>({pinned:null,automatic:null,next:null,hubs:[]}),
     loadOlder:async()=>({added:0,more:[],unreachable:[]}),
@@ -40,7 +42,8 @@ async function run() {
   });
   const root=createRoot(document.getElementById("root")!);root.render(<App/>);await settle();await settle();
   const click=async(e:Element|null)=>{(e as HTMLElement|null)?.click();await settle();await settle();};
-  await click(document.querySelector(".crow"));
+  // Casey's row: since B2 (48b8d31) the mock's feeds are rows of the list too, and one can come first
+  await click(document.querySelector(`.crow[data-chat="${peer}"]`));
   const contact=async()=>{await click(document.querySelector(platform==="desktop"?'[aria-label="Contact info"]':'.appbar .who'));};
   await contact();
   const row=(id:string)=>document.querySelector(`[data-contact-file="${id}"]`)??[...document.querySelectorAll(platform==="desktop"?'.filerow':'.li')].find(e=>e.textContent?.includes(messages.flatMap(m=>m.attachments).find(a=>a.local_id===id)!.name))??null;
