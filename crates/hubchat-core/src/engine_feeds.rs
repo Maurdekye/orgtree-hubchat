@@ -914,8 +914,57 @@ impl Engine {
     /// only from hubs that answered now; the others are in `unavailable` with
     /// why. Nothing is listed or stored.
     pub async fn find_feeds(&self, q: &str) -> Result<FeedSearch> {
-        let _ = crate::engine::engine_feeds::not_built;
-        Err(not_built("hc_find_feeds"))
+        let q = q.trim().trim_start_matches('#').to_lowercase();
+        let me = self.me();
+        let rows = self.feeds()?;
+        let saved = self.reach()?;
+        let ids: Vec<String> = saved.iter().filter_map(|h| h.hub_id.clone()).collect();
+        let mut done = std::collections::BTreeSet::new();
+        let (mut yours, mut others, mut unavailable) = (Vec::new(), Vec::new(), Vec::new());
+        for h in &saved {
+            let Some(hub_id) = h.hub_id.clone().filter(|_| h.enabled) else { continue };
+            if !done.insert(hub_id.clone()) {
+                continue;
+            }
+            if !h.feeds {
+                unavailable.push(FeedUnavailable { hub: h.url.clone(), reason: format!("{} {NEEDS_FEEDS}.", hub_name(h)) });
+                continue;
+            }
+            let Some((url, client, _)) = self.feed_route(&hub_id)? else {
+                unavailable.push(FeedUnavailable { hub: h.url.clone(), reason: format!("{} isn't connected.", hub_name(h)) });
+                continue;
+            };
+            let page = match client.list_feeds(me, &hub_id, &q, false, None, Some(SEARCH_PAGE)).await {
+                Ok(p) => p,
+                Err(e) => {
+                    unavailable.push(FeedUnavailable { hub: url, reason: e.to_string() });
+                    continue;
+                }
+            };
+            for f in page.items {
+                let key = crate::store::feed_key(&hub_id, &f.id);
+                let row = rows.iter().find(|r| r.key == key);
+                let state = match (row, &f.state) {
+                    (Some(r), _) => r.state.clone(),
+                    (None, Some(s)) if s.mode == "subscribe" => "subscribed".into(),
+                    _ => "inspecting".into(),
+                };
+                let hit = FeedHit {
+                    mention: row.map(|r| r.mention.clone()).unwrap_or_else(|| crate::store::feed_mention(&hub_id, &f.id, &ids)),
+                    picture: row.and_then(|r| r.picture.clone()),
+                    hub: url.clone(),
+                    hub_id: hub_id.clone(),
+                    slug: f.id,
+                    name: f.name,
+                    listed: row.is_some(),
+                    state,
+                    key,
+                };
+                if hit.listed { yours.push(hit) } else { others.push(hit) }
+            }
+        }
+        yours.extend(others);
+        Ok(FeedSearch { hits: yours, unavailable })
     }
 
     /// `feedSubscribers`: the info panel's subscribers, a page at a time
