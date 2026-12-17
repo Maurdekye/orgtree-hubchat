@@ -75,7 +75,8 @@ async function run() {
   try { localStorage.clear(); sessionStorage.clear(); } catch { /* file:// */ }
   createRoot(document.getElementById("root")!).render(<App />);
   await sleep(300);
-  const row = () => [...document.querySelectorAll<HTMLElement>(".crow")].find((e) => e.querySelector(".crow-prev"));
+  // the bot's row: since B2 (48b8d31) the mock's feeds are rows of the list too, and one with a preview line comes first
+  const row = () => [...document.querySelectorAll<HTMLElement>(`.crow[data-chat="${BOT}"]`)].find((e) => e.querySelector(".crow-prev"));
   await until(() => !!row(), 3000);
   const preview = row()?.querySelector(".crow-prev")?.textContent ?? "";
   row()?.click();
