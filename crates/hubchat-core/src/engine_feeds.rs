@@ -2982,6 +2982,34 @@ mod open_tests {
         e.shutdown();
     }
 
+    /// An outbox reply quotes as a cached one does, from the table, also a
+    /// post below the window's floor (lead's 2b addition to hand-in 3): shown,
+    /// removed, not on this device.
+    #[tokio::test]
+    async fn an_outbox_reply_quotes_from_the_cache_also_below_the_floor() {
+        let e = test_engine();
+        let (url, _hub) = mock_hub(vec![]).await;
+        attach_hub(&e, &url, true);
+        let key = listed(&e, &url);
+        cache(&e, &[page_post(1, true), page_post(2, true), page_post(3, true), page_post(4, true)]);
+        assert!(e.store.remove_feed_post(ID, "build", "p2").unwrap());
+        assert!(e.store.feed_trim(ID, "build", 2).unwrap(), "p1 and p2 below the floor");
+        let now = crate::engine::now();
+        e.store.queue_feed_post(ID, "build", "o1", "to p1", Some("p1"), &now).unwrap();
+        e.store.queue_feed_post(ID, "build", "o2", "to p2", Some("p2"), &now).unwrap();
+        e.store.queue_feed_post(ID, "build", "o3", "to p9", Some("p9"), &now).unwrap();
+        let t = e.feed_timeline(&key).unwrap();
+        assert_eq!(t.posts.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["p3", "p4", "o1", "o2", "o3"]);
+        let quote = |id: &str| t.posts.iter().find(|p| p.id == id).unwrap().quote.clone();
+        let q = |id: &str, seq: Option<&str>, from: Option<&str>, preview: Option<&str>| {
+            Some(crate::store::FeedQuote { id: id.into(), seq: seq.map(Into::into), from: from.map(Into::into), preview: preview.map(Into::into) })
+        };
+        assert_eq!(quote("o1"), q("p1", Some("1"), Some("team.123abc"), Some("post 1")), "shown, from below the floor");
+        assert_eq!(quote("o2"), q("p2", Some("2"), None, None), "removed");
+        assert_eq!(quote("o3"), q("p9", None, None, None), "not on this device");
+        e.shutdown();
+    }
+
     // ---- findFeeds (K12, K36)
 
     /// `#` and `@feed:`: the hub's `list` with `q`; the feeds of your list
