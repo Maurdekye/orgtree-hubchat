@@ -434,6 +434,7 @@ function loadAppStack(initialState) {
     "./components/Android": { Android },
     "./components/CtxMenu": { CtxMenu },
     "./components/Block": { BlockConfirm: () => null },
+    "./components/ChatList": { FeedRemoveConfirm: () => null },
     "./components/InviteFileModal": { InviteFileModal: () => null, requestPendingInviteFile: () => {}, syncInviteFileGate: () => {} },
     "./components/Desktop": { Desktop },
     "./components/Onboarding": onboardingMod,
