@@ -17,7 +17,9 @@ export function feedRowView(f: Feed, name: (address: string) => string): { name:
   const last = f.last;
   const time = f.state === "subscribed" ? last?.at ?? f.sort_at : f.sort_at ?? last?.at ?? null;
   const base = { name: f.name || "#" + f.slug, time, state: f.state };
-  if (!last) return { ...base, sender: null, text: "No posts yet", muted: true };
+  // no last post here: "No posts yet" only when this device knows the feed has none (B1's `Feed.empty`, optional until
+  // it lands); a feed listed from another device may have posts this one never stored: a blank line, the time kept
+  if (!last) return (f as Feed & { empty?: boolean }).empty === true ? { ...base, sender: null, text: "No posts yet", muted: true } : { ...base, sender: null, text: "", muted: false };
   if (last.removed) return { ...base, sender: null, text: FEED_POST_REMOVED, muted: true };
   const text = last.preview || (last.files ? last.files + (last.files === 1 ? " file" : " files") : "");
   return { ...base, sender: last.outgoing ? "You" : name(last.from), text, muted: false };
