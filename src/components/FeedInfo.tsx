@@ -131,7 +131,7 @@ export function FeedInfo({ feedKey: key, onClose, onContactInfo, onShowPost }: {
   const picSec = (
     <div className="info-sec feed-picture">
       <h4 aria-level={2}>Picture</h4>
-      <div className="feed-pic-row"><FeedMark name={f.name} slug={f.slug} size={48} src={picSrc} />{f.picture ? null : <span className="dim">None</span>}<span className="sp" />{canEdit ? <button className="link" onClick={() => setPicOpen(true)}>Change</button> : null}</div>
+      <div className="feed-pic-row"><FeedMark name={f.name} slug={f.slug} size={48} src={picSrc} />{f.picture?.sha256 ? null : <span className="dim">None</span>}<span className="sp" />{canEdit ? <button className="link" onClick={() => setPicOpen(true)}>Change</button> : null}</div>
       {picLine ? <div className="help">{picLine}</div> : null}
     </div>
   );
@@ -174,7 +174,7 @@ export function FeedInfo({ feedKey: key, onClose, onContactInfo, onShowPost }: {
   const picModal = picOpen ? (
     <PictureModal resetKey={owner + "/" + key} kind="feed" name={feedTitle(f)} mark={<FeedMark name={f.name} slug={f.slug} size={72} src={picSrc} />}
       hasPic={!!f.picture?.sha256} help={"Static PNG, JPEG or WebP · up to 5 MiB and 16 megapixels. Everyone on " + hub + " can see it."}
-      off={f.unavailable ?? (f.gone ? "This feed was removed by the hub's operator." : null)} onClose={() => setPicOpen(false)}
+      off={f.unavailable ?? (f.gone ? "This feed was removed by the hub's operator." : f.pending_create ? "Send the first post to create this feed, then change it." : null)} onClose={() => setPicOpen(false)}
       save={async (data, crop) => {
         const rec = await api.feedSetPicture(key, data, crop);
         seedFeedPicture(owner, key, rec);
