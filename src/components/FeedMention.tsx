@@ -37,6 +37,8 @@ function onRefsChanged(f: () => void): () => void {
   refsSubs.add(f);
   return () => { refsSubs.delete(f); };
 }
+/** How many mounted messages listen for the core's answers (the mounted proof: only those with feed mentions). */
+export const feedMentionListeners = (): number => refsSubs.size;
 
 /** The chip's mark: the small hexagon (picture, else letters) or, when it can't open, the grey dot; then the name. It
  *  also sets what the link itself says and does. */
@@ -100,8 +102,15 @@ export function useFeedMentionMarks(root: RefObject<HTMLElement | null>, via: st
   // what the core says about this message's mentions: one request for all of them, again when an answer changed
   const [answers, setAnswers] = useState<{ ask: string; refs: Map<string, FeedRef> } | null>(null);
   const [tick, setTick] = useState(refsTick);
-  useEffect(() => onRefsChanged(() => setTick(refsTick)), []);
   const tokens = [...new Set(hosts.map((h) => h.token).filter(Boolean))].sort();
+  // only a message with feed mentions listens (each event re-renders every listener); one that starts listening late
+  // catches up with what it missed
+  const listens = tokens.length > 0;
+  useEffect(() => {
+    if (!listens) return;
+    setTick(refsTick);
+    return onRefsChanged(() => setTick(refsTick));
+  }, [listens]);
   const ask = tokens.join(" ") + "\n" + (via ?? "");
   useEffect(() => {
     if (!tokens.length) return;
