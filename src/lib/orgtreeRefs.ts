@@ -233,7 +233,7 @@ export const NO_OREF_CONTEXT: OrefContext = { opens: () => false, nodes: null, o
 
 const KIND_WORD: Record<OrefKind | "node", string> = {
   item: "Ticket", doc: "Document", app: "App", panel: "Panel", mail: "Mail",
-  agent: "Agent or project", project: "Project", node: "Agent or project", thread: "Thread",
+  agent: "Agent or project", project: "Project", node: "Agent or project", thread: "Thread", feed: "Feed",
 };
 
 /** Orgtree's own marks (its canvas/refmarks.tsx), and one generic mark for an
@@ -286,7 +286,8 @@ export function tokenChip(ref: Oref, ctx: OrefContext): OrefChip {
   if (own) return { mark: "thread", token: ref.token, org: ref.org, hidden, id: ref.id, open: own.known,
     title: own.known ? `${KIND_WORD.thread} ${ref.id} · Open in Hubchat` : THREAD_NOT_HERE };
   const open = ctx.opens(ref.org);
-  const mark = ref.kind === "agent" || ref.kind === "project" ? "node" : ref.kind;
+  // (a feed never comes here: md() draws its own chip, lib/feedRefs.ts; the generic mark keeps the type whole)
+  const mark = ref.kind === "agent" || ref.kind === "project" || ref.kind === "feed" ? "node" : ref.kind;
   return { mark, token: ref.token, org: ref.org, hidden, id: ref.id, open,
     title: open ? `${KIND_WORD[ref.kind]} ${ref.org}/${ref.rest} · Open in Orgtree` : hint(ctx, ctx.orgName(ref.org)) };
 }
