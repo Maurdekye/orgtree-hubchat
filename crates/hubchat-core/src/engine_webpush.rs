@@ -26,6 +26,9 @@ use sha2::{Digest, Sha256};
 
 const SUBSCRIPTION: &str = "webpush.subscription";
 const RESUBSCRIBE: &str = "webpush.resubscribe";
+/// What `register_web_push` asks beyond the subscription, by version:
+/// `feeds` (Hubchat 1.9.0) made every hub hear the registration once more.
+const REGISTRATION: &str = "\0feeds";
 
 /// A browser's push subscription as a hub takes it. No `Debug`: the
 /// endpoint, `auth` and `vapid` are capabilities.
@@ -47,10 +50,15 @@ pub struct WebPush {
 }
 
 impl WebPush {
-    /// What tells one registration from another, without its secrets.
+    /// What tells one registration from another, without its secrets. It
+    /// also names what this build asks of a hub beyond the subscription
+    /// (`REGISTRATION`), so every hub is told again once when that grows.
     fn mark(&self) -> String {
         let json = serde_json::to_string(self).unwrap_or_default();
-        hex::encode(&Sha256::digest(json.as_bytes())[..8])
+        let mut h = Sha256::new();
+        h.update(json.as_bytes());
+        h.update(REGISTRATION.as_bytes());
+        hex::encode(&h.finalize()[..8])
     }
 }
 

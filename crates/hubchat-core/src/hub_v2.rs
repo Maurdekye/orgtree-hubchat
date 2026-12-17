@@ -941,6 +941,10 @@ impl HubClient {
                     "device_id": device_id, "endpoint": endpoint,
                     "p256dh": p256dh, "auth": auth,
                     "reactions": reactions,
+                    // this device understands feeds: the hub may wake it for new
+                    // posts of subscribed feeds (Mail hub 2.11.0, K25; an older hub
+                    // ignores the key)
+                    "feeds": true,
                 }),
                 Duration::from_secs(15),
             )
@@ -970,6 +974,10 @@ impl HubClient {
                     "cancel_send": true,
                     // opt-in reaction notifications (Mail hub 2.9.0; default false)
                     "reactions": s.reactions,
+                    // the page opens a feed from a notification (`#/feed/<hub_id>/<slug>`):
+                    // new posts of subscribed feeds are pushed too (Mail hub 2.11.0, P3,
+                    // K26; an older hub ignores the key)
+                    "feeds": true,
                 }),
                 Duration::from_secs(15),
             )
