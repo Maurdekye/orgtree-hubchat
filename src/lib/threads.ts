@@ -5,7 +5,7 @@
 //
 // ⚠ PURE: no imports but types and ./chatkey.ts, named with its extension: Node's own test runner loads this file
 // directly and resolves nothing else.
-import type { ChatSummary, Message, Thread } from "../api";
+import type { ChatSummary, Feed, Message, Thread } from "../api";
 import { THREAD_NAME_MAX, chatKey, contactOf, isLeftover, slugify, threadOf } from "./chatkey.ts";
 
 // ------------------------------------------------------------------ status
@@ -127,7 +127,7 @@ export function pictureHubsKey(
 
 // ---------------------------------------------------------------- the list
 
-export type ChatFilter = "all" | "agents" | "people" | "systems" | "other";
+export type ChatFilter = "all" | "agents" | "people" | "systems" | "other" | "feeds";
 
 /** A chat as the list draws it: the core's summary, or a made-up one before its first message is here. */
 export interface ListChat {
@@ -153,6 +153,11 @@ export interface ListRow extends ListChat {
   /** A contact's row: what waits in its main conversation and in all its threads together, every message once
    *  (the collapsed list's badge). The row's own `unread` stays the main conversation's. */
   all?: { unread: number; needs_answer: number };
+  /** A feed's row (Mail hub feeds, design 5.1): the feed itself; `peer` is its key, `last` null (its last post is
+   *  `feed.last`), and `unread` is 0 unless subscribed. */
+  feed?: Feed;
+  /** A feed's row: another feed row shows the same name, so this one names its hub (design 5.1 "Several hubs"). */
+  hubShown?: boolean;
 }
 
 export interface ListInput {
@@ -160,6 +165,8 @@ export interface ListInput {
   chats: readonly ChatSummary[];
   /** Every thread this device knows, open and closed, with or without messages here. */
   threads: readonly Thread[];
+  /** The feeds of this device's list (B1's `Snap.feeds`: listed, or opened here), all hubs. */
+  feeds?: readonly Feed[];
   /** The chat on screen (its key), or null. */
   open: string | null;
   /** The contacts whose quiet threads are folded away. */
@@ -182,7 +189,7 @@ export interface ChatList {
   /** In the order they are drawn: each contact's row, then its thread rows. */
   rows: ListRow[];
   /** How many contacts the filter chips count (the search and the filter leave them as they are). */
-  counts: { all: number; agents: number; people: number; systems: number; other: number };
+  counts: { all: number; agents: number; people: number; systems: number; other: number; feeds: number };
 }
 
 interface Entry { name: string; key: string; info: Thread | null; chat: ChatSummary | null }
@@ -225,7 +232,9 @@ export function chatList(i: ListInput): ChatList {
   const qq = i.q.trim().toLowerCase();
   const asName = qq ? slugify(qq) : "";
   const found = (thread: string) => !!qq && (thread.includes(qq) || (!!asName && thread.includes(asName)));
-  const onScreen = i.open ? contactOf(i.open) : null;
+  // a feed on screen (its key starts with `#`, which no address has) is one of the feed rows below, never a contact
+  const open = i.open && !i.open.startsWith("#") ? i.open : null;
+  const onScreen = open ? contactOf(open) : null;
 
   const groups = new Map<string, Group>();
   const group = (contact: string): Group => {
@@ -253,14 +262,14 @@ export function chatList(i: ListInput): ChatList {
   }
   // a chat the core lists for a thread that has a row lists its contact too (a closed thread's chat does not)
   for (const g of groups.values()) if ([...g.threads.values()].some((t) => !!t.chat && visible(t))) g.listed = true;
-  if (i.open) {
-    const g = group(contactOf(i.open)), t = threadOf(i.open);
+  if (open) {
+    const g = group(contactOf(open)), t = threadOf(open);
     g.listed = true;
-    if (t !== null) entry(g, t, i.open);
+    if (t !== null) entry(g, t, open);
   }
   if (i.draft) group(i.draft).listed = true;
 
-  const counts = { all: 0, agents: 0, people: 0, systems: 0, other: 0 };
+  const counts = { all: 0, agents: 0, people: 0, systems: 0, other: 0, feeds: 0 };
   const shown: { contact: string; rank: number; activity: number; first: boolean; rows: ListRow[] }[] = [];
   for (const g of groups.values()) {
     const bucket = i.category ? i.category(g.contact) : i.agent(g.contact) ? "agents" : "people";
@@ -296,9 +305,31 @@ export function chatList(i: ListInput): ChatList {
       rows: [head, ...rows.map((t): ListRow => ({ ...(t.chat ?? blank(t.key)), thread: t.info, closed: !t.info?.open }))],
     });
   }
+  // Feeds (Mail hub feeds, design 5.1): a row each, among the contacts, by the feed's sort time, which the core keeps
+  // (B1's `Feed.sort_at`): a subscribed feed's newest post, like a chat; an inspected feed's last visit, so new posts
+  // never move it and it takes its place by the time you open it and read. No unread count, so no dot, unless
+  // subscribed. The same name on two feed rows (one slug on two hubs) makes each name its hub.
+  const feeds = i.feeds ?? [];
+  const label = (f: Feed) => (f.name || "#" + f.slug).toLowerCase();
+  const labels = new Map<string, number>();
+  for (const f of feeds) labels.set(label(f), (labels.get(label(f)) ?? 0) + 1);
+  const qSlug = qq.startsWith("#") ? qq.slice(1) : qq;
+  for (const f of feeds) {
+    counts.all++; counts.feeds++;
+    if (i.filter !== "all" && i.filter !== "feeds") continue;
+    if (qq && !(f.name ?? "").toLowerCase().includes(qq) && !f.slug.includes(qSlug) && !(asName && f.slug.includes(asName))) continue;
+    const subscribed = f.state === "subscribed";
+    shown.push({
+      contact: f.key, rank: Infinity, activity: time(f.sort_at), first: false,
+      rows: [{ peer: f.key, last: null, unread: subscribed ? f.unread : 0, needs_answer: 0, feed: f, hubShown: (labels.get(label(f)) ?? 0) > 1 }],
+    });
+  }
   shown.sort((a, b) => Number(b.first) - Number(a.first) || b.activity - a.activity || a.rank - b.rank || byText(a.contact, b.contact));
   return { rows: shown.flatMap((s) => s.rows), counts };
 }
+
+/** Whether a list row is a feed's (Mail hub feeds). */
+export const isFeedRow = (row: { feed?: unknown }): boolean => !!row.feed;
 
 /** Whether a list row is a thread's (indented under its contact) and not a contact's. */
 export const isThreadRow = (row: { peer: string }): boolean => threadOf(row.peer) !== null;
