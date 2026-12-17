@@ -1208,8 +1208,71 @@ impl Store {
     /// the cache. `alerts`: the new posts of others above the start and the
     /// last alert, which may notify (K33; never our own, K6).
     pub fn hear_delivery_page(&self, hub_id: &str, slug: &str, page: &FeedDeliveryPage, me: &str) -> Result<DeliveryPut> {
-        let _ = crate::engine::engine_feeds::not_built;
-        Ok(DeliveryPut::default())
+        self.with(|c| {
+            let tx = c.transaction()?;
+            let mut did = DeliveryPut::default();
+            let Some((rebuild, start, alerted)) = tx
+                .query_row("SELECT rebuild, start, alerted_seq FROM feeds WHERE hub_id=?1 AND slug=?2", [hub_id, slug], |r| {
+                    Ok((r.get::<_, bool>(0)?, r.get::<_, Option<i64>>(1)?, r.get::<_, i64>(2)?))
+                })
+                .optional()?
+            else {
+                return Ok(did);
+            };
+            if page.reset {
+                tx.execute("UPDATE feeds SET delivery_cursor='', rebuild=1 WHERE hub_id=?1 AND slug=?2", [hub_id, slug])?;
+                tx.execute("UPDATE feed_posts SET rebuilt=0 WHERE hub_id=?1 AND slug=?2", [hub_id, slug])?;
+                tx.commit()?;
+                did.reset = true;
+                return Ok(did);
+            }
+            let floor = start.unwrap_or(0).max(alerted);
+            let mut top = alerted;
+            for change in &page.changes {
+                match change {
+                    FeedChange::Post { post } if post.feed_id == slug => {
+                        let had = tx.query_row("SELECT 1 FROM feed_posts WHERE hub_id=?1 AND slug=?2 AND id=?3", [hub_id, slug, post.id.as_str()], |_| Ok(())).optional()?.is_some();
+                        put_posts_in(&tx, hub_id, slug, std::slice::from_ref(post), Came::Delivery, me)?;
+                        tx.execute("UPDATE feed_posts SET rebuilt=1 WHERE hub_id=?1 AND slug=?2 AND id=?3", [hub_id, slug, post.id.as_str()])?;
+                        did.changed = true;
+                        if !had && post.from != me && post.seq as i64 > floor {
+                            top = top.max(post.seq as i64);
+                            did.alerts.push(FeedAlert { post_id: post.id.clone(), from: post.from.clone(), preview: preview(&post.body), seq: post.seq });
+                        }
+                    }
+                    FeedChange::Removed { post } if post.feed_id == slug => {
+                        if tx.execute(
+                            "UPDATE feed_posts SET removed=1, body='', body_bytes=NULL, full_body=NULL, reply_to=NULL, reactions='[]', read=1 WHERE hub_id=?1 AND slug=?2 AND id=?3 AND removed=0",
+                            [hub_id, slug, post.id.as_str()],
+                        )? > 0
+                        {
+                            tx.execute("DELETE FROM feed_files WHERE hub_id=?1 AND slug=?2 AND post_id=?3", [hub_id, slug, post.id.as_str()])?;
+                            did.changed = true;
+                        }
+                    }
+                    FeedChange::Reactions { post_id, reactions: Some(r) } => {
+                        let text = serde_json::to_string(r).unwrap_or_else(|_| "[]".into());
+                        did.changed |= tx.execute("UPDATE feed_posts SET reactions=?4 WHERE hub_id=?1 AND slug=?2 AND id=?3 AND removed=0", params![hub_id, slug, post_id, text])? > 0;
+                    }
+                    FeedChange::Name { .. } | FeedChange::Picture { .. } => did.meta = true,
+                    // another feed's change, a reactions change without its list, or a kind this build doesn't know
+                    _ => {}
+                }
+            }
+            tx.execute("UPDATE feeds SET delivery_cursor=?3, alerted_seq=?4 WHERE hub_id=?1 AND slug=?2", params![hub_id, slug, page.cursor, top])?;
+            if rebuild && !page.more {
+                let gone: Vec<String> = tx
+                    .prepare("SELECT id FROM feed_posts WHERE hub_id=?1 AND slug=?2 AND seq > ?3 AND rebuilt=0 AND removed=0")?
+                    .query_map(params![hub_id, slug, start.unwrap_or(0)], |r| r.get(0))?
+                    .collect::<rusqlite::Result<_>>()?;
+                did.reconciled = gone.len() as u64;
+                drop_cached_posts(&tx, hub_id, slug, &gone)?;
+                tx.execute("UPDATE feeds SET rebuild=0 WHERE hub_id=?1 AND slug=?2", [hub_id, slug])?;
+                did.changed |= did.reconciled > 0;
+            }
+            tx.commit()?;
+            Ok(did)
+        })
     }
 
     /// A read cursor's scope changed (409, A3): the older edge is unknown
