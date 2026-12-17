@@ -29,7 +29,9 @@ import { REFETCH_LABEL, refetchChat } from "../lib/refetch";
 import { Conversation } from "./Conversation";
 import { FeedView } from "./FeedView";
 import { FeedInfo, feedActions } from "./FeedInfo";
-import { isFeedKey } from "../lib/feedkey";
+import { feedOf, isFeedKey } from "../lib/feedkey";
+import { feedLinkTarget } from "../lib/feednotify";
+import { openFeedTarget } from "../lib/feedopen";
 import { Directory } from "./Directory";
 import { ForwardTo } from "./ForwardTo";
 import { hasChoice, HubSheet, routeLabel } from "./HubPicker";
@@ -270,7 +272,8 @@ export function Android() {
   const go = useCallback((s: Scr) => {
     setFileJump(null);
     const current = intent.begin();
-    if (s.s === "conv") void openDm(s.p).then(() => { if (current()) navigate(s); }, (e) => { if (current()) toast(errText(e)); });
+    // a feed has no DM to open: its view is shown at once (the core call that put it in the list was the caller's)
+    if (s.s === "conv" && !isFeedKey(s.p)) void openDm(s.p).then(() => { if (current()) navigate(s); }, (e) => { if (current()) toast(errText(e)); });
     else navigate(s);
   }, [navigate, intent]);
   const close = useCallback((peer: string) => {
@@ -375,6 +378,9 @@ export function Android() {
       const current = intent.capture();
       return api.takePendingChat().then(async (p) => {
         if (!p || !current()) return false;
+        // a tapped feed notification (K33): opened through the core by its hub's id, as a feed link is
+        const tapped = feedOf(p);
+        if (tapped) { openFeedTarget(tapped, (k) => go({ s: "conv", p: k }), current); return true; }
         // a thread this device does not have opens nothing in its place (docs/threads.md): the catalog is read once
         // more first, since the notification can arrive before the catalog's own event
         if (!isFeedKey(p) && threadOf(p) !== null && !hasChat(p)) {
@@ -409,6 +415,8 @@ export function Android() {
     // (docs/threads.md): one this device has opens; one it does not have opens nothing in its place, never the main
     // conversation, and a line says the thread isn't here
     // THREADS-TODO(hubchat-ui): the contact's entry is not brought into view in the list here (desktop searches for it)
+    const feedLink = feedLinkTarget(input);
+    if (feedLink) { const current = intent.begin(); openFeedTarget(feedLink, (k) => go({ s: "conv", p: k }), current); return; }
     const s = getSnap();
     const link = chatLinkGo(input, s.state?.me?.address ?? "", hasChat);
     if (link) {

@@ -28,6 +28,8 @@ import { Conversation } from "./Conversation";
 import { FeedView } from "./FeedView";
 import { FeedInfo } from "./FeedInfo";
 import { isFeedKey } from "../lib/feedkey";
+import { feedLinkTarget } from "../lib/feednotify";
+import { openFeedTarget } from "../lib/feedopen";
 import { Directory } from "./Directory";
 import { ForwardTo } from "./ForwardTo";
 import { JoinFlow } from "./JoinLink";
@@ -167,6 +169,9 @@ export function Desktop() {
     // a profile QR's chat link opens that chat; your own opens your profile. A link may name a thread (a
     // notification's does, docs/threads.md): one this device has opens; one it does not have opens nothing in its
     // place, never the main conversation: the list shows the contact's entry and a line says the thread isn't here
+    // a feed link (K19): opened through the core by its hub's id, as a tapped feed notification's
+    const feedLink = feedLinkTarget(input);
+    if (feedLink) { const current = intent.begin(); openFeedTarget(feedLink, (k) => openFeed(k), current); return; }
     const go = chatLinkGo(input, me.address, hasChat);
     if (go) {
       if (go.go === "bad") toast("That chat link doesn't name an address.");
