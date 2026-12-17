@@ -15,7 +15,8 @@ import { pickFile, pickFilesToSend, pickedText, stageWebPhoto, takePhotoFile } f
 import { saveFile, saveText } from "./save";
 import { scanQr } from "./scan";
 import { serverName, suggestedHubs } from "./suggest";
-import { clearWebNotifications, disablePush, enablePush, pendingChat, showUnread, syncPush, takePendingChat, watchPush } from "./push";
+import { feedTagsToClose, type FeedUnread } from "../lib/feednotify";
+import { clearWebNotifications, closeWebTags, disablePush, enablePush, pendingChat, showUnread, syncPush, takePendingChat, watchPush } from "./push";
 import { afterForgettingPush, pushOffTellsHubs } from "../lib/signOut";
 import { newerBuild } from "./update";
 import { sentence, type FromCore, type ToCore } from "./wire";
@@ -300,6 +301,20 @@ export async function openCore(takeOver = false): Promise<Core | null> {
   // the unread count on the app's icon and in the tab's title, while the app is open
   let counting: number | null = null;
   const pendingClear = new Set<string>();
+  // feeds (Feeds B3): their unread posts, as the last feed list said; app_badge and the title count chats only (P3)
+  let feedUnread = new Map<string, number>(), feedsUnread = 0, chatsUnread = 0, feeding: number | null = null;
+  const countFeeds = () => {
+    if (feeding !== null) return;
+    feeding = window.setTimeout(() => {
+      feeding = null;
+      void call<FeedUnread[]>("hc_feeds").then((feeds) => {
+        const r = feedTagsToClose(feedUnread, feeds, chatsUnread);
+        feedUnread = r.next;
+        feedsUnread = feeds.reduce((n, f) => n + (f.state === "subscribed" ? f.unread : 0), 0);
+        void closeWebTags(r.tags);
+      }, () => { /* no identity yet, or a core without feeds */ });
+    }, 400);
+  };
   const countUnread = (clearPeer?: string) => {
     if (clearPeer) pendingClear.add(clearPeer);
     if (counting !== null) return;
@@ -309,10 +324,11 @@ export async function openCore(takeOver = false): Promise<Core | null> {
       pendingClear.clear();
       void call<{ peer?: string; unread?: number }[]>("hc_chats").then((chats) => {
         const total = chats.reduce((n, c) => n + (c.unread ?? 0), 0);
+        chatsUnread = total;
         showUnread(total);
         for (const p of peers) {
           const left = chats.find((c) => c.peer === p)?.unread ?? 0;
-          if (left === 0) void clearWebNotifications(p, total);
+          if (left === 0) void clearWebNotifications(p, total, feedsUnread);
         }
       }, () => { /* no identity yet */ });
     }, 400);
@@ -322,7 +338,9 @@ export async function openCore(takeOver = false): Promise<Core | null> {
     if (type === "hub") void syncPush(call, true).catch(() => { /* next start */ });
     else if (type === "chat" || type === "chat_filled" || type === "unread_removed") countUnread(e.payload?.peer);
     else if (type === "incoming") countUnread();
+    else if (type === "feeds") countFeeds();
   });
+  countFeeds(); // what is unread now, so that reading it later closes its notifications
   countUnread();
   if (pendingChat()) window.dispatchEvent(new Event("hc-pending"));
 

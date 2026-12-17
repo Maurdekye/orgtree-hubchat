@@ -4,6 +4,7 @@
 // hub (crates/hubchat-core/src/engine_webpush.rs). Each hub then pushes its notifications there, and
 // the service worker shows them (web/sw.template.js). The page never raises a notification itself.
 import { navigateChat } from "../lib/chatlink";
+import { navigateFeed } from "../lib/feednotify";
 import { workerRegistration } from "./update";
 
 /** One command to the core (webApi.ts). */
@@ -121,7 +122,8 @@ let pending: string | null = null;
  *  thread `.../#/chat/<address>/<thread>` (Mail hub 2.7.0; the core tells each hub this browser opens threads). Its
  *  chat key, read by lib/chatlink.ts (tools/chatlink-threads.test.ts): a thread it cannot read opens nothing, never
  *  the main conversation in its place. */
-const chatOf = navigateChat;
+// a feed's push names `#/feed/<hub_id>/<slug>` (P3): its key, which the layouts open as a feed (Feeds B3)
+const chatOf = (address: string) => navigateChat(address) ?? navigateFeed(address);
 // opened by a tapped notification: the address carries the chat
 pending = chatOf(location.href);
 if (pending) history.replaceState(null, "", location.pathname + location.search);
@@ -151,6 +153,16 @@ export function watchPush(call: Call): void {
   });
 }
 
+/** Close the browser notifications of feeds read here (lib/feednotify.ts `feedTagsToClose`). */
+export async function closeWebTags(tags: readonly string[]): Promise<void> {
+  if (!tags.length) return;
+  try {
+    const registration = await workerRegistration();
+    if (!registration?.getNotifications) return;
+    for (const tag of tags) for (const n of await registration.getNotifications({ tag })) n.close();
+  } catch { /* browser does not expose notifications */ }
+}
+
 // ---- the unread count, while the app is open (R4.6, R4.7)
 
 /** Show the unread count on the app's icon and in the tab's title: `(3) Hubchat`. */
@@ -164,13 +176,14 @@ export function showUnread(count: number): void {
 }
 
 /** Close open browser notifications for `peer` when its unread count drops to zero while the tab is open. */
-export async function clearWebNotifications(peer: string, totalUnread: number): Promise<void> {
+export async function clearWebNotifications(peer: string, totalUnread: number, feedsUnread = 0): Promise<void> {
   try {
     const registration = await workerRegistration();
     if (!registration?.getNotifications) return;
     const tags = new Set(["hc-" + peer]);
     if (totalUnread === 0) {
-      tags.add("hc-new");
+      // preview off, a feed's push is hc-new too (P3): it stays while a subscribed feed has unread posts
+      if (feedsUnread === 0) tags.add("hc-new");
       tags.add("hc-many");
     }
     for (const tag of tags) {

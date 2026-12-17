@@ -1,6 +1,47 @@
-// A feed's notifications in Hubchat Web (Feeds B3; clarifications P3, K26, K33). Not built yet.
+// A feed's notifications in Hubchat Web (Feeds B3; clarifications P3, K26, K33). The hub words and sends the Web Push;
+// the service worker shows it unchanged (web/sw.template.js). The page reads a tapped one's address (navigateFeed) and
+// closes what was read here (feedTagsToClose, src/web/webApi.ts).
+//
+// ⚠ PURE: tools/feed-web-push.test.ts runs this file in Node, so its imports name their files with the extension.
+import { feedKey, feedOf } from "./feedkey.ts";
+
+/** The feed a push's `navigate` address names: `<app>#/feed/<hub_id>/<slug>` (P3, K19). Its key; null for any other
+ *  address (the bare app address of several feeds or of preview off) or one that names no valid feed. */
+export function navigateFeed(address: string): string | null {
+  const m = /#\/feed\/([^/?#]+)\/([^/?#]+)$/.exec(address);
+  if (!m) return null;
+  let hub: string, slug: string;
+  try { hub = decodeURIComponent(m[1]); slug = decodeURIComponent(m[2]); } catch { return null; }
+  const key = feedKey(hub, slug);
+  return feedOf(key) ? key : null;
+}
+
+/** What the page knows of a feed for its notifications (`Feed`'s fields). */
 export interface FeedUnread { key: string; slug: string; unread: number; state: "subscribed" | "inspecting" }
-export function navigateFeed(_address: string): string | null { return null; }
-export function feedTagsToClose(prev: ReadonlyMap<string, number>, _feeds: readonly FeedUnread[], _chatUnread: number): { tags: string[]; next: Map<string, number> } {
-  return { tags: [], next: new Map(prev) };
+
+const ALL = "\u0000all";
+
+/** The browser notifications to close after the feed list changed: a feed's `hf-<slug>` once every feed with that slug
+ *  (the tag has no hub) went from unread posts to none, `hf-many` once the subscribed feeds did, and `hc-new` (preview
+ *  off, chats and feeds alike) when, besides, no chat has unread messages. Only a drop to 0 closes: a push can show
+ *  before the page has heard of its post, and a list change in between must not close it. `prev` is the last
+ *  answer's `next`. */
+export function feedTagsToClose(prev: ReadonlyMap<string, number>, feeds: readonly FeedUnread[], chatUnread: number): { tags: string[]; next: Map<string, number> } {
+  const next = new Map<string, number>();
+  let all = 0;
+  for (const f of feeds) {
+    next.set(f.slug, (next.get(f.slug) ?? 0) + f.unread);
+    if (f.state === "subscribed") all += f.unread;
+  }
+  next.set(ALL, all);
+  const tags: string[] = [];
+  for (const [slug, was] of prev) {
+    if (slug === ALL || was === 0 || (next.get(slug) ?? 0) > 0) continue;
+    tags.push("hf-" + slug);
+  }
+  if ((prev.get(ALL) ?? 0) > 0 && all === 0) {
+    tags.push("hf-many");
+    if (chatUnread === 0) tags.push("hc-new");
+  }
+  return { tags, next };
 }
