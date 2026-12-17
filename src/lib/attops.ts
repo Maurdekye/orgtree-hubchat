@@ -33,9 +33,30 @@ export const attOpen = (m: Message, a: Attachment, reveal: boolean): Promise<voi
 export const attMediaUrl = (m: Message, a: Attachment): string | null =>
   inFeed(m) ? api.feedMediaUrl(m.peer, m.id, a.local_id) : api.mediaUrl(m.id, a.local_id);
 
-/** A picture's bytes for its preview. A feed's has no call yet (asked: ma620b6a521b4); the card shows in its place. */
+// A feed's files are fetched only when their post is on screen or when they are opened, never in the background
+// (design 5.3; lead m05ec4e560acb): a feed picture's preview waits until FeedView has seen its post on screen.
+const seen = new Set<string>();
+const waiting = new Map<string, Array<() => void>>();
+/** FeedView: these posts of feed `key` are on screen now. */
+export function postsOnScreen(key: string, ids: readonly string[]): void {
+  for (const id of ids) {
+    const k = key + "\n" + id;
+    seen.add(k);
+    const w = waiting.get(k);
+    if (w) { waiting.delete(k); w.forEach((go) => go()); }
+  }
+}
+const onScreen = (m: Message): Promise<void> => new Promise((go) => {
+  const k = m.peer + "\n" + m.id;
+  if (seen.has(k)) { go(); return; }
+  let w = waiting.get(k); if (!w) waiting.set(k, (w = []));
+  w.push(go);
+});
+
+/** A picture's bytes for its preview. A feed's waits for its post to be on screen; its call is coming (K24,
+ *  `feedFilePreview`): until then it fails and the file's card shows in its place. */
 export const attPreview = (m: Message, a: Attachment): Promise<ArrayBuffer> =>
-  inFeed(m) ? Promise.reject(new Error("Feeds: a picture's preview isn't built yet.")) : api.attachmentPreview(m.id, a.local_id);
+  inFeed(m) ? onScreen(m).then(() => Promise.reject(new Error("Feeds: a picture's preview isn't built yet."))) : api.attachmentPreview(m.id, a.local_id);
 
 /** Call `f` when the chat (or feed) the message is in changes. */
 export const attOnChange = (m: Message, f: () => void): (() => void) => (inFeed(m) ? onFeedChange(m.peer, f) : onChatChange(m.peer, f));

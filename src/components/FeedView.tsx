@@ -1,0 +1,356 @@
+// An open feed (Feeds B3; design 5.3, mockup sections 3 and 7): one board on one hub with many senders. A sibling of
+// Conversation.tsx that shares its parts (Timeline.tsx, MessageView, Composer, the follow-bottom module) rather than a
+// mode of it: a chat is bound to one contact all the way through, a feed has none. Where a feed deliberately differs
+// from a chat: runs are one sender's posts (the sender's line over each, K24); no typing row, presence, route chip,
+// question cards, selection, forwarding or Message info; the header names the feed's hub and carries Subscribe; and the
+// unread divider and the up jump exist only here (lib/feedview.ts).
+//
+// The timeline's scrollTop is the follow-bottom module's alone (lib/followbottom.ts, docs/follow-bottom.md): the first
+// placement is feed.open, a jump feed.reveal, "to the newest" feed.follow. Loading under the divider is an older page
+// arriving above the reader, whose row the module keeps.
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { api, type FeedLoaded, type FeedPost, type Message } from "../api";
+import { Icon } from "../lib/icons";
+import { errText } from "../lib/native";
+import { toast } from "../lib/toast";
+import { openMenu } from "../lib/ctxmenu";
+import { displayName, hubName, kindOf } from "../lib/peers";
+import { getSnap, useFeedTimeline, useSnap } from "../lib/store";
+import { useFollowBottom } from "../lib/usefollowbottom";
+import { nextReactionOp } from "../lib/reactions";
+import { recordRecentEmoji } from "../lib/emojiPicker";
+import { feedRows, feedStatusLine, feedTitle, dividerText, fillAction, sinceText, SKIPPED_TEXT, topAction, upJump } from "../lib/feedview";
+import { postsById } from "../lib/feedpost";
+import { postsOnScreen } from "../lib/attops";
+import { Composer, type ComposerApi } from "./Composer";
+import { MessageView, type FeedBubble } from "./MessageView";
+import { DayRow, JumpButton, useTimelineFit } from "./Timeline";
+import { TRIM_AT, TRIM_KEEP } from "./Conversation";
+import { pressKeys, usePlatform } from "./ui";
+
+const NO_POSTS: FeedPost[] = [];
+/** How far under the feed's top edge a jump puts the post it lands on: clear of the up jump (12 px + 40 px). */
+const LAND_OFFSET = 60;
+
+interface Props {
+  feedKey: string;
+  /** The window is in front and in use: posts on screen count as read (the chat's reading rule, visibility.ts). */
+  reading: boolean;
+  /** Android: back to the list. */
+  onBack?: () => void;
+  /** Open a chat: "Message privately", an address in a post. */
+  onOpenAddr: (key: string) => void;
+  /** Open that address's Contact info (desktop panel, Android screen). */
+  onContactInfo?: (address: string) => void;
+  /** The feed's info: desktop toggles its panel, Android opens its screen. */
+  onFeedInfo: () => void;
+  /** Desktop: the info panel is open. */
+  infoOn?: boolean;
+  /** Android: the app bar's menu. */
+  onMenu?: () => void;
+}
+
+export function FeedView({ feedKey: key, reading, onBack, onOpenAddr, onContactInfo, onFeedInfo, infoOn, onMenu }: Props) {
+  const platform = usePlatform();
+  const snap = useSnap();
+  const hubs = snap.state?.hubs || [];
+  const f = snap.feeds.find((x) => x.key === key) ?? null;
+  const tl = useFeedTimeline(key);
+  const posts = tl?.posts ?? NO_POSTS;
+  const unreadBehind = tl?.unread_behind ?? 0;
+  const hubUrl = f?.hub ?? "";
+  const hubLabel = hubName(hubs, hubUrl);
+  const title = f ? feedTitle(f) : "";
+  const me = snap.state?.me?.address ?? null;
+
+  // the window opened, or came back to the front: the core reads the newest page when it isn't current (that read
+  // marks what it returns), as a chat re-reads on focus
+  useEffect(() => { void api.feedOpen(key).catch((e) => toast(errText(e))); }, [key]);
+  useEffect(() => {
+    const back = () => { void api.feedOpen(key).catch(() => {}); };
+    window.addEventListener("focus", back);
+    return () => window.removeEventListener("focus", back);
+  }, [key]);
+
+  // each post's message; one that didn't change keeps its object across re-reads, so its row doesn't re-render
+  const lastMsgs = useRef<Map<string, Message> | undefined>(undefined);
+  const msgs = useMemo(() => (lastMsgs.current = postsById(posts, hubUrl, lastMsgs.current)), [posts, hubUrl]);
+  const rows = useMemo(() => feedRows({ posts, unread_behind: unreadBehind }), [posts, unreadBehind]);
+
+  // ------------------------------------------------------------ the timeline and the follow-bottom module
+  const tlEl = useRef<HTMLDivElement | null>(null);
+  const afterScroll = useRef<() => void>(() => {});
+  const feed = useFollowBottom({ identity: key, rows: ".tl-inner > [id^='m-']", onScroll: () => afterScroll.current() });
+  const feedScroller = feed.scroller;
+  const setTl = useCallback((el: HTMLDivElement | null) => { tlEl.current = el; feedScroller(el); }, [feedScroller]);
+  const { changed: feedChanged, open: feedPlace, reveal: feedReveal } = feed;
+  useTimelineFit(tlEl, platform, feedChanged);
+
+  // a jump the reader asked for (the up jump, a quote): the post it lands on, once its row is there
+  const land = useRef<string | null>(null);
+  const reveal = useCallback((id: string) => {
+    const el = document.getElementById("m-" + id); if (!el) return false;
+    feedReveal("m-" + id, { block: "start", offset: LAND_OFFSET });
+    el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash");
+    setTimeout(() => el.classList.remove("flash"), 1500);
+    return true;
+  }, [feedReveal]);
+
+  const placed = useRef(false);
+  const known = useRef<Set<string>>(new Set());
+  useLayoutEffect(() => {
+    if (!tl || (!placed.current && tl.loading && !posts.length)) { feedChanged(); return; }
+    if (!placed.current) {
+      // opens on the "N unread since you last looked" line, else at the newest (a chat's "new messages" line)
+      placed.current = true;
+      known.current = new Set(posts.map((p) => p.id));
+      const first = posts.find((p) => p.was_unread || p.unread);
+      feedPlace(first ? { mark: "m-" + first.id, offset: 120 } : {});
+      return;
+    }
+    // what came in at the tail (the down jump counts it for a reader further up): a page under the divider, a skipped
+    // stretch filled in or our own post is none
+    const arrived: string[] = [];
+    let fresh = 0;
+    for (let i = posts.length - 1; i >= 0 && !known.current.has(posts[i].id); i--) { fresh++; if (!posts[i].outgoing) arrived.push(posts[i].id); }
+    if (fresh === posts.length) arrived.length = 0;
+    known.current = new Set(posts.map((p) => p.id));
+    feedChanged({ arrived });
+    if (land.current && reveal(land.current)) land.current = null;
+  }, [tl, posts, rows, feedChanged, feedPlace, reveal]);
+
+  // ------------------------------------------------------------ loads
+  const busy = useRef(false);
+  const [loadingTop, setLoadingTop] = useState(false);
+  const run = useCallback((what: () => Promise<FeedLoaded>, after?: (r: FeedLoaded) => void) => {
+    if (busy.current) return;
+    busy.current = true; setLoadingTop(true);
+    void what().then((r) => after?.(r), (e) => toast(errText(e))).finally(() => { busy.current = false; setLoadingTop(false); });
+  }, []);
+  const loadUnread = useCallback(() => run(() => api.feedLoadUnread(key)), [run, key]);
+  const loadOlder = useCallback(() => run(() => api.feedLoadOlder(key)), [run, key]);
+  // the up jump: the next unread block, landing on its oldest unread post, so the reader reads downwards
+  const jumpUp = useCallback(() => run(() => api.feedJump(key), (r) => { if (r.land && !reveal(r.land)) land.current = r.land; }), [run, key, reveal]);
+  const showSkipped = useCallback((above: string) => run(() => api.feedShowSkipped(key, above)), [run, key]);
+  // a quote's post: on screen, or loaded first (older pages, skipped stretches) by the core
+  const jump = useCallback((id: string) => {
+    if (reveal(id)) return;
+    run(() => api.feedReveal(key, id), (r) => { if (!r.land) toast("That post isn't available"); else if (!reveal(r.land)) land.current = r.land; });
+  }, [run, key, reveal]);
+
+  // scrolling near the top: the next unread page on the reader's own way up while unread posts lie behind, else an
+  // older page as in a chat; never both (lib/feedview.ts topAction)
+  const prevTop = useRef(0);
+  const trimNow = () => {
+    if (posts.length > TRIM_AT && !busy.current && !land.current && feed.canTrim()) void api.feedTrim(key, TRIM_KEEP).catch(() => {});
+  };
+  const trimRef = useRef(trimNow);
+  trimRef.current = trimNow;
+  useEffect(() => { trimRef.current(); }, [posts.length]);
+  afterScroll.current = () => {
+    const el = tlEl.current; if (!el) return;
+    const top = el.scrollTop;
+    const act = topAction({ top, prevTop: prevTop.current, following: feed.state()?.mode === "following", unreadBehind, older: tl?.older ?? 0, busy: busy.current || !!tl?.loading });
+    prevTop.current = top;
+    if (act === "unread") loadUnread(); else if (act === "older") loadOlder();
+    trimNow();
+  };
+  // a window too short to scroll: older pages until it can (never unread ones: they wait for the reader)
+  useEffect(() => {
+    const el = tlEl.current; if (!el || !tl) return;
+    if (fillAction({ fits: el.scrollHeight <= el.clientHeight + 40, unreadBehind: tl.unread_behind, older: tl.older, busy: busy.current || tl.loading }) === "older") loadOlder();
+  }, [tl, loadOlder]);
+
+  // ------------------------------------------------------------ what is on screen
+  // Posts on screen: their pictures may be fetched (design 5.3: a feed's files only when their post is on screen or
+  // opened, never in the background), and while the window is read, delivered unread ones are marked (feedShown).
+  const readingRef = useRef(reading);
+  readingRef.current = reading;
+  const visible = useRef<Set<string>>(new Set());
+  const shownT = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const postsRef = useRef(posts);
+  postsRef.current = posts;
+  const flushShown = useCallback(() => {
+    shownT.current = null;
+    if (!readingRef.current) return;
+    const unread = new Set(postsRef.current.filter((p) => p.unread).map((p) => p.id));
+    const ids = [...visible.current].filter((id) => unread.has(id));
+    if (ids.length) void api.feedShown(key, ids).catch(() => {});
+  }, [key]);
+  const io = useRef<IntersectionObserver | null>(null);
+  useEffect(() => {
+    const root = tlEl.current;
+    if (!root || typeof IntersectionObserver === "undefined") return;
+    const obs = new IntersectionObserver((entries) => {
+      const seen: string[] = [];
+      for (const e of entries) {
+        const id = (e.target as HTMLElement).id.slice(2);
+        if (e.isIntersecting) { visible.current.add(id); seen.push(id); } else visible.current.delete(id);
+      }
+      if (seen.length) postsOnScreen(key, seen);
+      if (!shownT.current) shownT.current = setTimeout(flushShown, 250);
+    }, { root });
+    io.current = obs;
+    return () => { obs.disconnect(); io.current = null; visible.current.clear(); if (shownT.current) { clearTimeout(shownT.current); shownT.current = null; } };
+  }, [key, flushShown]);
+  useLayoutEffect(() => {
+    const obs = io.current, root = tlEl.current; if (!obs || !root) return;
+    root.querySelectorAll<HTMLElement>(".tl-inner > [id^='m-']").forEach((el) => obs.observe(el));
+  }, [rows]);
+  // coming back to reading (the window in front again, in use): what is on screen now counts
+  useEffect(() => { if (reading && !shownT.current) shownT.current = setTimeout(flushShown, 250); }, [reading, posts, flushShown]);
+
+  // ------------------------------------------------------------ the posts' actions
+  const comp = useRef<ComposerApi>(null);
+  const [replyTo, setReplyTo] = useState<string | null>(null);
+  useEffect(() => { setReplyTo(null); }, [key]);
+  const reply = useCallback((m: Message) => { setReplyTo(m.id); comp.current?.focus(); }, []);
+  const meRef = useRef(me);
+  meRef.current = me;
+  const react = useCallback((m: Message, emoji: string) => {
+    const op = nextReactionOp(m, emoji, meRef.current);
+    if (op === "add") recordRecentEmoji(emoji);
+    api.feedReact(key, m.id, emoji, op).catch((e) => toast(errText(e)));
+  }, [key]);
+  const removePost = useCallback((m: Message) => { api.feedRemovePost(key, m.id).catch((e) => toast(errText(e))); }, [key]);
+  // a failed own post has no discard call in the model: Retry stays its way out (open point in the hand-in)
+  const noDelete = useCallback(() => toast("Feeds: discarding a failed post isn't built yet."), []);
+  const openPrivately = useCallback((address: string) => onOpenAddr(address), [onOpenAddr]);
+  const nameOf = useCallback((address: string) => displayName(getSnap().byAddr.get(address), address), []);
+  // who wrote each post a quote may name: the loaded posts, and the quotes the core sent for posts not loaded
+  const fromOf = useRef(new Map<string, string>());
+  for (const p of posts) { fromOf.current.set(p.id, p.from); if (p.quote?.from) fromOf.current.set(p.quote.id, p.quote.from); }
+  const quoteFrom = useCallback((q: Message) => (q.outgoing ? null : nameOf(fromOf.current.get(q.id) ?? "")), [nameOf]);
+
+  // each post's quote: its loaded post, else the quote the core sent (its sender and text), else none it may show (A2)
+  const quotes = useMemo(() => {
+    const out = new Map<string, Message | null>();
+    for (const p of posts) {
+      if (!p.reply_to) continue;
+      const loaded = msgs.get(p.reply_to);
+      const q = p.quote;
+      out.set(p.id, loaded ?? (!q || q.from === null || q.preview === null ? null : {
+        id: q.id, peer: key, outgoing: q.from === me, hub: hubUrl, body: q.preview, kind: null, reply_to: null, sent_at: null, received_at: null,
+        created_at: "", state: "received", fetched_at: null, delivered_at: null, read_at: null, error: null, seen: true, attachments: [],
+      }));
+    }
+    return out;
+  }, [posts, msgs, key, me, hubUrl]);
+
+  // the rows' feed props: the SAME object per post until its message changes (MessageView is memoized)
+  const bubbles = useRef(new Map<string, { m: Message; b: FeedBubble }>());
+  const bubbleOf = (p: FeedPost, m: Message): FeedBubble => {
+    const had = bubbles.current.get(p.id);
+    if (had && had.m === m) return had.b;
+    const b: FeedBubble = {
+      from: p.from, removed: p.removed, quoteFrom,
+      onPrivate: openPrivately,
+      onRemove: p.outgoing ? removePost : undefined,
+      more: p.body_bytes ? { bytes: p.body_bytes, load: () => api.feedBody(key, p.id) } : undefined,
+    };
+    bubbles.current.set(p.id, { m, b });
+    return b;
+  };
+  const reactCtx = useMemo(() => ({ hubs, pinnedHub: null, blocked: false, lockedClosed: false, leftover: false, threadGone: !!f?.gone, me }), [hubs, f?.gone, me]);
+  const canAct = !!f && !f.gone && !f.unavailable;
+
+  const out: React.ReactNode[] = [];
+  if (loadingTop || (tl?.loading && posts.length)) out.push(<div className="tl-older" key="older" aria-label="Loading earlier posts"><span className="spin" /></div>);
+  for (const r of rows) {
+    if (r.k === "divider") {
+      out.push(<button key="divider" className="newmark feed-divider" onClick={loadUnread} data-unread-behind={r.n}><Icon name="arrow_up" />{dividerText(r.n)}</button>);
+    } else if (r.k === "day") {
+      out.push(<DayRow key={"d" + r.t} t={r.t} />);
+    } else if (r.k === "since") {
+      out.push(<div key="since" className="feed-since" data-since={r.n}>{sinceText(r.n)}</div>);
+    } else if (r.k === "skipped") {
+      out.push(<div key={"gap-" + r.above} className="feed-gap" data-skipped-above={r.above}>{SKIPPED_TEXT} · <button onClick={() => showSkipped(r.above)}>Show</button></div>);
+    } else {
+      const p = r.post, m = msgs.get(p.id)!;
+      const c = getSnap().byAddr.get(p.from);
+      out.push(
+        <MessageView key={p.id} m={m} first={r.first} peerName={p.outgoing ? "You" : nameOf(p.from)} peerKind={kindOf(c)} quoted={quotes.get(p.id)} hover={platform === "desktop"}
+          reactCtx={reactCtx} feed={bubbleOf(p, m)} onReply={reply} onReact={canAct ? react : undefined} onDelete={noDelete} onJump={jump} onOpenAddr={onOpenAddr} onContactInfo={onContactInfo} />,
+      );
+    }
+  }
+
+  // ------------------------------------------------------------ header, jump controls, box
+  const up = upJump(unreadBehind);
+  const upBtn = <JumpButton up show={up.show} count={up.count} onClick={jumpUp} icon="arrow_up" badge="data-unread-above" title="Jump to the unread posts further up" label={up.label} />;
+  const downBtn = <JumpButton show={feed.showJump} count={feed.newBelow} onClick={() => feed.follow()} icon="arrow_down" badge="data-new-below" title="Jump to the newest post"
+    label={"Jump to the newest post" + (feed.newBelow ? ", " + (feed.newBelow > 99 ? "99+" : feed.newBelow) + " new" : "")} />;
+  const subscribed = f?.state === "subscribed";
+  const subscribe = () => { api.feedSubscribe(key).catch((e) => toast(errText(e))); };
+  const subMenu = (e: { currentTarget: HTMLElement }) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    openMenu(r.left, r.bottom, [{ label: "Unsubscribe", icon: "close", run: () => { api.feedUnsubscribe(key).catch((er) => toast(errText(er))); } }]);
+  };
+  const why = f?.unavailable ?? (f?.gone ? "This feed was removed from " + hubLabel + "." : null);
+  const subBtn = !f ? null : subscribed
+    ? <button className="btn feed-sub on" onClick={subMenu} disabled={!canAct} title={why ?? undefined} aria-haspopup="menu"><Icon name="check" />Subscribed</button>
+    : <button className="btn primary feed-sub" onClick={subscribe} disabled={!canAct} title={why ?? undefined}><Icon name="bell" />Subscribe</button>;
+  const status = f ? feedStatusLine(f.state) : "";
+  const avatar = <FeedHeadAvatar name={f?.name ?? null} slug={f?.slug ?? ""} />;
+  const replies = replyTo && msgs.get(replyTo) ? [msgs.get(replyTo)!] : NO_MSGS;
+  const pos = useMemo(() => new Map(posts.map((p, i) => [p.id, i])), [posts]);
+  const list = useMemo(() => posts.map((p) => msgs.get(p.id)!), [posts, msgs]);
+  const box = <Composer ref={comp} peer={key} c={undefined} hubs={hubs} msgs={list} replies={replies} picked={NO_PICKS} cardState={settled} pos={pos}
+    onRemoveReply={() => setReplyTo(null)} onUnpick={noop} onCancelReply={() => setReplyTo(null)} onSent={() => { setReplyTo(null); feed.follow(); }}
+    via={hubUrl || null} off={why} feed={f ? { slug: f.slug, hubName: hubLabel } : undefined} />;
+  const timeline = (
+    <div className="tl-wrap">
+      <div className="timeline scroll" ref={setTl} role="region" aria-label={"Posts in " + title}><div className="tl-inner" ref={feed.content}>{out}</div></div>
+      {upBtn}
+      {downBtn}
+    </div>
+  );
+
+  if (platform === "android") {
+    return (
+      <div className="screen conv feed-view" data-feed={key}>
+        <div className="appbar">
+          <button className="icon-btn" onClick={onBack} aria-label="Back"><Icon name="back" /></button>
+          <div className="who" onClick={onFeedInfo} role="button" tabIndex={0} title="Feed info" onKeyDown={pressKeys(onFeedInfo)}>
+            {avatar}
+            <div className="t">
+              <span className="n"><span className="ell">{title}</span></span>
+              <span className="s">{status}{hubLabel ? " · via " + hubLabel : ""}</span>
+            </div>
+          </div>
+          {subBtn}
+          <button className="icon-btn" onClick={onMenu} aria-label="More"><Icon name="more_vert" /></button>
+        </div>
+        {timeline}
+        {box}
+      </div>
+    );
+  }
+  return (
+    <section className="conv feed-view" role="main" data-feed={key}>
+      <div className="conv-head">
+        <span className="conv-av" onClick={onFeedInfo} title="Feed info">{avatar}</span>
+        <div className="who" onClick={onFeedInfo} title="Feed info">
+          <div className="n1"><span className="name">{title}</span>{f?.name ? <span className="slug">#{f.slug}</span> : null}<span className="chip k-feed">Feed</span></div>
+          <div className="n2"><span className="ptext">{status}</span>{hubLabel ? <><span className="sep" /><span className="chip hubchip" title={"Posts go through hub " + hubLabel}>via {hubLabel}</span></> : null}</div>
+        </div>
+        {subBtn}
+        <button className={"icon-btn" + (infoOn ? " on" : "")} onClick={onFeedInfo} title="Feed info (Ctrl+I)" aria-label="Feed info" aria-pressed={!!infoOn}><Icon name="info" /></button>
+      </div>
+      {timeline}
+      {box}
+    </section>
+  );
+}
+
+const NO_MSGS: Message[] = [];
+const NO_PICKS: { card: Message; labels: string[] }[] = [];
+const noop = () => {};
+const settled = () => "settled" as const;
+
+/** Stand-in for B2's FeedAvatar (ui.tsx on feeds-hc-list-opus/list) until it is on the team branch: initials only. */
+function FeedHeadAvatar({ name, slug }: { name: string | null; slug: string }) {
+  const s = (name || slug).replace(/[^\p{L}\p{N}]+/gu, " ").trim().split(/\s+/);
+  const initials = ((s[0]?.[0] ?? "") + (s[1]?.[0] ?? "")).toUpperCase() || "#";
+  return <span className="av k-feed feed-av-standin" style={{ width: 40, height: 40 }} aria-hidden="true">{initials}</span>;
+}

@@ -5,6 +5,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api, type Message, type PendingInviteFile } from "../api";
 import { getSnap, onChatChange, useSnap } from "./store";
+import { isFeedKey } from "./feedkey";
 
 export function useForeground(platform: "desktop" | "android"): boolean {
   const calc = () => document.visibilityState === "visible" && (platform === "android" || document.hasFocus());
@@ -63,7 +64,8 @@ export function useReadTracking(peer: string | null, foreground: boolean, readin
   useEffect(() => { void api.uiState(foreground, visible ? peer : null).catch(() => {}); }, [foreground, visible, peer]);
 
   const mark = (p: string) => {
-    if (inflight.current) return;
+    // a feed's posts are marked as they come on screen (FeedView, api.feedShown), never all at once (Feeds B3)
+    if (inflight.current || isFeedKey(p)) return;
     inflight.current = true;
     api.markRead(p).catch(() => {}).finally(() => { inflight.current = false; });
   };

@@ -25,6 +25,8 @@ import { HubBanner, KeyRestoredBanner, NotifyBanner, RecoveryBanner, UpdateBanne
 import { ChatRows, EmptyChats, RailRows, useFilteredChats, type ChatFilter } from "./ChatList";
 import { ContactInfo } from "./ContactInfo";
 import { Conversation } from "./Conversation";
+import { FeedView } from "./FeedView";
+import { isFeedKey } from "../lib/feedkey";
 import { Directory } from "./Directory";
 import { ForwardTo } from "./ForwardTo";
 import { JoinFlow } from "./JoinLink";
@@ -43,7 +45,7 @@ type Overlay = null | { k: "newchat"; q: string } | { k: "directory" } | { k: "s
   /** Forward to: these messages of the chat `from`; `done` clears the selection they came from. */
   | { k: "forward"; ids: string[]; from: string; done: () => void };
 /** The right-hand panel: the open chat's Contact info, or one message's info. */
-type Info = null | { k: "contact" } | { k: "msg"; id: string; peer: string };
+type Info = null | { k: "contact" } | { k: "msg"; id: string; peer: string } | { k: "feed" };
 
 function NewChatModal({ initial, onOpen, onInfo, onClose, onDirectory }: { initial: string; onOpen: (a: string) => void; onInfo: (a: string) => void; onClose: () => void; onDirectory: () => void }) {
   const [q, setQ] = useState(initial);
@@ -116,7 +118,16 @@ export function Desktop() {
 
   // the panel stays open across chats: Contact info follows the open chat,
   // another chat's message info gives way to it (the prototype's openChat)
+  // a feed (Feeds B3): shown at once, its info panel kept open across feeds; the core call that put it in the list (api.openFeed)
+  // was the caller's. A newer open, overlay or panel change invalidates older chat opens (navigationIntent.ts).
+  const openFeed = useCallback((key: string) => {
+    setFileJump(null);
+    intent.begin();
+    setChat(key); setOverlay(null);
+    setPanel((i) => (i?.k === "feed" ? i : null));
+  }, [intent]);
   const open = useCallback((peer: string, contact = false) => {
+    if (isFeedKey(peer)) { openFeed(peer); return; }
     setFileJump(null);
     const current = intent.begin();
     void openDm(peer).then(() => {
@@ -124,7 +135,7 @@ export function Desktop() {
       setChat(peer); setOverlay(null);
       setPanel((i) => contact || (i?.k === "msg" && i.peer !== peer) ? { k: "contact" } : i);
     }, (e) => { if (current()) toast(errText(e)); });
-  }, [intent]);
+  }, [intent, openFeed]);
   const close = useCallback((peer: string) => {
     setFileJump(null);
     const current = intent.begin();
@@ -313,7 +324,9 @@ export function Desktop() {
           </div>
         </aside>
         )}
-        {chat ? <Conversation key={chat} peer={chat} showMessage={fileJump?.peer === chat ? fileJump : null} onInfo={onInfo} onForward={onForward} onOpenAddr={open} onContactInfo={contactInfo} onContact={toggleContact} infoOn={!!info && (info.k === "contact" || info.peer === chat)} onCloseDm={() => close(chat)} /> : (
+        {chat && isFeedKey(chat) ? <FeedView key={chat} feedKey={chat} reading={fg && !ov && (IDLE_STOPS_READING ? inUse : fg)} onOpenAddr={open} onContactInfo={contactInfo}
+          onFeedInfo={() => setInfo((i) => (i?.k === "feed" ? null : { k: "feed" }))} infoOn={info?.k === "feed"} />
+        : chat ? <Conversation key={chat} peer={chat} showMessage={fileJump?.peer === chat ? fileJump : null} onInfo={onInfo} onForward={onForward} onOpenAddr={open} onContactInfo={contactInfo} onContact={toggleContact} infoOn={!!info && (info.k === "contact" || info.peer === chat)} onCloseDm={() => close(chat)} /> : (
           <section className="conv" role="main">
             <div className="conv-empty">
               <Logo size={64} />
@@ -326,7 +339,7 @@ export function Desktop() {
         )}
         {/* Contact info is the CONTACT's, also from one of its threads; its Files are the main conversation's and its
             threads', and "Show in chat" opens the message in its own chat (docs/threads.md) */}
-        {chat && info?.k === "contact" ? <ContactInfo peer={contactOf(chat)} onClose={() => setInfo(null)} onShowMessage={(id, key) => { setInfo(null); if (key !== chat) open(key); setFileJump({peer:key,id}); }} /> : null}
+        {chat && !isFeedKey(chat) && info?.k === "contact" ? <ContactInfo peer={contactOf(chat)} onClose={() => setInfo(null)} onShowMessage={(id, key) => { setInfo(null); if (key !== chat) open(key); setFileJump({peer:key,id}); }} /> : null}
         {chat && info?.k === "msg" && info.peer === chat ? <InfoPanel id={info.id} peer={info.peer} onClose={() => setInfo(null)} onShowReply={(id) => setFileJump({ peer: info.peer, id })} /> : null}
       </div>
       {ov?.k === "newchat" ? <NewChatModal initial={ov.q} onOpen={open} onInfo={contactInfo} onClose={() => setOv(null)} onDirectory={() => setOv({ k: "directory" })} /> : null}

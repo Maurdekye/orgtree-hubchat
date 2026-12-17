@@ -27,6 +27,8 @@ import { blockEntry } from "./Block";
 import { MARK_READ_LABEL, markChatRead } from "../lib/markread";
 import { REFETCH_LABEL, refetchChat } from "../lib/refetch";
 import { Conversation } from "./Conversation";
+import { FeedView } from "./FeedView";
+import { isFeedKey } from "../lib/feedkey";
 import { Directory } from "./Directory";
 import { ForwardTo } from "./ForwardTo";
 import { hasChoice, HubSheet, routeLabel } from "./HubPicker";
@@ -356,7 +358,7 @@ export function Android() {
         if (!p || !current()) return false;
         // a thread this device does not have opens nothing in its place (docs/threads.md): the catalog is read once
         // more first, since the notification can arrive before the catalog's own event
-        if (threadOf(p) !== null && !hasChat(p)) {
+        if (!isFeedKey(p) && threadOf(p) !== null && !hasChat(p)) {
           await refreshThreads();
           if (!current()) return false;
           if (!hasChat(p)) { toast(THREAD_NOT_HERE); return true; }
@@ -463,6 +465,14 @@ export function Android() {
     case "conv": {
       const p = top.p;
       const contact = () => go({ s: "info", p });
+      // a feed (Feeds B3): its own view on the same screen of the stack; its info is the "info" screen
+      if (isFeedKey(p)) {
+        return (
+          <Shell dir={dir} k={"conv:" + p}>
+            <FeedView key={p} feedKey={p} reading={fg} onBack={back} onOpenAddr={openChat} onContactInfo={openContactInfo} onFeedInfo={contact} onMenu={() => openMenu(p)} />
+          </Shell>
+        );
+      }
       return (
         <Shell dir={dir} k={"conv:" + p}>
           <Conversation key={p} peer={p} showMessage={fileJump?.peer === p ? fileJump : null} onBack={back} onInfo={onInfo} onOpenAddr={openChat} onContactInfo={openContactInfo} onLeaveClosed={leaveClosed} onContact={contact} onMenu={() => openMenu(p)} onForward={onForward} />
