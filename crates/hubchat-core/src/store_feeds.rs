@@ -1275,6 +1275,16 @@ impl Store {
         })
     }
 
+    /// The feeds this device holds on a hub (by its id), with whether each is
+    /// subscribed; removed and not yet created ones left out.
+    pub fn feeds_of_hub(&self, hub_id: &str) -> Result<Vec<(String, bool)>> {
+        self.with(|c| {
+            c.prepare("SELECT slug, mode='subscribe' FROM feeds WHERE hub_id=?1 AND gone=0 AND pending_create=0 ORDER BY slug")?
+                .query_map([hub_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect()
+        })
+    }
+
     /// Delivery starts again: at the current subscription's boundary (the
     /// empty cursor) while subscribed, none otherwise (K4). With `rebuild`
     /// (the hub's `refresh` hint: what this reader sees changed) it is a

@@ -290,6 +290,10 @@ pub struct SyncResult {
     /// asked for it (`threads`).
     #[serde(default)]
     pub threads: Option<crate::hub_threads::ThreadNews>,
+    /// Feed news (Mail hub 2.11.0, feature `feeds`, contract A6): only when
+    /// the sync asked for it (`feeds`).
+    #[serde(default)]
+    pub feeds: Option<crate::hub_feeds::FeedNews>,
     /// Which threads the other side is active in right now (Mail hub 2.8.0,
     /// feature `client_kinds`): with the presence sets (`online`), for a sync
     /// that asked for thread news.
@@ -405,11 +409,13 @@ impl HubClient {
         typing: Option<serde_json::Value>,
         threads: Option<&str>,
     ) -> Result<SyncResult> {
-        self.sync_with_reactions(me, device_id, device_name, cursor, start_now, wait_secs, typing, threads, None).await
+        self.sync_with_reactions(me, device_id, device_name, cursor, start_now, wait_secs, typing, threads, None, None).await
     }
 
     /// `sync_with`, also asking for reaction news (hubs with `reactions`):
-    /// `reactions` is the last answer's reaction cursor, "" from the start.
+    /// `reactions` is the last answer's reaction cursor, "" from the start;
+    /// and feed news (hubs with `feeds`, A6): `feeds` is the last answer's
+    /// feed news cursor, "" for a snapshot of this account's feed state.
     #[allow(clippy::too_many_arguments)]
     pub async fn sync_with_reactions(
         &self,
@@ -422,6 +428,7 @@ impl HubClient {
         typing: Option<serde_json::Value>,
         threads: Option<&str>,
         reactions: Option<&str>,
+        feeds: Option<&str>,
     ) -> Result<SyncResult> {
         self.session_work(async {
         let wait = wait_secs.min(crate::hub::POLL_WAIT_SECS);
@@ -446,6 +453,9 @@ impl HubClient {
         }
         if let Some(r) = reactions {
             body["reactions"] = r.into();
+        }
+        if let Some(f) = feeds {
+            body["feeds"] = f.into();
         }
         // the stream when the hub lists it, the long poll otherwise
         self.carrier.sync(self, me, body, wait).await

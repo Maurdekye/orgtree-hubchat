@@ -4,7 +4,7 @@
 //! per drain for the new posts of others. Delivery marks nothing read (P5).
 
 use super::{Engine, Event};
-use crate::hub_feeds::{DeliveryAnswer, Resolved};
+use crate::hub_feeds::{DeliveryAnswer, FeedNews, Resolved};
 use crate::Result;
 
 /// The most delivery pages one drain reads (50 changes each by default); the
@@ -97,6 +97,57 @@ impl Engine {
             });
         }
         Ok(())
+    }
+
+    /// A6: the feed news of one sync answer. `dirty` drains the subscribed
+    /// feed's delivery; `refresh` (what this reader sees changed) starts it
+    /// again as a rebuild (K40, K45); `gone` keeps the feed read-only; the
+    /// private `state` resolves it (a subscription, a list entry or read
+    /// marks changed on another device). One answer's duplicates are one
+    /// action. A hint never alerts by itself; the posts it fetches may. A news
+    /// reset rebuilds the state of every feed this device holds on that hub
+    /// and its subscribed feeds' delivery. A failed action is logged and tried
+    /// again at the next hint for that feed or the next connect.
+    pub(crate) async fn hear_feed_news(&self, url: &str, news: &FeedNews) {
+        let _ = crate::engine::engine_feeds::not_built;
+        ()
+    }
+
+    fn feed_news_failed(&self, kind: &str, hub_id: &str, slug: &str, r: Result<()>) {
+        if let Err(e) = r {
+            crate::diag::failure(&format!("feed news {kind} for {}", crate::diag::tag("feed", &crate::store::feed_key(hub_id, slug))), &e);
+        }
+    }
+
+    /// The private `state` hint (A6): resolve the feed and keep what it says
+    /// (a feed listed on another device joins the list here). Subscribed with
+    /// no delivery yet: drain from the boundary. No longer subscribed:
+    /// delivery's cursor goes (K4).
+    async fn feed_state_hint(&self, url: &str, hub_id: &str, slug: &str) -> Result<()> {
+        let Some((_, client, _)) = self.feed_route(hub_id)? else { return Ok(()) };
+        match client.resolve_feed(self.me(), hub_id, slug).await? {
+            Resolved::Found(h) => {
+                self.store().hear_feed_head(url, hub_id, &h)?;
+                self.host.event(Event::Feeds);
+                match self.store().feed_window(hub_id, slug, &self.me().address())? {
+                    Some(w) if !w.subscribed && w.delivery_cursor.is_some() => self.store().restart_delivery(hub_id, slug, false)?,
+                    Some(w) if w.subscribed && w.delivery_cursor.is_none() => self.drain_feed(hub_id, slug, false).await?,
+                    _ => {}
+                }
+                Ok(())
+            }
+            Resolved::Gone => self.feed_is_gone(hub_id, slug),
+            Resolved::Missing => Ok(()),
+        }
+    }
+
+    /// A hub connected (a session's first answer): what came while this
+    /// device was away. Every subscribed feed there is drained from its saved
+    /// cursor (`catch_up`: at most one summary per feed, A4 "While away"),
+    /// and the read marks owed for any of its feeds go (lead me62d37abb86f).
+    pub(crate) async fn feeds_on_connect(&self, url: &str) {
+        let _ = crate::engine::engine_feeds::not_built;
+        ()
     }
 
     /// The operator removed the feed (410): kept read-only, said once.

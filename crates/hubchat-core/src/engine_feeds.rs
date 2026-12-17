@@ -597,7 +597,7 @@ impl Engine {
     /// Send the read marks owed for a feed, 100 ids a request, each with its
     /// retry key stored first (A1). A 404 (a post the hub doesn't show this
     /// reader any more) drops that batch: it can never be marked.
-    async fn send_feed_marks(&self, hub_id: &str, slug: &str) -> Result<()> {
+    pub(crate) async fn send_feed_marks(&self, hub_id: &str, slug: &str) -> Result<()> {
         let key = crate::store::feed_key(hub_id, slug);
         loop {
             let ids = self.store().owed_feed_marks(hub_id, slug, 100)?;
@@ -2204,6 +2204,87 @@ mod open_tests {
         assert_eq!(seqs_of(&e, &key), ["5"]);
         let w = e.store.feed_window(ID, "build", &e.me().address()).unwrap().unwrap();
         assert_eq!(w.delivery_cursor.as_deref(), Some("M3"));
+        e.shutdown();
+    }
+
+    // ---- feed news on sync (A6)
+
+    fn news(changes: serde_json::Value, reset: bool) -> crate::hub_feeds::FeedNews {
+        serde_json::from_value(json!({ "cursor": "N2", "changes": changes, "more": false, "reset": reset })).unwrap()
+    }
+
+    /// A6: `dirty` drains the subscribed feed's delivery; a hint never
+    /// alerts by itself, the posts it fetches may; duplicates in one answer
+    /// are one drain.
+    #[tokio::test]
+    async fn a_dirty_hint_drains_the_feed_once_and_its_new_posts_notify() {
+        let (e, host) = rec_engine();
+        let (url, hub) = mock_hub(vec![(200, json!({ "changes": [delivered_change(5)], "cursor": "M1", "more": false, "reset": false, "truncated": false }))]).await;
+        attach_hub(&e, &url, true);
+        let key = subscribed(&e, &url, &[]);
+        e.hear_feed_news(&url, &news(json!([{ "feed_id": "build", "type": "dirty" }, { "feed_id": "build", "type": "dirty" }]), false)).await;
+        assert_eq!(hub.await.unwrap().len(), 1);
+        assert_eq!(seqs_of(&e, &key), ["5"]);
+        assert_eq!(incoming(&host), [("p5".to_string(), 1, false)]);
+        e.shutdown();
+    }
+
+    /// A6: the private `state` hint resolves the feed: a feed listed on
+    /// another device joins the list here; `gone` keeps it read-only.
+    #[tokio::test]
+    async fn a_state_hint_resolves_the_feed_and_gone_keeps_it_read_only() {
+        let (e, host) = rec_engine();
+        let (url, hub) = mock_hub(vec![(200, head(true, "off", "3", "4"))]).await;
+        attach_hub(&e, &url, true);
+        e.hear_feed_news(&url, &news(json!([{ "feed_id": "build", "type": "state" }]), false)).await;
+        assert_eq!(hub.await.unwrap().len(), 1);
+        let rows = e.feeds().unwrap();
+        assert_eq!((rows.len(), rows[0].state.as_str()), (1, "inspecting"), "listed on another device");
+        e.hear_feed_news(&url, &news(json!([{ "feed_id": "build", "type": "gone" }]), false)).await;
+        assert!(e.feeds().unwrap()[0].gone);
+        assert!(host.0.lock().unwrap().iter().any(|ev| matches!(ev, Event::FeedGone { .. })));
+        e.shutdown();
+    }
+
+    /// A6 and K45: `refresh` (what this reader sees changed) starts delivery
+    /// again as a rebuild, reconciled at its end.
+    #[tokio::test]
+    async fn a_refresh_hint_rebuilds_delivery_and_reconciles() {
+        let (e, _host) = rec_engine();
+        let (url, hub) = mock_hub(vec![
+            (200, json!({ "changes": [delivered_change(5), delivered_change(6)], "cursor": "M3", "more": false, "reset": false, "truncated": false })),
+            (200, json!({ "changes": [delivered_change(6)], "cursor": "M4", "more": false, "reset": false, "truncated": false })),
+        ])
+        .await;
+        attach_hub(&e, &url, true);
+        let key = subscribed(&e, &url, &[]);
+        e.drain_feed(ID, "build", false).await.unwrap();
+        e.hear_feed_news(&url, &news(json!([{ "feed_id": "build", "type": "refresh" }]), false)).await;
+        let seen = hub.await.unwrap();
+        assert_eq!(seen[1].body["cursor"], json!(""), "from the boundary again");
+        assert_eq!(seqs_of(&e, &key), ["6"], "5 is hidden from this reader now");
+        e.shutdown();
+    }
+
+    /// On connect: every subscribed feed of that hub is drained ("while
+    /// Hubchat was off": one summary per feed), and the read marks owed there go.
+    #[tokio::test]
+    async fn on_connect_subscribed_feeds_are_drained_as_catch_up_and_owed_marks_go() {
+        let (e, host) = rec_engine();
+        let (url, hub) = mock_hub(vec![
+            (200, json!({ "changes": [delivered_change(5), delivered_change(6)], "cursor": "M1", "more": false, "reset": false, "truncated": false })),
+            (200, visit("p6")),
+        ])
+        .await;
+        attach_hub(&e, &url, true);
+        let key = subscribed(&e, &url, &[delivered(4)]);
+        e.store.feed_shown(ID, "build", &["p4".into()], &e.me().address()).unwrap();
+        e.feeds_on_connect(&url).await;
+        let seen = hub.await.unwrap();
+        assert!(seen[1].line.starts_with("POST /api/feeds/mark_read "));
+        assert_eq!(seen[1].body["ids"], json!(["p4"]));
+        assert_eq!(seqs_of(&e, &key), ["4", "5", "6"]);
+        assert_eq!(incoming(&host), [("p6".to_string(), 2, true)]);
         e.shutdown();
     }
 }

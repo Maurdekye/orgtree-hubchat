@@ -3324,6 +3324,7 @@ pub(crate) use store_threads::{threads_cursor_key, threads_refile_key};
 mod store_reactions;
 #[path = "store_feeds.rs"]
 mod store_feeds;
+pub(crate) use store_feeds::feeds_news_key;
 pub use store_feeds::{feed_key, feed_link, feed_mention, feed_of, Came, DeliveryPut, Feed, FeedAlert, FeedFile, FeedLast, FeedPendingReaction, FeedPost, FeedQuote, FeedReaction, FeedWindow, NewestPage, PutPosts};
 #[path = "store_feeds_write.rs"]
 mod store_feeds_write;

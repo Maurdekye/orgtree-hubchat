@@ -1917,6 +1917,13 @@ impl Engine {
         } else {
             None
         };
+        // feed news (hub feature `feeds`, Mail hub 2.11.0, A6): an opt-in
+        // per-hub cursor, "" for a snapshot of this account's feed state;
+        // the session's first answer also drains what came while away
+        let feeds_wanted = features.iter().any(|f| f == crate::hub_feeds::FEATURE);
+        let mut feeds_cursor = if feeds_wanted { Some(self.store.meta(&crate::store::feeds_news_key(url))?.unwrap_or_default()) } else { None };
+        let mut feeds_more = false;
+        let mut feeds_caught_up = false;
         while !stop.is_cancelled() {
             self.send_queued_deletes(client, url, features, unix_ms())
                 .await?;
@@ -1957,7 +1964,7 @@ impl Engine {
                     lazy,
                     // While catching up, don't park: a live message arriving
                     // during the history fetch must still count as news.
-                    if catching_up || reactions_catching_up || reactions_more || threads_more {
+                    if catching_up || reactions_catching_up || reactions_more || threads_more || feeds_more {
                         0
                     } else {
                         crate::hub::POLL_WAIT_SECS
@@ -1965,6 +1972,7 @@ impl Engine {
                     typing_wanted.then(|| typing_seen.map(serde_json::Value::from).unwrap_or(serde_json::Value::Bool(true))),
                     thread_cursor.as_deref(),
                     reaction_cursor.as_deref(),
+                    feeds_cursor.as_deref(),
                 );
             let r = tokio::select! {
                 r = sync => r,
@@ -2021,6 +2029,17 @@ impl Engine {
                 }
                 threads_more = news.more;
                 thread_cursor = Some(news.cursor.clone());
+            }
+            // feed news (engine_feeds_drain): acted on before its cursor moves
+            if let Some(news) = &r.feeds {
+                self.hear_feed_news(url, news).await;
+                self.store.set_meta(&crate::store::feeds_news_key(url), &news.cursor)?;
+                feeds_more = news.more;
+                feeds_cursor = Some(news.cursor.clone());
+            }
+            if feeds_wanted && !feeds_caught_up {
+                feeds_caught_up = true;
+                self.feeds_on_connect(url).await;
             }
             // nothing but typing heartbeats (the hub answered from memory):
             // tell the window and sync again after PACE, storing nothing;
