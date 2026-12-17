@@ -690,6 +690,9 @@ input:focus-visible, textarea:focus-visible { outline: none; }
 .msg.out .bubble a.oref.fref.off { color: var(--out-dim); }
 .msg.out .bubble a.oref.fref.off::before { background: var(--out-dim); }
 .fmark-host { display: contents; }
+/* a feed's row (ChatList.tsx): its hub when another feed row shows the same name; a removed post or none, muted */
+.crow-hub { flex: none; font-size: 11.5px; color: var(--dim); white-space: nowrap; }
+.crow-prev .t.muted { color: var(--faint); }
 /* before the core has answered a mention stays as written */
 .bubble a.oref.fref:not(.on):not(.off) .otok { position: static; width: auto; height: auto; overflow: visible; clip-path: none; }
 .fref .fav, .fref .fname, .fref .fmark { position: relative; }

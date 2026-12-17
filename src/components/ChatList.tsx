@@ -1,7 +1,12 @@
 // The chat list rows (desktop sidebar and Android's first screen): a contact's row, its threads indented under it
 // (Hubchat 1.6.0, docs/threads.md) and the draft row "New thread…" opens. What shows, in which order and with which
 // counts is decided in lib/threads.ts (`chatList`, tools/threads-list.test.ts); these components draw it.
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent as ReactMouseEvent } from "react";
+import { api, type Feed } from "../api";
+import { feedRowView } from "../lib/feedList";
+import { useFeedPicture } from "../lib/pictures";
+import { toast } from "../lib/toast";
+import { errText } from "../lib/native";
 import { Icon, Logo } from "../lib/icons";
 import { shortWhen } from "../lib/format";
 import { displayName, isAgent, kindCategory, kindOf, msgTime, preview } from "../lib/peers";
@@ -14,10 +19,10 @@ import { needsAnswerLabel, rowClick } from "../lib/asks";
 import { markReadEntry } from "../lib/markread";
 import { REFETCH_LABEL, refetchChat } from "../lib/refetch";
 import { THREAD_NAME_MAX, contactOf, shownThread, threadOf } from "../lib/chatkey";
-import { DRAFT_NOTE_SCROLLERS, chatList, draftKey, draftView, isThreadRow, threadStatus, type ChatFilter, type DraftResult, type ListRow, type ThreadDraft } from "../lib/threads";
+import { DRAFT_NOTE_SCROLLERS, chatList, draftKey, draftView, isFeedRow, isThreadRow, threadStatus, type ChatFilter, type DraftResult, type ListRow, type ThreadDraft } from "../lib/threads";
 import { draftTell, foldThreads, newThreadEntry, submitThreadDraft, threadMenu, useDraftStarts, useFolded, useThreadDraft } from "../lib/threadui";
 import { useLocalOrgtree } from "../lib/localOrgtree";
-import { Addr, KindGlyph, PeerAvatar, ThreadMark, Tick, pressKeys, usePlatform } from "./ui";
+import { Addr, Confirm, FeedAvatar, KindGlyph, PeerAvatar, ThreadMark, Tick, pressKeys, usePlatform } from "./ui";
 
 export type { ChatFilter };
 
@@ -27,14 +32,14 @@ export function useFilteredChats(filter: ChatFilter, q: string, open: string | n
   const snap = useSnap();
   const folded = useFolded();
   const drafting = useThreadDraft()?.contact ?? null;
-  const { chats, threads, byAddr } = snap;
+  const { chats, threads, byAddr, feeds } = snap;
   const list = useMemo(() => chatList({
-    chats, threads, open, folded, draft: drafting, filter, q,
+    chats, threads, feeds, open, folded, draft: drafting, filter, q,
     name: (a) => displayName(byAddr.get(a), a),
     agent: (a) => isAgent(byAddr.get(a)),
     category: (a) => kindCategory(byAddr.get(a)),
-  }), [chats, threads, byAddr, open, folded, drafting, filter, q]);
-  return { rows: list.rows, counts: list.counts, total: chats.length };
+  }), [chats, threads, feeds, byAddr, open, folded, drafting, filter, q]);
+  return { rows: list.rows, counts: list.counts, total: chats.length + feeds.length };
 }
 
 /** The "Copy mention" entry of every menu: copies exactly `mention`. */
@@ -51,6 +56,58 @@ export function contactEntries(peer: string, onOpen: (peer: string) => void, onI
     ...(onInfo ? [{ label: "Contact info", icon: "info" as const, run: () => onInfo(peer) }] : []),
     copyMentionEntry(mentionWireToken(peer)),
   ];
+}
+
+// ---------------------------------------------------------------- feeds (Mail hub feeds, design 5.1, 5.3, 5.5)
+
+/** "Copy mention" on a feed: its full `@feed:<hub>/<slug>` (K18), never its display name. */
+export const feedCopyMentionEntry = (feed: Feed): MenuItem => copyMentionEntry(feed.mention);
+
+/** "Copy link" on a feed: `hubchat://feed?...` (`Feed.link`); Hubchat Web copies its own `#/feed/<hub_id>/<slug>`. */
+export function feedCopyLinkEntry(feed: Feed, web: boolean): MenuItem {
+  const link = web ? location.origin + location.pathname + "#/feed/" + feed.hub_id + "/" + feed.slug : feed.link;
+  return { label: "Copy link", icon: "link", run: () => void copyText(link, "Link copied") };
+}
+
+// "Remove from list" asks first when you are subscribed, because it also unsubscribes (design 5.1); the one dialog,
+// rendered once at the root (FeedRemoveConfirm), as Block's is
+let removing: Feed | null = null;
+const removeSubs = new Set<() => void>();
+const removeEmit = () => removeSubs.forEach((f) => f());
+const removeNow = (feed: Feed) => void api.feedRemoveFromList(feed.key).catch((e) => toast(errText(e)));
+
+/** "Remove from list" on a feed: takes it out of your list on all your devices; a subscribed one asks first. */
+export function feedRemoveEntry(feed: Feed): MenuItem {
+  return { label: "Remove from list", icon: "close", run: () => { if (feed.state === "subscribed") { removing = feed; removeEmit(); } else removeNow(feed); } };
+}
+
+/** The one confirm dialog for removing a subscribed feed from the list, wherever it was asked. */
+export function FeedRemoveConfirm() {
+  const feed = useSyncExternalStore((f) => { removeSubs.add(f); return () => { removeSubs.delete(f); }; }, () => removing);
+  if (!feed) return null;
+  const close = () => { removing = null; removeEmit(); };
+  const shown = feed.name || "#" + feed.slug;
+  return (
+    <Confirm title={"Remove " + shown + " from your list?"} okLabel="Remove" onCancel={close} onOk={() => { close(); removeNow(feed); }}>
+      <p>You're subscribed to it. Removing it from your list also unsubscribes you, on all your devices.</p>
+    </Confirm>
+  );
+}
+
+/** A feed's menu (its row; the header without Open): Open, Copy mention, Remove from list. */
+export function feedMenuEntries(feed: Feed, o: { open?: (key: string) => void } = {}): MenuEntry[] {
+  return [
+    ...(o.open ? [{ label: "Open", icon: "forum" as const, run: () => o.open!(feed.key) }] : []),
+    feedCopyMentionEntry(feed),
+    "sep",
+    feedRemoveEntry(feed),
+  ];
+}
+
+/** A feed row's avatar: the hexagon with the feed's picture or initials and its state badge. */
+function FeedRowAvatar({ feed, size, badge = true }: { feed: Feed; size: number; badge?: boolean }) {
+  const src = useFeedPicture(feed.key, feed.picture);
+  return <FeedAvatar name={feed.name} slug={feed.slug} size={size} src={src} state={badge ? feed.state : null} />;
 }
 
 /** Desktop right-click on a chat (user 2026-10-09 05:54Z): what the chat's
@@ -161,7 +218,7 @@ function DraftRow({ draft, onOpen }: { draft: ThreadDraft; onOpen: (key: string)
   );
 }
 
-export function ChatRows({ rows, selected, onOpen, onInfo, onCloseDm, onShowQuestion }: { rows: ListRow[]; selected: string | null; onOpen: (peer: string) => void; onInfo?: (peer: string) => void; onCloseDm?: (peer: string) => void; /** open the chat, then scroll to the pending card and highlight it */ onShowQuestion?: (peer: string, id: string) => void }) {
+export function ChatRows({ rows, selected, onOpen, onOpenFeed, onInfo, onCloseDm, onShowQuestion }: { rows: ListRow[]; selected: string | null; onOpen: (peer: string) => void; /** a feed row: show the feed (the layout's, B3) */ onOpenFeed?: (key: string) => void; onInfo?: (peer: string) => void; onCloseDm?: (peer: string) => void; /** open the chat, then scroll to the pending card and highlight it */ onShowQuestion?: (peer: string, id: string) => void }) {
   const snap = useSnap();
   const platform = usePlatform();
   const writing = useTypingPeers();
@@ -173,6 +230,27 @@ export function ChatRows({ rows, selected, onOpen, onInfo, onCloseDm, onShowQues
   return (
     <>
       {rows.map((c) => {
+        // a feed's row (Mail hub feeds, design 5.1): among the contacts, its own words and menu; it never opens a chat
+        if (c.feed) {
+          const f = c.feed, v = feedRowView(f, (a) => displayName(snap.byAddr.get(a), a));
+          const typed = c.peer !== selected ? snap.drafts[c.peer] : "";
+          const hub = c.hubShown ? hubs.find((h) => h.url === f.hub)?.name ?? f.hub : null;
+          const prev = typed ? <><span className="q" style={{ color: "var(--accent-text)" }}>Draft:</span> <span className="t" dir="auto">{typed}</span></>
+            : v.muted ? <span className="t muted">{v.text}</span>
+            : <>{v.sender ? <span className="you">{v.sender}:</span> : null}<span className="t" dir="auto">{v.text}</span></>;
+          const open = () => { if (Date.now() - pressedAt.current <= PRESS_CLICK_MS) return; onOpenFeed?.(f.key); };
+          return (
+            <div key={c.peer} data-chat={c.peer} className={"crow feed" + (selected === c.peer ? " sel" : "") + (c.unread ? " unread" : "")} onClick={open} role="button" tabIndex={0}
+              onContextMenu={(e) => { e.preventDefault(); if (platform === "android") pressedAt.current = Date.now(); openMenu(e.clientX, e.clientY, feedMenuEntries(f, { open: onOpenFeed })); }}
+              onKeyDown={pressKeys(() => onOpenFeed?.(f.key))}>
+              <FeedRowAvatar feed={f} size={platform === "android" ? 52 : 44} />
+              <div className="crow-main">
+                <div className="crow-l1"><span className="crow-name" title={v.name}>{v.name}</span>{hub ? <span className="crow-hub">{hub}</span> : null}<span className="crow-time">{v.time ? shortWhen(Date.parse(v.time)) : ""}</span></div>
+                <div className="crow-l2"><span className="crow-prev">{prev}</span>{c.unread ? <span className="badge" title={unreadLabel(c.unread)} role="img" aria-label={unreadLabel(c.unread)}>{c.unread}</span> : null}</div>
+              </div>
+            </div>
+          );
+        }
         // a row is a contact's (its main conversation) or, indented under it, one of its threads: its key says which
         const contact = contactOf(c.peer), thread = threadOf(c.peer);
         const ct = snap.byAddr.get(contact);
@@ -241,13 +319,24 @@ export function ChatRows({ rows, selected, onOpen, onInfo, onCloseDm, onShowQues
  *  contact with its presence dot and unread badge; the name shows on hover. The badge counts the contact's main
  *  conversation and all its threads, every message once; the avatar is selected while any of its chats is open, and
  *  a click opens its main conversation (docs/threads.md). */
-export function RailRows({ rows, selected, onOpen, onInfo, onCloseDm }: { rows: ListRow[]; selected: string | null; onOpen: (peer: string) => void; onInfo?: (peer: string) => void; onCloseDm?: (peer: string) => void }) {
+export function RailRows({ rows, selected, onOpen, onOpenFeed, onInfo, onCloseDm }: { rows: ListRow[]; selected: string | null; onOpen: (peer: string) => void; onOpenFeed?: (key: string) => void; onInfo?: (peer: string) => void; onCloseDm?: (peer: string) => void }) {
   const snap = useSnap();
   const hubs = snap.state?.hubs || [];
   const on = selected ? contactOf(selected) : null;
   return (
     <>
-      {rows.filter((c) => !isThreadRow(c)).map((c) => {
+      {rows.filter((c) => isFeedRow(c) || !isThreadRow(c)).map((c) => {
+        if (c.feed) {
+          const f = c.feed, name = f.name || "#" + f.slug;
+          return (
+            <button key={c.peer} className={"rrow" + (selected === c.peer ? " sel" : "") + (c.unread ? " unread" : "")} onClick={() => onOpenFeed?.(f.key)}
+              title={name} aria-label={name + (c.unread ? ", " + unreadLabel(c.unread) : "")}
+              onContextMenu={(e) => { e.preventDefault(); openMenu(e.clientX, e.clientY, feedMenuEntries(f, { open: onOpenFeed })); }}>
+              <FeedRowAvatar feed={f} size={40} />
+              {c.unread ? <span className="badge">{c.unread}</span> : null}
+            </button>
+          );
+        }
         const ct = snap.byAddr.get(c.peer);
         const name = displayName(ct, c.peer);
         const all = c.all ?? c;

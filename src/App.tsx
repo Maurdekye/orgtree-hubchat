@@ -4,6 +4,7 @@ import React, { useEffect, useState } from "react";
 import { Android } from "./components/Android";
 import { CtxMenu } from "./components/CtxMenu";
 import { BlockConfirm } from "./components/Block";
+import { FeedRemoveConfirm } from "./components/ChatList";
 import { Desktop } from "./components/Desktop";
 import { InviteFileModal, requestPendingInviteFile, syncInviteFileGate } from "./components/InviteFileModal";
 import { LostKey, Onboarding } from "./components/Onboarding";
@@ -71,5 +72,5 @@ export default function App() {
   // Scan setup code: a screen over everything on Android, a modal on desktop
   if (setup && !mismatch) body = <>{body}<SetupFlow key={setup.n} req={setup} /></>;
   const os = snap.state.os ?? detectOs(platform);
-  return <WebCtx.Provider value={web}><PlatformCtx.Provider value={platform}><OsCtx.Provider value={os}>{framed(<>{body}<InviteFileModal /><CtxMenu /><BlockConfirm /></>)}</OsCtx.Provider></PlatformCtx.Provider></WebCtx.Provider>;
+  return <WebCtx.Provider value={web}><PlatformCtx.Provider value={platform}><OsCtx.Provider value={os}>{framed(<>{body}<InviteFileModal /><CtxMenu /><BlockConfirm /><FeedRemoveConfirm /></>)}</OsCtx.Provider></PlatformCtx.Provider></WebCtx.Provider>;
 }

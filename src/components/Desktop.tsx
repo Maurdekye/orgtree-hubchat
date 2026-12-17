@@ -206,7 +206,7 @@ export function Desktop() {
         settings: () => settings("profile"), directory: () => setOv({k:"directory"}),
         newChat: () => setOv({k:"newchat",q:""}), hubs: () => settings("hubs"), refresh: refreshView,
         cycleFilter: step => {
-          const order: ChatFilter[] = ["all", "agents", "people", ...(hasSystemsRef.current ? ["systems" as const] : []), ...(hasOtherRef.current ? ["other" as const] : [])];
+          const order: ChatFilter[] = ["all", "agents", "people", ...(hasSystemsRef.current ? ["systems" as const] : []), ...(hasOtherRef.current ? ["other" as const] : []), ...(hasFeedsRef.current ? ["feeds" as const] : [])];
           if (railRef.current) setRail(false);
           setFilter(value => { const idx = order.indexOf(value); return order[(idx < 0 ? 0 : idx + step + order.length) % order.length]; }); },
       }, !!ov || !!join || !!document.querySelector('[aria-modal="true"],.scrim,.sheet,.imgview'));
@@ -246,13 +246,18 @@ export function Desktop() {
   }, [ov, join, info, chat, open, toggleContact, setRail, setOv, setInfo, intent]);
 
   const { rows, counts, total } = useFilteredChats(filter, q, chat);
-  rowsRef.current = rows;
+  // Alt+Up/Down walks the chats; a feed row is opened by the feed's own navigation (onOpenFeed), not as a chat
+  rowsRef.current = rows.filter((r) => !r.feed);
   const hasSystems = counts.systems > 0 || filter === "systems";
   const hasSystemsRef = useRef(hasSystems);
   hasSystemsRef.current = hasSystems;
   const hasOther = counts.other > 0 || filter === "other";
   const hasOtherRef = useRef(hasOther);
   hasOtherRef.current = hasOther;
+  // a feed (Mail hub feeds, design 5.1): its chip once you have one
+  const hasFeeds = counts.feeds > 0 || filter === "feeds";
+  const hasFeedsRef = useRef(hasFeeds);
+  hasFeedsRef.current = hasFeeds;
   const hs = hubSummary(hubs);
   const fchip = (k: ChatFilter, label: string) => (
     <button className={"fchip" + (filter === k ? " on" : "")} title="Cycle filters (Alt+Left / Alt+Right)" onClick={() => setFilter(k)}>{label}{counts[k] ? <span className="n">{counts[k]}</span> : null}</button>
@@ -294,7 +299,7 @@ export function Desktop() {
             <button className="icon-btn" onClick={() => setRail(true)} title="Shrink the chat list to icons" aria-label="Shrink the chat list"><Icon name="chevron_left" /></button>
           </div>
           <label className="search input"><Icon name="search" /><input id="chat-q" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search chats" autoComplete="off" spellCheck={false} /></label>
-          <div className="filters">{fchip("all", "All")}{fchip("agents", "Agents")}{fchip("people", "People")}{hasSystems ? fchip("systems", "Systems") : null}{hasOther ? fchip("other", "Other") : null}</div>
+          <div className="filters">{fchip("all", "All")}{fchip("agents", "Agents")}{fchip("people", "People")}{hasSystems ? fchip("systems", "Systems") : null}{hasOther ? fchip("other", "Other") : null}{hasFeeds ? fchip("feeds", "Feeds") : null}</div>
           <div className="clist scroll">
             {!total && !chat && !rows.length ? <EmptyChats onNew={() => setOv({ k: "newchat", q: "" })} />
               : rows.length ? <ChatRows rows={rows} selected={chat} onOpen={open} onInfo={contactInfo} onCloseDm={close} onShowQuestion={(p, id) => { open(p); setFileJump({ peer: p, id, open: true }); }} />

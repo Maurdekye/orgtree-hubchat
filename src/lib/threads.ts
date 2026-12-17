@@ -332,7 +332,7 @@ export function chatList(i: ListInput): ChatList {
 export const isFeedRow = (row: { feed?: unknown }): boolean => !!row.feed;
 
 /** Whether a list row is a thread's (indented under its contact) and not a contact's. */
-export const isThreadRow = (row: { peer: string }): boolean => threadOf(row.peer) !== null;
+export const isThreadRow = (row: { peer: string }): boolean => !row.peer.startsWith("#") && threadOf(row.peer) !== null;
 
 // ------------------------------------------------------------------ folding
 
