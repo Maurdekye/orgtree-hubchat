@@ -39,7 +39,7 @@ import { noteDraft, usePreparation, getPreparation, submitOutgoing, clearPrepara
 import { addReplies, setReplies } from "../lib/answers";
 import { isSketchName, registerBox, requestSketch, type Made } from "../lib/sketch";
 import { FeedAvatar, KindGlyph, PeerAvatar, useOs, usePlatform, useWeb } from "./ui";
-import { completeFeedMention, feedMentionToken, rankFeedMentions, type FeedMentionRow } from "../lib/feedRefs";
+import { completeFeedMention, feedListQueries, feedMentionToken, rankFeedMentions, type FeedMentionRow } from "../lib/feedRefs";
 import { useFeedPicture } from "../lib/pictures";
 import type { PictureMeta } from "../api";
 import { refreshKey, useRestoredRefreshState, useRefreshState } from "../lib/refresh";
@@ -290,17 +290,19 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
     const el = ta.current;
     if (el) setCaret(el.selectionStart ?? textRef.current.length);
   };
-  // feeds (Mail hub feeds, design 5.5): `@feed:` and `#` open a list of feeds only; a plain `@` lists feeds after
-  // the contacts (never `@net:`, which is addresses, nor a kind filter word)
+  // feeds (Mail hub feeds, design 5.5): `@feed:` and `#` open a list of feeds only; a plain `@` lists the feeds of your
+  // list after the contacts (never `@net:`, which is addresses, nor a kind filter word)
   const feedTok = sending ? null : feedMentionToken(text, caret);
   const contactTok = sending || feedTok ? null : activeMentionToken(text, caret);
   const mentionTok = feedTok ? null : contactTok;
   const listTok: { start: number; end: number } | null = feedTok ?? mentionTok;
   const mentionKey = feedTok ? `feed:${feedTok.start}:${feedTok.by}:${feedTok.query}` : mentionTok ? `${mentionTok.start}:${mentionTok.kind ?? ""}:${mentionTok.query}` : null;
   const canShowMention = !sending && listTok !== null && dismissedAt !== mentionKey;
-  const feedQuery = !canShowMention ? null : feedTok ? feedTok.query
-    : mentionTok && !mentionTok.kind && !/^@net:/i.test(text.slice(mentionTok.start, mentionTok.end)) ? mentionTok.query : null;
-  const foundFeeds = useFeedFind(feedQuery);
+  // K36: a plain @ lists the feeds of your list only and asks no hub; @feed: and # search the hubs too
+  const feedQ = !canShowMention ? { query: null, search: null } : feedListQueries(feedTok,
+    mentionTok && !mentionTok.kind && !/^@net:/i.test(text.slice(mentionTok.start, mentionTok.end)) ? mentionTok.query : null);
+  const feedQuery = feedQ.query;
+  const foundFeeds = useFeedFind(feedQ.search);
   const contacts = useMemo(
     () => mentionContacts(snap),
     [snap.directory, snap.chats, snap.byAddr, snap.state?.me?.address],

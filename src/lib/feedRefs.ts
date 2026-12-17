@@ -187,3 +187,12 @@ export function feedsAsText(text: string, feeds: readonly { hub_id: string; slug
   }
   return out + text.slice(at);
 }
+
+/** The composer's two feed queries (K36): `query` narrows the feed list, `search` is what asks the hubs (B1's
+ *  `findFeeds`). `@feed:` and `#` (`feedTok`) list your own feeds first and then search the hubs; a plain `@` (`plain`:
+ *  its query, null when the contact list isn't open or it is `@net:` or a kind filter word) lists only the feeds of
+ *  your list and asks no hub, as Orgtree does. */
+export function feedListQueries(feedTok: { query: string } | null, plain: string | null): { query: string | null; search: string | null } {
+  if (feedTok) return { query: feedTok.query, search: feedTok.query };
+  return { query: plain, search: null };
+}
