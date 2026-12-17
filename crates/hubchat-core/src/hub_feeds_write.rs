@@ -352,42 +352,6 @@ impl HubClient {
         // an answer that doesn't read may still say the post went: resend the same
         answer.map_err(FeedFail::Later)
     }
-
-    /// A feed read as JSON (GET, the selector in the query).
-    pub(crate) async fn feed_get<R: DeserializeOwned>(
-        &self,
-        me: &Identity,
-        path: &str,
-        query: &[(&str, &str)],
-        timeout: Duration,
-    ) -> std::result::Result<R, FeedFail> {
-        let wire = crate::diag::Wire::start(self.address().as_str(), "GET", path);
-        let sent = self
-            .session_work(async {
-                let mut url = url::Url::parse(&self.address().join(path)).map_err(|e| Error::Invalid(e.to_string()))?;
-                url.query_pairs_mut().extend_pairs(query);
-                let resp = self.apply_hub_token(self.http.get(url).header("X-Org-Auth", me.auth_header()).timeout(timeout)).send().await?;
-                let status = resp.status().as_u16();
-                let text = resp.text().await?;
-                Ok((status, text))
-            })
-            .await;
-        let (status, text) = match sent {
-            Ok(x) => x,
-            Err(e) => {
-                wire.failed(&e);
-                return Err(FeedFail::Later(e));
-            }
-        };
-        if !(200..300).contains(&status) {
-            wire.status(status);
-            return Err(feed_fail(status, &text));
-        }
-        let answer = serde_json::from_str::<R>(&text).map_err(|e| Error::Invalid(format!("the hub's answer doesn't read: {e}")));
-        wire.answered(status, &answer);
-        answer.map_err(FeedFail::Later)
-    }
-
     /// Send a post (A3). The caller stored `req.op` before this call.
     pub async fn feed_send(&self, me: &Identity, req: &FeedSendRequest) -> std::result::Result<FeedSent, FeedFail> {
         self.feed_post(me, "/api/feeds/send", req, Duration::from_secs(60)).await
@@ -413,9 +377,59 @@ impl HubClient {
         self.feed_post(me, "/api/feeds/picture", req, Duration::from_secs(60)).await
     }
 
-    /// Read the picture (A5 Picture read; K29). Marks nothing read.
+    /// Read the picture (A5 Picture read; K29). Marks nothing read. Bounded
+    /// as every picture is (`hub_pictures.rs`): no redirect followed, the
+    /// whole request within `PICTURE_WHOLE`, the answer at most
+    /// `MAX_WIRE_BYTES`, a refusal's text at most 4 KiB.
     pub async fn feed_picture(&self, me: &Identity, hub_id: &str, feed_id: &str) -> std::result::Result<FeedPicture, FeedFail> {
-        self.feed_get(me, "/api/feeds/picture", &[("hub_id", hub_id), ("feed_id", feed_id)], Duration::from_secs(30)).await
+        use futures_util::StreamExt;
+        let path = "/api/feeds/picture";
+        let wire = crate::diag::Wire::start(self.address().as_str(), "GET", path);
+        let sent = self
+            .session_work(async {
+                let mut url = url::Url::parse(&self.address().join(path)).map_err(|e| Error::Invalid(e.to_string()))?;
+                url.query_pairs_mut().extend_pairs([("hub_id", hub_id), ("feed_id", feed_id)]);
+                let asked = url.to_string();
+                let resp = self
+                    .apply_hub_token(
+                        crate::hub::picture_http().get(url).header("X-Org-Auth", me.auth_header()).timeout(crate::hub::PICTURE_WHOLE),
+                    )
+                    .send()
+                    .await?;
+                if crate::hub::picture_redirected(&resp, &asked) {
+                    return Err(crate::hub::picture_refused());
+                }
+                let status = resp.status().as_u16();
+                if !(200..300).contains(&status) {
+                    let mut body = Vec::new();
+                    let mut stream = resp.bytes_stream();
+                    while let Some(Ok(chunk)) = stream.next().await {
+                        let take = chunk.len().min(4096usize.saturating_sub(body.len()));
+                        body.extend_from_slice(&chunk[..take]);
+                        if body.len() >= 4096 {
+                            break;
+                        }
+                    }
+                    return Ok((status, String::from_utf8_lossy(&body).into_owned()));
+                }
+                let body = crate::hub::read_picture_wire(resp, "Feed picture request failed").await?;
+                Ok((status, String::from_utf8(body).map_err(|_| Error::Invalid("Invalid picture response".into()))?))
+            })
+            .await;
+        let (status, text) = match sent {
+            Ok(x) => x,
+            Err(e) => {
+                wire.failed(&e);
+                return Err(FeedFail::Later(e));
+            }
+        };
+        if !(200..300).contains(&status) {
+            wire.status(status);
+            return Err(feed_fail(status, &text));
+        }
+        let answer = serde_json::from_str::<FeedPicture>(&text).map_err(|e| Error::Invalid(format!("the hub's answer doesn't read: {e}")));
+        wire.answered(status, &answer);
+        answer.map_err(FeedFail::Later)
     }
 }
 

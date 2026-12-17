@@ -103,6 +103,19 @@ over 64 KiB goes next, as `body_part` (P1). Then the post goes.
   null (K10). The receipt's who and when (the hub's clock) are kept, and a
   newer change heard meanwhile wins. On a feed not on the hub yet, the name
   changes the create step's name, and there is no picture to set.
+- **The picture's bytes** (`feedPicture`, `useFeedPicture` underneath) work
+  for any feed on a connected hub with feeds, listed or not. They are kept
+  per identity and feed in `meta` (`feed_picture.data.*`, at most 80, as a
+  thread's) and served from there while the feed's row says nothing newer:
+  its picture revision is not above the kept one and its `picture_at` (the
+  list's, resolve's or open's word) is not later. Otherwise the hub is asked
+  with the bounds every picture has (no redirect, 10 s, `MAX_WIRE_BYTES`),
+  the answer is checked (size, digest, PNG) before it is kept, and the
+  feed's row moves to it, so the window asks for the revision it shows. A
+  picture set here is kept at once. No picture (never set, cleared, or
+  masked for a filtered setter, K29) answers null; when the hub can't be
+  asked the kept picture is served. A feed with no row here is always
+  asked.
 
 ## Files coming in
 

@@ -1330,3 +1330,83 @@ impl Store {
         self.with(|c| c.query_row("SELECT pending_create, pending_name FROM feeds WHERE hub_id=? AND slug=?", [hub_id, slug], |r| Ok((r.get(0)?, r.get(1)?))))
     }
 }
+
+/// What `feedPicture` starts from (`Store::feed_picture_kept`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FeedPictureKept {
+    /// The feed's row on this device, if it has one: its picture's metadata
+    /// and when the hub last said the picture changed (`picture_at`).
+    pub row: Option<(Option<crate::pictures::PictureMeta>, Option<String>)>,
+    /// The picture kept here (bytes, or a clear's record) and its time.
+    pub kept: Option<(crate::pictures::PictureRecord, String)>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct KeptFeedPicture {
+    record: crate::pictures::PictureRecord,
+    at: String,
+}
+
+/// Where a feed picture is kept: per identity and feed, as a thread's is.
+fn feed_picture_data_key(owner: &str, hub_id: &str, slug: &str) -> String {
+    format!("feed_picture.data.{owner}\n{hub_id}\n{slug}")
+}
+
+impl Store {
+    /// The feed's word on its picture and the picture kept for it.
+    pub(crate) fn feed_picture_kept(&self, owner: &str, hub_id: &str, slug: &str) -> Result<FeedPictureKept> {
+        self.with(|c| {
+            let row: Option<(Option<String>, Option<String>)> = c
+                .query_row("SELECT picture_meta, picture_at FROM feeds WHERE hub_id=? AND slug=?", [hub_id, slug], |r| Ok((r.get(0)?, r.get(1)?)))
+                .optional()?;
+            let kept: Option<String> =
+                c.query_row("SELECT value FROM meta WHERE key=?", [feed_picture_data_key(owner, hub_id, slug)], |r| r.get(0)).optional()?;
+            Ok(FeedPictureKept {
+                row: row.map(|(m, at)| (m.and_then(|j| serde_json::from_str(&j).ok()), at)),
+                kept: kept.and_then(|j| serde_json::from_str::<KeptFeedPicture>(&j).ok()).map(|k| (k.record, k.at)),
+            })
+        })
+    }
+
+    /// Keep a verified picture (or a clear's record) the hub gave or took,
+    /// at most 80 feeds' pictures as for threads, and move the feed's row
+    /// to it unless the row already knows a later one. Returns whether the
+    /// row changed.
+    pub(crate) fn keep_feed_picture(
+        &self,
+        owner: &str,
+        hub_id: &str,
+        slug: &str,
+        record: &crate::pictures::PictureRecord,
+        by: Option<&str>,
+        at: &str,
+    ) -> Result<bool> {
+        let kept = serde_json::to_string(&KeptFeedPicture { record: record.clone(), at: at.to_owned() }).unwrap_or_default();
+        let meta = serde_json::to_string(&record.meta).unwrap_or_default();
+        self.with(|c| {
+            let tx = c.transaction()?;
+            tx.execute(
+                "INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                params![feed_picture_data_key(owner, hub_id, slug), kept],
+            )?;
+            tx.execute(
+                "DELETE FROM meta WHERE key IN (SELECT key FROM meta WHERE key LIKE 'feed_picture.data.%' ORDER BY rowid DESC LIMIT -1 OFFSET 80)",
+                [],
+            )?;
+            let moved = tx.execute(
+                "UPDATE feeds SET picture_meta=?3, picture_by=?4, picture_at=?5 WHERE hub_id=?1 AND slug=?2
+                   AND (picture_at IS NULL OR picture_at<=?5)
+                   AND (picture_meta IS NULL OR json_extract(picture_meta, '$.revision')<=?6)
+                   AND (picture_meta IS NOT ?3 OR picture_by IS NOT ?4 OR picture_at IS NOT ?5)",
+                params![hub_id, slug, meta, by, at, record.meta.revision],
+            )?;
+            tx.commit()?;
+            Ok(moved > 0)
+        })
+    }
+
+    /// The hub has no picture for this feed (never set, or no such feed).
+    pub(crate) fn drop_feed_picture(&self, owner: &str, hub_id: &str, slug: &str) -> Result<()> {
+        self.with(|c| c.execute("DELETE FROM meta WHERE key=?", [feed_picture_data_key(owner, hub_id, slug)]).map(|_| ()))
+    }
+}

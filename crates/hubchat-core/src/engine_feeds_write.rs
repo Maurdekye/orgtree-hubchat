@@ -143,6 +143,7 @@ impl Engine {
                 };
                 Ok(serde_json::to_value(self.feed_set_picture(arg(args, "key")?, data, crop).await?).unwrap_or(Value::Null))
             }
+            "hc_feed_picture" => Ok(serde_json::to_value(self.feed_picture(arg(args, "key")?).await?).unwrap_or(Value::Null)),
             "hc_feed_cancel_transfer" => {
                 self.feed_cancel_transfer(arg(args, "key")?, arg(args, "id")?, arg(args, "file")?)?;
                 Ok(Value::Null)
@@ -646,6 +647,8 @@ impl Engine {
                     },
                 };
                 self.store().feed_pictured(hub_id, slug, &op, &record.meta, ch.by.as_deref(), &ch.at)?;
+                // kept here, so feedPicture serves it without asking the hub
+                self.store().keep_feed_picture(&self.me().address(), hub_id, slug, &record, ch.by.as_deref(), &ch.at)?;
                 self.host.event(Event::Feeds);
                 self.host.event(Event::Feed { key: key.to_owned(), full: false });
                 Ok(record)
@@ -655,6 +658,68 @@ impl Engine {
                 self.store().feed_op_done(&op)?;
                 Err(Error::Refused(refusal_words(&f)))
             }
+        }
+    }
+
+    /// `feedPicture`: the picture's bytes, for any feed on a connected hub
+    /// with feeds, listed or not (data model, "Picture hook"). Kept per
+    /// identity and feed, as a thread's picture is, and served from there
+    /// while the feed's row says nothing newer: its picture's revision is not
+    /// above the kept one, and the hub's last word on when the picture
+    /// changed (`picture_at`, from the list, resolve or open) is not later.
+    /// Otherwise the hub is asked (bounded as every picture is), the answer
+    /// verified (size, digest, PNG) before it is kept, and the feed's row
+    /// moved to it, so the window asks for the revision it now shows. A
+    /// feed this device holds no row for is always asked. With no picture
+    /// (never set, cleared, or masked for a filtered setter, K29): null.
+    /// When the hub can't be asked, the kept picture is served.
+    pub async fn feed_picture(&self, key: &str) -> Result<Option<PictureRecord>> {
+        if self.stopped.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
+        let (hub_id, slug) = feed_of(key).ok_or_else(|| Error::Invalid("not a feed key".into()))?;
+        let owner = self.me().address();
+        let shown = |r: PictureRecord| r.data.is_some().then_some(r);
+        let kept = self.store().feed_picture_kept(&owner, hub_id, slug)?;
+        if let (Some((meta, picture_at)), Some((record, at))) = (&kept.row, &kept.kept) {
+            let later = picture_at.as_deref().is_some_and(|t| t > at.as_str());
+            let newer = meta.as_ref().is_some_and(|m| m.revision > record.meta.revision);
+            if !later && !newer {
+                return Ok(shown(record.clone()));
+            }
+        }
+        let fallback = kept.kept.map(|(r, _)| r);
+        let Some((_, client, _)) = self.feed_route(hub_id)? else { return Ok(fallback.and_then(shown)) };
+        match client.feed_picture(self.me(), hub_id, slug).await {
+            Ok(p) => {
+                let Some(revision) = p.revision else {
+                    // never had one
+                    self.store().drop_feed_picture(&owner, hub_id, slug)?;
+                    return Ok(None);
+                };
+                let bytes = u32::try_from(p.bytes).map_err(|_| Error::Invalid("Invalid feed picture".into()))?;
+                let record = PictureRecord {
+                    meta: PictureMeta { picture_owner: None, revision, sha256: p.sha256, width: p.width, height: p.height, bytes },
+                    data: p.data,
+                };
+                // size, digest and PNG checked before anything is kept
+                record.decoded()?;
+                let at = p.at.unwrap_or_default();
+                if self.store().keep_feed_picture(&owner, hub_id, slug, &record, p.by.as_deref(), &at)? {
+                    self.host.event(Event::Feeds);
+                    self.host.event(Event::Feed { key: key.to_owned(), full: false });
+                }
+                Ok(shown(record))
+            }
+            Err(FeedFail::Later(e)) => match fallback {
+                Some(r) => Ok(shown(r)),
+                None => Err(e),
+            },
+            Err(FeedFail::Refused(f)) if f.status == 404 || f.status == 410 => {
+                self.store().drop_feed_picture(&owner, hub_id, slug)?;
+                Ok(None)
+            }
+            Err(FeedFail::Refused(f)) => Err(Error::Refused(refusal_words(&f))),
         }
     }
 
