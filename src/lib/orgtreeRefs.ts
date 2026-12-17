@@ -30,19 +30,26 @@ const NODE = "[a-z0-9-]+(?:@[0-9]+)?";
  *  hyphens (the rule of lib/chatkey.ts `validThread`, which the test holds this pattern to). */
 const ADDRESS = "[a-z0-9][a-z0-9._-]{0,127}";
 const THREAD = "(?![a-z0-9-]{65})[a-z0-9]+(?:-[a-z0-9]+)*";
-const END = "(?![A-Za-z0-9_/-])(?!@(?!(?:item|ticket|doc|agent|project|mail|app|panel|thread):))";
+/** A feed reference's parts (Mail hub feeds, design rev 14 section 5.5, contract-clarifications K18; pinned by
+ *  tools/feed-mention-fixture.json, the feeds team's shared fixture): an optional hub part, 8 to 32 lowercase hex
+ *  digits of the hub's id, and the feed's slug, the thread name rule. `@feed:` is no Orgtree org reference (it names
+ *  a hub, not an org): it shares this grammar for one scanner and one boundary rule; lib/feedRefs.ts splits it. */
+const FEED_HUB = "[0-9a-f]{8,32}";
+const END = "(?![A-Za-z0-9_/-])(?!@(?!(?:item|ticket|doc|agent|project|mail|app|panel|thread|feed):))";
 const TOKEN = "@(?:(item|ticket|doc|app|panel):(" + SEG + "/" + SEG + ")"
   + "|(agent|project):(" + SEG + "/" + NODE + ")"
   + "|(mail):(" + SEG + "/(?:user|org)/" + SEG + "|" + SEG + "/node/" + NODE + "/" + SEG + ")"
-  + "|(thread):(" + SEG + "/" + ADDRESS + "/" + THREAD + "))" + END;
+  + "|(thread):(" + SEG + "/" + ADDRESS + "/" + THREAD + ")"
+  + "|(feed):((?:" + FEED_HUB + "/)?" + THREAD + "))" + END;
 const LEAD = /[A-Za-z0-9_@-]/;
 
-export type OrefKind = "item" | "doc" | "app" | "panel" | "agent" | "project" | "mail" | "thread";
+export type OrefKind = "item" | "doc" | "app" | "panel" | "agent" | "project" | "mail" | "thread" | "feed";
 
 export interface Oref {
   kind: OrefKind;
   org: string;
-  /** everything after `@<kind>:<org>/` (a thread: `<contact address>/<name>`) */
+  /** everything after `@<kind>:<org>/` (a thread: `<contact address>/<name>`; a feed: its slug, and `org` its hub
+   *  part or "" for the bare `@feed:<slug>`) */
   rest: string;
   /** what the chip shows: the target's own id (a mail's id, a node's name, a thread's name) */
   id: string;
@@ -55,11 +62,12 @@ export function parseOref(token: string): Oref | null {
   const m = new RegExp("^" + TOKEN + "$").exec(String(token ?? ""));
   if (!m) return null;
   // a ticket's two forms are one kind; `token` below keeps the form written
-  const written = m[1] ?? m[3] ?? m[5] ?? m[7];
+  const written = m[1] ?? m[3] ?? m[5] ?? m[7] ?? m[9];
   const kind = (written === "ticket" ? "item" : written) as OrefKind;
-  const path = String(m[2] ?? m[4] ?? m[6] ?? m[8]);
+  const path = String(m[2] ?? m[4] ?? m[6] ?? m[8] ?? m[10]);
   const at = path.indexOf("/");
-  const org = path.slice(0, at), rest = path.slice(at + 1);
+  // a bare feed token has no `/`: no hub part
+  const org = at < 0 ? "" : path.slice(0, at), rest = path.slice(at + 1);
   return { kind, org, rest, id: rest.slice(rest.lastIndexOf("/") + 1), token: m[0] };
 }
 

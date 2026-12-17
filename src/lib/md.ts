@@ -171,6 +171,8 @@ const marked = new Marked({
     start: (s: string) => nextOref(s),
     tokenizer(src: string) {
       const ref = orefAtStart(src);
+      // a feed mention (lib/feedRefs.ts) is not an Orgtree chip: it stays text until its own chip draws it
+      if (ref?.kind === "feed") return undefined;
       return ref ? { type: "oref", raw: ref.token, html: chipHtml(tokenChip(ref, orefCtx)) } : undefined;
     },
     renderer: (t: Tokens.Generic) => String(t.html),
