@@ -333,6 +333,8 @@ function loadAppStack(initialState) {
     directory: async () => [],
     transfers: async () => ({ rows: [], next: null }),
     onEvent: async () => () => {},
+    takePendingInviteFile: async () => null,
+    onPendingInviteFile: async () => () => {},
     retryKey: async () => {},
     startOver: async () => {},
     useFoundIdentity: async (expected) => {
@@ -432,6 +434,7 @@ function loadAppStack(initialState) {
     "./components/Android": { Android },
     "./components/CtxMenu": { CtxMenu },
     "./components/Block": { BlockConfirm: () => null },
+    "./components/InviteFileModal": { InviteFileModal: () => null, requestPendingInviteFile: () => {}, syncInviteFileGate: () => {} },
     "./components/Desktop": { Desktop },
     "./components/Onboarding": onboardingMod,
     "./components/SetupFlow": { SetupFlow },
