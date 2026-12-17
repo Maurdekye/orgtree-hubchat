@@ -27,7 +27,8 @@ export type FeedRow =
 const wasUnread = (p: FeedPost) => p.was_unread || p.unread;
 
 /** The timeline's rows, oldest first. A run is one sender's posts (the same address AND owner, own posts apart), less than
- *  FEED_GROUP_GAP apart; any row between two posts (a day, the line, the dashed line) starts a new run. The "since" line is
+ *  FEED_GROUP_GAP apart. Your own posts compare the address only: one queued, or taken before the hub's copy came, has no
+ *  owner yet (author_ref empty). Any row between two posts (a day, the line, the dashed line) starts a new run. The "since" line is
  *  left out while the divider would stand right above the same post (lead ruling A on mae83a950a7a1): the divider marks
  *  the place. */
 export function feedRows(tl: { posts: readonly FeedPost[]; unread_behind: number }): FeedRow[] {
@@ -44,7 +45,7 @@ export function feedRows(tl: { posts: readonly FeedPost[]; unread_behind: number
     if (p.skipped_above) { out.push({ k: "skipped", above: p.id }); prev = null; }
     if (showSince && i === sinceAt) { out.push({ k: "since", n: since }); prev = null; }
     const q: FeedPost | null = prev;
-    const first = !q || q.outgoing !== p.outgoing || q.from !== p.from || q.author_ref !== p.author_ref || t - Date.parse(q.at) > FEED_GROUP_GAP;
+    const first = !q || q.outgoing !== p.outgoing || q.from !== p.from || (!p.outgoing && q.author_ref !== p.author_ref) || t - Date.parse(q.at) > FEED_GROUP_GAP;
     out.push({ k: "post", post: p, first });
     prev = p;
   });
