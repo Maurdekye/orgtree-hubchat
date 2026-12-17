@@ -109,8 +109,41 @@ impl Engine {
     /// and its subscribed feeds' delivery. A failed action is logged and tried
     /// again at the next hint for that feed or the next connect.
     pub(crate) async fn hear_feed_news(&self, url: &str, news: &FeedNews) {
-        let _ = crate::engine::engine_feeds::not_built;
-        ()
+        let Ok((Some(hub_id), true, _)) = self.store().hub_feeds(url) else { return };
+        if news.reset {
+            for (slug, _) in self.store().feeds_of_hub(&hub_id).unwrap_or_default() {
+                let r = async {
+                    self.feed_state_hint(url, &hub_id, &slug).await?;
+                    if self.store().feed_window(&hub_id, &slug, &self.me().address())?.is_some_and(|w| w.subscribed) {
+                        self.store().restart_delivery(&hub_id, &slug, true)?;
+                        self.drain_feed(&hub_id, &slug, false).await?;
+                    }
+                    Ok::<(), crate::Error>(())
+                }
+                .await;
+                self.feed_news_failed("reset", &hub_id, &slug, r);
+            }
+            return;
+        }
+        let mut done = std::collections::BTreeSet::new();
+        for ch in &news.changes {
+            if !done.insert((ch.feed_id.as_str(), ch.kind.as_str())) {
+                continue;
+            }
+            let slug = ch.feed_id.as_str();
+            let r = match ch.kind.as_str() {
+                "dirty" => self.drain_feed(&hub_id, slug, false).await,
+                "refresh" => match self.store().restart_delivery(&hub_id, slug, true) {
+                    Ok(()) => self.drain_feed(&hub_id, slug, false).await,
+                    Err(e) => Err(e),
+                },
+                "gone" => self.feed_is_gone(&hub_id, slug),
+                "state" => self.feed_state_hint(url, &hub_id, slug).await,
+                // a hint kind this build doesn't know
+                _ => Ok(()),
+            };
+            self.feed_news_failed(&ch.kind, &hub_id, slug, r);
+        }
     }
 
     fn feed_news_failed(&self, kind: &str, hub_id: &str, slug: &str, r: Result<()>) {
@@ -146,8 +179,15 @@ impl Engine {
     /// cursor (`catch_up`: at most one summary per feed, A4 "While away"),
     /// and the read marks owed for any of its feeds go (lead me62d37abb86f).
     pub(crate) async fn feeds_on_connect(&self, url: &str) {
-        let _ = crate::engine::engine_feeds::not_built;
-        ()
+        let Ok((Some(hub_id), true, _)) = self.store().hub_feeds(url) else { return };
+        for (slug, subscribed) in self.store().feeds_of_hub(&hub_id).unwrap_or_default() {
+            if subscribed {
+                let r = self.drain_feed(&hub_id, &slug, true).await;
+                self.feed_news_failed("catch-up", &hub_id, &slug, r);
+            }
+            let r = self.send_feed_marks(&hub_id, &slug).await;
+            self.feed_news_failed("marks", &hub_id, &slug, r);
+        }
     }
 
     /// The operator removed the feed (410): kept read-only, said once.
