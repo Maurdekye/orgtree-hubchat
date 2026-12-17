@@ -61,6 +61,13 @@ pub fn feed_link(hub_id: &str, slug: &str) -> String {
     format!("hubchat://feed?hub={hub_id}&feed={slug}")
 }
 
+/// A feed row's link in the lists of one identity (the tray, the Jump List, Android's shortcuts; K53): the
+/// feed link with `owner`, so an entry left over after an identity switch opens nothing. None: not a feed key.
+pub fn owned_feed_link(key: &str, owner: &str) -> Option<String> {
+    let _ = (key, owner);
+    None
+}
+
 /// The last post a feed row shows.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct FeedLast {
@@ -1812,6 +1819,13 @@ mod tests {
             assert_eq!(feed_of(k), None, "{k}");
         }
         assert_eq!(feed_link(ID, "shop-app"), format!("hubchat://feed?hub={ID}&feed=shop-app"));
+    }
+
+    /// K53: the recent lists' feed links name the identity they belong to.
+    #[test]
+    fn a_recent_lists_feed_link_names_its_owner() {
+        assert_eq!(owned_feed_link(&feed_key(ID, "shop-app"), ME).as_deref(), Some(format!("hubchat://feed?hub={ID}&feed=shop-app&owner={ME}").as_str()));
+        assert_eq!(owned_feed_link("pat.4d5e6f", ME), None, "a chat key has no feed link");
     }
 
     /// K18 and the team's shared fixture (tools/feed-mention-fixture.json, pinned by tools/feedkey.test.ts too).

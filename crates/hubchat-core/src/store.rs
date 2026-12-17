@@ -3325,7 +3325,7 @@ mod store_reactions;
 #[path = "store_feeds.rs"]
 mod store_feeds;
 pub(crate) use store_feeds::feeds_news_key;
-pub use store_feeds::{feed_key, feed_link, feed_mention, feed_of, Came, DeliveryPut, Feed, FeedAlert, FeedFile, FeedLast, FeedPendingReaction, FeedPost, FeedQuote, FeedReaction, FeedWindow, NewestPage, PutPosts};
+pub use store_feeds::{feed_key, feed_link, feed_mention, feed_of, owned_feed_link, Came, DeliveryPut, Feed, FeedAlert, FeedFile, FeedLast, FeedPendingReaction, FeedPost, FeedQuote, FeedReaction, FeedWindow, NewestPage, PutPosts};
 #[path = "store_feeds_write.rs"]
 mod store_feeds_write;
 pub use store_feeds_write::{FeedBodyPart, FeedDownloadJob, FeedFileOfPost, FeedPictureKept, FeedPreviewInfo, FeedNameStep, FeedOpOut, FeedReactionOut, FeedRemoval, FeedOut, OwnFeedFile, StagedFeedFile, FEED_BODY_INLINE_MAX, FEED_NO_ANSWER, FEED_RETRY_HORIZON_MS};

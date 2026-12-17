@@ -44,6 +44,11 @@ fn contact_kind(directory: &[hubchat_core::store::Contact], peer: &str) -> Strin
         .into()
 }
 
+/// A recent row's kind: "feed" for a feed key (the hexagon), else the contact's base kind.
+fn row_kind(directory: &[hubchat_core::store::Contact], peer: &str) -> String {
+    contact_kind(directory, peer)
+}
+
 fn avatar_eligible(rows: &[ShortcutContact], peer: &str, name: &str, meta: Option<&PictureMeta>) -> bool {
     rows.iter().any(|r|r.peer == peer && r.name == name) && !meta.is_some_and(|m|m.sha256.is_some())
 }
@@ -85,6 +90,11 @@ pub fn chat_link(owner: &str, peer: &str) -> String {
     let mut url = url::Url::parse("hubchat://chat").expect("constant URL");
     url.query_pairs_mut().append_pair("to", peer).append_pair("owner", owner);
     url.into()
+}
+
+/// A recent row's link: a feed key's feed link with the owner (K53), any other row's chat link.
+pub fn row_link(owner: &str, peer: &str) -> String {
+    chat_link(owner, peer)
 }
 
 /// A chat link that also names the question card to show (`q`); Jump List "Needs attention" entries use it.
@@ -296,6 +306,15 @@ fn fetch_missing(app: &AppHandle, c: &'static crate::core::Core, jobs: Vec<(Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// K20, K53: a feed row launches the feed link with the owner, never a chat link; a chat row its chat link.
+    #[test]
+    fn a_feed_row_launches_the_feed_link_and_a_chat_row_its_chat_link() {
+        let key = "#96f6f426-1c2b-4d5e-9f00-7a1b2c3d4e5f/build";
+        assert_eq!(row_link("me.123456", key), "hubchat://feed?hub=96f6f426-1c2b-4d5e-9f00-7a1b2c3d4e5f&feed=build&owner=me.123456");
+        assert_eq!(row_link("me.123456", "p.123456"), chat_link("me.123456", "p.123456"));
+        assert_eq!(row_kind(&[], key), "feed");
+        assert_eq!(row_kind(&[], "p.123456"), "person");
+    }
     #[test]
     fn avatar_admission_rejects_renames_closed_contacts_and_current_profile_pictures() {
         let rows = [ShortcutContact { peer: "p.123456".into(), name: "New Name".into() }];

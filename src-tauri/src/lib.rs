@@ -979,6 +979,18 @@ mod start_tests {
         assert_eq!(pairs.get("owner").map(String::as_str), Some("me.123456"));
     }
 
+    /// K20, K53: a feed row of the tray hands the window the feed link with the identity it checked.
+    #[cfg(windows)]
+    #[test]
+    fn a_tray_feed_row_hands_the_window_the_feed_link() {
+        let link = url::Url::parse(&super::desktop::tray_chat_link("me.123456", "#96f6f426-1c2b-4d5e-9f00-7a1b2c3d4e5f/build")).unwrap();
+        let pairs: std::collections::HashMap<_, _> = link.query_pairs().into_owned().collect();
+        assert_eq!((link.scheme(), link.host_str()), ("hubchat", Some("feed")));
+        assert_eq!(pairs.get("hub").map(String::as_str), Some("96f6f426-1c2b-4d5e-9f00-7a1b2c3d4e5f"));
+        assert_eq!(pairs.get("feed").map(String::as_str), Some("build"));
+        assert_eq!(pairs.get("owner").map(String::as_str), Some("me.123456"));
+    }
+
     #[test]
     fn launcher_actions_keep_first_version_suppression_then_open_normally() {
         for link in ["hubchat://view?name=settings", "hubchat://chat?to=peer.123456&owner=me.123456"] {

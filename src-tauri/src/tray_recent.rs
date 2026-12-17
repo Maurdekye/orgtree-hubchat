@@ -46,6 +46,18 @@ pub struct Recent { view: Mutex<View>, pending: AtomicBool }
 
 fn core() -> Result<&'static crate::core::Core, String> { crate::core::get() }
 
+/// A feed of the list as a tray row (K20): the hexagon (`kind` "feed") with initials until the write path's
+/// `feedPicture` lands; unread only when subscribed.
+fn feed_row(f: hubchat_core::store::RecentFeed) -> RecentRow {
+    RecentRow { peer: f.key, name: f.name, kind: "person".into(), unread: f.unread, typing: false, picture: None, picture_key: None }
+}
+
+/// The tray dot, the taskbar dot and the taskbar's (unread, questions) with subscribed feeds' unread (K20).
+fn with_feeds(dot: bool, taskbar: bool, counts: (u64, u64), feed_unread: u64) -> (bool, bool, (u64, u64)) {
+    let _ = feed_unread;
+    (dot, taskbar, counts)
+}
+
 /// How long a chat shows as typing after its last heartbeat, as in the window (src/lib/typing.ts TYPING_WINDOW_MS;
 /// USER 2026-12-04 m42450a542540 "from 1 second to 3 seconds").
 const TYPING_WINDOW: Duration = Duration::from_secs(3);
@@ -291,7 +303,18 @@ fn set_dot(app: &AppHandle, dot: bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::{attention_dot, Clicks, Instant, Duration, typing_live};
+    use super::{attention_dot, Clicks, Instant, Duration, typing_live, feed_row, with_feeds};
+    /// K20: a feed's tray row is the hexagon with its name, unread when subscribed, no picture yet.
+    #[test]
+    fn a_feed_is_a_hexagon_row_and_subscribed_unread_lights_the_dots_and_counts() {
+        let f = hubchat_core::store::RecentFeed { key: "#96f6f426-1c2b-4d5e-9f00-7a1b2c3d4e5f/build".into(), name: "#build".into(), unread: 3, at: None };
+        let row = feed_row(f);
+        assert_eq!((row.peer.as_str(), row.name.as_str(), row.kind.as_str(), row.unread), ("#96f6f426-1c2b-4d5e-9f00-7a1b2c3d4e5f/build", "#build", "feed", 3));
+        assert!(row.picture.is_none() && row.picture_key.is_none());
+        assert_eq!(with_feeds(false, false, (2, 1), 3), (true, true, (5, 1)));
+        assert_eq!(with_feeds(false, false, (0, 0), 0), (false, false, (0, 0)), "an inspected feed lights nothing");
+        assert_eq!(with_feeds(true, false, (1, 0), 0), (true, false, (1, 0)));
+    }
     #[test]
     fn heartbeat_expires_at_three_seconds_without_a_stop_event() {
         // 3 s after the last heartbeat (USER 2026-12-04 m42450a542540)

@@ -17,6 +17,15 @@ struct ContactIcon {
     name: String,
     kind: String,
     png: Option<String>,
+    /// A feed row's launch link with the owner (K53); a chat row launches its chat link (LauncherShortcuts.kt).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    link: Option<String>,
+}
+
+/// `project` for one identity: feed rows get their feed link with the owner (K20, K53).
+fn project_owned(store: &Store, owner: &str, rows: Vec<ShortcutContact>) -> Result<(Vec<ContactIcon>, Vec<String>), String> {
+    let _ = owner;
+    project(store, rows)
 }
 
 fn project(store: &Store, rows: Vec<ShortcutContact>) -> Result<(Vec<ContactIcon>, Vec<String>), String> {
@@ -29,7 +38,7 @@ fn project(store: &Store, rows: Vec<ShortcutContact>) -> Result<(Vec<ContactIcon
         let png = record.filter(|r| Some(&r.meta) == meta.as_ref())
             .filter(|r| r.decoded().ok().flatten().is_some()).and_then(|r| r.data);
         if png.is_none() && meta.as_ref().is_some_and(|m| m.sha256.is_some()) { missing.push(row.peer.clone()); }
-        Ok(ContactIcon { peer: row.peer, name: row.name, kind: hubchat_core::kinds::base_kind(kind).into(), png })
+        Ok(ContactIcon { peer: row.peer, name: row.name, kind: hubchat_core::kinds::base_kind(kind).into(), png, link: None })
     }).collect::<Result<Vec<_>, String>>()?;
     Ok((icons, missing))
 }
@@ -50,7 +59,7 @@ pub fn changed() {
             DIRTY.store(false, Ordering::Release);
             let jobs = c.rt.spawn_blocking(|| {
                 c.with_shortcut_data(false, Some(4), |owner, rows| {
-                    let (icons, missing) = project(&c.store, rows)?;
+                    let (icons, missing) = project_owned(&c.store, owner, rows)?;
                     let json = serde_json::to_string(&icons).map_err(|_| "Shortcut data unavailable")?;
                     let mut last = LAST.lock().unwrap();
                     if last.as_ref() != Some(&(owner.to_owned(), json.clone())) {
@@ -113,6 +122,21 @@ mod tests {
         assert_eq!(pending, fallback);
         assert_eq!(missing, vec![owner]);
     }
+    /// K20, K53: a feed row is the hexagon (kind "feed") with no picture to fetch, and launches its feed link.
+    #[test]
+    fn a_feed_shortcut_is_a_hexagon_that_launches_its_feed_link() {
+        let store = Store::open_in_memory().unwrap();
+        let key = "#96f6f426-1c2b-4d5e-9f00-7a1b2c3d4e5f/build";
+        let rows = vec![ShortcutContact { peer: key.into(), name: "#build".into() }, ShortcutContact { peer: "p.123456".into(), name: "Pat".into() }];
+        let (icons, missing) = project_owned(&store, "me.123456", rows).unwrap();
+        assert_eq!((icons[0].kind.as_str(), icons[0].png.is_none()), ("feed", true));
+        assert_eq!(icons[0].link.as_deref(), Some("hubchat://feed?hub=96f6f426-1c2b-4d5e-9f00-7a1b2c3d4e5f&feed=build&owner=me.123456"));
+        assert_eq!((icons[1].kind.as_str(), icons[1].link.as_deref()), ("person", None));
+        assert!(missing.is_empty());
+        let json = serde_json::to_value(&icons).unwrap();
+        assert!(json[1].get("link").is_none(), "a chat row's JSON is as before");
+    }
+
     #[test]
     fn android_shortcut_projection_is_bounded_and_name_changes_refresh_fallbacks() {
         let store = Store::open_in_memory().unwrap();
