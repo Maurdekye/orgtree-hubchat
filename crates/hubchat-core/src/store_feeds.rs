@@ -550,6 +550,15 @@ impl Store {
             }
             Ok(posts)
         })
+        .and_then(|mut posts| {
+            // reactions queued to go out (B4's store_feeds_write.rs); `reactions` stays the hub's word
+            for (post, r) in self.feed_pending_reactions(hub_id, slug)? {
+                if let Some(p) = posts.iter_mut().find(|p| p.id == post) {
+                    p.pending_reactions.push(r);
+                }
+            }
+            Ok(posts)
+        })
     }
 }
 
