@@ -162,7 +162,15 @@ mod desktop {
 
         /// hubchat://chat?to=<address>, the profile QR's chat link
         /// (src/lib/chatlink.ts), which opens the chat with that address.
+        /// A feed's key (`#<hub_id>/<slug>`) gets the feed's own link,
+        /// hubchat://feed?hub=<hub_id>&feed=<slug> (K19, K33): in a chat link
+        /// its `#` would start a fragment and leave `to` empty.
         pub fn chat_link(peer: &str) -> String {
+            if let Some((hub_id, slug)) = hubchat_core::store::feed_of(peer) {
+                let mut u = url::Url::parse("hubchat://feed").expect("a valid URL");
+                u.query_pairs_mut().append_pair("hub", hub_id).append_pair("feed", slug);
+                return u.into();
+            }
             let mut u = url::Url::parse("hubchat://chat").expect("a valid URL");
             u.query_pairs_mut().append_pair("to", peer);
             u.into()
@@ -228,6 +236,14 @@ mod desktop {
 
         #[cfg(test)]
         mod tests {
+            #[test]
+            fn a_feed_toast_opens_the_feed_when_clicked() {
+                // B3 m218e04bf84a2: the window's feed link, never chat?to=#...
+                assert_eq!(super::chat_link("#h1/shop-app"), "hubchat://feed?hub=h1&feed=shop-app");
+                let x = super::xml("#shop-app", "12 new posts", Some(&super::chat_link("#h1/shop-app")), false).unwrap().GetXml().unwrap().to_string();
+                assert!(x.starts_with(r#"<toast activationType="protocol" launch="hubchat://feed?hub=h1&amp;feed=shop-app">"#), "{x}");
+            }
+
             #[test]
             fn a_toast_opens_its_chat_when_clicked() {
                 let link = super::chat_link("pat.99e835");

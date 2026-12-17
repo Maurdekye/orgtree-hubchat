@@ -10,6 +10,8 @@
 //! - `outbox/`: the core's private copies of files on their way out.
 //! - `downloads/`: files saved from chats.
 //! - `previews/<message>/<attachment>`: pictures fetched to be shown.
+//! - `feed-previews/<feed key>/<post>/<file>`: a feed's pictures fetched to
+//!   be shown (Mail hub 2.11.0 feeds; key and post written in hex).
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -52,6 +54,19 @@ fn text(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
+/// A name written in hex, so a folder named after it reads back.
+fn to_hex(s: &str) -> String {
+    s.bytes().map(|b| format!("{b:02x}")).collect()
+}
+
+fn from_hex(s: &str) -> Option<String> {
+    if s.len() % 2 != 0 {
+        return None;
+    }
+    let bytes = (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect::<Option<Vec<u8>>>()?;
+    String::from_utf8(bytes).ok()
+}
+
 impl Shell {
     fn picked_dir(&self) -> PathBuf {
         self.root().join("picked")
@@ -59,6 +74,47 @@ impl Shell {
 
     fn preview_path(&self, message_id: &str, local_id: &str) -> PathBuf {
         self.root().join("previews").join(safe(message_id)).join(safe(local_id))
+    }
+
+    fn feed_preview_path(&self, key: &str, id: &str, file: &str) -> PathBuf {
+        self.root().join("feed-previews").join(to_hex(key)).join(to_hex(id)).join(safe(file))
+    }
+
+    /// `hc_feed_file_preview` (Mail hub 2.11.0 feeds, K24): a feed picture's
+    /// bytes, as `attachment_preview` gives an attachment's: from its kept
+    /// copy, this browser's file (our own post's, kept as a copy; a saved
+    /// one), or once from the hub into the copy. Only a file of a stored post
+    /// of that feed; asked only while its post is on screen; marks nothing read.
+    async fn feed_preview(&self, key: &str, id: &str, file: &str) -> R<Vec<u8>> {
+        let e = self.engine()?;
+        let info = e.feed_preview_info(key, id, file).map_err(s)?;
+        if !is_image(&info.name) || info.bytes > MAX_PREVIEW_BYTES {
+            return Err("no preview for this file".into());
+        }
+        let copy = self.feed_preview_path(key, id, file);
+        if let Ok(b) = rt::fs::read(&copy).await {
+            return Ok(b);
+        }
+        for source in &info.sources {
+            if let Ok(b) = rt::fs::read(source).await {
+                if info.own {
+                    if let Some(dir) = copy.parent() {
+                        if rt::fs::create_dir_all(dir).await.is_ok() {
+                            let _ = rt::fs::write(&copy, &b).await;
+                        }
+                    }
+                }
+                return Ok(b);
+            }
+        }
+        e.feed_fetch_preview(key, id, file, &copy, MAX_PREVIEW_BYTES).await.map_err(s)?;
+        rt::fs::read(&copy).await.map_err(s)
+    }
+
+    /// Where this browser's copy of a feed file is, and its name
+    /// (`hc_feed_open_file` in the apps).
+    pub fn feed_file(&self, key: &str, id: &str, file: &str) -> R<(String, String)> {
+        self.engine()?.feed_file_source(key, id, file).map_err(s)
     }
 
     /// A place for a file the user chose: an empty file under its own name,
@@ -147,6 +203,7 @@ impl Shell {
         match cmd {
             "hc_file_preview" => self.file_preview(&word("source")?, &word("name")?).await,
             "hc_attachment_preview" => self.attachment_preview(&word("messageId")?, &word("localId")?).await,
+            "hc_feed_file_preview" => self.feed_preview(&word("key")?, &word("id")?, &word("file")?).await,
             _ => Err(crate::shell::NOT_YET.into()),
         }
     }
@@ -158,6 +215,21 @@ impl Shell {
             for e in entries {
                 if matches!(self.store().message(&e.name), Ok(None)) {
                     let _ = rt::fs::remove_dir_all(&e.path).await;
+                }
+            }
+        }
+        // a feed's pictures: those of posts no longer kept here (removed by
+        // their author, or of a feed that left the list)
+        if let (Ok(feeds), Ok(e)) = (rt::fs::read_dir_now(self.root().join("feed-previews")), self.engine()) {
+            for f in feeds {
+                let Some(key) = from_hex(&f.name) else {
+                    let _ = rt::fs::remove_dir_all(&f.path).await;
+                    continue;
+                };
+                for p in rt::fs::read_dir_now(&f.path).unwrap_or_default() {
+                    if !from_hex(&p.name).is_some_and(|id| matches!(e.feed_post_kept(&key, &id), Ok(true))) {
+                        let _ = rt::fs::remove_dir_all(&p.path).await;
+                    }
                 }
             }
         }

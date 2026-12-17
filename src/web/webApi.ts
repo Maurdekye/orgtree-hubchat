@@ -166,6 +166,11 @@ export async function openCore(takeOver = false): Promise<Core | null> {
     const got = await raw<{ name: string; file: File }>("hc_web_file", args);
     await saveFile(new File([got.file], got.name, { type: got.file.type }));
   };
+  /** The same for a feed's file (Mail hub 2.11.0 feeds: `feedOpenFile`). */
+  const openFeedFile = async (args: Record<string, unknown>): Promise<void> => {
+    const got = await raw<{ name: string; file: File }>("hc_web_feed_file", args);
+    await saveFile(new File([got.file], got.name, { type: got.file.type }));
+  };
 
   // The apps write the recovery words file themselves (`hc_save_recovery`). A page hands it to the
   // browser, which shares or downloads only inside a click: so the file is fetched when the words
@@ -233,8 +238,9 @@ export async function openCore(takeOver = false): Promise<Core | null> {
       // out: in its own budgeted hub step, signOut.ts pushOffTellsHubs)
       return afterForgettingPush(() => disablePush(call, pushOffTellsHubs(cmd)), () => call<T>(cmd, args));
     }
-    if (cmd === "hc_file_preview" || cmd === "hc_attachment_preview") return picture(cmd, (args ?? {}) as Record<string, unknown>) as Promise<T>;
+    if (cmd === "hc_file_preview" || cmd === "hc_attachment_preview" || cmd === "hc_feed_file_preview") return picture(cmd, (args ?? {}) as Record<string, unknown>) as Promise<T>;
     if (cmd === "hc_open_attachment") return openAttachment((args ?? {}) as Record<string, unknown>) as Promise<T>;
+    if (cmd === "hc_feed_open_file") return openFeedFile((args ?? {}) as Record<string, unknown>) as Promise<T>;
     if (cmd === "hc_save_pasted") {
       // a pasted picture: its bytes, and its name in a header (src/api.ts)
       const name = new Headers(options?.headers as HeadersInit | undefined).get("x-name") ?? "pasted.png";

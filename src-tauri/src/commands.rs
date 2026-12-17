@@ -1911,12 +1911,44 @@ pub async fn hc_feed_cancel_transfer(key: String, id: String, file: String) -> R
     feed_call("hc_feed_cancel_transfer", serde_json::json!({ "key": key, "id": id, "file": file })).await
 }
 
+/// `feedOpenFile`: open a feed file with the system's default app (or, with
+/// `reveal`, show it in its folder on desktop), as `hc_open_attachment` does:
+/// our own post's file where it was picked, else the saved download.
 #[tauri::command]
-pub async fn hc_feed_open_file(key: String, id: String, file: String, reveal: bool) -> R<serde_json::Value> {
-    feed_call("hc_feed_open_file", serde_json::json!({ "key": key, "id": id, "file": file, "reveal": reveal })).await
+pub async fn hc_feed_open_file<RT: tauri::Runtime>(app: tauri::AppHandle<RT>, key: String, id: String, file: String, reveal: bool) -> R<()> {
+    let e = engine()?;
+    let (path, name) = tokio::task::spawn_blocking(move || e.feed_file_source(&key, &id, &file).map_err(s)).await.map_err(s)??;
+    #[cfg(target_os = "android")]
+    {
+        let _ = (app, reveal); // Android opens the file; it has no desktop reveal action.
+        crate::android::open_download(&path, &name)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        use tauri_plugin_opener::OpenerExt;
+        let _ = name;
+        if path.starts_with("content://") {
+            #[cfg(target_os = "linux")]
+            return crate::linux_gamescope::open_external_url(&path);
+            #[cfg(not(target_os = "linux"))]
+            return app.opener().open_url(path, None::<&str>).map_err(s);
+        }
+        if reveal {
+            app.opener().reveal_item_in_dir(&path).map_err(s)
+        } else {
+            #[cfg(target_os = "linux")]
+            {
+                let _ = app;
+                crate::linux_gamescope::open_external_path(std::path::Path::new(&path))
+            }
+            #[cfg(not(target_os = "linux"))]
+            app.opener().open_path(path, None::<&str>).map_err(s)
+        }
+    }
 }
 
+/// `feedFilePreview` (K24): a picture's bytes, as `hc_attachment_preview` answers them (media.rs).
 #[tauri::command]
-pub async fn hc_feed_file_preview(key: String, id: String, file: String) -> R<serde_json::Value> {
-    feed_call("hc_feed_file_preview", serde_json::json!({ "key": key, "id": id, "file": file })).await
+pub async fn hc_feed_file_preview(key: String, id: String, file: String) -> R<tauri::ipc::Response> {
+    crate::media::feed_file_preview(key, id, file).await
 }

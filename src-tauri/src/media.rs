@@ -239,6 +239,70 @@ fn pasted_bytes(body: &tauri::ipc::InvokeBody) -> Option<std::borrow::Cow<'_, [u
     }
 }
 
+/// Where a feed file's preview copy is kept: apart from the chats' copies
+/// (their sweep goes by message id), under the feed's key and the post's id,
+/// both written in hex so the sweep can read them back.
+fn feed_preview_path(c: &core::Core, key: &str, id: &str, file: &str) -> PathBuf {
+    c.dir.join("feed-previews").join(hex::encode(key)).join(hex::encode(id)).join(safe(file))
+}
+
+/// Once per process: the copies of feed posts no longer kept here (removed by
+/// their author, or of a feed that left the list), as for chats.
+fn sweep_feed_previews(c: &core::Core) {
+    let Ok(e) = c.engine() else { return };
+    let Ok(feeds) = std::fs::read_dir(c.dir.join("feed-previews")) else { return };
+    for f in feeds.flatten() {
+        let key = hex::decode(f.file_name().to_string_lossy().as_bytes()).ok().and_then(|b| String::from_utf8(b).ok());
+        let Some(key) = key else {
+            let _ = std::fs::remove_dir_all(f.path());
+            continue;
+        };
+        for p in std::fs::read_dir(f.path()).into_iter().flatten().flatten() {
+            let id = hex::decode(p.file_name().to_string_lossy().as_bytes()).ok().and_then(|b| String::from_utf8(b).ok());
+            if !id.is_some_and(|id| matches!(e.feed_post_kept(&key, &id), Ok(true))) {
+                let _ = std::fs::remove_dir_all(p.path());
+            }
+        }
+        let _ = std::fs::remove_dir(f.path());
+    }
+}
+
+/// `feedFilePreview` (Mail hub 2.11.0 feeds, K24), the twin of
+/// `hc_attachment_preview`: a previewable picture's bytes from its kept copy,
+/// this device's file (our own post's, kept as a copy; a finished download),
+/// or once from the hub into the copy, never into Downloads. Only a file of a
+/// stored post of that feed; the window asks only while its post is on screen.
+/// It marks nothing read.
+pub async fn feed_file_preview(key: String, id: String, file: String) -> R<tauri::ipc::Response> {
+    let c = core::get()?;
+    static SWEEP: Once = Once::new();
+    SWEEP.call_once(|| sweep_feed_previews(c));
+    let e = c.engine()?;
+    let info = e.feed_preview_info(&key, &id, &file).map_err(s)?;
+    if !is_image(&info.name) || info.bytes > MAX_PREVIEW_BYTES {
+        return Err("no preview for this file".into());
+    }
+    let copy = feed_preview_path(c, &key, &id, &file);
+    if let Ok(b) = std::fs::read(&copy) {
+        return Ok(tauri::ipc::Response::new(b));
+    }
+    for source in &info.sources {
+        if let Ok(b) = read_source(c, source) {
+            if info.own {
+                if let Some(dir) = copy.parent() {
+                    if std::fs::create_dir_all(dir).is_ok() {
+                        let _ = std::fs::write(&copy, &b);
+                    }
+                }
+            }
+            return Ok(tauri::ipc::Response::new(b));
+        }
+    }
+    let dest = copy.clone();
+    on_core(async move { e.feed_fetch_preview(&key, &id, &file, &dest, MAX_PREVIEW_BYTES).await.map_err(s) }).await?;
+    std::fs::read(&copy).map(tauri::ipc::Response::new).map_err(s)
+}
+
 /// Inline video and audio (Hubchat 1.2.7): the hcmedia scheme a chat's player
 /// reads an attachment through, `http://hcmedia.localhost/<message id>%2F<local
 /// id>` (src/lib/media.ts builds it). Each request is one range, answered a
@@ -252,9 +316,12 @@ pub fn media_protocol<R: tauri::Runtime>(
     if ctx.webview_label() != "main" {
         return responder.respond(refused(403));
     }
-    let Some((message_id, local_id)) = hubchat_core::media::media_ids(request.uri().path()) else {
+    // a feed file (Mail hub 2.11.0 feeds, api.ts feedMediaUrl) or a chat's attachment
+    let feed = hubchat_core::media::feed_media_ids(request.uri().path());
+    let chat = hubchat_core::media::media_ids(request.uri().path());
+    if feed.is_none() && chat.is_none() {
         return responder.respond(refused(404));
-    };
+    }
     let range = request
         .headers()
         .get(tauri::http::header::RANGE)
@@ -262,7 +329,16 @@ pub fn media_protocol<R: tauri::Runtime>(
         .map(str::to_owned);
     tauri::async_runtime::spawn(async move {
         let got = match core::get().and_then(|c| c.engine()) {
-            Ok(e) => on_core(async move { Ok(e.media_range(&message_id, &local_id, range.as_deref()).await) }).await,
+            Ok(e) => {
+                on_core(async move {
+                    Ok(match (feed, chat) {
+                        (Some((key, id, file)), _) => e.feed_media_range(&key, &id, &file, range.as_deref(), None).await,
+                        (None, Some((message_id, local_id))) => e.media_range(&message_id, &local_id, range.as_deref()).await,
+                        (None, None) => unreachable!(),
+                    })
+                })
+                .await
+            }
             Err(e) => Err(e),
         };
         responder.respond(match got {

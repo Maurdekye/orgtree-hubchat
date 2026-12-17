@@ -366,6 +366,51 @@ fn failure_notice(
     Some((format!("{name}: {suffix}"), body, settings.sound && notice.attempts == 0))
 }
 
+/// What a feed is called in a notification: its display name, or `#slug`
+/// (masked for a filtered setter already, K15).
+fn feed_label(store: &Store, key: &str) -> String {
+    let me = store.meta("identity.address").ok().flatten().unwrap_or_default();
+    let slug = hubchat_core::store::feed_of(key).map(|(_, s)| s.to_owned()).unwrap_or_default();
+    store.feeds(&me).ok().and_then(|fs| fs.into_iter().find(|f| f.key == key)).and_then(|f| f.name).unwrap_or_else(|| format!("#{slug}"))
+}
+
+/// A feed's unread posts on this device (B1's count: subscribed only, never our own).
+fn feed_unread(store: &Store, key: &str) -> Option<u64> {
+    let me = store.meta("identity.address").ok().flatten().unwrap_or_default();
+    let (hub_id, slug) = hubchat_core::store::feed_of(key)?;
+    store.feed_unread(hub_id, slug, &me).ok()
+}
+
+/// A feed's notification (design 5.3): "<feed> · <sender>" and the text, or
+/// "New post" when "Show message text" is off, as a chat's says "New
+/// message"; a burst is one summary: the feed, "12 new posts", no sender
+/// (K33: the wording the user approved for Web Push, P3).
+fn feed_notice(feed: &str, sender: &str, count: u64, preview: &str, show_text: bool) -> (String, String) {
+    if count > 1 {
+        return (feed.to_owned(), format!("{count} new posts"));
+    }
+    let body = if show_text && !preview.trim().is_empty() { preview.to_owned() } else { "New post".into() };
+    (format!("{feed} · {sender}"), body)
+}
+
+/// A feed post's failed file (K30): the chat's notice, naming the feed.
+fn feed_failure_notice(
+    settings: NotifySettings,
+    feed: &str,
+    notice: &hubchat_core::store::TransferFailure,
+) -> Option<(String, &'static str, bool)> {
+    if !settings.enabled {
+        return None;
+    }
+    // Never include the raw error, paths, request URLs or post contents.
+    let (suffix, body) = if notice.download {
+        ("download failed", "A file couldn't be downloaded. Open this feed to retry.")
+    } else {
+        ("file not sent", "A file couldn't be sent. Open this feed to retry.")
+    };
+    Some((format!("{feed}: {suffix}"), body, settings.sound && notice.attempts == 0))
+}
+
 /// What notifications may do now: Settings › Notifications, unless our
 /// status is Do not disturb (user 2026-10-31 08:52Z): then nothing shows and
 /// nothing sounds, on any of our devices, for a message or a failed file.
@@ -411,6 +456,13 @@ impl ShellHost {
 impl Host for ShellHost {
     fn transfer_failed(&self, notice: &hubchat_core::store::TransferFailure) -> std::io::Result<()> {
         let settings = self.notify_settings_now();
+        // a feed's post (Mail hub 2.11.0 feeds, K30): the feed's name, and it opens the feed
+        if hubchat_core::store::feed_of(&notice.peer).is_some() {
+            if let Some((title, body, sound)) = feed_failure_notice(settings, &feed_label(&self.store, &notice.peer), notice) {
+                self.platform.notify_transfer(notice, &title, body, sound)?;
+            }
+            return Ok(());
+        }
         // the chat may be a thread: its contact's name, then the thread's ("Acme · release-notes")
         let (contact, thread) = hubchat_core::chat::split(&notice.peer);
         let name = self.store.display_name(contact).ok().flatten().unwrap_or_else(|| contact.to_owned());
@@ -437,6 +489,25 @@ impl Host for ShellHost {
                     let owner = if n.can_reply() { n.owner.as_str() } else { "" };
                     self.platform.notify_incoming(owner, &n.title, &n.body, &n.peer, &n.of, now.sound);
                 }
+            }
+        }
+        // a new post in a subscribed feed (Mail hub 2.11.0 feeds, design 5.3; the core decides which posts
+        // may notify): as a chat's message, with the same settings, Do not disturb and on-screen rule; no
+        // reply action; a burst is one summary
+        if let Event::FeedIncoming { key, from, count, preview, quiet, .. } = &ev {
+            let showing = self.foreground.load(Ordering::Relaxed)
+                && self.open_chat.lock().unwrap().as_deref() == Some(key.as_str());
+            let now = self.notify_settings_now();
+            if !showing && !quiet && now.enabled {
+                let sender = self.store.display_name(from).ok().flatten().unwrap_or_else(|| from.clone());
+                let (title, body) = feed_notice(&feed_label(&self.store, key), &sender, *count, preview, now.preview);
+                self.platform.notify_incoming("", &title, &body, key, "", now.sound);
+            }
+        }
+        // a feed read on any device: its notification goes, as a chat's does
+        if let Event::Feed { key, .. } = &ev {
+            if feed_unread(&self.store, key) == Some(0) {
+                self.platform.clear_notification(key);
             }
         }
         if let Event::Reaction { peer, quiet, .. } = &ev {
@@ -1680,6 +1751,28 @@ mod linux_r5_core_tests {
 mod transfer_notice_tests {
     use super::{failure_notice, NotifySettings};
     use hubchat_core::store::TransferFailure;
+
+    #[test]
+    fn a_feeds_notice_names_the_feed_and_the_sender_and_a_burst_is_one_summary() {
+        use super::feed_notice;
+        assert_eq!(feed_notice("Shop app", "Pat", 1, "Ready to ship", true), ("Shop app · Pat".into(), "Ready to ship".into()));
+        assert_eq!(feed_notice("#shop-app", "Pat", 1, "Ready to ship", false), ("#shop-app · Pat".into(), "New post".into()));
+        assert_eq!(feed_notice("#shop-app", "Pat", 12, "x", true), ("#shop-app".into(), "12 new posts".into()), "K33");
+    }
+
+    #[test]
+    fn a_feed_posts_failed_file_notice_names_the_feed_and_keeps_the_error_private() {
+        use super::{feed_failure_notice, notify_now};
+        let settings = NotifySettings { enabled: true, preview: true, sound: true, reactions: false };
+        let n = TransferFailure {
+            message_id: "c1".into(), peer: "#h/build".into(), episode: 0, attempts: 0,
+            error: "secret local path".into(), download: false,
+        };
+        let (title, body, sound) = feed_failure_notice(settings, "Build updates", &n).unwrap();
+        assert_eq!(title, "Build updates: file not sent");
+        assert!(body.contains("feed") && !body.contains("secret") && sound);
+        assert!(feed_failure_notice(notify_now(settings, true), "Build updates", &n).is_none(), "Do not disturb: nothing");
+    }
 
     #[test]
     fn failure_notices_respect_settings_direction_and_privacy() {

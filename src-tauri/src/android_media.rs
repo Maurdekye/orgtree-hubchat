@@ -59,7 +59,7 @@ fn format_open_err(status: u16) -> String {
 #[cfg(target_os = "android")]
 mod jni_bridge {
     use super::{format_open_err, format_open_ok, STREAMS};
-    use hubchat_core::media::{media_ids, refusal_status, MediaAnswer};
+    use hubchat_core::media::{feed_media_ids, media_ids, refusal_status, MediaAnswer};
     use jni::objects::{JClass, JObject, JString};
     use jni::sys::{jbyteArray, jlong, jstring};
     use jni::JNIEnv;
@@ -67,12 +67,18 @@ mod jni_bridge {
     fn media_open(mut env: JNIEnv, path: JString) -> jstring {
         let reply = (|| -> Result<String, u16> {
             let raw = env.get_string(&path).map(String::from).map_err(|_| 400u16)?;
-            let Some((message_id, local_id)) = media_ids(&raw) else {
-                return Err(404);
-            };
             let c = crate::core::get().map_err(|_| 503u16)?;
             let e = c.engine().map_err(|_| 503u16)?;
-            match c.rt.block_on(e.media_meta(&message_id, &local_id)) {
+            // a feed file (Mail hub 2.11.0 feeds) or a chat's attachment
+            let meta = if let Some((key, id, file)) = feed_media_ids(&raw) {
+                c.rt.block_on(e.feed_media_meta(&key, &id, &file))
+            } else {
+                let Some((message_id, local_id)) = media_ids(&raw) else {
+                    return Err(404);
+                };
+                c.rt.block_on(e.media_meta(&message_id, &local_id))
+            };
+            match meta {
                 Ok(meta) => Ok(format_open_ok(meta)),
                 Err(err) => Err(refusal_status(&err)),
             }
@@ -95,11 +101,16 @@ mod jni_bridge {
                 return None;
             }
             let raw = env.get_string(&path).map(String::from).ok()?;
-            let (message_id, local_id) = media_ids(&raw)?;
             let c = crate::core::get().ok()?;
             let e = c.engine().ok()?;
             let range = format!("bytes={start}-{end_inclusive}");
-            match c.rt.block_on(e.media_range_with_cancel(&message_id, &local_id, Some(&range), Some(&cancel))) {
+            let got = if let Some((key, id, file)) = feed_media_ids(&raw) {
+                c.rt.block_on(e.feed_media_range(&key, &id, &file, Some(&range), Some(&cancel)))
+            } else {
+                let (message_id, local_id) = media_ids(&raw)?;
+                c.rt.block_on(e.media_range_with_cancel(&message_id, &local_id, Some(&range), Some(&cancel)))
+            };
+            match got {
                 Ok(MediaAnswer::Part { body, .. }) if !cancel.is_cancelled() => Some(body),
                 Ok(MediaAnswer::Unsatisfiable { .. }) => Some(Vec::new()),
                 _ => None,

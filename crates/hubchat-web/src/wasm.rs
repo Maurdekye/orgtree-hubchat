@@ -168,6 +168,9 @@ async fn put(shell: &Arc<Shell>, name: &str, blob: &JsValue) -> Result<String, J
 /// - `hc_file_preview`, `hc_attachment_preview`: the picture's bytes.
 /// - `hc_web_file` {messageId, localId}: `{ name, file }`, this browser's
 ///   copy of an attachment as the browser's own `File`.
+/// - `hc_feed_file_preview`: a feed picture's bytes (Mail hub 2.11.0 feeds).
+/// - `hc_web_feed_file` {key, id, file}: `{ name, file }`, as `hc_web_file`
+///   for a feed's file.
 #[wasm_bindgen]
 pub async fn raw(cmd: String, args: String, blob: JsValue) -> Result<JsValue, JsValue> {
     let shell = SHELL.with(|s| s.borrow().clone()).ok_or_else(|| err("the core is not started"))?;
@@ -177,6 +180,14 @@ pub async fn raw(cmd: String, args: String, blob: JsValue) -> Result<JsValue, Js
         "hc_web_put" => Ok(JsValue::from_str(&put(&shell, &word("name")?, &blob).await?)),
         "hc_web_file" => {
             let (path, name) = shell.attachment_file(&word("messageId")?, &word("localId")?).map_err(err)?;
+            let file = hubchat_core::rt::fs::browser_file(&path).await.map_err(err)?;
+            let out = js_sys::Object::new();
+            Reflect::set(&out, &JsValue::from_str("name"), &JsValue::from_str(&name))?;
+            Reflect::set(&out, &JsValue::from_str("file"), &file)?;
+            Ok(out.into())
+        }
+        "hc_web_feed_file" => {
+            let (path, name) = shell.feed_file(&word("key")?, &word("id")?, &word("file")?).map_err(err)?;
             let file = hubchat_core::rt::fs::browser_file(&path).await.map_err(err)?;
             let out = js_sys::Object::new();
             Reflect::set(&out, &JsValue::from_str("name"), &JsValue::from_str(&name))?;
