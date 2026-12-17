@@ -516,11 +516,11 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onOpenFeed, onL
     lastIn.current = inc.id;
     if (document.visibilityState !== "visible" || Date.now() - saidAt.current < 4000) return;
     saidAt.current = Date.now();
-    setSaid(name + ": " + preview(inc).slice(0, 200));
+    setSaid(name + ": " + preview(inc, snap.feeds).slice(0, 200));
   }, [msgs, loaded]);
   useEffect(() => {
     const m = hl ? msgs.find((x) => x.id === hl) : null;
-    if (m) setSaid((m.outgoing ? "You" : name) + ": " + preview(m).slice(0, 200));
+    if (m) setSaid((m.outgoing ? "You" : name) + ": " + preview(m, snap.feeds).slice(0, 200));
   }, [hl]);
   useEffect(() => {
     const from = growFrom.current;

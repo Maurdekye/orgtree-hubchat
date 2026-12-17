@@ -804,7 +804,7 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
       {one ? (
         <div className="replybar">
           {platform === "desktop" ? <Icon name="reply" className="lead" /> : null}
-          <div className="rb-t"><span className="rb-who">{platform === "android" ? <Icon name="reply" style={{ width: 16, height: 16 }} /> : null}Replying to {who}</span><span className="rb-txt" dir="auto">{preview(one)}</span></div>
+          <div className="rb-t"><span className="rb-who">{platform === "android" ? <Icon name="reply" style={{ width: 16, height: 16 }} /> : null}Replying to {who}</span><span className="rb-txt" dir="auto">{preview(one, snap.feeds)}</span></div>
           <button className="icon-btn" disabled={sending} onClick={onCancelReply} title="Cancel reply (Esc)" aria-label="Cancel reply"><Icon name="close" /></button>
         </div>
       ) : replies.length ? (
@@ -814,8 +814,8 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
             <span className="rb-who">{platform === "android" ? <Icon name="reply" style={{ width: 16, height: 16 }} /> : null}Replying to {replies.length} messages</span>
             {(folded ? replies.slice(0, fold) : replies).map((r) => (
               <span className="rb-item" key={r.id}>
-                <span className="rb-txt" dir="auto"><b>{r.outgoing ? "You" : displayName(c, contactOf(peer))}:</b> {preview(r)}</span>
-                <button className="icon-btn" disabled={sending} onClick={() => onRemoveReply(r.id)} title="Don't reply to this one" aria-label={"Don't reply to: " + preview(r).slice(0, 60)}><Icon name="close" /></button>
+                <span className="rb-txt" dir="auto"><b>{r.outgoing ? "You" : displayName(c, contactOf(peer))}:</b> {preview(r, snap.feeds)}</span>
+                <button className="icon-btn" disabled={sending} onClick={() => onRemoveReply(r.id)} title="Don't reply to this one" aria-label={"Don't reply to: " + preview(r, snap.feeds).slice(0, 60)}><Icon name="close" /></button>
               </span>
             ))}
             {folded ? <button className="link rb-more" onClick={() => setAllReplies(true)}>and {replies.length - fold} more</button> : null}
@@ -826,10 +826,10 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
       {picked.length ? (
         <div className="ansrow" aria-label="Answers to send">
           {picked.map((p) => (
-            <span className="anschip" key={p.card.id} title={preview(p.card)}>
+            <span className="anschip" key={p.card.id} title={preview(p.card, snap.feeds)}>
               <Icon name="check_circle" />
-              <span className="ell"><span className="aq" dir="auto">{preview(p.card)}</span> <b dir="auto">{p.labels.join(", ")}</b></span>
-              <button className="icon-btn" disabled={sending} onClick={() => onUnpick(p.card.id)} title="Remove this answer" aria-label={"Remove the answer to: " + preview(p.card).slice(0, 60)}><Icon name="close" /></button>
+              <span className="ell"><span className="aq" dir="auto">{preview(p.card, snap.feeds)}</span> <b dir="auto">{p.labels.join(", ")}</b></span>
+              <button className="icon-btn" disabled={sending} onClick={() => onUnpick(p.card.id)} title="Remove this answer" aria-label={"Remove the answer to: " + preview(p.card, snap.feeds).slice(0, 60)}><Icon name="close" /></button>
             </span>
           ))}
         </div>

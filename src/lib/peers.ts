@@ -6,6 +6,7 @@ import type { Attachment, Contact, HubStatus, Message, MyStatus, Thread } from "
 import { ago, bytes, ms } from "./format";
 import { isImage } from "./images";
 import { plain } from "./md";
+import { feedsAsText } from "./feedRefs";
 import type { IconName } from "./icons";
 import { translatedText } from "./translation";
 import { lastSeenWords, withSeen } from "./lastseen";
@@ -155,11 +156,17 @@ export function limitFor(c: Contact | undefined, hubs: HubStatus[], held?: reado
 /** When a message happened, for ordering by day and the bubble's time. */
 export const msgTime = (m: Message) => (m.outgoing ? ms(m.created_at) : ms(m.received_at) || ms(m.sent_at) || ms(m.created_at));
 
-/** One-line preview, attachment names included. */
-export function preview(m: Message | undefined | null): string {
+/** Text as one plain line, wherever a message shows as plain text: Markdown flattened, and a feed mention as the
+ *  feed's name, else #slug (feeds design 5.5; `feeds`: the device's feeds, the store's `feeds`). */
+export function plainText(text: string, feeds: Parameters<typeof feedsAsText>[1]): string {
+  return feedsAsText(plain(text), feeds);
+}
+
+/** One-line preview, attachment names included; `feeds` as for `plainText`. */
+export function preview(m: Message | undefined | null, feeds: Parameters<typeof feedsAsText>[1]): string {
   if (!m) return "";
   // the reader's own translation when there is one (design: reply quotes show it)
-  const t = plain(translatedText(m) ?? m.body);
+  const t = plainText(translatedText(m) ?? m.body, feeds);
   // an image goes by "Photo" (design)
   const names = m.attachments.map((a) => (isImage(a.name) ? "Photo" : a.name)).join(", ");
   // a forward says so first (docs/question-cards.md): the chat list, a reply's quote and the spoken line read the same

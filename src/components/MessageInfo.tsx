@@ -73,7 +73,7 @@ function RepliesInfo({ m, H, when, onShow }: { m: Message; H: (p: { t: string })
           return (
             <div className={"quote " + kc} key={r.id} onClick={show} title="Show this reply" role="button" tabIndex={0} onKeyDown={pressKeys(show)}>
               <span className="q-who">{r.outgoing ? "You" : name}<span className="q-at">{when(r.created_at) ?? ""}</span></span>
-              <span className="q-txt" dir="auto">{preview(r).slice(0, 140)}</span>
+              <span className="q-txt" dir="auto">{preview(r, snap.feeds).slice(0, 140)}</span>
             </div>
           );
         })}

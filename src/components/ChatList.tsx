@@ -4,13 +4,12 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent as ReactMouseEvent } from "react";
 import { api, type Feed } from "../api";
 import { feedRowView } from "../lib/feedList";
-import { feedsAsText } from "../lib/feedRefs";
 import { useFeedPicture } from "../lib/pictures";
 import { toast } from "../lib/toast";
 import { errText } from "../lib/native";
 import { Icon, Logo } from "../lib/icons";
 import { shortWhen } from "../lib/format";
-import { displayName, isAgent, kindCategory, kindOf, msgTime, preview } from "../lib/peers";
+import { displayName, isAgent, kindCategory, kindOf, msgTime, plainText, preview } from "../lib/peers";
 import { getSnap, useSnap, useTypingPeers } from "../lib/store";
 import { blockEntry } from "./Block";
 import { openMenu, type MenuEntry, type MenuItem } from "../lib/ctxmenu";
@@ -238,7 +237,7 @@ export function ChatRows({ rows, selected, onOpen, onOpenFeed, onInfo, onCloseDm
           const hub = c.hubShown ? hubs.find((h) => h.url === f.hub)?.name ?? f.hub : null;
           const prev = typed ? <><span className="q" style={{ color: "var(--accent-text)" }}>Draft:</span> <span className="t" dir="auto">{typed}</span></>
             : v.muted ? <span className="t muted">{v.text}</span>
-            : <>{v.sender ? <span className="you">{v.sender}:</span> : null}<span className="t" dir="auto">{feedsAsText(v.text, snap.feeds)}</span></>;
+            : <>{v.sender ? <span className="you">{v.sender}:</span> : null}<span className="t" dir="auto">{plainText(v.text, snap.feeds)}</span></>;
           const open = () => { if (Date.now() - pressedAt.current <= PRESS_CLICK_MS) return; onOpenFeed?.(f.key); };
           return (
             <div key={c.peer} data-chat={c.peer} className={"crow feed" + (selected === c.peer ? " sel" : "") + (c.unread ? " unread" : "")} onClick={open} role="button" tabIndex={0}
@@ -261,8 +260,8 @@ export function ChatRows({ rows, selected, onOpen, onOpenFeed, onInfo, onCloseDm
         if (writing.has(c.peer)) prev = <span className="typing-prev">typing…</span>;
         else if (typed) prev = <><span className="q" style={{ color: "var(--accent-text)" }}>Draft:</span> <span className="t" dir="auto">{typed}</span></>;
         else if (!m) prev = <span className="t">No messages yet</span>;
-        else if (m.outgoing) prev = <><Tick m={m} /><span className="you">You:</span>{m.kind === "question" ? <span className="q">Question ·</span> : null}<span className="t" dir="auto">{feedsAsText(preview(m), snap.feeds)}</span></>;
-        else prev = <>{m.kind === "question" ? <span className="q">Question ·</span> : null}{m.kind === "question" ? " " : null}<span className="t" dir="auto">{feedsAsText(preview(m), snap.feeds)}</span></>;
+        else if (m.outgoing) prev = <><Tick m={m} /><span className="you">You:</span>{m.kind === "question" ? <span className="q">Question ·</span> : null}<span className="t" dir="auto">{preview(m, snap.feeds)}</span></>;
+        else prev = <>{m.kind === "question" ? <span className="q">Question ·</span> : null}{m.kind === "question" ? " " : null}<span className="t" dir="auto">{preview(m, snap.feeds)}</span></>;
         const cls = (selected === c.peer ? " sel" : "") + (c.unread ? " unread" : "") + (c.needs_answer ? " asks" : "");
         const click = () => { if (Date.now() - pressedAt.current <= PRESS_CLICK_MS) return; const go = rowClick(c, !!onShowQuestion); if (go.to === "question") onShowQuestion?.(c.peer, go.id); else onOpen(c.peer); };
         // each chat's own counts: a contact's row counts its main conversation, a thread's row the thread

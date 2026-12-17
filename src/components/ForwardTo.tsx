@@ -194,7 +194,7 @@ export function ForwardTo({ ids, from, onClose, onDone }: Props) {
     </>
   );
   const n = plan ? plan.ids.length : ids.length;
-  const what = (n === 1 ? "1 message" : n + " messages") + (first ? " · " + (first.outgoing ? "You" : nameOf(first.peer)) + ": " + (preview(first) || "…").slice(0, 80) : "");
+  const what = (n === 1 ? "1 message" : n + " messages") + (first ? " · " + (first.outgoing ? "You" : nameOf(first.peer)) + ": " + (preview(first, snap.feeds) || "…").slice(0, 80) : "");
   const foot = (
     <div className="fwd-foot">
       <div className="fwd-what" title={what}>{what}</div>

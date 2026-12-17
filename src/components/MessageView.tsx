@@ -322,6 +322,12 @@ const targetElement = (target: EventTarget | null): Element | null => {
   return null;
 };
 
+/** A quote's line: the message as plain text, its feed mentions as names. Only a quote reads the store's feeds, so a
+ *  bubble without one keeps no store subscription. */
+function QuoteText({ m }: { m: Message }) {
+  return <>{preview(m, useSnap().feeds).slice(0, 140)}</>;
+}
+
 export const MessageView = memo(function MessageView({ m, first, peerName, peerKind, quoted, quotes, card, picks, notes, hover, selected, highlighted, mentionOpen = true, canCancel = false, ownThreads, reactCtx, onReply, onReact, onMoreReact, onForward, onSelect, onPick, onInfo, onDelete, onCancel, onJump, onOpenAddr, onOpenFeed, onContactInfo, closed = false, feed }: Props) {
   const platform = usePlatform();
   const [open, setOpen] = useState(false);
@@ -414,7 +420,7 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
     return (
       <div className={"quote " + kc} key={id} onClick={(e) => { e.stopPropagation(); onJump(q.id); }} title="Show the original message" role="button" tabIndex={0} onKeyDown={pressKeys(() => onJump(q.id))}>
         <span className="q-who">{q.outgoing ? "You" : feed ? feed.quoteFrom(q) ?? "" : peerName}</span>
-        <span className="q-txt" dir="auto">{preview(q).slice(0, 140)}</span>
+        <span className="q-txt" dir="auto"><QuoteText m={q} /></span>
         {noteEl(id)}
       </div>
     );
