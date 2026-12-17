@@ -679,14 +679,19 @@ input:focus-visible, textarea:focus-visible { outline: none; }
    of 1.6em), cut in proportion to the chip's height so the shape scales with the text. The outline is the outer cut
    showing 1px around an inner cut. Inside: the small hexagon avatar (the list's mask) and the name, both drawn by CSS
    so a copied selection is the token as written (.otok). Open: the feed tint; can't open: neutral greys and the grey
-   dot (the lead's question 2, option A, pending). */
-.bubble a.oref.fref.on, .bubble a.oref.fref.off { position: relative; display: inline-flex; align-items: center; gap: 5px; height: 1.6em; padding: 0 .8em 0 .65em; vertical-align: middle; font-size: .92em; font-weight: inherit; line-height: 1; text-decoration: none; white-space: nowrap; clip-path: polygon(.46em 0, calc(100% - .46em) 0, 100% 50%, calc(100% - .46em) 100%, .46em 100%, 0 50%); }
-.bubble a.oref.fref.on::before, .bubble a.oref.fref.off::before { content: ""; position: absolute; inset: 1px; clip-path: polygon(.45em 0, calc(100% - .45em) 0, 100% 50%, calc(100% - .45em) 100%, .45em 100%, 0 50%); }
-.bubble a.oref.fref.on { background: var(--k-feed); color: var(--k-feed); cursor: pointer; }
-.bubble a.oref.fref.on::before { background: var(--k-feed-bg); }
-.bubble a.oref.fref.off { background: var(--line); color: var(--dim); cursor: default; }
-.bubble a.oref.fref.off::before { background: var(--panel-2); }
+   dot, and NO fill (K23): one ring, the outer cut minus the same inner cut (even-odd), so whatever the chip sits on
+   shows through; in an outgoing bubble the contact mention's off tone (--out-dim). */
+.bubble a.oref.fref.on, .bubble a.oref.fref.off { position: relative; display: inline-flex; align-items: center; gap: 5px; height: 1.6em; padding: 0 .8em 0 .65em; vertical-align: middle; font-size: .92em; font-weight: inherit; line-height: 1; text-decoration: none; white-space: nowrap; }
+.bubble a.oref.fref.on::before, .bubble a.oref.fref.off::before { content: ""; position: absolute; }
+.bubble a.oref.fref.on { background: var(--k-feed); color: var(--k-feed); cursor: pointer; clip-path: polygon(.46em 0, calc(100% - .46em) 0, 100% 50%, calc(100% - .46em) 100%, .46em 100%, 0 50%); }
+.bubble a.oref.fref.on::before { inset: 1px; background: var(--k-feed-bg); clip-path: polygon(.45em 0, calc(100% - .45em) 0, 100% 50%, calc(100% - .45em) 100%, .45em 100%, 0 50%); }
+.bubble a.oref.fref.off { background: none; clip-path: none; color: var(--dim); cursor: default; }
+.bubble a.oref.fref.off::before { inset: 0; background: var(--line); clip-path: polygon(evenodd, .46em 0, calc(100% - .46em) 0, 100% 50%, calc(100% - .46em) 100%, .46em 100%, 0 50%, .46em 0, calc(1px + .45em) 1px, calc(1px + .45em) 1px, calc(100% - 1px - .45em) 1px, calc(100% - 1px) 50%, calc(100% - 1px - .45em) calc(100% - 1px), calc(1px + .45em) calc(100% - 1px), 1px 50%, calc(1px + .45em) 1px, .46em 0); }
+.msg.out .bubble a.oref.fref.off { color: var(--out-dim); }
+.msg.out .bubble a.oref.fref.off::before { background: var(--out-dim); }
 .fmark-host { display: contents; }
+/* before the core has answered a mention stays as written */
+.bubble a.oref.fref:not(.on):not(.off) .otok { position: static; width: auto; height: auto; overflow: visible; clip-path: none; }
 .fref .fav, .fref .fname, .fref .fmark { position: relative; }
 .fref .fav { width: 1.25em; height: 1.25em; flex: none; display: inline-grid; place-items: center; background: var(--k-feed); -webkit-mask-image: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20100%20100%22%3E%3Cpolygon%20points%3D%227%2C50%2028.5%2C12%2071.5%2C12%2093%2C50%2071.5%2C88%2028.5%2C88%22%20fill%3D%22%23000%22%20stroke%3D%22%23000%22%20stroke-width%3D%2210%22%20stroke-linejoin%3D%22round%22%2F%3E%3C%2Fsvg%3E"); mask-image: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20100%20100%22%3E%3Cpolygon%20points%3D%227%2C50%2028.5%2C12%2071.5%2C12%2093%2C50%2071.5%2C88%2028.5%2C88%22%20fill%3D%22%23000%22%20stroke%3D%22%23000%22%20stroke-width%3D%2210%22%20stroke-linejoin%3D%22round%22%2F%3E%3C%2Fsvg%3E"); -webkit-mask-size: 100% 100%; mask-size: 100% 100%; -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat; }
 .fref .fav::before { content: attr(data-initials); font-size: .5em; font-weight: 700; line-height: 1; letter-spacing: 0; color: var(--k-feed-bg); }
