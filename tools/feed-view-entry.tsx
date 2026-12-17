@@ -25,8 +25,11 @@ async function run() {
   const platform = new URLSearchParams(location.search).get("platform") === "android" ? "android" : "desktop";
   const checks: Check[] = [];
   const check = (name: string, ok: unknown, detail?: unknown) => { checks.push({ name, ok: !!ok, ...(ok ? {} : { detail }) }); };
-  let pending: string | null = null;
-  Object.assign(api, mockApi, { takePendingChat: async () => { const p = pending; pending = null; return p; } });
+  let pending: string | null = null, pendingLink: string | null = null;
+  Object.assign(api, mockApi, {
+    takePendingChat: async () => { const p = pending; pending = null; return p; },
+    takePendingLink: async () => { const l = pendingLink; pendingLink = null; return l; },
+  });
   localStorage.clear(); sessionStorage.clear();
   const me = (await api.state()).me?.address ?? "";
   let root: Root = createRoot(document.getElementById("root")!);
@@ -108,6 +111,20 @@ async function run() {
       document.querySelector<HTMLElement>(".sheet-scrim")?.click();
       await settle();
       return { items };
+    },
+    "feed-link": async () => {
+      // a hubchat://feed link (K19) opens its feed through the core by the hub's id; one naming no feed says so (K19)
+      const toasts = () => [...document.querySelectorAll(".toast")].map((t) => t.textContent ?? "");
+      pendingLink = "hubchat://feed?hub=" + encodeURIComponent(MOCK_FEEDS_HUB_ID) + "&feed=build";
+      window.dispatchEvent(new Event("hc-pending"));
+      await until(() => view()?.dataset.feed === key("build"), 3000);
+      check("a feed link opens its feed", view()?.dataset.feed === key("build"), view()?.dataset.feed);
+      pendingLink = "hubchat://feed?hub=" + encodeURIComponent(MOCK_FEEDS_HUB_ID) + "&feed=no-such-feed";
+      window.dispatchEvent(new Event("hc-pending"));
+      await until(() => toasts().includes("That feed link names a feed that doesn't exist."), 3000);
+      check("a link to a feed that doesn't exist says so and opens nothing", toasts().includes("That feed link names a feed that doesn't exist.") && view()?.dataset.feed === key("build"), { toasts: toasts(), feed: view()?.dataset.feed });
+      await settle();
+      return { toasts: toasts() };
     },
     "inspecting-header": async () => {
       await open("release-notes");
