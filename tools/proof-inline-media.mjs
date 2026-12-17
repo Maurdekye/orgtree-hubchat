@@ -28,7 +28,7 @@ for(const platform of ['desktop','android']){
  fs.writeFileSync(out+'/'+platform+'.css',names.map(n=>fs.readFileSync(repo+'/src/styles/'+n,'utf8')).join('\n'));
  // the components' own stylesheets (images.css, media.css) come bundled as entry.css
  const own=fs.existsSync(out+'/entry.css')?'<link rel="stylesheet" href="entry.css">':'';
- fs.writeFileSync(out+'/'+platform+'.html',`<!doctype html><html class="theme-dark" data-platform="${platform}"><head><link rel="stylesheet" href="${platform}.css">${own}</head><body><div id="root" style="height:100vh"></div><script>window.mediaManifest=${JSON.stringify(manifest)};window.addEventListener('error',e=>window.mediaFixtureError=e.message);</script><script src="entry.js"></script></body></html>`);
+ fs.writeFileSync(out+'/'+platform+'.html',`<!doctype html><html class="theme-dark" data-platform="${platform}"><head><meta charset="utf-8"><link rel="stylesheet" href="${platform}.css">${own}</head><body><div id="root" style="height:100vh"></div><script>window.mediaManifest=${JSON.stringify(manifest)};window.addEventListener('error',e=>window.mediaFixtureError=e.message);</script><script src="entry.js"></script></body></html>`);
 }
 const env={...process.env};delete env.ELECTRON_RUN_AS_NODE;delete env.NODE_OPTIONS;
 const p=spawnSync(dom('electron'),[repo+'/tools/inline-media-electron.cjs'],{env,encoding:'utf8',windowsHide:true,timeout:240000,maxBuffer:4e6});

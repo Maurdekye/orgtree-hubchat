@@ -9,7 +9,7 @@ try{await dom('esbuild').build({entryPoints:[repo+'/tools/contact-files-entry.ts
 for(const platform of ['desktop','android']){
  const names=['tokens.css','base.css','app.css',...(platform==='desktop'?['desktop.css','app-desktop.css']:['mobile.css','app-mobile.css'])];
  fs.writeFileSync(out+'/'+platform+'.css',names.map(n=>fs.readFileSync(repo+'/src/styles/'+n,'utf8')).join('\n'));
- fs.writeFileSync(out+'/'+platform+'.html',`<!doctype html><html class="theme-dark" data-platform="${platform}"><head><link rel="stylesheet" href="${platform}.css"></head><body><div id="root" style="height:100vh"></div><script>window.addEventListener('error',e=>window.contactFilesError=e.message);</script><script src="entry.js"></script></body></html>`);
+ fs.writeFileSync(out+'/'+platform+'.html',`<!doctype html><html class="theme-dark" data-platform="${platform}"><head><meta charset="utf-8"><link rel="stylesheet" href="${platform}.css"></head><body><div id="root" style="height:100vh"></div><script>window.addEventListener('error',e=>window.contactFilesError=e.message);</script><script src="entry.js"></script></body></html>`);
 }
 fs.writeFileSync(out+'/capture.html','<!doctype html><html><body style="margin:0;background:#181818;color:#eee;font:14px sans-serif;display:flex"><section style="width:640px;overflow:hidden"><h3 style="margin:8px">Desktop (conversation and Contact info)</h3><iframe style="width:1000px;height:620px;border:0;margin-left:-360px" src="desktop.html?platform=desktop"></iframe></section><section><h3 style="margin:8px">Android</h3><iframe style="width:350px;height:620px;border:0" src="android.html?platform=android"></iframe></section></body></html>');
 const env={...process.env};delete env.ELECTRON_RUN_AS_NODE;
