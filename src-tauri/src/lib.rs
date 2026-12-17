@@ -551,7 +551,8 @@ mod desktop {
     /// sign-out or identity switch between that check and the UI taking the link drops it: chatLinkTarget
     /// (src/lib/chatlink.ts) refuses a link whose owner isn't the signed-in address.
     #[cfg(windows)]
-    pub(crate) fn tray_chat_link(owner: &str, peer: &str) -> String { crate::jumplist::chat_link(owner, peer) }
+    /// A tray row's link: a chat's, or a feed's with the owner (K20, K53).
+    pub(crate) fn tray_chat_link(owner: &str, peer: &str) -> String { crate::jumplist::row_link(owner, peer) }
 
     #[cfg(windows)]
     pub fn open_chat_from_tray(app: &AppHandle, owner: &str, peer: &str) {

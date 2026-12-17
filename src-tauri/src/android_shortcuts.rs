@@ -24,21 +24,27 @@ struct ContactIcon {
 
 /// `project` for one identity: feed rows get their feed link with the owner (K20, K53).
 fn project_owned(store: &Store, owner: &str, rows: Vec<ShortcutContact>) -> Result<(Vec<ContactIcon>, Vec<String>), String> {
-    let _ = owner;
-    project(store, rows)
+    let (mut icons, missing) = project(store, rows)?;
+    for icon in &mut icons {
+        icon.link = hubchat_core::store::owned_feed_link(&icon.peer, owner);
+    }
+    Ok((icons, missing))
 }
 
 fn project(store: &Store, rows: Vec<ShortcutContact>) -> Result<(Vec<ContactIcon>, Vec<String>), String> {
     let directory = store.directory().map_err(|e| e.to_string())?;
     let mut missing = vec![];
     let icons = rows.into_iter().take(4).map(|row| {
+        // a feed row is the hexagon (K20; LauncherAvatar draws kind "feed")
+        let feed = hubchat_core::store::feed_of(&row.peer).is_some();
         let kind = directory.iter().find(|c| c.address == row.peer).map(|c| c.kind.as_str()).unwrap_or("person");
         let meta = store.picture_meta(&row.peer).map_err(|e| e.to_string())?;
         let record = store.picture(&row.peer).map_err(|e| e.to_string())?;
         let png = record.filter(|r| Some(&r.meta) == meta.as_ref())
             .filter(|r| r.decoded().ok().flatten().is_some()).and_then(|r| r.data);
         if png.is_none() && meta.as_ref().is_some_and(|m| m.sha256.is_some()) { missing.push(row.peer.clone()); }
-        Ok(ContactIcon { peer: row.peer, name: row.name, kind: hubchat_core::kinds::base_kind(kind).into(), png, link: None })
+        let kind = if feed { "feed" } else { hubchat_core::kinds::base_kind(kind) };
+        Ok(ContactIcon { peer: row.peer, name: row.name, kind: kind.into(), png, link: None })
     }).collect::<Result<Vec<_>, String>>()?;
     Ok((icons, missing))
 }

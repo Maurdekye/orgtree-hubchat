@@ -14,15 +14,21 @@ object LauncherShortcuts {
     val manager = context.getSystemService(ShortcutManager::class.java) ?: return "Launcher unavailable"
     return try {
       val data = JSONArray(json)
+      // a feed row's launch link (K20, K53): the feed link with the owner, from the Rust projection
+      val links = (0 until data.length()).associate { i ->
+        val row = data.getJSONObject(i)
+        row.getString("peer") to (if (row.isNull("link")) null else row.optString("link").takeIf { it.startsWith("hubchat://feed") })
+      }
       val rows = launcherContacts((0 until data.length()).map { i ->
         val row = data.getJSONObject(i)
         LauncherContact(row.getString("peer"), row.getString("name"), row.optString("kind", "person"),
           if (row.isNull("png")) null else row.optString("png").takeIf { it.isNotBlank() })
       }).take(4)
       val shortcuts = if (owner.isEmpty()) emptyList() else rows.mapIndexed { rank, row ->
-        val uri = Uri.Builder().scheme("hubchat").authority("chat")
+        val feedLink = links[row.peer]
+        val uri = if (feedLink != null) Uri.parse(feedLink) else Uri.Builder().scheme("hubchat").authority("chat")
           .appendQueryParameter("to", row.peer).appendQueryParameter("owner", owner).build()
-        ShortcutInfo.Builder(context, "dm:$owner:${row.peer}")
+        ShortcutInfo.Builder(context, if (feedLink != null) "feed:$owner:${row.peer}" else "dm:$owner:${row.peer}")
           .setShortLabel(row.name)
           .setLongLabel(row.name)
           .setRank(rank)
@@ -35,10 +41,12 @@ object LauncherShortcuts {
       // have dragged out, and also bind every intent to its originating identity.
       val ids = shortcuts.map { it.id }.toSet()
       val prefix = "dm:$owner:"
-      val stale = manager.pinnedShortcuts.filter { it.id.startsWith("dm:") && (owner.isEmpty() || !it.id.startsWith(prefix)) }.map { it.id }
+      val feedPrefix = "feed:$owner:"
+      val ours = { id: String -> id.startsWith(prefix) || id.startsWith(feedPrefix) }
+      val stale = manager.pinnedShortcuts.filter { (it.id.startsWith("dm:") || it.id.startsWith("feed:")) && (owner.isEmpty() || !ours(it.id)) }.map { it.id }
       if (stale.isNotEmpty()) manager.disableShortcuts(stale)
       // Clearing another identity's names must not depend on the update quota.
-      if (owner.isEmpty() || manager.dynamicShortcuts.any { !it.id.startsWith(prefix) }) manager.removeAllDynamicShortcuts()
+      if (owner.isEmpty() || manager.dynamicShortcuts.any { !ours(it.id) }) manager.removeAllDynamicShortcuts()
       if (!manager.setDynamicShortcuts(shortcuts)) return "Launcher update deferred"
       if (ids.isNotEmpty()) manager.enableShortcuts(ids.toList())
       ""

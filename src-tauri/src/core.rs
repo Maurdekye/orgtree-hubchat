@@ -577,7 +577,7 @@ impl Host for ShellHost {
                 }
             }
         }
-        if matches!(&ev, Event::Incoming { .. } | Event::Chat { .. } | Event::ChatFilled { .. } | Event::UnreadRemoved { .. } | Event::Directory) {
+        if matches!(&ev, Event::Incoming { .. } | Event::Chat { .. } | Event::ChatFilled { .. } | Event::UnreadRemoved { .. } | Event::Directory | Event::Feeds) {
             self.platform.shortcuts_changed();
         }
         // A contact picture whose bytes were unavailable can be fetched after
@@ -729,7 +729,8 @@ impl Core {
             if self.store.meta("identity.address").map_err(|e|e.to_string())?.as_deref() != Some(owner.as_str()) {
                 return Err("Identity changed".into());
             }
-            self.store.shortcut_contacts(open_only, limit).map_err(|e|e.to_string())?
+            // the chats and the list's feeds, by time (K20)
+            self.store.shortcut_rows(open_only, limit, &owner).map_err(|e|e.to_string())?
         };
         publish(&owner, rows)
     }

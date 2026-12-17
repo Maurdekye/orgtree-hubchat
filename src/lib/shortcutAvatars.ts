@@ -48,6 +48,18 @@ export function useShortcutAvatars() {
             sent.set(peer, png);
           } catch { /* A closed DM or changed identity is no longer eligible. */ }
         }
+        // the list's feeds are Jump List rows too (K20): the hexagon with initials, named as the list names them
+        // (the core's recent_feeds); no picture until the write path's feedPicture
+        for (const f of snap.feeds) {
+          if (!live) break;
+          const name = f.name || "#" + f.slug;
+          const png = avatarPng("feed", name, false);
+          if (sent.get(f.key) === png) continue;
+          try {
+            await invoke("hc_shortcut_avatar", { owner, peer: f.key, name, kind: "feed", png, background: false });
+            sent.set(f.key, png);
+          } catch { /* not a Jump List row any more, or another identity */ }
+        }
       } while (live && again);
       running = false;
     };
@@ -56,5 +68,5 @@ export function useShortcutAvatars() {
     const observer = new MutationObserver(() => { void sync(); });
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "data-theme"] });
     return () => { live = false; observer.disconnect(); };
-  }, [snap.state?.me?.address, snap.chats, snap.byAddr]);
+  }, [snap.state?.me?.address, snap.chats, snap.byAddr, snap.feeds]);
 }

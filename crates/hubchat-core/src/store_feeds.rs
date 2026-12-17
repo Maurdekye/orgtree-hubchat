@@ -64,8 +64,10 @@ pub fn feed_link(hub_id: &str, slug: &str) -> String {
 /// A feed row's link in the lists of one identity (the tray, the Jump List, Android's shortcuts; K53): the
 /// feed link with `owner`, so an entry left over after an identity switch opens nothing. None: not a feed key.
 pub fn owned_feed_link(key: &str, owner: &str) -> Option<String> {
-    let _ = (key, owner);
-    None
+    let (hub_id, slug) = feed_of(key)?;
+    let mut url = url::Url::parse(&feed_link(hub_id, slug)).ok()?;
+    url.query_pairs_mut().append_pair("owner", owner);
+    Some(url.into())
 }
 
 /// The last post a feed row shows.

@@ -49,13 +49,12 @@ fn core() -> Result<&'static crate::core::Core, String> { crate::core::get() }
 /// A feed of the list as a tray row (K20): the hexagon (`kind` "feed") with initials until the write path's
 /// `feedPicture` lands; unread only when subscribed.
 fn feed_row(f: hubchat_core::store::RecentFeed) -> RecentRow {
-    RecentRow { peer: f.key, name: f.name, kind: "person".into(), unread: f.unread, typing: false, picture: None, picture_key: None }
+    RecentRow { peer: f.key, name: f.name, kind: "feed".into(), unread: f.unread, typing: false, picture: None, picture_key: None }
 }
 
 /// The tray dot, the taskbar dot and the taskbar's (unread, questions) with subscribed feeds' unread (K20).
 fn with_feeds(dot: bool, taskbar: bool, counts: (u64, u64), feed_unread: u64) -> (bool, bool, (u64, u64)) {
-    let _ = feed_unread;
-    (dot, taskbar, counts)
+    (dot || feed_unread > 0, taskbar || feed_unread > 0, (counts.0 + feed_unread, counts.1))
 }
 
 /// How long a chat shows as typing after its last heartbeat, as in the window (src/lib/typing.ts TYPING_WINDOW_MS;
@@ -83,8 +82,10 @@ pub fn sync(app: &AppHandle) {
     let Some(r) = app.try_state::<Recent>() else { return; };
     let loaded = core().and_then(|c| c.tray_with_identity(None, |owner| {
         let (chats, dot) = c.store.tray_overview().map_err(|e|e.to_string())?;
+        let feeds = c.store.recent_feeds(owner).map_err(|e|e.to_string())?;
+        let feed_unread: u64 = feeds.iter().map(|f| f.unread).sum();
         let directory = c.store.directory().map_err(|e|e.to_string())?;
-        let rows = chats.into_iter().map(|chat| {
+        let chats = chats.into_iter().map(|chat| {
             let contact = directory.iter().find(|d|d.address == chat.peer);
             let kind = contact.map(|d| hubchat_core::kinds::base_kind(&d.kind)).unwrap_or("person").to_owned();
             let name = contact.map(|d| if !d.org_name.is_empty() { d.org_name.clone() } else { d.username.clone() })
@@ -93,10 +94,13 @@ pub fn sync(app: &AppHandle) {
                 .and_then(|m|serde_json::to_string(&m).ok());
             // Bytes travel once per peer/revision via the bounded picture
             // command, never in each typing/state snapshot.
-            RecentRow { peer: chat.peer, name, kind, unread: chat.unread, typing: false, picture: None, picture_key }
+            (chat.at, RecentRow { peer: chat.peer, name, kind, unread: chat.unread, typing: false, picture: None, picture_key })
         }).collect::<Vec<_>>();
+        // the list's feeds among the chats by time (K20)
+        let rows = hubchat_core::store::merge_recent(chats, feeds.into_iter().map(|f| (f.at.clone(), feed_row(f))).collect());
         let taskbar = c.store.taskbar_attention().map_err(|e|e.to_string())?;
         let counts = c.store.taskbar_counts().map_err(|e|e.to_string())?;
+        let (dot, taskbar, counts) = with_feeds(dot, taskbar, counts, feed_unread);
         Ok((owner.to_owned(), rows, dot, taskbar, counts))
     }));
     let available = loaded.is_ok();
@@ -198,7 +202,7 @@ pub fn event(app: &AppHandle, event: &Event) {
             if v.owner == *owner { v.typing.remove(hubchat_core::chat::contact(peer)); }
             drop(v); changed(app);
         }
-        Event::Chat { .. } | Event::ChatFilled { .. } | Event::UnreadRemoved { .. } | Event::Directory | Event::Hub { .. } => changed(app),
+        Event::Chat { .. } | Event::ChatFilled { .. } | Event::UnreadRemoved { .. } | Event::Directory | Event::Hub { .. } | Event::Feeds => changed(app),
         _ => {}
     }
 }
@@ -252,6 +256,12 @@ pub fn cancel_click(app: &AppHandle) {
 /// The pending link carries `owner`, so a switch after the check can't hand the chat to another identity.
 pub fn open_chat(app: &AppHandle, owner: &str, peer: &str) -> Result<(), String> {
     core()?.tray_with_identity(Some(owner), |_| {
+        if hubchat_core::store::feed_of(peer).is_some() {
+            // a feed row opens the feed (K20), through the window's feed link route
+            let feeds = core()?.store.recent_feeds(owner).map_err(|e|e.to_string())?;
+            if !feeds.iter().any(|f|f.key == peer) { return Err("Chat list changed".into()); }
+            return Ok(());
+        }
         let (chats, _) = core()?.store.tray_overview().map_err(|e|e.to_string())?;
         if !chats.iter().any(|c|c.peer == peer) { return Err("Chat list changed".into()); }
         Ok(())

@@ -46,7 +46,7 @@ fn contact_kind(directory: &[hubchat_core::store::Contact], peer: &str) -> Strin
 
 /// A recent row's kind: "feed" for a feed key (the hexagon), else the contact's base kind.
 fn row_kind(directory: &[hubchat_core::store::Contact], peer: &str) -> String {
-    contact_kind(directory, peer)
+    if hubchat_core::store::feed_of(peer).is_some() { "feed".into() } else { contact_kind(directory, peer) }
 }
 
 fn avatar_eligible(rows: &[ShortcutContact], peer: &str, name: &str, meta: Option<&PictureMeta>) -> bool {
@@ -58,12 +58,12 @@ pub fn admit_avatar(app: &AppHandle, owner: &str, peer: &str, name: &str, kind: 
     let path = crate::jumplist_icons::avatar(&c.dir, png).ok_or("Invalid shortcut avatar")?;
     if app.try_state::<Avatars>().is_none() { app.manage(Avatars::default()); }
     c.tray_with_identity(Some(owner), |_| {
-        let rows = c.store.shortcut_contacts(true, None).map_err(|e|e.to_string())?;
+        let rows = c.store.shortcut_rows(true, None, owner).map_err(|e|e.to_string())?;
         let meta = c.store.picture_meta(peer).map_err(|e|e.to_string())?;
         let directory = c.store.directory().map_err(|e|e.to_string())?;
         let eligible = if background { rows.iter().any(|r| r.peer == peer && r.name == name) && meta.as_ref().is_some_and(|m|m.sha256.is_some()) }
             else { avatar_eligible(&rows, peer, name, meta.as_ref()) };
-        if !eligible || contact_kind(&directory, peer) != kind {
+        if !eligible || row_kind(&directory, peer) != kind {
             return Err("Contact changed".into());
         }
         let state = app.state::<Avatars>();
@@ -94,7 +94,7 @@ pub fn chat_link(owner: &str, peer: &str) -> String {
 
 /// A recent row's link: a feed key's feed link with the owner (K53), any other row's chat link.
 pub fn row_link(owner: &str, peer: &str) -> String {
-    chat_link(owner, peer)
+    hubchat_core::store::owned_feed_link(peer, owner).unwrap_or_else(|| chat_link(owner, peer))
 }
 
 /// A chat link that also names the question card to show (`q`); Jump List "Needs attention" entries use it.
@@ -189,7 +189,8 @@ fn publish(app: &AppHandle, owner: &str, rows: &[ShortcutContact], pictures: &[P
             let exe = exe.to_string_lossy();
             let mut contacts = Vec::new();
             for row in rows {
-                let target = chat_link(owner, &row.peer);
+                // a feed row launches its feed link (K20, K53)
+                let target = row_link(owner, &row.peer);
                 if removed_args.contains(&format!("\"{target}\"")) { continue; }
                 let stamp = pictures.iter().find(|p|p.peer == row.peer);
                 let icon = stamp.and_then(|p|p.meta.as_ref()).and_then(|meta| {
@@ -228,10 +229,10 @@ pub fn changed(app: &AppHandle) {
             let owner = engine.as_ref().map(|e|e.me().address()).unwrap_or_default();
             let read = || -> std::result::Result<Vec<PictureStamp>, String> {
                 let directory = c.store.directory().map_err(|e|e.to_string())?;
-                c.store.shortcut_contacts(true, None).map_err(|e|e.to_string())?.into_iter().map(|row| {
+                c.store.shortcut_rows(true, None, &owner).map_err(|e|e.to_string())?.into_iter().map(|row| {
                     let rendered = handle.try_state::<Avatars>().and_then(|state| {
                         let avatar = state.0.lock().unwrap().get(&(owner.clone(), row.peer.clone()))
-                            .filter(|(name,kind,path,_)|name == &row.name && kind == &contact_kind(&directory, &row.peer) && path.is_file())
+                            .filter(|(name,kind,path,_)|name == &row.name && kind == &row_kind(&directory, &row.peer) && path.is_file())
                             .map(|(_,_,path,background)|(path.clone(), *background));
                         avatar
                     });
