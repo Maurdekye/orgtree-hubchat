@@ -1063,8 +1063,12 @@ export const makeApi = ({ invoke, listen, mediaUrl }: Transport) => ({
   /** Look a slug up on one hub without adding it to the list (the create step's "open that feed instead"). Creates nothing. */
   resolveFeed: (hub: string, slug: string) => invoke<FeedOpened>("hc_resolve_feed", { hub, slug }),
   /** Open a feed (New chat, a chip, a link): it joins the list as inspected on all your devices, never subscribed.
-   *  `create`: the create step's Confirm; a slug that doesn't exist opens as `pending_create`, nothing goes to the hub. */
-  openFeed: (hub: string, slug: string, create = false) => invoke<FeedOpened>("hc_open_feed", { hub, slug, create }),
+   *  `create`: the create step's Confirm; a slug that doesn't exist opens as `pending_create`, nothing goes to the hub.
+   *  `name`: the create step's Name (model rev 4). Kept with the pending feed's draft and shown as its `Feed.name`; the
+   *  first post sends it with `create_if_missing`. Dropped when that send answers `created: false` (someone else made the
+   *  feed first: the hub's name shows). Empty or equal to the slug: no name. Ignored without `create`. */
+  openFeed: (hub: string, slug: string, create = false, name: string | null = null) =>
+    invoke<FeedOpened>("hc_open_feed", { hub, slug, create, name }),
   /** Resolve mention chips in one batch (`via`: the hub URL that carried the message, for the bare `@feed:<slug>`). Cached
    *  by the core for the window's life; a changed answer emits `feed_refs`. Never creates a feed or connects to a hub. */
   feedRefs: (refs: { mention: string; via?: string | null }[]) => invoke<FeedRef[]>("hc_feed_refs", { refs }),

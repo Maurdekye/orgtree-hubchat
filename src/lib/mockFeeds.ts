@@ -99,6 +99,7 @@ export function mockFeeds(ctx: MockFeedsContext) {
     add({ slug: s, name: "Design review", name_by: MAYA, name_at: t0 - 5 * 864e5, picture: false, subscribed: false, listed: false, gone: false, posts, read: new Set(), inspectedAt: null, lastSeen: null });
   }
   const pendingCreate = new Map<string, string>(); // key -> hub
+  const pendingName = new Map<string, string>(); // key -> the create step's Name (rev 4), kept like the draft
   const windows = new Map<string, Win>();
   const pictures = new Map<string, PictureRecord | null>();
 
@@ -137,7 +138,7 @@ export function mockFeeds(ctx: MockFeedsContext) {
   };
   const pendingRow = (key: string, hub: string): Feed => {
     const slug = feedOf(key)!.slug;
-    return { key, hub, hub_id: MOCK_FEEDS_HUB_ID, slug, name: null, name_by: null, name_at: null, picture: null, picture_by: null, picture_at: null,
+    return { key, hub, hub_id: MOCK_FEEDS_HUB_ID, slug, name: pendingName.get(key) ?? null, name_by: null, name_at: null, picture: null, picture_by: null, picture_at: null,
       state: "inspecting", listed: false, unread: 0, sort_at: null, last: null, mention: feedMention(MOCK_FEEDS_HUB_ID, slug, myHubIds()),
       link: feedLink(MOCK_FEEDS_HUB_ID, slug), pending_create: true, gone: false, unavailable: usable(hub) };
   };
@@ -235,7 +236,7 @@ export function mockFeeds(ctx: MockFeedsContext) {
       if (!f) return { result: "missing" };
       return f.gone ? { result: "gone" } : { result: "opened", feed: feedRow(f) };
     },
-    openFeed: async (hub, slug, create = false): Promise<FeedOpened> => {
+    openFeed: async (hub, slug, create = false, name: string | null = null): Promise<FeedOpened> => {
       if (!validFeedSlug(slug)) throw "A feed's name is lowercase letters and digits in groups joined by single hyphens, up to 64.";
       const why = on ? usable(hub) : "This hub has no feeds (it needs Mail hub 2.11.0 or later).";
       if (why) return { result: "unavailable", reason: why };
@@ -247,6 +248,9 @@ export function mockFeeds(ctx: MockFeedsContext) {
       }
       if (!create) return { result: "missing" };
       const key = keyOf(slug); pendingCreate.set(key, hub);
+      const typed = name?.trim() ?? "";
+      if (typed && typed !== slug) pendingName.set(key, typed);
+      else if (name !== null) pendingName.delete(key);
       return { result: "opened", feed: pendingRow(key, hub) };
     },
     feedRefs: async (refs) => refs.map(({ mention, via }): FeedRef => {

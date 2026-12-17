@@ -1777,8 +1777,8 @@ pub async fn hc_resolve_feed(hub: String, slug: String) -> R<serde_json::Value> 
 }
 
 #[tauri::command]
-pub async fn hc_open_feed(hub: String, slug: String, create: Option<bool>) -> R<serde_json::Value> {
-    feed_call("hc_open_feed", serde_json::json!({ "hub": hub, "slug": slug, "create": create })).await
+pub async fn hc_open_feed(hub: String, slug: String, create: Option<bool>, name: Option<String>) -> R<serde_json::Value> {
+    feed_call("hc_open_feed", serde_json::json!({ "hub": hub, "slug": slug, "create": create, "name": name })).await
 }
 
 #[tauri::command]
