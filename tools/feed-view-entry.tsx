@@ -81,6 +81,22 @@ async function run() {
       check("no divider and no up jump with nothing unread behind", divider() === 0 && !!upJump()?.classList.contains("hide"), { divider: divider(), up: upJump()?.className });
       return { lines: lines.length };
     },
+    "info-panel": async () => {
+      // the feed's info: the header's info button on desktop, the header itself on Android
+      (platform === "android" ? view()?.querySelector<HTMLElement>(".appbar .who") : view()?.querySelector<HTMLElement>('.conv-head [aria-label="Feed info"]'))?.click();
+      await until(() => !!document.querySelector(".feed-info .feed-subs .nc-row"), 3000);
+      const info = document.querySelector<HTMLElement>(".feed-info");
+      const h = info?.querySelector(".feed-subs h4")?.textContent ?? "";
+      const rows = info?.querySelectorAll(".feed-subs .nc-row").length ?? 0;
+      const acts = [...(info?.querySelectorAll<HTMLElement>(".feed-acts button") ?? [])].map((b) => b.textContent);
+      check("the info panel lists the subscribers as contact rows under 'Subscribers (N)'", rows > 0 && h === "Subscribers (" + rows + ")", { h, rows });
+      check("it says who last changed the name, the hub, and that everyone on the hub can read it", !!info?.querySelector(".feed-name .help")?.textContent?.startsWith("Changed by ") && !!info?.textContent?.includes("Everyone on office can read it and post in it."), info?.textContent?.slice(0, 400));
+      check("it offers Copy link, Copy mention and Remove from list", JSON.stringify(acts) === JSON.stringify(["Copy link", "Copy mention", "Remove from list"]), acts);
+      // leave it as it was: desktop closes the panel, Android goes back to the feed
+      (platform === "android" ? document.querySelector<HTMLElement>('.appbar [aria-label="Back"]') : info?.querySelector<HTMLElement>('[aria-label="Close"]'))?.click();
+      await settle();
+      return { h, rows };
+    },
     "inspecting-header": async () => {
       await open("release-notes");
       const n2 = text(".conv-head .n2, .appbar .s") ?? "";

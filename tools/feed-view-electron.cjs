@@ -8,9 +8,9 @@ app.commandLine.appendSwitch('mute-audio');app.disableHardwareAcceleration();app
 app.on('window-all-closed',()=>{});
 const sessionOf=pid=>{try{return Number(execFileSync('powershell',['-NoProfile','-NonInteractive','-Command',`(Get-Process -Id ${pid}).SessionId`],{encoding:'utf8',windowsHide:true}).trim());}catch{return null;}};
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-const STEPS=['subscribed-header','posts','inspecting-header','divider','scroll-to-divider','jump','jump-to-the-end','show-skipped'];
+const STEPS=['subscribed-header','posts','info-panel','inspecting-header','divider','scroll-to-divider','jump','jump-to-the-end','show-skipped'];
 const SHOTS=new Set(['subscribed-header','inspecting-header','divider','jump']);
-const COUNT=18;
+const COUNT=21;
 app.whenReady().then(async()=>{
  const s=session.defaultSession;
  s.setPermissionRequestHandler((_w,_p,cb)=>cb(false));s.setPermissionCheckHandler(()=>false);
