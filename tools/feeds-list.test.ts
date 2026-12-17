@@ -1,0 +1,97 @@
+// Feeds in the chat list (Hubchat 1.9.0, Mail hub feeds; design rev 14 section 5.1, mockup sections 1 and 2): what
+// src/lib/threads.ts `chatList` makes of the device's feeds beside the chats.
+//   node --test tools/feeds-list.test.ts
+import test from "node:test";
+import assert from "node:assert/strict";
+import { chatList, isFeedRow, type ChatFilter, type ListRow } from "../src/lib/threads.ts";
+import type { ChatSummary, Feed, Message } from "../src/api";
+
+const BOB = "bob.222222", ACME = "acme.ann.111111";
+const NAMES: Record<string, string> = { [BOB]: "Bob", [ACME]: "Acme" };
+const at = (minute: number) => new Date(Date.UTC(2026, 11, 17, 10, minute)).toISOString();
+const chat = (peer: string, minute: number, unread = 0): ChatSummary => ({ peer, last: { id: peer + "@" + minute, peer, created_at: at(minute) } as Message, unread, needs_answer: 0 });
+const HA = "96f6f426-1c2b-4a5d-9e8f-0123456789ab", HB = "3e7a9b10-55aa-4c1d-8b2e-fedcba987654";
+const feed = (slug: string, o: Partial<Feed> = {}): Feed => ({
+  key: "#" + (o.hub_id ?? HA) + "/" + slug, hub: "wss://studio.invalid", hub_id: HA, slug, name: null, name_by: null, name_at: null,
+  picture: null, picture_by: null, picture_at: null, state: "inspecting", listed: true, unread: 0, sort_at: null, last: null,
+  mention: "@feed:96f6f426/" + slug, link: "hubchat://feed?hub=" + HA + "&feed=" + slug, pending_create: false, gone: false, unavailable: null, ...o } as Feed);
+
+interface In { chats?: ChatSummary[]; feeds?: Feed[]; filter?: ChatFilter; q?: string; open?: string | null }
+const list = (i: In) => chatList({ chats: i.chats ?? [], threads: [], feeds: i.feeds ?? [], open: i.open ?? null, folded: new Set(), draft: null,
+  filter: i.filter ?? "all", q: i.q ?? "", name: (a) => NAMES[a] ?? a, agent: (a) => a === ACME });
+const keys = (rows: ListRow[]) => rows.map((r) => r.peer);
+const row = (rows: ListRow[], key: string) => { const r = rows.find((x) => x.peer === key); assert.ok(r, "no row " + key); return r; };
+
+test("a feed is a row among the contacts, carrying the feed", () => {
+  const shop = feed("shop-app", { name: "Shop app", state: "subscribed", unread: 3, sort_at: at(52), last: { post_id: "p1", from: BOB, preview: "Receipts done", files: 0, at: at(52), removed: false, outgoing: false } });
+  const { rows } = list({ chats: [chat(BOB, 41)], feeds: [shop] });
+  assert.deepEqual(keys(rows), [shop.key, BOB]);
+  const r = row(rows, shop.key);
+  assert.equal(isFeedRow(r), true);
+  assert.equal(isFeedRow(row(rows, BOB)), false);
+  assert.equal(r.feed, shop, "the feed rides on its row");
+  assert.equal(r.unread, 3);
+  assert.equal(r.last, null, "a feed's last post is the feed's own (`feed.last`), not a chat message");
+});
+
+test("sort: a subscribed feed by its newest post; an inspected feed by when you last read it, whatever came since", () => {
+  const sub = feed("shop-app", { state: "subscribed", sort_at: at(52) });
+  // inspected: its last post may be newer than anything (it is the last one you SAW, as you left it), but it sorts
+  // by the visit (`sort_at`), and the core moves that only when you open it and read
+  const insp = feed("release-notes", { state: "inspecting", sort_at: at(5), last: { post_id: "p9", from: ACME, preview: "4.13.0 notes are up", files: 0, at: at(5), removed: false, outgoing: false } });
+  const { rows } = list({ chats: [chat(BOB, 41), chat(ACME, 12)], feeds: [insp, sub] });
+  assert.deepEqual(keys(rows), [sub.key, BOB, ACME, insp.key]);
+  // read just now: it takes its place by that time
+  const read = list({ chats: [chat(BOB, 41), chat(ACME, 12)], feeds: [{ ...insp, sort_at: at(59) }, sub] }).rows;
+  assert.deepEqual(keys(read), [insp.key, sub.key, BOB, ACME]);
+  // never read (no sort time): below everything that has one
+  const never = list({ chats: [chat(BOB, 41)], feeds: [feed("idle", { sort_at: null })] }).rows;
+  assert.deepEqual(keys(never), [BOB, feed("idle").key]);
+});
+
+test("no dot of any kind on an inspected feed: its row never carries an unread count", () => {
+  const insp = feed("release-notes", { state: "inspecting", unread: 4, sort_at: at(5) });
+  const r = row(list({ feeds: [insp] }).rows, insp.key);
+  assert.equal(r.unread, 0);
+  assert.equal(r.needs_answer, 0);
+});
+
+test("the Feeds filter: only feeds; the other filters leave feeds out; every chip counts its rows", () => {
+  const feeds = [feed("shop-app", { sort_at: at(50) }), feed("release-notes", { sort_at: at(3) })];
+  const input: In = { chats: [chat(BOB, 41), chat(ACME, 12)], feeds };
+  assert.deepEqual(keys(list({ ...input, filter: "feeds" }).rows), feeds.map((f) => f.key));
+  assert.deepEqual(keys(list({ ...input, filter: "people" }).rows), [BOB]);
+  assert.deepEqual(keys(list({ ...input, filter: "agents" }).rows), [ACME]);
+  const { counts } = list(input);
+  assert.deepEqual(counts, { all: 4, agents: 1, people: 1, systems: 0, other: 0, feeds: 2 });
+  assert.equal(list({ chats: [chat(BOB, 41)] }).counts.feeds, 0, "no feed: the chip stays away");
+});
+
+test("search finds a feed by its display name or its slug, with or without #", () => {
+  const shop = feed("shop-app", { name: "Shop app", sort_at: at(50) }), notes = feed("release-notes", { sort_at: at(3) });
+  const input: In = { chats: [chat(BOB, 41)], feeds: [shop, notes] };
+  assert.deepEqual(keys(list({ ...input, q: "shop" }).rows), [shop.key]);
+  assert.deepEqual(keys(list({ ...input, q: "Shop App" }).rows), [shop.key]);
+  assert.deepEqual(keys(list({ ...input, q: "#release" }).rows), [notes.key]);
+  assert.deepEqual(keys(list({ ...input, q: "release-n" }).rows), [notes.key]);
+  assert.deepEqual(keys(list({ ...input, q: "bob" }).rows), [BOB]);
+});
+
+test("several hubs: the same slug on two hubs is two rows, and only then does each row name its hub", () => {
+  const a = feed("build", { sort_at: at(40) }), b = feed("build", { hub_id: HB, hub: "wss://lab.invalid", sort_at: at(30), mention: "@feed:3e7a9b10/build" });
+  const other = feed("shop-app", { sort_at: at(20) });
+  const { rows } = list({ feeds: [a, b, other] });
+  assert.deepEqual(keys(rows), [a.key, b.key, other.key]);
+  assert.notEqual(a.key, b.key);
+  assert.equal(row(rows, a.key).hubShown, true);
+  assert.equal(row(rows, b.key).hubShown, true);
+  assert.equal(row(rows, other.key).hubShown, false, "a feed whose name is unique on this list doesn't name its hub");
+  // the same display name counts too: it is what the rows show
+  const named = list({ feeds: [feed("x", { name: "Ops", sort_at: at(2) }), feed("y", { name: "Ops", hub_id: HB, sort_at: at(1) })] }).rows;
+  assert.deepEqual(named.map((r) => r.hubShown), [true, true]);
+});
+
+test("the feed on screen is in the list even before it was listed", () => {
+  const opened = feed("design-review", { listed: false, sort_at: at(58) });
+  assert.deepEqual(keys(list({ chats: [chat(BOB, 41)], feeds: [opened], open: opened.key }).rows), [opened.key, BOB]);
+});

@@ -156,7 +156,7 @@ test("All, Agents and People go by the contact, and the chips count contacts", (
   assert.deepEqual(keys(list({ ...input, filter: "agents" }).rows), [ACME, ACME + "/billing", DOCS, DOCS + "/guide"]);
   assert.deepEqual(keys(list({ ...input, filter: "people" }).rows), [BOB, BOB + "/plans"]);
   // one per contact, whatever its threads, the filter and the search
-  for (const o of [{}, { filter: "people" as const }, { q: "plans" }]) assert.deepEqual(list({ ...input, ...o }).counts, { all: 3, agents: 2, people: 1, systems: 0, other: 0 });
+  for (const o of [{}, { filter: "people" as const }, { q: "plans" }]) assert.deepEqual(list({ ...input, ...o }).counts, { all: 3, agents: 2, people: 1, systems: 0, other: 0, feeds: 0 });
   // a thread found by name follows its contact's kind too
   assert.deepEqual(keys(list({ ...input, q: "plans", filter: "people" }).rows), [BOB, BOB + "/plans", CAROL, CAROL + "/plans"]);
   assert.deepEqual(keys(list({ ...input, q: "plans", filter: "agents" }).rows), []);
@@ -184,7 +184,7 @@ test("a new open thread shows with its contact even when no message was ever exc
   const input: In = { chats: [chat(BOB, 10)], threads: [thread(CAROL, "plans"), thread(CAROL, "archive", { open: false })] };
   const { rows, counts } = list(input);
   assert.deepEqual(keys(rows), [BOB, CAROL, CAROL + "/plans"], "the contact's row and its open thread; a closed thread with nothing in it stays out");
-  assert.deepEqual(counts, { all: 2, agents: 0, people: 2, systems: 0, other: 0 });
+  assert.deepEqual(counts, { all: 2, agents: 0, people: 2, systems: 0, other: 0, feeds: 0 });
   assert.deepEqual([row(rows, CAROL).unread, row(rows, CAROL + "/plans").thread?.thread], [0, "plans"]);
   // folded, the quiet thread hides and the contact stays
   assert.deepEqual(keys(list({ ...input, folded: [CAROL] }).rows), [BOB, CAROL]);

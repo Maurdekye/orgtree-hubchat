@@ -127,7 +127,7 @@ test("kind predicates and chatList Systems / Other filters bucket kinds separate
     });
 
   const all = run("all");
-  assert.deepEqual(all.counts, { all: 5, agents: 2, people: 1, systems: 1, other: 1 });
+  assert.deepEqual(all.counts, { all: 5, agents: 2, people: 1, systems: 1, other: 1, feeds: 0 });
   assert.deepEqual(run("agents").rows.map((r) => r.peer), ["acme.111111", "bot.222222"]);
   assert.deepEqual(run("people").rows.map((r) => r.peer), ["ann.333333"]);
   assert.deepEqual(run("systems").rows.map((r) => r.peer), ["weather.555555"]);
