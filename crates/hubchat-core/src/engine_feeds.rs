@@ -409,13 +409,16 @@ impl Engine {
             }
             Resolved::Found(h) => h,
         };
+        let held = self.store().feed_window(hub_id, slug, &me.address())?.map(|w| w.rev);
         self.store().hear_feed_head(&url, hub_id, &head)?;
         let Some(w) = self.store().feed_window(hub_id, slug, &me.address())? else { return Ok(()) };
         if w.subscribed {
-            if !w.edge_known && self.subscription_edge(&client, hub_id, slug).await? {
+            let mut edge = w.edge_known;
+            if !edge && still_subscribed(&head, held.as_deref()) && self.subscription_edge(&client, hub_id, slug).await? {
+                edge = true;
                 self.host.event(crate::engine::Event::Feed { key: key.clone(), full: false });
             }
-            if w.top.is_none() {
+            if w.top.is_none() && edge {
                 self.feed_load_older(&key).await?;
             }
         } else if w.read_changes.is_none() || w.read_changes != head.changes {
@@ -501,8 +504,11 @@ impl Engine {
     /// K48: a subscribed feed's older edge, from `subscribe` with `limit: 0`
     /// (on an account already subscribed it changes nothing and marks
     /// nothing). Sent only right after `resolve` said the account is still
-    /// subscribed: on one that isn't, subscribe would subscribe it again.
-    /// Returns whether an edge was stored.
+    /// subscribed at the `rev` this device holds (`still_subscribed`): on one
+    /// that isn't, subscribe would subscribe it again. An unsubscribe on
+    /// another device landing between the two calls is undone: one round
+    /// trip, the window K48 accepts for this release. Returns whether an edge
+    /// was stored.
     async fn subscription_edge(&self, client: &crate::HubClient, hub_id: &str, slug: &str) -> Result<bool> {
         let fresh = uuid::Uuid::new_v4().simple().to_string();
         let op = self.store().feed_op(hub_id, slug, "subscribe", "edge 0", &fresh, &crate::engine::now())?;
@@ -650,7 +656,7 @@ impl Engine {
             let still = match client.resolve_feed(me, hub_id, slug).await? {
                 Resolved::Found(h) => {
                     self.store().hear_feed_head(&url, hub_id, &h)?;
-                    h.feed.state.as_ref().is_some_and(|s| s.mode == "subscribe")
+                    still_subscribed(&h, Some(&w.rev))
                 }
                 Resolved::Gone => {
                     self.gone(hub_id, slug)?;
@@ -719,6 +725,13 @@ impl Engine {
         self.host.event(crate::engine::Event::Feeds);
         Ok(())
     }
+}
+
+/// K48: resolve says the account is subscribed at the `rev` this device
+/// held before hearing it (lead m6a5af2162917); anything else means the state
+/// moved, and no edge subscribe goes until the next open.
+fn still_subscribed(h: &crate::hub_feeds::FeedHead, held: Option<&str>) -> bool {
+    h.feed.state.as_ref().is_some_and(|s| s.mode == "subscribe" && Some(s.rev.as_str()) == held)
 }
 
 /// How a `state` change ended: applied, or there is no feed to change.
