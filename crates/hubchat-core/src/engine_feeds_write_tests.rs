@@ -1150,3 +1150,24 @@ async fn a_receipt_in_a_feed_that_isnt_delivered_reads_nothing_and_the_window_he
     assert!(t.posts.iter().any(|p| p.id == "p9" && p.seq == "9" && p.outgoing), "our post, under the hub's id and number");
     assert!(cap.0.lock().unwrap().iter().any(|ev| matches!(ev, Event::Feed { key: k, .. } if *k == key())), "the window hears of it");
 }
+
+/// K52: a creating receipt owes the `list` request in the receipt's own
+/// transaction (the core's `owe_list_in`), so a crash between the receipt
+/// and the listing can't lose it; a post that didn't carry the create step
+/// owes nothing.
+#[tokio::test]
+async fn a_creating_receipt_owes_the_list_request_in_its_own_transaction() {
+    let (e, s, _cap, me) = setup();
+    let sent: FeedSent = serde_json::from_value(receipt(false)).unwrap();
+    e.feed_send(post("c0", "Ordinary")).await.unwrap();
+    s.feed_post_sent(&s.feed_outbox_post("c0").unwrap().unwrap(), &sent, &me).unwrap();
+    assert!(s.owed_lists(HUB_ID).unwrap().is_empty(), "no create step, nothing owed");
+    s.feed_test_pending(HUB_ID, "build", Some("Typed here")).unwrap();
+    e.feed_send(post("c1", "Starting")).await.unwrap();
+    let out = s.feed_outbox_post("c1").unwrap().unwrap();
+    assert!(out.create_if_missing);
+    let sent: FeedSent = serde_json::from_value(json!({"feed_id": "build", "post_id": "p10", "seq": "10", "at": "2026-12-17T11:11:00.000Z", "created": true, "duplicate": false, "unread": 0})).unwrap();
+    s.feed_post_sent(&out, &sent, &me).unwrap();
+    assert_eq!(s.owed_lists(HUB_ID).unwrap(), [("build".to_owned(), "0".to_owned())], "owed with the receipt, before any request");
+    assert_eq!(s.feed_ops_held().unwrap(), 1);
+}
