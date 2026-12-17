@@ -83,6 +83,7 @@ pub struct Feed {
     pub name: Option<String>,
     pub name_by: Option<String>,
     pub name_at: Option<String>,
+    /// None, or a meta whose `sha256` is None (a clear's record, K29): no picture.
     pub picture: Option<PictureMeta>,
     pub picture_by: Option<String>,
     pub picture_at: Option<String>,
@@ -930,9 +931,24 @@ mod tests {
         for k in [feeds_news_key(HUB), hub_id_key(HUB), hub_feeds_key(HUB), hub_max_feed_history_key(HUB)] {
             assert_eq!(s.meta(&k).unwrap(), None, "{k}");
         }
-        // the last URL of a hub: its feeds go with it
+        // the last URL of a hub: its feeds go with it, and their leftovers go
+        // to the sweeps through the cascades (lead m9cb2bf25144f, 2)
+        s.with(|c| {
+            c.execute_batch(&format!(
+                "INSERT INTO feed_files(local_id, hub_id, slug, post_id, position, name, bytes, state, staged_path)
+                   VALUES('n1', '{ID3}', 'notes', 'o1', 0, 'a.txt', 3, 'queued', 'staging/n1');
+                 INSERT INTO feed_files(local_id, hub_id, slug, post_id, position, name, bytes, state)
+                   VALUES('n2', '{ID3}', 'notes', 'p1', 0, 'b.txt', 3, 'remote');
+                 INSERT INTO feed_download_jobs(local_id, partial, destination) VALUES('n2', 'downloads/n2.part', 'out/b.txt');"
+            ))
+        })
+        .unwrap();
         s.remove_hub(OTHER).unwrap();
         assert_eq!(s.feeds(ME).unwrap().iter().map(|f| f.slug.as_str()).collect::<Vec<_>>(), ["build"]);
+        let queued = |sql: &str| s.with(|c| c.query_row(sql, [], |r| r.get::<_, i64>(0))).unwrap();
+        assert_eq!(queued("SELECT COUNT(*) FROM feed_files WHERE local_id IN ('n1','n2')"), 0, "the feed's files go with it");
+        assert_eq!(queued("SELECT COUNT(*) FROM staging_gc WHERE path='staging/n1'"), 1, "the staged copy goes to the staging sweep");
+        assert_eq!(queued("SELECT COUNT(*) FROM download_gc WHERE path='downloads/n2.part'"), 1, "the partial goes to the download sweep");
     }
 
     /// Each window post carries its own files in order; the window's floor
