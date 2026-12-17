@@ -293,6 +293,17 @@ pub enum ReadAnswer {
     ScopeChanged,
 }
 
+/// What a delivery request came to (A4): a page; the feed isn't there (404);
+/// removed by the operator (410); or the cursor or `rev` belongs to no current
+/// subscription (409, K4: unsubscribed, or subscribed anew).
+#[derive(Debug, Clone, PartialEq)]
+pub enum DeliveryAnswer {
+    Page(FeedDeliveryPage),
+    Missing,
+    Gone,
+    Stale,
+}
+
 /// `mark_read`'s answer (A4 `FeedReadState`; K35): the account's read
 /// revision, its visit and its high-water post.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -439,6 +450,28 @@ impl crate::HubClient {
             404 => Ok(ReadAnswer::Missing),
             410 => Ok(ReadAnswer::Gone),
             _ if a.ok() => a.json().map(ReadAnswer::Page),
+            _ => Err(a.error()),
+        }
+    }
+
+    /// `POST /api/feeds/delivery` (A4, K4, K5, K40): the subscription's
+    /// changes after `cursor` ("" starts at its boundary). It marks nothing
+    /// and writes nothing, so it takes no retry key. `rev` is the
+    /// subscription's (required, K4). A page that doesn't parse, a `post`
+    /// included, is an error for the whole answer: nothing in it is stored
+    /// and the cursor stays (team rule 2026-12-17: a known item never
+    /// vanishes silently).
+    pub async fn feed_delivery(&self, me: &crate::Identity, hub_id: &str, feed_id: &str, rev: &str, cursor: &str, limit: Option<u32>) -> crate::Result<DeliveryAnswer> {
+        let mut body = serde_json::json!({ "feed_id": feed_id, "rev": rev, "cursor": cursor });
+        if let Some(l) = limit {
+            body["limit"] = l.into();
+        }
+        let a = self.feed_request(me, hub_id, "/api/feeds/delivery", &[], Some(body), None).await?;
+        match a.status {
+            404 => Ok(DeliveryAnswer::Missing),
+            410 => Ok(DeliveryAnswer::Gone),
+            409 => Ok(DeliveryAnswer::Stale),
+            _ if a.ok() => a.json().map(DeliveryAnswer::Page),
             _ => Err(a.error()),
         }
     }

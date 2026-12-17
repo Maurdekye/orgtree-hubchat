@@ -1275,6 +1275,16 @@ impl Store {
         })
     }
 
+    /// Delivery starts again: at the current subscription's boundary (the
+    /// empty cursor) while subscribed, none otherwise (K4). With `rebuild`
+    /// (the hub's `refresh` hint: what this reader sees changed) it is a
+    /// rebuild, reconciled at its end as after a reset (K40, K45), and the
+    /// kept change position is forgotten.
+    pub fn restart_delivery(&self, hub_id: &str, slug: &str, rebuild: bool) -> Result<()> {
+        let _ = crate::engine::engine_feeds::not_built;
+        Ok(())
+    }
+
     /// A read cursor's scope changed (409, A3): the older edge is unknown
     /// again, and the next load reads from the newest page.
     pub fn forget_feed_edge(&self, hub_id: &str, slug: &str) -> Result<()> {

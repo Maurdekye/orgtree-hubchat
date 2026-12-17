@@ -2058,4 +2058,152 @@ mod open_tests {
         assert_eq!((t.unread_behind, t.unread_skips), (3, true));
         e.shutdown();
     }
+
+    // ---- delivery (A4, K4, K40, K33)
+
+    #[derive(Default)]
+    struct RecHost(std::sync::Mutex<Vec<Event>>);
+    impl crate::engine::Host for RecHost {
+        fn event(&self, e: Event) {
+            self.0.lock().unwrap().push(e);
+        }
+        fn open_source(&self, _: &str) -> std::io::Result<std::fs::File> {
+            Err(std::io::ErrorKind::NotFound.into())
+        }
+        fn download_dir(&self) -> std::path::PathBuf {
+            std::path::PathBuf::new()
+        }
+    }
+
+    fn rec_engine() -> (std::sync::Arc<Engine>, std::sync::Arc<RecHost>) {
+        let s = std::sync::Arc::new(crate::store::Store::open_in_memory().unwrap());
+        let me = crate::Identity::generate("feeds-drain-test").unwrap();
+        s.set_meta("identity.address", &me.address()).unwrap();
+        let host = std::sync::Arc::new(RecHost::default());
+        (Engine::new(s, me, crate::hub::Profile { kind: "person".into(), ..Default::default() }, host.clone()), host)
+    }
+
+    fn delivered_change(seq: u64) -> serde_json::Value {
+        json!({ "type": "post", "post": delivered(seq) })
+    }
+
+    fn incoming(host: &RecHost) -> Vec<(String, u64, bool)> {
+        host.0.lock().unwrap().iter().filter_map(|e| match e {
+            Event::FeedIncoming { post_id, count, catch_up, .. } => Some((post_id.clone(), *count, *catch_up)),
+            _ => None,
+        }).collect()
+    }
+
+    /// Delivery is drained page by page from the subscription's boundary,
+    /// with the subscription's `rev`; it marks nothing, and a burst is one
+    /// summary (K33).
+    #[tokio::test]
+    async fn delivery_drains_page_by_page_and_a_burst_is_one_summary() {
+        let (e, host) = rec_engine();
+        let (url, hub) = mock_hub(vec![
+            (200, json!({ "changes": [delivered_change(5)], "cursor": "M1", "more": true, "reset": false, "truncated": false })),
+            (200, json!({ "changes": [delivered_change(6), delivered_change(7)], "cursor": "M2", "more": false, "reset": false, "truncated": false })),
+        ])
+        .await;
+        attach_hub(&e, &url, true);
+        let key = subscribed(&e, &url, &[]);
+        e.drain_feed(ID, "build", true).await.unwrap();
+        let seen = hub.await.unwrap();
+        assert!(seen[0].line.starts_with("POST /api/feeds/delivery "), "{}", seen[0].line);
+        let asked: Vec<_> = seen.iter().map(|s| (s.body["rev"].clone(), s.body["cursor"].clone())).collect();
+        assert_eq!(asked, [(json!("2"), json!("")), (json!("2"), json!("M1"))]);
+        assert_eq!(seqs_of(&e, &key), ["5", "6", "7"]);
+        assert_eq!(e.feeds().unwrap()[0].unread, 3, "delivery marks nothing");
+        assert_eq!(incoming(&host), [("p7".to_string(), 3, true)]);
+        e.shutdown();
+    }
+
+    /// K40: the reset page starts again at once with the empty cursor (its
+    /// `more` is true); at the rebuild's end a cached post it didn't show
+    /// again leaves, and nothing it replays notifies again.
+    #[tokio::test]
+    async fn a_reset_starts_again_at_once_and_the_rebuild_reconciles_the_cache() {
+        let (e, host) = rec_engine();
+        let (url, hub) = mock_hub(vec![
+            (200, json!({ "changes": [delivered_change(5), delivered_change(6), delivered_change(7)], "cursor": "M3", "more": false, "reset": false, "truncated": false })),
+            (200, json!({ "changes": [], "cursor": "", "more": true, "reset": true, "truncated": false })),
+            (200, json!({ "changes": [delivered_change(5), delivered_change(7)], "cursor": "M9", "more": false, "reset": false, "truncated": false })),
+        ])
+        .await;
+        attach_hub(&e, &url, true);
+        let key = subscribed(&e, &url, &[]);
+        e.drain_feed(ID, "build", false).await.unwrap();
+        e.drain_feed(ID, "build", false).await.unwrap();
+        let seen = hub.await.unwrap();
+        assert_eq!(seen.iter().map(|s| s.body["cursor"].clone()).collect::<Vec<_>>(), [json!(""), json!("M3"), json!("")]);
+        assert_eq!(seqs_of(&e, &key), ["5", "7"], "6 wasn't shown again");
+        assert_eq!(incoming(&host).len(), 1, "the rebuild notified nothing again");
+        e.shutdown();
+    }
+
+    /// K4: a 409 resolves the state; still subscribed (subscribed anew),
+    /// delivery starts again at the new boundary with the new `rev`.
+    #[tokio::test]
+    async fn a_stale_delivery_cursor_resolves_and_starts_again_at_the_new_subscription() {
+        let (e, _host) = rec_engine();
+        let (url, hub) = mock_hub(vec![
+            (200, json!({ "changes": [delivered_change(5)], "cursor": "M3", "more": false, "reset": false, "truncated": false })),
+            (409, json!({ "code": "feed_conflict", "reason": "scope", "detail": "old subscription" })),
+            (200, head(true, "subscribe", "4", "8")),
+            (200, json!({ "changes": [delivered_change(8)], "cursor": "M1", "more": false, "reset": false, "truncated": false })),
+        ])
+        .await;
+        attach_hub(&e, &url, true);
+        let key = subscribed(&e, &url, &[]);
+        e.drain_feed(ID, "build", false).await.unwrap();
+        e.drain_feed(ID, "build", false).await.unwrap();
+        let seen = hub.await.unwrap();
+        assert!(seen[2].line.starts_with("GET /api/feeds/resolve?"), "{}", seen[2].line);
+        assert_eq!((seen[3].body["rev"].clone(), seen[3].body["cursor"].clone()), (json!("4"), json!("")));
+        assert_eq!(seqs_of(&e, &key), ["5", "8"]);
+        e.shutdown();
+    }
+
+    /// K4: a 409 after the account unsubscribed elsewhere: delivery stops and
+    /// the feed is inspected here too.
+    #[tokio::test]
+    async fn a_stale_delivery_cursor_after_an_unsubscribe_stops_delivery() {
+        let (e, _host) = rec_engine();
+        let (url, hub) = mock_hub(vec![
+            (409, json!({ "code": "feed_conflict", "reason": "scope", "detail": "not subscribed" })),
+            (200, head(true, "off", "5", "8")),
+        ])
+        .await;
+        attach_hub(&e, &url, true);
+        let key = subscribed(&e, &url, &[]);
+        e.drain_feed(ID, "build", false).await.unwrap();
+        assert_eq!(hub.await.unwrap().len(), 2);
+        let w = e.store.feed_window(ID, "build", &e.me().address()).unwrap().unwrap();
+        assert_eq!((w.subscribed, w.delivery_cursor), (false, None));
+        assert_eq!(e.feed_timeline(&key).unwrap().error, None);
+        e.shutdown();
+    }
+
+    /// A page that doesn't parse (a `post` without its sequence) is an error
+    /// for the whole answer: nothing of it is stored and the cursor stays.
+    #[tokio::test]
+    async fn a_delivery_page_that_does_not_parse_stores_nothing_and_keeps_the_cursor() {
+        let (e, _host) = rec_engine();
+        let mut bad = delivered(6);
+        bad.as_object_mut().unwrap().remove("seq");
+        let (url, hub) = mock_hub(vec![
+            (200, json!({ "changes": [delivered_change(5)], "cursor": "M3", "more": false, "reset": false, "truncated": false })),
+            (200, json!({ "changes": [delivered_change(7), { "type": "post", "post": bad }], "cursor": "M5", "more": false, "reset": false, "truncated": false })),
+        ])
+        .await;
+        attach_hub(&e, &url, true);
+        let key = subscribed(&e, &url, &[]);
+        e.drain_feed(ID, "build", false).await.unwrap();
+        assert!(e.drain_feed(ID, "build", false).await.is_err());
+        hub.await.unwrap();
+        assert_eq!(seqs_of(&e, &key), ["5"]);
+        let w = e.store.feed_window(ID, "build", &e.me().address()).unwrap().unwrap();
+        assert_eq!(w.delivery_cursor.as_deref(), Some("M3"));
+        e.shutdown();
+    }
 }
