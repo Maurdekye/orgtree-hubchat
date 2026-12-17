@@ -369,9 +369,18 @@ impl Store {
         })
     }
 
-    /// A feed's unread number as its row shows it (B4's notification clearing). RED STUB.
-    pub fn feed_unread(&self, _hub_id: &str, _slug: &str, _me: &str) -> Result<u64> {
-        Ok(u64::MAX)
+    /// A feed's unread number as its row shows it: subscribed only, never our
+    /// own posts; 0 for a feed without a row (B4's notification clearing).
+    pub fn feed_unread(&self, hub_id: &str, slug: &str, me: &str) -> Result<u64> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT COUNT(*) FROM feed_posts p JOIN feeds f ON f.hub_id=p.hub_id AND f.slug=p.slug
+                  WHERE p.hub_id=?1 AND p.slug=?2 AND f.mode='subscribe' AND p.read=0 AND p.removed=0 AND p.sender<>?3",
+                params![hub_id, slug, me],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|n| n as u64)
+        })
     }
 
     /// Cache posts of a feed this device has a row for. `Came::Read`: the hub
