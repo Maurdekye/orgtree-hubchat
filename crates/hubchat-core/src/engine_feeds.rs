@@ -723,20 +723,7 @@ impl Engine {
                 self.host.event(crate::engine::Event::Feed { key: key.into(), full });
                 return Ok(FeedLoaded { added: put.added, were_unread: put.were_unread, land: None });
             }
-            let still = match client.resolve_feed(me, hub_id, slug).await? {
-                Resolved::Found(h) => {
-                    self.store().hear_feed_head(&url, hub_id, &h)?;
-                    still_subscribed(&h, Some(&w.rev))
-                }
-                Resolved::Gone => {
-                    self.gone(hub_id, slug)?;
-                    self.host.event(crate::engine::Event::FeedGone { key: key.into() });
-                    return Err(Error::Refused(GONE_WORDS.into()));
-                }
-                Resolved::Missing => return Err(Error::Refused(MISSING_WORDS.into())),
-            };
-            if !still || !self.subscription_edge(&client, hub_id, slug).await? {
-                self.host.event(crate::engine::Event::Feeds);
+            if !self.edge_first(&url, &client, hub_id, slug, &w.rev).await? {
                 return Ok(FeedLoaded::default());
             }
             cursor = self.store().feed_window(hub_id, slug, &me.address())?.and_then(|w| w.edge_cursor);
@@ -750,6 +737,30 @@ impl Engine {
         self.store().feed_op_done(&op)?;
         self.host.event(crate::engine::Event::Feed { key: key.into(), full: false });
         Ok(FeedLoaded { added: put.added, were_unread: put.were_unread, land: None })
+    }
+
+    /// K48 for a subscribed window with no edge known (delivery built it):
+    /// `resolve`, and when it says still subscribed at the `rev` this device
+    /// held, the limit 0 subscribe. Whether an edge is stored now; when not,
+    /// the list hears the state `resolve` brought.
+    async fn edge_first(&self, url: &str, client: &crate::HubClient, hub_id: &str, slug: &str, held_rev: &str) -> Result<bool> {
+        let still = match client.resolve_feed(self.me(), hub_id, slug).await? {
+            Resolved::Found(h) => {
+                self.store().hear_feed_head(url, hub_id, &h)?;
+                still_subscribed(&h, Some(held_rev))
+            }
+            Resolved::Gone => {
+                self.gone(hub_id, slug)?;
+                self.host.event(crate::engine::Event::FeedGone { key: crate::store::feed_key(hub_id, slug) });
+                return Err(Error::Refused(GONE_WORDS.into()));
+            }
+            Resolved::Missing => return Err(Error::Refused(MISSING_WORDS.into())),
+        };
+        if !still || !self.subscription_edge(client, hub_id, slug).await? {
+            self.host.event(crate::engine::Event::Feeds);
+            return Ok(false);
+        }
+        Ok(true)
     }
 
     /// `feedLoadUnread`: the divider. The next page of unread posts under it:
@@ -838,7 +849,8 @@ impl Engine {
     /// Trimmed: the window comes down to it. Otherwise the skipped stretches,
     /// newest first, then older pages from the edge, at most `REVEAL_PAGES`
     /// reads in all; `land` is the post once loaded, else null. Marks what
-    /// it loads.
+    /// it loads. A subscribed window with no edge known (delivery built it)
+    /// takes the edge first (K48, `edge_first`).
     pub async fn feed_reveal(&self, key: &str, id: &str) -> Result<FeedLoaded> {
         let lock = self.paging.lock().unwrap().entry(format!("feed {key}")).or_default().clone();
         let _held = lock.lock().await;
@@ -856,8 +868,13 @@ impl Engine {
         if w.pending_create {
             return Ok(FeedLoaded::default());
         }
-        let client = self.feed_client(hub_id, slug)?;
+        let (url, client, _) = self.feed_client_max(hub_id, slug)?;
         let me = self.me().address();
+        // a reply's parent on a window delivery built: the edge first (K48);
+        // when resolve says the state moved, only the gaps are read
+        if !w.edge_known && w.subscribed {
+            self.edge_first(&url, &client, hub_id, slug, &w.rev).await?;
+        }
         let mut did = FeedLoaded::default();
         let mut budget = REVEAL_PAGES;
         'gaps: for (above, _, cursor) in self.store().feed_gaps(hub_id, slug)? {
