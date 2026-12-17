@@ -33,6 +33,9 @@ async function run() {
     takePendingLink: async () => { const l = pendingLink; pendingLink = null; return l; },
     onEvent: async (f: Parameters<typeof api.onEvent>[0]) => { deliver = f; return mockApi.onEvent(f); },
   });
+  // an offscreen window never takes focus: the page reads as a window in front, being read (as long-chat-entry does);
+  // feed-open-reading takes it away and gives it back
+  if (platform === "desktop") document.hasFocus = () => true;
   localStorage.clear(); sessionStorage.clear();
   const me = (await api.state()).me?.address ?? "";
   let root: Root = createRoot(document.getElementById("root")!);
@@ -87,7 +90,7 @@ async function run() {
     "posts": async () => {
       const lines = [...(view()?.querySelectorAll<HTMLElement>(".msg-by") ?? [])];
       const own = view()?.querySelectorAll(".msg.out .msg-by").length ?? -1;
-      const removed = [...(view()?.querySelectorAll<HTMLElement>(".msg.removed") ?? [])].map((e) => e.textContent);
+      const removed = [...(view()?.querySelectorAll<HTMLElement>(".msg.removed .bubble") ?? [])].map((e) => e.textContent);
       const since = view()?.querySelector<HTMLElement>(".feed-since");
       const ta = view()?.querySelector<HTMLTextAreaElement>("textarea");
       check("each run of another sender's posts starts with the sender's line; your own posts have none", lines.length >= 3 && own === 0, { lines: lines.length, own });
@@ -225,7 +228,7 @@ async function run() {
     },
     "feed-link": async () => {
       // a hubchat://feed link (K19) opens its feed through the core by the hub's id; one naming no feed says so (K19)
-      const toasts = () => [...document.querySelectorAll(".toast")].map((t) => t.textContent ?? "");
+      const toasts = () => [...document.querySelectorAll(".toast, .snack")].map((t) => t.textContent ?? "");
       pendingLink = "hubchat://feed?hub=" + encodeURIComponent(MOCK_FEEDS_HUB_ID) + "&feed=build";
       window.dispatchEvent(new Event("hc-pending"));
       await until(() => view()?.dataset.feed === key("build"), 3000);
