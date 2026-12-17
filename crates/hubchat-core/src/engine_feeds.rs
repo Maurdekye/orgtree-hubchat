@@ -514,7 +514,8 @@ impl Engine {
     /// canonical arguments. The caller stores the page, then ends the key
     /// (`feed_op_done`). A removed feed is kept read-only and refused; a
     /// missing one refused; a changed cursor scope (409) forgets the older
-    /// edge, so the next load reads from the newest page (A3).
+    /// edge and ends the skipped stretches with the posts below them
+    /// (`feed_scope_changed`), so the next load reads from the newest page (A3).
     async fn read_page(&self, client: &crate::HubClient, hub_id: &str, slug: &str, cursor: Option<&str>, limit: Option<u32>, kind: &str) -> Result<(FeedReadPage, String)> {
         let fresh = uuid::Uuid::new_v4().simple().to_string();
         let args = format!("{kind} {} {}", cursor.unwrap_or(""), limit.map(|l| l.to_string()).unwrap_or_default());
@@ -533,7 +534,8 @@ impl Engine {
             }
             ReadAnswer::ScopeChanged => {
                 self.store().feed_op_done(&op)?;
-                self.store().forget_feed_edge(hub_id, slug)?;
+                self.store().feed_scope_changed(hub_id, slug)?;
+                self.host.event(crate::engine::Event::Feed { key: crate::store::feed_key(hub_id, slug), full: true });
                 Err(Error::Refused(SCOPE_WORDS.into()))
             }
         }

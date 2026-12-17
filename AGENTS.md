@@ -48,7 +48,8 @@
   resolve's change position isn't the one kept (`read_changes`), never by the head; every ordinary page
   is the hub's word for its range (`drop_unreturned`); a newest page that joins is followed by one page
   for the window's posts below it, and the window starts again when it doesn't reach them or holds a
-  skipped stretch (`feed_gaps`) below. Posts leave the cache only through `drop_cached_posts` (B4's
+  skipped stretch (`feed_gaps`) below. A read's 409 kills every cursor: the edge is forgotten and the
+  stretches end with the posts below them (`feed_scope_changed`). Posts leave the cache only through `drop_cached_posts` (B4's
   rule: a running download, a finished local copy, an owed failed-file notice and pending reactions
   stay). A subscribed feed is never read from the newest page: its edge comes from `subscribe` limit 0,
   sent only when resolve says subscribed at the held `rev` (K48). Delivery: one transaction per page

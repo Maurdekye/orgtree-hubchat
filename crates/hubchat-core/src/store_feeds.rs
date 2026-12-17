@@ -1450,15 +1450,25 @@ impl Store {
         })
     }
 
-    /// A read cursor's scope changed (409, A3): the older edge is unknown
-    /// again, and the next load reads from the newest page.
-    pub fn forget_feed_edge(&self, hub_id: &str, slug: &str) -> Result<()> {
+    /// A read cursor's scope changed (409, A3): every cursor of the feed is
+    /// dead. In one transaction: the older edge is forgotten, the skipped
+    /// stretches end, and the posts below the highest one leave the window
+    /// and the cache (`drop_cached_posts`' rule), so they can't rejoin it as
+    /// if they were next to the posts above. The window keeps the run from
+    /// that stretch up; the next load starts from the newest page.
+    pub fn feed_scope_changed(&self, hub_id: &str, slug: &str) -> Result<()> {
         self.with(|c| {
-            c.execute(
+            let tx = c.transaction()?;
+            tx.execute(
                 "UPDATE feeds SET edge_cursor=NULL, edge_more=NULL, edge_more_unread=NULL, edge_unread_cursor=NULL, edge_lo=NULL WHERE hub_id=?1 AND slug=?2",
                 [hub_id, slug],
-            )
-            .map(|_| ())
+            )?;
+            let top: Option<i64> = tx.query_row("SELECT MAX(above) FROM feed_gaps WHERE hub_id=?1 AND slug=?2", [hub_id, slug], |r| r.get(0))?;
+            if let Some(top) = top {
+                drop_cached_below(&tx, hub_id, slug, top)?;
+                tx.execute("DELETE FROM feed_gaps WHERE hub_id=?1 AND slug=?2", [hub_id, slug])?;
+            }
+            tx.commit()
         })
     }
 
