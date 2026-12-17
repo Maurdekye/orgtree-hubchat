@@ -14,12 +14,12 @@ impl Store {
         })
     }
     pub(crate) fn export_still_needed(&self, key: &str) -> Result<bool> {
-        self.with(|c|c.query_row("SELECT EXISTS(SELECT 1 FROM download_jobs WHERE local_id||'-'||digest||copy_key=? AND state!='done')",[key],|r|r.get(0)))
+        self.with(|c|c.query_row("SELECT EXISTS(SELECT 1 FROM download_jobs WHERE local_id||'-'||digest||copy_key=?1 AND state!='done') OR EXISTS(SELECT 1 FROM feed_download_jobs WHERE local_id||'-'||digest||copy_key=?1 AND state!='done')",[key],|r|r.get(0)))
     }
     pub(crate) fn download_destination_used(&self, path: &str) -> Result<bool> {
         self.with(|c| {
             c.query_row(
-                "SELECT EXISTS(SELECT 1 FROM download_jobs WHERE destination=?)",
+                "SELECT EXISTS(SELECT 1 FROM download_jobs WHERE destination=?1) OR EXISTS(SELECT 1 FROM feed_download_jobs WHERE destination=?1)",
                 [path],
                 |r| r.get(0),
             )
@@ -107,7 +107,7 @@ impl Store {
         })
     }
     pub(crate) fn queue_orphan_partial(&self, path: &str) -> Result<()> {
-        self.with(|c|c.execute("INSERT OR IGNORE INTO download_gc(path,local_id) SELECT ?1,'orphan:'||?1 WHERE NOT EXISTS(SELECT 1 FROM download_jobs WHERE partial=?1)",[path]).map(|_|()))
+        self.with(|c|c.execute("INSERT OR IGNORE INTO download_gc(path,local_id) SELECT ?1,'orphan:'||?1 WHERE NOT EXISTS(SELECT 1 FROM download_jobs WHERE partial=?1) AND NOT EXISTS(SELECT 1 FROM feed_download_jobs WHERE partial=?1)",[path]).map(|_|()))
     }
     pub(crate) fn download_gc_due(&self, now: u64) -> Result<Vec<(String, String)>> {
         self.with(|c|{
@@ -118,7 +118,7 @@ impl Store {
     pub(crate) fn download_partial_referenced(&self, path: &str) -> Result<bool> {
         self.with(|c| {
             c.query_row(
-                "SELECT EXISTS(SELECT 1 FROM download_jobs WHERE partial=?)",
+                "SELECT EXISTS(SELECT 1 FROM download_jobs WHERE partial=?1) OR EXISTS(SELECT 1 FROM feed_download_jobs WHERE partial=?1)",
                 [path],
                 |r| r.get(0),
             )
