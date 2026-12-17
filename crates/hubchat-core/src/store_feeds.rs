@@ -295,6 +295,7 @@ impl Store {
                     params![hub_id, f.id, if subscribed { "subscribe" } else { "off" }, s.listed || subscribed, s.rev, s.start.map(|v| v as i64),
                         s.last_inspected_at, s.last_seen_post],
                 )?;
+                sweep_unlisted(&tx, hub_id, &f.id)?;
             }
             let after = feed_row_sig(&tx, hub_id, &f.id)?;
             tx.commit()?;
@@ -372,8 +373,8 @@ impl Store {
                    start=CASE WHEN ?3='off' THEN NULL ELSE start END
                  WHERE hub_id=?1 AND slug=?2",
                 params![hub_id, slug, if subscribed { "subscribe" } else { "off" }, listed || subscribed, rev],
-            )
-            .map(|_| ())
+            )?;
+            sweep_unlisted(c, hub_id, slug)
         })
     }
 
@@ -719,8 +720,7 @@ impl Store {
             };
             let restarted = top.is_some() && !reaches;
             if restarted {
-                let lo = page_lo.unwrap_or(0);
-                tx.execute("DELETE FROM feed_posts WHERE hub_id=?1 AND slug=?2 AND seq < ?3", params![hub_id, slug, lo])?;
+                drop_cached_below(&tx, hub_id, slug, page_lo.unwrap_or(0))?;
                 tx.execute("DELETE FROM feed_gaps WHERE hub_id=?1 AND slug=?2", [hub_id, slug])?;
             }
             let put = put_posts_in(&tx, hub_id, slug, &page.posts, Came::Read, me)?;
@@ -898,6 +898,62 @@ impl Store {
 }
 
 /// `Store::put_posts` inside the caller's transaction.
+/// Posts that leave this device's cache without being removed on the hub (a
+/// restarted window, K45's page range): the rule agreed with B4
+/// (m69cbc936fd7d). Their file rows go, except one with a running download
+/// or a finished local copy, which waits for the post to come back (put_posts
+/// finds it by post and position) or for the feed to leave the list; their
+/// failed-file notices go, except one still owed (K30); pending reactions
+/// stay with their retry keys (A1); owed marks go by trigger (K46).
+pub(crate) fn drop_cached_posts(tx: &rusqlite::Connection, hub_id: &str, slug: &str, ids: &[String]) -> rusqlite::Result<()> {
+    for id in ids {
+        tx.execute(
+            "DELETE FROM feed_files WHERE hub_id=?1 AND slug=?2 AND post_id=?3 AND local_path IS NULL
+               AND NOT EXISTS(SELECT 1 FROM feed_download_jobs j WHERE j.local_id=feed_files.local_id)",
+            [hub_id, slug, id.as_str()],
+        )?;
+        tx.execute(
+            "DELETE FROM feed_transfer_failures WHERE hub_id=?1 AND slug=?2 AND post_id=?3 AND NOT (pending=1 AND delivered=0)",
+            [hub_id, slug, id.as_str()],
+        )?;
+        tx.execute("DELETE FROM feed_posts WHERE hub_id=?1 AND slug=?2 AND id=?3", [hub_id, slug, id.as_str()])?;
+    }
+    Ok(())
+}
+
+/// Every cached post below `seq` leaves the cache (`drop_cached_posts`).
+pub(crate) fn drop_cached_below(tx: &rusqlite::Connection, hub_id: &str, slug: &str, seq: i64) -> rusqlite::Result<()> {
+    let ids: Vec<String> = tx
+        .prepare("SELECT id FROM feed_posts WHERE hub_id=?1 AND slug=?2 AND seq < ?3")?
+        .query_map(params![hub_id, slug, seq], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    drop_cached_posts(tx, hub_id, slug, &ids)
+}
+
+/// A feed off the list and not subscribed: what `drop_cached_posts` kept for
+/// posts no longer cached goes now (own posts still in the outbox keep theirs).
+fn sweep_unlisted(tx: &rusqlite::Connection, hub_id: &str, slug: &str) -> rusqlite::Result<()> {
+    let off: bool = tx
+        .query_row("SELECT listed=0 AND mode='off' FROM feeds WHERE hub_id=?1 AND slug=?2", [hub_id, slug], |r| r.get(0))
+        .optional()?
+        .unwrap_or(false);
+    if !off {
+        return Ok(());
+    }
+    tx.execute(
+        "DELETE FROM feed_files WHERE hub_id=?1 AND slug=?2
+           AND NOT EXISTS(SELECT 1 FROM feed_posts p WHERE p.hub_id=?1 AND p.slug=?2 AND p.id=feed_files.post_id)
+           AND NOT EXISTS(SELECT 1 FROM feed_outbox o WHERE o.hub_id=?1 AND o.slug=?2 AND o.id=feed_files.post_id)",
+        [hub_id, slug],
+    )?;
+    tx.execute(
+        "DELETE FROM feed_pending_reactions WHERE hub_id=?1 AND slug=?2
+           AND NOT EXISTS(SELECT 1 FROM feed_posts p WHERE p.hub_id=?1 AND p.slug=?2 AND p.id=feed_pending_reactions.post_id)",
+        [hub_id, slug],
+    )?;
+    Ok(())
+}
+
 fn put_posts_in(tx: &rusqlite::Transaction, hub_id: &str, slug: &str, posts: &[HubFeedPost], came: Came, me: &str) -> rusqlite::Result<PutPosts> {
     let mut did = PutPosts::default();
     if tx.query_row("SELECT 1 FROM feeds WHERE hub_id=? AND slug=?", [hub_id, slug], |_| Ok(())).optional()?.is_none() {

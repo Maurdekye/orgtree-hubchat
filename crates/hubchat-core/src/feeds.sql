@@ -218,6 +218,13 @@ CREATE TABLE feed_marks_owed (
   PRIMARY KEY (hub_id, slug, post_id),
   FOREIGN KEY (hub_id, slug) REFERENCES feeds(hub_id, slug) ON DELETE CASCADE
 );
+-- a post that is removed, or no longer cached, owes no read mark (K46)
+CREATE TRIGGER feed_post_deleted_owes_no_mark AFTER DELETE ON feed_posts BEGIN
+  DELETE FROM feed_marks_owed WHERE hub_id=OLD.hub_id AND slug=OLD.slug AND post_id=OLD.id;
+END;
+CREATE TRIGGER feed_post_removed_owes_no_mark AFTER UPDATE OF removed ON feed_posts WHEN NEW.removed=1 BEGIN
+  DELETE FROM feed_marks_owed WHERE hub_id=OLD.hub_id AND slug=OLD.slug AND post_id=OLD.id;
+END;
 -- the write path: own posts not on the hub yet, and reactions waiting to go
 CREATE TABLE feed_outbox (
   id                TEXT PRIMARY KEY,
