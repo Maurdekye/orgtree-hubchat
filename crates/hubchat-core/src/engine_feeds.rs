@@ -117,9 +117,54 @@ impl Engine {
     }
 }
 
+/// One saved URL as the feed list sees it: its name, whether it is turned on
+/// here, the hub id its last /healthz reported and whether that had `feeds`.
+#[derive(Debug, Clone)]
+pub(crate) struct Reach {
+    pub url: String,
+    pub name: String,
+    pub enabled: bool,
+    pub hub_id: Option<String>,
+    pub feeds: bool,
+}
+
+/// Which saved URL a feed's row goes through, and why its controls are off.
+/// RED STUB: the stored URL alone.
+pub(crate) fn row_reach(_hub_id: &str, stored: &str, saved: &[Reach]) -> (String, Option<String>) {
+    let h = saved.iter().find(|h| h.url == stored);
+    let name = h.map(|h| h.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| "This hub".into());
+    let why = match h {
+        None => Some(format!("{name} isn't one of your hubs any more.")),
+        Some(h) if !h.enabled => Some(format!("{name} is turned off on this device.")),
+        Some(h) if !h.feeds => Some(format!("{name} {NEEDS_FEEDS}.")),
+        Some(_) => None,
+    };
+    (stored.to_owned(), why)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn reach(url: &str, enabled: bool, hub_id: Option<&str>, feeds: bool) -> Reach {
+        Reach { url: url.into(), name: format!("hub {url}"), enabled, hub_id: hub_id.map(Into::into), feeds }
+    }
+
+    /// K20 (lead review m952d6e82d45d, 2): one hub under two saved URLs. The
+    /// row is judged by the route's rule, not by the URL it was heard through.
+    #[test]
+    fn a_feed_row_is_judged_by_every_saved_url_of_its_hub_as_its_route_is() {
+        let saved = [reach("a", false, Some("H"), true), reach("b", true, Some("H"), true), reach("c", true, Some("X"), true)];
+        assert_eq!(row_reach("H", "a", &saved), ("b".into(), None), "the first URL is off, the second carries it");
+        let saved = [reach("a", true, Some("H"), false), reach("b", true, Some("H"), true)];
+        assert_eq!(row_reach("H", "a", &saved), ("b".into(), None), "the first answered without feeds");
+        let saved = [reach("a", false, Some("H"), true), reach("b", false, Some("H"), true)];
+        assert_eq!(row_reach("H", "a", &saved), ("a".into(), Some("hub a is turned off on this device.".into())));
+        let saved = [reach("a", true, Some("H"), false)];
+        assert_eq!(row_reach("H", "a", &saved), ("a".into(), Some(format!("hub a {NEEDS_FEEDS}."))));
+        let saved = [reach("c", true, Some("X"), true)];
+        assert_eq!(row_reach("H", "a", &saved), ("a".into(), Some("This hub isn't one of your hubs any more.".into())));
+    }
 
     /// Every feed call the window has (src/api.ts) has a command here, and no
     /// command here lacks its call: the shells route by this list.

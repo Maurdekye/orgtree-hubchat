@@ -369,6 +369,11 @@ impl Store {
         })
     }
 
+    /// A feed's unread number as its row shows it (B4's notification clearing). RED STUB.
+    pub fn feed_unread(&self, _hub_id: &str, _slug: &str, _me: &str) -> Result<u64> {
+        Ok(u64::MAX)
+    }
+
     /// Cache posts of a feed this device has a row for. `Came::Read`: the hub
     /// marked them by returning them, so they are read here, and each that its
     /// pre-read flag (P5 `read: false`) says was unread is `was_unread`.
@@ -690,6 +695,30 @@ mod tests {
         assert_eq!(unread("notes"), 0, "an inspected feed never counts");
         let posts = s.feed_posts(ID, "build", ME).unwrap();
         assert_eq!(posts.iter().map(|p| (p.seq.as_str(), p.unread, p.outgoing, p.was_unread)).collect::<Vec<_>>(), [("1", true, false, false), ("2", false, true, false), ("3", true, false, false)]);
+    }
+
+    #[test]
+    fn a_delivered_post_read_on_another_device_arrives_read() {
+        // P5: a delivered post carries the account's read state at that moment (lead review m952d6e82d45d, 1)
+        let s = store();
+        s.hear_feed(HUB, ID, &feed("build", "subscribe", true)).unwrap();
+        s.put_posts(ID, "build", &[post("build", 1, ORG, Some(true)), post("build", 2, ORG, Some(false))], Came::Delivery, ME).unwrap();
+        let posts = s.feed_posts(ID, "build", ME).unwrap();
+        assert_eq!(posts.iter().map(|p| (p.seq.as_str(), p.unread)).collect::<Vec<_>>(), [("1", false), ("2", true)]);
+        assert_eq!(s.feeds(ME).unwrap()[0].unread, 1);
+        assert_eq!(s.feed_unread(ID, "build", ME).unwrap(), 1);
+    }
+
+    #[test]
+    fn feed_unread_is_the_rows_count_subscribed_only_and_never_our_own() {
+        let s = store();
+        s.hear_feed(HUB, ID, &feed("build", "subscribe", true)).unwrap();
+        s.hear_feed(HUB, ID, &feed("notes", "off", true)).unwrap();
+        s.put_posts(ID, "build", &[post("build", 1, ORG, None), post("build", 2, ME, None), post("build", 3, ORG, None)], Came::Delivery, ME).unwrap();
+        s.put_posts(ID, "notes", &[post("notes", 1, ORG, Some(false))], Came::Delivery, ME).unwrap();
+        assert_eq!(s.feed_unread(ID, "build", ME).unwrap(), 2);
+        assert_eq!(s.feed_unread(ID, "notes", ME).unwrap(), 0);
+        assert_eq!(s.feed_unread(ID, "absent", ME).unwrap(), 0);
     }
 
     #[test]
