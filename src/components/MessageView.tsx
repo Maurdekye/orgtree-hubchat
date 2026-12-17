@@ -5,7 +5,7 @@ import { answerOptionsShown } from "../lib/lockdown";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
 import { api, isWeb, type Attachment, type HubStatus, type Message } from "../api";
 import { Icon, iconHTML } from "../lib/icons";
-import { fullWhen, isLong, ms, num, time } from "../lib/format";
+import { bytes, fullWhen, isLong, ms, num, time } from "../lib/format";
 import { esc, md } from "../lib/md";
 import { copyText, errText, openFile, openLink } from "../lib/native";
 import { attCancel, attCanRemove, attDownload, attOpen, attRemove, attRetrySend } from "../lib/attops";
@@ -32,7 +32,7 @@ import { AttImage } from "./AttImage";
 import { AttMedia } from "./AttMedia";
 import { useMentionMarks, useThreadRefMarks } from "./MentionMark";
 import { feedChipMenu, openFeedChip, useFeedMentionMarks } from "./FeedMention";
-import { pressKeys, useIsWindowsDesktop, usePlatform } from "./ui";
+import { PeerAvatar, pressKeys, useIsWindowsDesktop, usePlatform } from "./ui";
 import { chatKey, contactOf, isLeftover, threadOf } from "../lib/chatkey";
 
 function metaHTML(m: Message): string {
@@ -114,7 +114,8 @@ export interface MsgHandlers {
   onPick?: (m: Message, label: string) => void;
   /** the sender is in lockdown and doesn't list us (Mail hub 2.6.0): an open question shows no answer buttons */
   closed?: boolean;
-  onInfo: (m: Message) => void;
+  /** Message info (absent for a feed's post, which has none). */
+  onInfo?: (m: Message) => void;
   onDelete: (m: Message) => void;
   /** Unsend an unread outgoing message (absent in read-only previews). */
   onCancel?: (m: Message) => void;
@@ -154,6 +155,50 @@ interface Props extends MsgHandlers {
   ownThreads?: { me: string; has: (thread: string) => boolean };
   /** Reaction gating context for this chat (absent in MessageInfo preview). */
   reactCtx?: { hubs: readonly HubStatus[]; pinnedHub?: string | null; blocked: boolean; lockedClosed: boolean; leftover: boolean; threadGone: boolean; me: string | null };
+  /** A feed's post (Feeds B3, FeedView.tsx): one board with many senders. Absent in a chat, and then nothing here changes. */
+  feed?: FeedBubble;
+}
+
+/** What a feed's post adds to a chat's bubble (design 5.3). The SAME object until any of it changes: rows are memoized. */
+export interface FeedBubble {
+  /** Who wrote it: the sender's line (small avatar and name) above the first post of their run, not on your own. */
+  from: string;
+  /** A quoted post's sender, by the quote's message (a feed's quotes name their own sender, not the chat's contact). */
+  quoteFrom: (q: Message) => string | null;
+  /** Its author removed it: a "removed" line in its place. */
+  removed: boolean;
+  /** "Message privately": open your chat with the sender (another's post). */
+  onPrivate?: (address: string) => void;
+  /** "Remove for everyone" (your own post on the hub). */
+  onRemove?: (m: Message) => void;
+  /** A long post (P1): its size in bytes, and the whole text, fetched on demand. */
+  more?: { bytes: number; load: () => Promise<string> };
+}
+
+/** A feed post's "removed" line, for your own post and anyone else's (design 5.3; wording: lead, clarification K24). */
+export const REMOVED_POST = "Post removed";
+/** A feed quote whose post can't be shown (removed, filtered or not loaded: contract A2). */
+export const QUOTE_UNAVAILABLE = "Original post is not available";
+
+/** The sender's line over a run of a feed's posts: their avatar at 24 px and their name, as their contact row draws them;
+ *  a click or a right-click offers what a contact offers, "Message privately" first. Reads the store only when mounted. */
+function SenderLine({ address, onPrivate, onContactInfo }: { address: string; onPrivate?: (a: string) => void; onContactInfo?: (a: string) => void }) {
+  const snap = useSnap();
+  const c = snap.byAddr.get(address);
+  const hubs = snap.state?.hubs || [];
+  const name = displayName(c, address);
+  const menu = (e: MouseEvent<HTMLElement>) => {
+    e.preventDefault(); e.stopPropagation();
+    if (!onPrivate) return;
+    openMenu(e.clientX, e.clientY, contactEntries(address, onPrivate, onContactInfo, "Message privately"));
+  };
+  return (
+    <div className="msg-by" onClick={menu} onContextMenu={menu} role="button" tabIndex={0} title={name}
+      onKeyDown={pressKeys(() => { if (onPrivate) onPrivate(address); })}>
+      <PeerAvatar address={address} c={c} hubs={hubs} size={24} withPres={false} />
+      <b className="ell">{name}</b>
+    </div>
+  );
 }
 
 /** Pill bar rendered beneath `.row` only when a message has >= 1 active or queued reaction.
@@ -277,7 +322,7 @@ const targetElement = (target: EventTarget | null): Element | null => {
   return null;
 };
 
-export const MessageView = memo(function MessageView({ m, first, peerName, peerKind, quoted, quotes, card, picks, notes, hover, selected, highlighted, mentionOpen = true, canCancel = false, ownThreads, reactCtx, onReply, onReact, onMoreReact, onForward, onSelect, onPick, onInfo, onDelete, onCancel, onJump, onOpenAddr, onOpenFeed, onContactInfo, closed = false }: Props) {
+export const MessageView = memo(function MessageView({ m, first, peerName, peerKind, quoted, quotes, card, picks, notes, hover, selected, highlighted, mentionOpen = true, canCancel = false, ownThreads, reactCtx, onReply, onReact, onMoreReact, onForward, onSelect, onPick, onInfo, onDelete, onCancel, onJump, onOpenAddr, onOpenFeed, onContactInfo, closed = false, feed }: Props) {
   const platform = usePlatform();
   const [open, setOpen] = useState(false);
   const [allQuotes, setAllQuotes] = useState(false);
@@ -290,7 +335,9 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
   // its translation for us (Mail hub 2.4.0): shown in place of the text, the original a click away
   const original = useShowingOriginal(m.id);
   const translated = translatedText(m);
-  const text = translated !== null && !original ? translated : m.body;
+  // a feed's long post (P1): its whole text once fetched ("Show more" asks for it)
+  const [whole, setWhole] = useState<string | null>(null);
+  const text = whole ?? (translated !== null && !original ? translated : m.body);
   const long = !!text && isLong(text);
   const bubble = useRef<HTMLDivElement>(null);
   const marks = useMentionMarks(bubble);
@@ -361,12 +408,12 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
     return t ? <span className={"q-ans" + (n?.counted ? "" : " stale")}>{t}</span> : null;
   };
   const quoteEl = (q: Message | null | undefined, id: string) => {
-    if (q === null) return <div className="quote missing" key={id}>Original message is not on this device{noteEl(id)}</div>;
+    if (q === null) return <div className="quote missing" key={id}>{feed ? QUOTE_UNAVAILABLE : "Original message is not on this device"}{noteEl(id)}</div>;
     if (!q) return null;
-    const kc = q.outgoing ? "k-me" : kindBase(peerKind) === "person" ? "" : kindInfo(peerKind).cls;
+    const kc = q.outgoing ? "k-me" : feed ? "" : kindBase(peerKind) === "person" ? "" : kindInfo(peerKind).cls;
     return (
       <div className={"quote " + kc} key={id} onClick={(e) => { e.stopPropagation(); onJump(q.id); }} title="Show the original message" role="button" tabIndex={0} onKeyDown={pressKeys(() => onJump(q.id))}>
-        <span className="q-who">{q.outgoing ? "You" : peerName}</span>
+        <span className="q-who">{q.outgoing ? "You" : feed ? feed.quoteFrom(q) ?? "" : peerName}</span>
         <span className="q-txt" dir="auto">{preview(q).slice(0, 140)}</span>
         {noteEl(id)}
       </div>
@@ -426,7 +473,8 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
     body = (
       <>
         <div className={"mbody" + (open ? "" : " clamp")} dir="auto" dangerouslySetInnerHTML={{ __html: md(text, oref) }} />
-        <button className="more" onClick={(e) => { e.stopPropagation(); setOpen(!open); }}>{open ? "Show less" : "Show more · " + num(text.length) + " characters"}</button>
+        {feed?.more && whole === null ? <button className="more" onClick={(e) => { e.stopPropagation(); void feed.more!.load().then((t) => { setWhole(t); setOpen(true); }, (er) => toast(errText(er))); }}>{"Show more · " + bytes(feed.more.bytes)}</button>
+          : <button className="more" onClick={(e) => { e.stopPropagation(); setOpen(!open); }}>{open ? "Show less" : "Show more · " + num(text.length) + " characters"}</button>}
         {metaLast ? null : <div className="meta-line" dangerouslySetInnerHTML={{ __html: meta }} />}
       </>
     );
@@ -669,7 +717,9 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
     if (sel) items.push({ label: "Copy selection", icon: "copy", run: () => void copyText(sel, "Copied") });
     else if (text) items.push({ label: "Copy text", icon: "copy", run: () => void copyText(text, "Copied") });
     if (translated !== null) items.push({ label: toggleLabel, icon: "translate", run: () => toggleOriginal(m.id) });
-    items.push({ label: "Message info", icon: "info", run: () => onInfo(m) });
+    if (feed?.onPrivate && !m.outgoing) { const p = feed.onPrivate; items.push({ label: "Message privately", icon: "forum", run: () => p(feed.from) }); }
+    if (onInfo) items.push({ label: "Message info", icon: "info", run: () => onInfo(m) });
+    if (feed?.onRemove && m.outgoing && !failed && !local && m.state !== "queued" && m.state !== "sending") { const r = feed.onRemove; items.push("sep", { label: "Remove for everyone", icon: "delete", bad: true, run: () => r(m) }); }
     if (canCancel && onCancel) items.push("sep", { label: UNSEND_LABEL, icon: "undo", bad: true, run: () => onCancel(m) });
     if (failed) items.push("sep", { label: "Retry", icon: "refresh", run: () => (local ? retryLocal(m.id) : void attRetrySend(m).catch((er) => toast(errText(er)))) }, local ? { label: "Discard", icon: "delete", bad: true, run: () => discardLocal(m.id) } : { label: "Delete", icon: "delete", bad: true, run: () => onDelete(m) });
     const menuReactions: MenuReactions | undefined = onReact && (reactGate.ok || reactGate.needsHubUpdate)
@@ -740,9 +790,19 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
     const lp = touchLp.current;
     if (lp && e.pointerId === lp.pointerId && (Math.abs(e.clientX - lp.x) > 8 || Math.abs(e.clientY - lp.y) > 8)) clearTouchLp();
   };
+  // a feed's post its author removed: one muted line in its place, in its run (design 5.3)
+  if (feed?.removed) {
+    return (
+      <div className={"msg " + (m.outgoing ? "out" : "in") + (first ? " first" : "") + " removed"} id={"m-" + m.id} data-id={m.id}>
+        {first && !m.outgoing ? <SenderLine address={feed.from} onPrivate={feed.onPrivate} onContactInfo={onContactInfo} /> : null}
+        <div className="row"><div className="bubble removed"><span className="removed-t">{REMOVED_POST}</span></div></div>
+      </div>
+    );
+  }
   return (
     <div className={"msg " + (m.outgoing ? "out" : "in") + (first ? " first" : "") + (selected ? " sel" : "") + (highlighted ? " hl" : "") + (pickerAnchor ? " picker-open" : "")} id={"m-" + m.id} data-id={m.id}>
       {platform === "android" ? <span className="swipe-ic"><Icon name="reply" /></span> : null}
+      {feed && first && !m.outgoing ? <SenderLine address={feed.from} onPrivate={feed.onPrivate} onContactInfo={onContactInfo} /> : null}
       <div className="row">
         <div ref={bubble} className={"bubble" + (m.attachments.length && !m.body ? " only-att" : "") + (m.reply_to ? " has-quote" : "") + (qc ? " qcard" : "")} onClickCapture={onBubbleClickCapture} onClick={delegate} onKeyDown={keyOpen} onContextMenu={menu} onPointerDown={onBubblePointerDown} onPointerMove={onBubblePointerMove} onPointerUp={endTouchLp} onPointerCancel={endTouchLp}>
           <span className="sr">{(m.outgoing ? "You" : peerName) + (qc ? ", Question" : "") + ": "}</span>
@@ -781,7 +841,7 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
             <button className="icon-btn" title="Reply" onClick={() => onReply(m)}><Icon name="reply" /></button>
             {forward ? <button className="icon-btn" title="Forward" onClick={forward}><Icon name="forward" /></button> : null}
             <button className="icon-btn" title="Copy text" onClick={() => copyText(text, "Copied")}><Icon name="copy" /></button>
-            <button className="icon-btn" title="Message info" onClick={() => onInfo(m)}><Icon name="info" /></button>
+            {onInfo ? <button className="icon-btn" title="Message info" onClick={() => onInfo(m)}><Icon name="info" /></button> : null}
           </div>
         ) : null}
       </div>

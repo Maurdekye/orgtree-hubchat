@@ -114,6 +114,7 @@
 .msg.hl .bubble { outline: 2px solid var(--accent); outline-offset: 1px; }
 .jump { position: absolute; right: 22px; bottom: 16px; width: 40px; height: 40px; border-radius: 50%; border: 1px solid var(--line); background: var(--panel); color: var(--ink); display: flex; align-items: center; justify-content: center; box-shadow: var(--shadow); z-index: 4; }
 .jump .badge { position: absolute; top: -8px; right: -6px; }
+.jump.up { top: 12px; bottom: auto; }
 .conv-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; color: var(--dim); text-align: center; padding: 40px; }
 .conv-empty .logo { opacity: .9; margin-bottom: 8px; }
 .conv-empty h2 { margin: 0; font: 600 20px var(--font-display); color: var(--ink-strong); }
