@@ -1,0 +1,85 @@
+// Offscreen Electron for tools/proof-feeds-b2.mjs: each view loads the mounted fixture (tools/feeds-b2-entry.tsx),
+// collects its checks, and (green) captures it, in dark and light. Muted, every permission (clipboard included)
+// denied, http(s) blocked, input only to these offscreen windows. Records the Windows session of this process and of
+// each renderer (both must be Session 0). HUBCHAT_PROOF_PHASE=red expects exactly the failures listed for the source
+// before the piece under test (HUBCHAT_PROOF_RED names which list).
+const fs=require('node:fs'),path=require('node:path'),{execFileSync}=require('node:child_process');const{app,BrowserWindow,session}=require('electron');
+const out=process.env.HUBCHAT_RENDERER_OUT,red=process.env.HUBCHAT_PROOF_PHASE==='red',redSet=process.env.HUBCHAT_PROOF_RED||'';
+const only=(process.env.HUBCHAT_PROOF_VIEWS||'').split(',').filter(Boolean);
+app.commandLine.appendSwitch('mute-audio');app.disableHardwareAcceleration();app.setPath('userData',path.join(out,'user-data'));
+app.on('window-all-closed',()=>{});
+const sessionOf=pid=>{try{return Number(execFileSync('powershell',['-NoProfile','-NonInteractive','-Command',`(Get-Process -Id ${pid}).SessionId`],{encoding:'utf8',windowsHide:true}).trim());}catch{return null;}};
+// [platform, view, extra query]
+const all=[['desktop','chip',''],['desktop','chip-menu',''],['desktop','chip-pending','hold=1'],['android','chip-tap','']];
+const views=only.length?all.filter(([p,v])=>only.includes(p+'/'+v)):all;
+// What the source before each piece fails, view by view (and nothing else).
+const expectedRed={
+ // before the chip's React part (FeedMention.tsx): md() writes the chip's link, nothing draws it or opens it
+ chip:{
+  'desktop/chip':[
+   "a bare @feed:<slug> resolves on the message's hub and shows as a chip",
+   "a feed that doesn't exist: muted, the grey dot, the reason on hover",
+   "a feed that opens shows its display name in a chip with its hexagon's letters",
+   "a feed with no display name shows #slug, letters from the slug",
+   "a selection copies the mentions as written, never the names or letters",
+   "a sent message's mention is a chip too",
+   "an ambiguous hub part says so on hover",
+   "clicking a chip opens the feed inspected, never subscribed",
+   "one feedRefs request for the message's chips, each with the hub that carried it",
+   "the chip has pointed ends (a hexagonal clip) and the feed tint",
+   "the chip scales with the text: 1.6 times its font size high",
+   "the hover: #slug, via the hub, Open feed",
+   "the small avatar is the list's hexagon",
+   "the token stays the link's text, out of sight",
+  ],
+  'desktop/chip-menu':[
+   "on a chip that can't open, Open feed is off and Copy mention stays",
+   "right-click on a chip offers Open feed and Copy mention",
+  ],
+  'desktop/chip-pending':["then becomes its chip"],
+  'android/chip-tap':["a feed chip shows on the phone","tapping a chip that can't open says why once"],
+ },
+};
+const shots={'desktop/chip':'desktop-chip','desktop/chip-menu':'desktop-chip-menu','android/chip-tap':'android-chip-tap'};
+app.whenReady().then(async()=>{
+ session.defaultSession.setPermissionRequestHandler((_w,_p,cb)=>cb(false));session.defaultSession.setPermissionCheckHandler(()=>false);
+ session.defaultSession.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*']},(_,cb)=>cb({cancel:true}));
+ const results=[];let win;
+ try{
+  for(const [platform,view,extra] of views){
+   for(const theme of red?['dark']:['dark','light']){
+    win=new BrowserWindow({show:false,width:platform==='desktop'?1000:390,height:690,webPreferences:{backgroundThrottling:false,offscreen:true}});
+    win.webContents.setAudioMuted(true);
+    const query={platform,view,theme};for(const kv of extra.split('&').filter(Boolean)){const [k,v]=kv.split('=');query[k]=v;}
+    await win.loadFile(path.join(out,platform+'.html'),{query});
+    const r=await win.webContents.executeJavaScript(`(async()=>{
+     document.documentElement.className='theme-'+${JSON.stringify(theme)};
+     const deadline=performance.now()+25000;
+     while(!window.feedsB2Result){if(window.feedsB2Error)throw Error(window.feedsB2Error);if(performance.now()>deadline)throw Error('No fixture verdict');await new Promise(r=>setTimeout(r,20));}
+     await document.fonts.ready;await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));await new Promise(r=>setTimeout(r,120));
+     return window.feedsB2Result;
+    })()`);
+    r.theme=theme;r.session={main:sessionOf(process.pid),renderer:sessionOf(win.webContents.getOSProcessId())};
+    const key=platform+'/'+view,failed=r.checks.filter(c=>!c.ok).map(c=>c.name).sort();
+    r.verdict=red?JSON.stringify(failed)===JSON.stringify([...((expectedRed[redSet]||{})[key]||[])].sort()):failed.length===0;
+    if(!red&&shots[key]){
+     win.webContents.invalidate();await new Promise(r=>setTimeout(r,250));
+     fs.writeFileSync(path.join(out,shots[key]+'-'+theme+'.png'),(await win.webContents.capturePage()).toPNG());
+     if(platform==='desktop'&&view==='chip'){
+      win.webContents.setZoomFactor(2);await new Promise(r=>setTimeout(r,400));win.webContents.invalidate();await new Promise(r=>setTimeout(r,250));
+      const b=await win.webContents.executeJavaScript(`(()=>{const e=document.querySelector('.msg.in .bubble');if(!e)return null;e.scrollIntoView({block:'center'});const r=e.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height,zoom:devicePixelRatio}})()`);
+      await new Promise(r=>setTimeout(r,250));
+      if(b){const s=b.zoom||2,pad=8,x=Math.max(0,Math.floor((b.x-pad)*s)),y=Math.max(0,Math.floor((b.y-pad)*s));
+       const img=await win.webContents.capturePage();const size=img.getSize();
+       fs.writeFileSync(path.join(out,shots[key]+'-'+theme+'-zoom.png'),img.crop({x:Math.min(x,size.width-1),y:Math.min(y,size.height-1),width:Math.min(Math.ceil((b.width+pad*2)*s),size.width-x),height:Math.min(Math.ceil((b.height+pad*2)*s),size.height-y)}).toPNG());}
+     }
+    }
+    results.push(r);win.destroy();win=null;
+   }
+  }
+  const passed=results.length>0&&results.every(r=>r.verdict&&r.session.renderer===0&&r.session.main===0);
+  fs.writeFileSync(path.join(out,'result.json'),JSON.stringify({passed,phase:red?'matched red '+redSet:'green',results},null,2));
+  console.log(JSON.stringify({passed,results:results.map(r=>({platform:r.platform,view:r.view,theme:r.theme,verdict:r.verdict,session:r.session,calls:r.calls,failed:r.checks.filter(c=>!c.ok).map(c=>c.name),checks:r.checks.length}))},null,1));
+  app.exit(passed?0:1);
+ }catch(e){if(win&&!win.isDestroyed())win.destroy();console.error(e.stack);app.exit(2);}
+});
