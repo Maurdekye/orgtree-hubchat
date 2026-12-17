@@ -87,6 +87,12 @@
   total. Push registrations say `feeds: true`. [decided: feeds lead
   @threads-fable 2026-12-17 (design rev 14, K20, K24, K25, K26, K29, K30, K52);
   verified: engine_feeds_write_tests.rs]
+- 2026-12-18: The browser mock's feed write calls (B4b): `lib/mockFeeds.ts` answers them as the core does, in the
+  model's shapes, with the core's words (an own post queued, sending, then under the hub's id; reactions pending,
+  then the hub's word; downloads through `transfer` with `feed`). Its pauses go through the context's `wait`, so
+  `tools/feeds-mock-write.test.ts` runs it without waiting. The seeded world stays exactly as it is (proofs count
+  it); anything new hides behind a URL parameter named in the file's header (`?feedfailed=1`). [decided: feeds lead
+  @threads-fable 2026-12-17; verified: tools/feeds-mock-write.test.ts]
 - 2026-11-29: A person's profile, newest per field, on every device
   (`engine_profile.rs`; hub 2.6.1 `profile_at`). Fields keep set times
   (`profile.name_at`/`about_at`, `language.at`), stamped only when an edit
