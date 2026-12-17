@@ -389,21 +389,17 @@ impl Store {
     pub fn feed_op(&self, hub_id: &str, slug: &str, kind: &str, args: &str, fresh: &str, at: &str) -> Result<String> {
         self.with(|c| {
             let tx = c.transaction()?;
-            let held: Option<String> = tx
-                .query_row("SELECT op FROM feed_ops WHERE hub_id=?1 AND slug=?2 AND kind=?3 AND args=?4", [hub_id, slug, kind, args], |r| r.get(0))
-                .optional()?;
-            let op = match held {
-                Some(op) => op,
-                None => {
-                    // a request of this kind with other arguments is another request: its key goes
-                    tx.execute("DELETE FROM feed_ops WHERE hub_id=?1 AND slug=?2 AND kind=?3", [hub_id, slug, kind])?;
-                    tx.execute(
-                        "INSERT INTO feed_ops(op, hub_id, slug, kind, args, created_at) VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
-                        [fresh, hub_id, slug, kind, args, at],
-                    )?;
-                    fresh.to_owned()
-                }
-            };
+            let op = op_in(&tx, hub_id, slug, kind, args, fresh, at)?;
+            tx.commit()?;
+            Ok(op)
+        })
+    }
+
+    /// `owe_list_in` in a transaction of its own (`list_created_feed`).
+    pub(crate) fn owe_feed_list(&self, hub_id: &str, slug: &str, fresh: &str, at: &str) -> Result<String> {
+        self.with(|c| {
+            let tx = c.transaction()?;
+            let op = owe_list_in(&tx, hub_id, slug, fresh, at)?;
             tx.commit()?;
             Ok(op)
         })
@@ -1554,7 +1550,26 @@ pub(crate) fn drop_cached_below(tx: &rusqlite::Connection, hub_id: &str, slug: &
 /// `list` key of the feed is replaced. Returns the key; `list_created_feed`
 /// then sends with it.
 pub(crate) fn owe_list_in(tx: &rusqlite::Connection, hub_id: &str, slug: &str, fresh: &str, at: &str) -> rusqlite::Result<String> {
-    let _ = (tx, hub_id, slug, at);
+    let rev: String = tx.query_row("SELECT rev FROM feeds WHERE hub_id=?1 AND slug=?2", [hub_id, slug], |r| r.get(0))?;
+    op_in(tx, hub_id, slug, "list", &format!("{LIST_ARGS}{rev}"), fresh, at)
+}
+
+/// `feed_op`'s rule, inside the caller's transaction: a request of `kind`
+/// with the same arguments keeps its stored key (A1: the retry is the same
+/// request); one with other arguments is another request, and the old key
+/// goes. Returns the key to send with.
+fn op_in(tx: &rusqlite::Connection, hub_id: &str, slug: &str, kind: &str, args: &str, fresh: &str, at: &str) -> rusqlite::Result<String> {
+    let held: Option<String> = tx
+        .query_row("SELECT op FROM feed_ops WHERE hub_id=?1 AND slug=?2 AND kind=?3 AND args=?4", [hub_id, slug, kind, args], |r| r.get(0))
+        .optional()?;
+    if let Some(op) = held {
+        return Ok(op);
+    }
+    tx.execute("DELETE FROM feed_ops WHERE hub_id=?1 AND slug=?2 AND kind=?3", [hub_id, slug, kind])?;
+    tx.execute(
+        "INSERT INTO feed_ops(op, hub_id, slug, kind, args, created_at) VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+        [fresh, hub_id, slug, kind, args, at],
+    )?;
     Ok(fresh.to_owned())
 }
 

@@ -280,10 +280,11 @@ impl Engine {
     #[allow(dead_code)]
     pub(crate) async fn list_created_feed(&self, hub_id: &str, slug: &str) {
         let r = async {
-            let rev = self.store().feed_window(hub_id, slug, &self.me().address())?.map(|w| w.rev).unwrap_or_else(|| "0".into());
-            // owed before anything can fail: the feed stays listed here
+            // owed before anything can fail (B4 owes it in the receipt's
+            // transaction already: the same key then): the feed stays listed
             let fresh = uuid::Uuid::new_v4().simple().to_string();
-            self.store().feed_op(hub_id, slug, "list", &state_args(false, Some(true), &rev), &fresh, &crate::engine::now())?;
+            self.store().owe_feed_list(hub_id, slug, &fresh, &crate::engine::now())?;
+            let rev = self.store().feed_window(hub_id, slug, &self.me().address())?.map(|w| w.rev).unwrap_or_else(|| "0".into());
             let client = self.feed_client(hub_id, slug)?;
             self.list_feed(&client, hub_id, slug, rev).await
         }
