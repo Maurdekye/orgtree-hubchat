@@ -1872,6 +1872,11 @@ pub async fn hc_feed_retry(key: String, id: String) -> R<serde_json::Value> {
 }
 
 #[tauri::command]
+pub async fn hc_feed_discard_post(key: String, id: String) -> R<serde_json::Value> {
+    feed_call("hc_feed_discard_post", serde_json::json!({ "key": key, "id": id })).await
+}
+
+#[tauri::command]
 pub async fn hc_feed_remove_post(key: String, id: String) -> R<serde_json::Value> {
     feed_call("hc_feed_remove_post", serde_json::json!({ "key": key, "id": id })).await
 }

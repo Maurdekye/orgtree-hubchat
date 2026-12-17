@@ -221,7 +221,7 @@ export function mockFeeds(ctx: MockFeedsContext) {
 
   const api: Pick<Api, "feeds" | "findFeeds" | "resolveFeed" | "openFeed" | "feedRefs" | "feedTimeline" | "feedOpen" | "feedLoadOlder" |
     "feedLoadUnread" | "feedJump" | "feedShowSkipped" | "feedReveal" | "feedTrim" | "feedShown" | "feedSubscribe" | "feedUnsubscribe" |
-    "feedRemoveFromList" | "feedSubscribers" | "feedFiles" | "feedPicture" | "feedSend" | "feedRetry" | "feedRemovePost" | "feedReact" |
+    "feedRemoveFromList" | "feedSubscribers" | "feedFiles" | "feedPicture" | "feedSend" | "feedRetry" | "feedDiscardPost" | "feedRemovePost" | "feedReact" |
     "feedSetName" | "feedSetPicture" | "feedBody" | "feedDownload" | "feedCancelTransfer" | "feedOpenFile" | "feedFilePreview" | "feedMediaUrl"> = {
     feeds: async () => on ? [...feeds.values()].filter((f) => f.listed).map(feedRow) : [],
     findFeeds: async (q) => {
@@ -383,6 +383,7 @@ export function mockFeeds(ctx: MockFeedsContext) {
     },
     feedSend: async () => { throw "Feeds: feedSend isn't built yet."; },
     feedRetry: async () => { throw "Feeds: feedRetry isn't built yet."; },
+    feedDiscardPost: async () => { throw "Feeds: feedDiscardPost isn't built yet."; },
     feedRemovePost: async () => { throw "Feeds: feedRemovePost isn't built yet."; },
     feedReact: async () => { throw "Feeds: feedReact isn't built yet."; },
     feedSetName: async () => { throw "Feeds: feedSetName isn't built yet."; },

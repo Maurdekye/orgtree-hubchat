@@ -42,6 +42,7 @@ pub const FEED_COMMANDS: &[(&str, &str)] = &[
     ("hc_feed_picture", "feedPicture"),
     ("hc_feed_send", "feedSend"),
     ("hc_feed_retry", "feedRetry"),
+    ("hc_feed_discard_post", "feedDiscardPost"),
     ("hc_feed_remove_post", "feedRemovePost"),
     ("hc_feed_react", "feedReact"),
     ("hc_feed_set_name", "feedSetName"),

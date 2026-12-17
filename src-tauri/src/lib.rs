@@ -666,6 +666,7 @@ pub fn run() {
             commands::hc_feed_picture,
             commands::hc_feed_send,
             commands::hc_feed_retry,
+            commands::hc_feed_discard_post,
             commands::hc_feed_remove_post,
             commands::hc_feed_react,
             commands::hc_feed_set_name,

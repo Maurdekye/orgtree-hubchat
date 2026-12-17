@@ -1120,6 +1120,9 @@ export const makeApi = ({ invoke, listen, mediaUrl }: Transport) => ({
   /** Post (a `pending_create` feed: the first post creates it). */
   feedSend: (post: NewFeedPost) => invoke<void>("hc_feed_send", { post }),
   feedRetry: (key: string, id: string) => invoke<void>("hc_feed_retry", { key, id }),
+  /** Discard an own post that is queued or failed, with its staged files (as a chat's failed message is deleted;
+   *  lead m2410c4608014). A post already on the hub is removed with feedRemovePost instead. */
+  feedDiscardPost: (key: string, id: string) => invoke<void>("hc_feed_discard_post", { key, id }),
   /** "Remove for everyone" on an own post. */
   feedRemovePost: (key: string, id: string) => invoke<void>("hc_feed_remove_post", { key, id }),
   feedReact: (key: string, id: string, emoji: string, op: "add" | "remove") => invoke<void>("hc_feed_react", { key, id, emoji, op }),
