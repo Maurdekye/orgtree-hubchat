@@ -2936,6 +2936,29 @@ mod open_tests {
         e.shutdown();
     }
 
+    /// 2b item 1 (the write path's seam, lead mf011c05fb4a2): the window shows its own posts not on the hub
+    /// yet after the cached ones (`feed_outbox_posts`), and each file's download state (`feed_download_status`).
+    #[tokio::test]
+    async fn the_window_shows_the_outbox_after_the_cache_and_each_files_download() {
+        let e = test_engine();
+        let (url, _hub) = mock_hub(vec![]).await;
+        attach_hub(&e, &url, true);
+        let key = listed(&e, &url);
+        let mut with_file = page_post(1, true);
+        with_file["files"] = json!([{ "id": "a1", "name": "f1.txt", "bytes": "10", "mime": "text/plain", "sha256": "0".repeat(64) }]);
+        cache(&e, &[with_file, page_post(2, true)]);
+        e.store.queue_feed_post(ID, "build", "o1", "not on the hub yet", None, &crate::engine::now()).unwrap();
+        let local = e.store.feed_posts(ID, "build", &e.me().address()).unwrap()[0].files[0].local_id.clone();
+        assert!(e.store.queue_feed_download(ID, "build", "p1", &local, "part", "dest", true).unwrap());
+        let t = e.feed_timeline(&key).unwrap();
+        assert_eq!(t.posts.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["p1", "p2", "o1"], "the outbox after the cache");
+        let status = e.store.feed_download_status(ID, "build").unwrap();
+        assert_eq!(status.len(), 1);
+        assert_eq!(t.posts[0].files[0].download.as_ref(), Some(&status[0].1), "the file's download state");
+        assert_eq!(e.feed_open(&key).unwrap().posts.len(), 3, "feedOpen answers the same window");
+        e.shutdown();
+    }
+
     // ---- findFeeds (K12, K36)
 
     /// `#` and `@feed:`: the hub's `list` with `q`; the feeds of your list
