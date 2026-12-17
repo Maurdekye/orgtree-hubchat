@@ -26,12 +26,15 @@ async function run() {
   const checks: Check[] = [];
   const check = (name: string, ok: unknown, detail?: unknown) => { checks.push({ name, ok: !!ok, ...(ok ? {} : { detail }) }); };
   let pending: string | null = null, pendingLink: string | null = null;
-  // the store's event listener, so a step can deliver a core event (a post, a reaction) as the core would
-  let deliver: ((e: Parameters<Parameters<typeof api.onEvent>[0]>[0]) => void) | null = null;
+  // every listener of the core's events (the store's, and B2's FeedMention since 48b8d31), so a step can deliver a
+  // core event (a post, a reaction) as the core would: to each of them
+  type Ev = Parameters<Parameters<typeof api.onEvent>[0]>[0];
+  const listeners: ((e: Ev) => void)[] = [];
+  let deliver: ((e: Ev) => void) | null = null;
   Object.assign(api, mockApi, {
     takePendingChat: async () => { const p = pending; pending = null; return p; },
     takePendingLink: async () => { const l = pendingLink; pendingLink = null; return l; },
-    onEvent: async (f: Parameters<typeof api.onEvent>[0]) => { deliver = f; return mockApi.onEvent(f); },
+    onEvent: async (f: Parameters<typeof api.onEvent>[0]) => { listeners.push(f); deliver = (e) => listeners.forEach((l) => l(e)); return mockApi.onEvent(f); },
   });
   // an offscreen window never takes focus: the page reads as a window in front, being read (as long-chat-entry does);
   // feed-open-reading takes it away and gives it back
