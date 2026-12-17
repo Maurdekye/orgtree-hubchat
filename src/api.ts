@@ -646,8 +646,12 @@ export interface Feed {
   /** Sort time. Subscribed: its newest post. Inspecting: when you last opened and read it (the visit time, also for a
    *  feed opened just now with no post). Null: never. */
   sort_at: string | null;
-  /** Subscribed: the newest post. Inspecting: the last post you saw, as you left it. Null: none yet. */
+  /** Subscribed: the newest post. Inspecting: the last post you saw, as you left it. Null: none on this device (a
+   *  feed listed from another device may have posts this one never loaded; see `empty`). */
   last: FeedLast | null;
+  /** This device knows the feed has no post at all (the hub said its head is 0). Only then does a row with `last` null
+   *  say "No posts yet"; otherwise its preview line stays blank (lead m39a9c1c44869). */
+  empty: boolean;
   /** `@feed:<h>/<slug>` (K18). */
   mention: string;
   /** `hubchat://feed?hub=<hub_id>&feed=<slug>` (Hubchat Web copies its own `#/feed/...` form). */

@@ -133,8 +133,10 @@ export function mockFeeds(ctx: MockFeedsContext) {
       picture: pictureMeta(f), picture_by: f.picture ? MAYA : null, picture_at: f.picture ? iso(t0 - 3 * 864e5) : null,
       state: f.subscribed ? "subscribed" : "inspecting", listed: f.listed,
       unread: f.subscribed ? visible.filter((p) => unreadOf(f, p)).length : 0,
-      sort_at: f.subscribed ? (newest ? iso(newest.at) : null) : (f.inspectedAt ? iso(f.inspectedAt) : null),
+      // subscribed: the newest post, else the last visit (as the core)
+      sort_at: f.subscribed && newest ? iso(newest.at) : (f.inspectedAt ? iso(f.inspectedAt) : null),
       last: last ? { post_id: last.id, from: last.from, preview: preview(last), files: last.files.length, at: iso(last.at), removed: last.removed, outgoing: isMine(last.from) } : null,
+      empty: f.posts.length === 0,
       mention: feedMention(MOCK_FEEDS_HUB_ID, f.slug, myHubIds()), link: feedLink(MOCK_FEEDS_HUB_ID, f.slug),
       pending_create: false, gone: f.gone, unavailable: f.gone ? null : usable(office),
     };
@@ -142,7 +144,7 @@ export function mockFeeds(ctx: MockFeedsContext) {
   const pendingRow = (key: string, hub: string): Feed => {
     const slug = feedOf(key)!.slug;
     return { key, hub, hub_id: MOCK_FEEDS_HUB_ID, slug, name: pendingName.get(key) ?? null, name_by: null, name_at: null, picture: null, picture_by: null, picture_at: null,
-      state: "inspecting", listed: false, unread: 0, sort_at: null, last: null, mention: feedMention(MOCK_FEEDS_HUB_ID, slug, myHubIds()),
+      state: "inspecting", listed: false, unread: 0, sort_at: null, last: null, empty: false, mention: feedMention(MOCK_FEEDS_HUB_ID, slug, myHubIds()),
       link: feedLink(MOCK_FEEDS_HUB_ID, slug), pending_create: true, gone: false, unavailable: usable(hub) };
   };
   const postOf = (f: MockFeed, w: Win, p: HubPost): FeedPost => {
