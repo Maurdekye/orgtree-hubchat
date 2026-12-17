@@ -84,6 +84,24 @@ export function FeedView({ feedKey: key, reading, onBack, onLeave, onOpenAddr, o
     if (reading && !wasReading.current) void api.feedOpen(key).catch((e) => toast(errText(e)));
     wasReading.current = reading;
   }, [key, reading]);
+  // K52: an own post the hub took (queued or sending in the last timeline, in the outbox no more) while the window is
+  // read asks feedOpen once more, so the window shows it where the hub has it with the posts made in between; only
+  // for a feed you don't subscribe to (delivery brings a subscribed feed's post). A failed post that goes is no take,
+  // and in a window nobody reads nothing is asked.
+  const sendingIds = useRef<{ key: string; ids: Set<string> } | null>(null);
+  const readingNow = useRef(reading);
+  readingNow.current = reading;
+  const subscribedNow = useRef(false);
+  subscribedNow.current = f?.state === "subscribed";
+  useEffect(() => {
+    if (!tl || tl.key !== key) return;
+    const sending = new Set<string>(), outbox = new Set<string>();
+    for (const p of tl.posts) if (p.state) { outbox.add(p.id); if (p.state !== "failed") sending.add(p.id); }
+    const had = sendingIds.current?.key === key ? sendingIds.current.ids : null;
+    sendingIds.current = { key, ids: sending };
+    if (!had || !readingNow.current || subscribedNow.current) return;
+    if ([...had].some((id) => !outbox.has(id))) void api.feedOpen(key).catch((e) => toast(errText(e)));
+  }, [tl, key]);
 
   // each post's message; one that didn't change keeps its object across re-reads, so its row doesn't re-render
   const lastMsgs = useRef<Map<string, Message> | undefined>(undefined);
