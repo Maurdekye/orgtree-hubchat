@@ -32,7 +32,7 @@ await esbuild.build({
   bundle: true,
   format: 'esm',
   platform: 'browser',
-  loader: { '.md': 'text' },
+  loader: { '.md': 'text', '.svg': 'text', '.png': 'dataurl', '.woff2': 'file', '.woff': 'file', '.ttf': 'file' },
   jsx: 'automatic',
   plugins: [{
     name: 'existing-dependencies',
@@ -46,7 +46,7 @@ await esbuild.build({
           return null;
         });
       }
-      b.onResolve({ filter: /^[^./][^:]*/ }, (a) => ({
+      b.onResolve({ filter: /^[^./][^:]*/ }, (a) => a.kind === 'url-token' ? undefined : ({
         path: deps.resolve(a.path === 'qrcode' ? 'qrcode/lib/browser.js' : a.path),
       }));
     },
@@ -197,7 +197,7 @@ const chatCalls = [];
 Object.assign(api, {
   state: async () => ({
     me: { address: 'scratch.123456', id: 'scratch', tag: '123456', name: 'Me' },
-    hubs: [{ url: 'wss://hub.invalid', name: 'Hub', state: 'connected', error: null, max_bytes: 1048576 }],
+    hubs: [{ url: 'wss://hub.invalid', name: 'Hub', state: 'connected', error: null, max_bytes: 1048576, features: [] }],
     platform: 'desktop',
   }),
   chats: async () => [
@@ -206,6 +206,8 @@ Object.assign(api, {
   ],
   directory: async () => directory,
   transfers: async () => ({ rows: [], next: null }),
+  threads: async () => [],
+  feeds: async () => [],
   onEvent: async () => () => {},
   draft: async () => '',
   setDraft: async () => {},
