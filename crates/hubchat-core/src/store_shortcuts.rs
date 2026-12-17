@@ -12,21 +12,33 @@ impl Store {
     /// (`peer` the feed key, `name` its display name or `#slug`) in one order by time (`merge_recent`),
     /// at most `limit` after the merge.
     pub fn shortcut_rows(&self, open_only: bool, limit: Option<u32>, me: &str) -> Result<Vec<ShortcutContact>> {
-        let _ = me;
-        self.shortcut_contacts(open_only, limit)
+        // a chat among the merged first `limit` is among the first `limit` chats
+        let chats = self.shortcut_chats(open_only, limit)?;
+        let feeds = self.recent_feeds(me)?.into_iter().map(|f| (f.at, ShortcutContact { peer: f.key, name: f.name })).collect();
+        let mut rows = merge_recent(chats, feeds);
+        if let Some(limit) = limit {
+            rows.truncate(limit as usize);
+        }
+        Ok(rows)
     }
 
     pub fn shortcut_contacts(&self, open_only: bool, limit: Option<u32>) -> Result<Vec<ShortcutContact>> {
+        Ok(self.shortcut_chats(open_only, limit)?.into_iter().map(|(_, row)| row).collect())
+    }
+
+    /// The chats of the shortcut lists with their newest message (either direction), newest first.
+    fn shortcut_chats(&self, open_only: bool, limit: Option<u32>) -> Result<Vec<(String, ShortcutContact)>> {
         self.with(|c| {
             // one entry per contact: a thread's mail counts for its contact
             let mut q = c.prepare("SELECT contact,
                 COALESCE((SELECT NULLIF(MAX(NULLIF(org_name,'')), '') FROM roster WHERE address=m.contact),
-                         (SELECT NULLIF(MAX(NULLIF(username,'')), '') FROM roster WHERE address=m.contact), contact)
+                         (SELECT NULLIF(MAX(NULLIF(username,'')), '') FROM roster WHERE address=m.contact), contact),
+                MAX(created_at)
                 FROM messages m
                 WHERE (?1=0 OR NOT EXISTS(SELECT 1 FROM closed_dms d WHERE d.peer=m.contact))
                 GROUP BY contact ORDER BY MAX(created_at) DESC, contact ASC LIMIT ?2")?;
             let rows = q.query_map(params![open_only, limit.map(i64::from).unwrap_or(-1)], |r|
-                Ok(ShortcutContact { peer:r.get(0)?, name:r.get(1)? }))?
+                Ok((r.get(2)?, ShortcutContact { peer:r.get(0)?, name:r.get(1)? })))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             Ok(rows)
         })

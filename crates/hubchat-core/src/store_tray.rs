@@ -26,15 +26,35 @@ pub struct RecentFeed {
 /// its `sort_at`, on the one RFC 3339 clock. A feed with no time goes after every timed row; on a tie a chat
 /// goes first, and each side keeps its own order.
 pub fn merge_recent<T>(chats: Vec<(String, T)>, feeds: Vec<(Option<String>, T)>) -> Vec<T> {
-    let _ = feeds;
-    chats.into_iter().map(|(_, t)| t).collect()
+    let when = |at: &str| humantime::parse_rfc3339_weak(at).ok();
+    let mut all: Vec<(Option<std::time::SystemTime>, u8, usize, T)> = chats.into_iter().enumerate().map(|(i, (at, t))| (when(&at), 0, i, t)).collect();
+    all.extend(feeds.into_iter().enumerate().map(|(i, (at, t))| (at.as_deref().and_then(when), 1, i, t)));
+    all.sort_by(|a, b| {
+        let by_time = match (a.0, b.0) {
+            (Some(x), Some(y)) => y.cmp(&x),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => std::cmp::Ordering::Equal,
+        };
+        by_time.then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2))
+    });
+    all.into_iter().map(|(_, _, _, t)| t).collect()
 }
 
 impl Store {
     /// The list's feeds as recent rows (K20). `me`: our own address (own posts are never unread).
     pub fn recent_feeds(&self, me: &str) -> Result<Vec<RecentFeed>> {
-        let _ = me;
-        Ok(vec![])
+        Ok(self
+            .feeds(me)?
+            .into_iter()
+            .map(|f| RecentFeed {
+                // as the window names it (`f.name || "#" + f.slug`): the Jump List checks the name it renders
+                name: f.name.filter(|n| !n.is_empty()).unwrap_or_else(|| format!("#{}", f.slug)),
+                unread: if f.state == "subscribed" { f.unread } else { 0 },
+                at: f.sort_at,
+                key: f.key,
+            })
+            .collect())
     }
 }
 
