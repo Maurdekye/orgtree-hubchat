@@ -266,3 +266,16 @@ CREATE TABLE feed_pending_reactions (
   PRIMARY KEY (hub_id, slug, post_id, emoji),
   FOREIGN KEY (hub_id, slug) REFERENCES feeds(hub_id, slug) ON DELETE CASCADE
 );
+-- feed news whose fetch failed while the hub stayed connected (A6: kept
+-- before the news cursor moves on): `kind` the hint's work (dirty, catch_up,
+-- refresh, state, reset), tried again at a later sync answer on the
+-- reactions' ladder; gone when it succeeds. No foreign key: a state hint may
+-- name a feed this device holds no row for yet.
+CREATE TABLE feed_news_due (
+  hub_id  TEXT NOT NULL,
+  slug    TEXT NOT NULL,
+  kind    TEXT NOT NULL,
+  tries   INTEGER NOT NULL DEFAULT 0,
+  next_at INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (hub_id, slug, kind)
+);

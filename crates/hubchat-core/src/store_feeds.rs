@@ -54,7 +54,7 @@ pub fn feed_mention(hub_id: &str, slug: &str, my_hub_ids: &[String]) -> String {
 /// export_abandoned). The jobs go first, before a cascade could take them.
 pub(super) const WIPE_FEEDS: &str = "DELETE FROM feed_download_jobs; DELETE FROM feed_files;
      DELETE FROM feed_pending_reactions; DELETE FROM feed_outbox; DELETE FROM feed_marks_owed; DELETE FROM feed_ops;
-     DELETE FROM feed_gaps; DELETE FROM feed_read_runs; DELETE FROM feed_transfer_failures; DELETE FROM feed_posts;
+     DELETE FROM feed_gaps; DELETE FROM feed_read_runs; DELETE FROM feed_news_due; DELETE FROM feed_transfer_failures; DELETE FROM feed_posts;
      DELETE FROM feeds;";
 
 pub fn feed_link(hub_id: &str, slug: &str) -> String {
@@ -242,6 +242,10 @@ pub(super) fn forget_hub(tx: &rusqlite::Transaction, url: &str) -> rusqlite::Res
         [url],
     )?;
     tx.execute("DELETE FROM feeds WHERE hub = ?1", [url])?;
+    tx.execute(
+        "DELETE FROM feed_news_due WHERE hub_id NOT IN (SELECT m.value FROM hubs h JOIN meta m ON m.key = 'hub.hub_id.' || h.url WHERE h.url <> ?1)",
+        [url],
+    )?;
     Ok(())
 }
 
@@ -673,6 +677,30 @@ pub struct DeliveryPut {
 /// A page of the info panel's files (`feedFiles`).
 pub const FILES_PAGE: usize = 50;
 
+/// The reactions' retry ladder (ms), for feed news work that failed.
+pub(crate) const NEWS_RETRY_MS: [i64; 4] = [2_000, 5_000, 15_000, 30_000];
+
+impl Store {
+    /// Feed news work that failed (A6): kept by feed and kind before the news
+    /// cursor moves on, due again after the next step of the ladder.
+    pub(crate) fn feed_work_failed(&self, hub_id: &str, slug: &str, kind: &str, now_ms: i64) -> Result<()> {
+        let _ = (hub_id, slug, kind, now_ms);
+        Ok(())
+    }
+
+    /// The feed news work of a hub that is due at `now_ms`: (slug, kind), in order.
+    pub(crate) fn feed_work_due(&self, hub_id: &str, now_ms: i64) -> Result<Vec<(String, String)>> {
+        let _ = (hub_id, now_ms);
+        Ok(vec![])
+    }
+
+    /// That work succeeded: no longer due.
+    pub(crate) fn feed_work_done(&self, hub_id: &str, slug: &str, kind: &str) -> Result<()> {
+        let _ = (hub_id, slug, kind);
+        Ok(())
+    }
+}
+
 /// What putting the newest page did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NewestPage {
@@ -1047,6 +1075,12 @@ impl Store {
     pub(crate) fn with_gap_for_test(&self, hub_id: &str, slug: &str, above: i64, floor: i64, cursor: &str) {
         self.with(|c| c.execute("INSERT INTO feed_gaps(hub_id, slug, above, floor, cursor) VALUES(?1, ?2, ?3, ?4, ?5)", params![hub_id, slug, above, floor, cursor]))
             .unwrap();
+    }
+
+    /// Tests: every due feed news work is due now.
+    #[cfg(test)]
+    pub(crate) fn feed_work_due_now_for_test(&self) {
+        self.with(|c| c.execute("UPDATE feed_news_due SET next_at=0", [])).unwrap();
     }
 
     /// The divider and the jump from the store: when cached posts below the
@@ -1837,7 +1871,10 @@ mod tests {
         s.hear_feed(OTHER, ID3, &feed("notes", "off", true)).unwrap();
         s.put_posts(ID, "build", &[post("build", 1, ORG, None)], Came::Delivery, ME).unwrap();
         s.set_meta(&feeds_news_key(HUB), "N7").unwrap();
+        s.feed_work_failed(ID, "build", "dirty", 0).unwrap();
+        s.feed_work_failed(ID3, "notes", "state", 0).unwrap();
         s.remove_hub(HUB).unwrap();
+        assert_eq!(s.feed_work_due(ID, i64::MAX).unwrap().len(), 1, "HUB2 still reaches the hub: its due work stays");
         let rows = s.feeds(ME).unwrap();
         // rows come in key order: the other hub's id sorts first
         assert_eq!(rows.iter().map(|f| (f.slug.as_str(), f.hub.as_str())).collect::<Vec<_>>(), [("notes", OTHER), ("build", HUB2)]);
@@ -1859,6 +1896,7 @@ mod tests {
         })
         .unwrap();
         s.remove_hub(OTHER).unwrap();
+        assert!(s.feed_work_due(ID3, i64::MAX).unwrap().is_empty(), "the hub's last URL went: so did its due work");
         assert_eq!(s.feeds(ME).unwrap().iter().map(|f| f.slug.as_str()).collect::<Vec<_>>(), ["build"]);
         let queued = |sql: &str| s.with(|c| c.query_row(sql, [], |r| r.get::<_, i64>(0))).unwrap();
         assert_eq!(queued("SELECT COUNT(*) FROM feed_files WHERE local_id IN ('n1','n2')"), 0, "the feed's files go with it");
@@ -1948,6 +1986,7 @@ mod tests {
                  INSERT INTO feed_gaps(hub_id, slug, above, floor, cursor) VALUES('{ID}', 'build', 9, 2, 'B9');
                  INSERT INTO feed_ops(op, hub_id, slug, kind, args, created_at) VALUES('op1', '{ID}', 'build', 'read', '{{}}', 'now');
                  INSERT INTO feed_marks_owed(hub_id, slug, post_id) VALUES('{ID}', 'build', 'p1');
+                 INSERT INTO feed_news_due(hub_id, slug, kind) VALUES('{ID}', 'build', 'dirty');
                  INSERT INTO feed_outbox(id, hub_id, slug, body, op, state, created_at) VALUES('o1', '{ID}', 'build', 'hi', 'm1', 'queued', 'now');
                  INSERT INTO feed_pending_reactions(hub_id, slug, post_id, emoji, op, op_key) VALUES('{ID}', 'build', 'p1', 'x', 'add', 'r1');"
             ))
@@ -2110,6 +2149,28 @@ mod tests {
         assert!(w.delivering, "the cursor is kept");
         // the same posts again (a retry, a rebuild) notify nothing more
         assert!(s.hear_delivery_page(ID, "build", &delivery(serde_json::json!([change_post(4, ORG)]), "M10", false, false), ME).unwrap().alerts.is_empty());
+    }
+
+    /// A6: feed news work that failed stays due by feed and kind on the
+    /// reactions' ladder (2, 5, 15, then 30 s), listed once its time comes;
+    /// done ends it.
+    #[test]
+    fn failed_feed_news_work_stays_due_on_the_ladder() {
+        let s = store();
+        s.feed_work_failed(ID, "build", "dirty", 1_000).unwrap();
+        assert!(s.feed_work_due(ID, 2_999).unwrap().is_empty(), "not before its time");
+        assert_eq!(s.feed_work_due(ID, 3_000).unwrap(), [("build".to_string(), "dirty".to_string())]);
+        s.feed_work_failed(ID, "build", "dirty", 3_000).unwrap();
+        assert!(s.feed_work_due(ID, 7_999).unwrap().is_empty());
+        assert_eq!(s.feed_work_due(ID, 8_000).unwrap().len(), 1, "5 s after the second failure");
+        for t in [8_000, 23_000, 53_000] {
+            s.feed_work_failed(ID, "build", "dirty", t).unwrap();
+        }
+        assert!(s.feed_work_due(ID, 82_999).unwrap().is_empty());
+        assert_eq!(s.feed_work_due(ID, 83_000).unwrap().len(), 1, "the ladder stops at 30 s");
+        assert!(s.feed_work_due(ID3, i64::MAX).unwrap().is_empty(), "by hub");
+        s.feed_work_done(ID, "build", "dirty").unwrap();
+        assert!(s.feed_work_due(ID, i64::MAX).unwrap().is_empty());
     }
 
     /// A `picture` change moves only the row's picture time (the metadata):

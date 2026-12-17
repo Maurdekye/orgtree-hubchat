@@ -2547,6 +2547,32 @@ mod open_tests {
         e.shutdown();
     }
 
+    /// A6 ("persist hints and outstanding fetch work together before
+    /// advancing the cursor"): a hint whose fetch fails while the hub stays
+    /// connected keeps the feed due; a later sync answer tries it again once
+    /// its time on the ladder comes, and a success ends it.
+    #[tokio::test]
+    async fn a_failed_drain_stays_due_and_a_later_sync_answer_tries_it_again() {
+        let (e, _host) = rec_engine();
+        let (url, hub) = mock_hub(vec![
+            (500, json!({ "code": "internal", "detail": "boom" })),
+            (200, json!({ "changes": [delivered_change(5)], "cursor": "M1", "more": false, "reset": false, "truncated": false })),
+        ])
+        .await;
+        attach_hub(&e, &url, true);
+        let key = subscribed(&e, &url, &[]);
+        e.hear_feed_news(&url, &news(json!([{ "feed_id": "build", "type": "dirty" }]), false)).await;
+        assert_eq!(e.store.feed_work_due(ID, i64::MAX).unwrap(), [("build".to_string(), "dirty".to_string())], "kept before the cursor moves");
+        e.retry_feed_news(&url).await;
+        assert!(seqs_of(&e, &key).is_empty(), "not before its time");
+        e.store.feed_work_due_now_for_test();
+        e.retry_feed_news(&url).await;
+        assert_eq!(hub.await.unwrap().len(), 2);
+        assert_eq!(seqs_of(&e, &key), ["5"]);
+        assert!(e.store.feed_work_due(ID, i64::MAX).unwrap().is_empty(), "done: no longer due");
+        e.shutdown();
+    }
+
     /// A6: the private `state` hint resolves the feed: a feed listed on
     /// another device joins the list here; `gone` keeps it read-only.
     #[tokio::test]

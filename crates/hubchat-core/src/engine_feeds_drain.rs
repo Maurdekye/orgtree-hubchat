@@ -152,6 +152,12 @@ impl Engine {
         }
     }
 
+    /// At a sync answer that isn't a session's first: the feed news work of
+    /// this hub that failed earlier and is due now is tried again (A6).
+    pub(crate) async fn retry_feed_news(&self, url: &str) {
+        let _ = url;
+    }
+
     fn feed_news_failed(&self, kind: &str, hub_id: &str, slug: &str, r: Result<()>) {
         if let Err(e) = r {
             crate::diag::failure(&format!("feed news {kind} for {}", crate::diag::tag("feed", &crate::store::feed_key(hub_id, slug))), &e);
