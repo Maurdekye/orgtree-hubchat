@@ -35,13 +35,19 @@ for the same request.
   answer the post fails ("Retry to send it again"), because the hub keeps
   receipts for 30 days and automatic retries stop at 7.
 - Any other refusal fails the post with the hub's words. A 409 with reason
-  `operation` is one of them, and it never leads to a new key.
+  `operation` is one of them, and it never leads to a new key. Its words say
+  the key was used and the post may already be in the feed: after uploads
+  were redone the same key goes out with other file ids, and an earlier try
+  may have been applied.
 - `feedRetry` puts a failed post back with its key.
 - A different request is a different key. That covers a reaction flipped
   after it may have gone out, a new name or picture, and a new upload after the
   hub dropped the old one.
 
 ## Sending
+
+An upload has no total time limit either: it fails only when the hub took no
+data and gave no answer for 120 s (`UPLOAD_IDLE`, as the client crate).
 
 `feedSend` copies the post's files privately, as a chat does
 (`crate::staging`). It stores the post with its key and its files with
@@ -63,8 +69,11 @@ over 64 KiB goes next, as `body_part` (P1). Then the post goes.
   hub refused the send that named the old id and keeps no receipt for it.
 - The receipt makes the post an ordinary cached post under the hub's id: our
   own, read, with its files moved to it. The private copies go to the staging
-  sweeper. A first post that created the feed lists it through B1's `state`
-  call.
+  sweeper. After the receipt of every post that carried `create_if_missing`
+  (also when the hub answers `created: false`), the feed is to be listed
+  through B1's `state` call (`feed_listed_after_create`). **Not built yet:**
+  B1 fills that function; until then such a feed drops out of the list after
+  the receipt.
 - Hubchat ignores the unread count a send returns (design 5.3).
 - The staging sweeper keeps a queued feed post's copies (`staging_in_use`,
   `staging_directory_referenced`).
@@ -76,12 +85,19 @@ over 64 KiB goes next, as `body_part` (P1). Then the post goes.
   reaction's receipt replaces the post's reactions. A refused one is dropped.
   Reactions never notify.
 - **Remove for everyone** is for own posts only. A post still in the queue
-  just leaves it. A post on the hub shows "Post removed" at once (K24), and its
-  removal goes out in the background with its key.
+  just leaves it. For a post on the hub the removal is stored with its key and
+  tried at once. The post shows "Post removed" when the hub takes it, or when
+  the hub has no such post (404, 410). Any other refusal keeps the post, and
+  the window gets the hub's words. With no answer the post stays while the
+  same key goes again in the background; a refusal there keeps the post too
+  and is only logged.
 - **Discard** (`feedDiscardPost`) drops a queued or failed own post from this
   device with its files, as a chat's failed message can be deleted. Nothing
   is told to the hub. A post being sent waits for its answer, and a post on
-  the hub is removed for everyone instead.
+  the hub is removed for everyone instead. When a try went out and its answer
+  never came (or the key was used), the call answers a sentence for the
+  window: "It may already be on the hub; if it shows up, remove it for
+  everyone."
 - **Name and picture** answer the window directly. An answer that never came
   keeps the key for the next try of the same value. A clear is an explicit
   null (K10). The receipt's who and when (the hub's clock) are kept, and a
@@ -97,12 +113,19 @@ background. Fetching marks nothing read (design 5.3, K24).
 - **Download** is the chat's durable download in its own table
   (`feed_download_jobs`). A private partial is resumed with `Range`, and the
   size and digest headers come back on every answer. The digest is checked
-  before the final rename. The file is then saved where downloads go, or
-  published by the platform on Android. A transfer has no fixed total time
-  limit, and each piece must come within 60 s (`FEED_IDLE`). The download
-  sweepers (`download_gc_store.rs`) see feed jobs, so a live partial is never
-  collected. A feed partial keeps its progress past a day, unlike mail's: a
-  feed file never changes under its id, and the digest check catches damage.
+  before the final rename; bytes that don't match fail the download with the
+  chat's words ("The downloaded file was damaged. Download it again.") and are
+  never fetched again by themselves. The file is then saved where downloads
+  go, or published by the platform on Android, whose publish receipt the
+  chat's export sweeper commits (`export_cleanup`). Nothing is published once
+  the job or its file row is gone (a post withdrawn meanwhile). A transfer has
+  no fixed total time limit, and each piece must come within 60 s
+  (`FEED_IDLE`). A job left `running` by a worker that ended (the process
+  ended, a panic) runs again, as the chat's do; a worker that panicked fails
+  its download with the chat's words. The download sweepers
+  (`download_gc_store.rs`) see feed jobs, so a live partial is never
+  collected. Progress saved more than a day ago starts over in a new partial,
+  as mail's does, and the old one goes to the sweeper.
 - **Previews** (`feedFilePreview`) are the chat's: the chat's size bound, a
   kept copy, this device's file, or the hub once. Feed copies live apart
   (`feed-previews/<key hex>/<post hex>/<file>`), and the shell sweeps the
