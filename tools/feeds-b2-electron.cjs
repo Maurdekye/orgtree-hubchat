@@ -10,7 +10,8 @@ app.commandLine.appendSwitch('mute-audio');app.disableHardwareAcceleration();app
 app.on('window-all-closed',()=>{});
 const sessionOf=pid=>{try{return Number(execFileSync('powershell',['-NoProfile','-NonInteractive','-Command',`(Get-Process -Id ${pid}).SessionId`],{encoding:'utf8',windowsHide:true}).trim());}catch{return null;}};
 // [platform, view, extra query]
-const all=[['desktop','chip',''],['desktop','chip-menu',''],['desktop','chip-pending','hold=1'],['android','chip-tap','']];
+const all=[['desktop','chip',''],['desktop','chip-menu',''],['desktop','chip-pending','hold=1'],['android','chip-tap',''],
+ ['desktop','list',''],['desktop','list-remove',''],['desktop','rows',''],['desktop','rail',''],['android','list','']];
 const views=only.length?all.filter(([p,v])=>only.includes(p+'/'+v)):all;
 // What the source before each piece fails, view by view (and nothing else).
 const expectedRed={
@@ -39,8 +40,10 @@ const expectedRed={
   'desktop/chip-pending':["then becomes its chip"],
   'android/chip-tap':["a feed chip shows on the phone","tapping a chip that can't open says why once"],
  },
+ // before the list rows (ChatList.tsx feed rows, the Feeds filter chip, the remove confirm): recorded from the red run
+ list:{},
 };
-const shots={'desktop/chip':'desktop-chip','desktop/chip-menu':'desktop-chip-menu','android/chip-tap':'android-chip-tap'};
+const shots={'desktop/chip':'desktop-chip','desktop/chip-menu':'desktop-chip-menu','android/chip-tap':'android-chip-tap','desktop/list':'desktop-list','desktop/list-remove':'desktop-list-remove','desktop/rail':'desktop-rail','android/list':'android-list'};
 app.whenReady().then(async()=>{
  session.defaultSession.setPermissionRequestHandler((_w,_p,cb)=>cb(false));session.defaultSession.setPermissionCheckHandler(()=>false);
  session.defaultSession.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*']},(_,cb)=>cb({cancel:true}));

@@ -1,10 +1,13 @@
 // Mounted App, synthetic API only: Feeds B2 (Hubchat 1.9.0, Mail hub feeds; design rev 14 sections 5.1, 5.2, 5.4,
 // 5.5). No native calls, files or network; the feed calls are answered here, deterministically.
 // ?platform=desktop|android
-// ?view= desktop: chip | chip-menu ; android: chip-tap
+// ?view= desktop: chip | chip-menu | chip-pending | list | list-remove | rows | rail ; android: chip-tap | list
 import { createRoot } from "react-dom/client";
+import { ChatRows } from "../src/components/ChatList";
+import { PlatformCtx } from "../src/components/ui";
+import { chatList } from "../src/lib/threads";
 import App from "../src/App";
-import { api, type Contact, type FeedRef, type HubStatus, type Message } from "../src/api";
+import { api, type Contact, type Feed, type FeedRef, type HubStatus, type Message } from "../src/api";
 import { mockApi } from "../src/lib/mock";
 import { FEED_REASONS } from "../src/lib/feedRefs";
 
@@ -14,7 +17,7 @@ const settled = async (n = 4) => { for (let i = 0; i < n; i++) await settle(); }
 
 const A = "wss://studio.invalid", B = "wss://lab.invalid";
 const HA = "96f6f426-1c2b-4a5d-9e8f-0123456789ab", HB = "3e7a9b10-55aa-4c1d-8b2e-fedcba987654";
-const ME = "scratch.abcdef", PAT = "pat.1a2b3c";
+const ME = "scratch.abcdef", PAT = "pat.1a2b3c", BOB = "bob.222222";
 const SHOP = "@feed:96f6f426/shop-app", NOTES = "@feed:96f6f426/release-notes", MISSING = "@feed:96f6f426/no-such-feed", AMBIG = "@feed:96f6f4261/build", BARE = "@feed:design-review";
 const INCOMING = `Tracked in ${SHOP}, notes in ${NOTES}. Not here: ${MISSING} and ${AMBIG}. Bare: ${BARE}. Text: #release-notes and issue#12. Code: \`${SHOP}\`.`;
 
@@ -26,7 +29,7 @@ async function run() {
   const check = (name: string, ok: unknown, detail?: unknown) => checks.push({ name, ok: !!ok, ...(ok ? {} : { detail }) });
 
   const contact = (address: string, name: string): Contact => ({ address, kind: "person", org_name: "", username: name, blurb: "", online: true, last_seen: null, hubs: [A], picture: null });
-  const directory: Contact[] = [contact(ME, "Scratch"), contact(PAT, "Pat")];
+  const directory: Contact[] = [contact(ME, "Scratch"), contact(PAT, "Pat"), contact(BOB, "Bob")];
   const hub = (url: string, name: string, id: string): HubStatus => ({ url, name, state: "connected", error: null, retry_at_ms: null, max_attachment_bytes: 1 << 30, features: ["v2", "feeds"], hub_id: id, max_feed_history: 256 } as HubStatus);
   const hubs: HubStatus[] = [hub(A, "Studio", HA), hub(B, "Lab", HB)];
   const message = (peer: string, i: number, body: string, outgoing: boolean): Message => ({ id: peer + "-" + i, peer, outgoing, hub: A, body, kind: null, reply_to: null,
@@ -40,19 +43,29 @@ async function run() {
     if (mention === AMBIG) return { mention, status: "ambiguous", key: null, hub: null, name: null, picture: null, reason: null };
     return { mention, status: "missing", key: null, hub: null, name: null, picture: null, reason: null };
   };
+  const T = (min: number) => new Date(1700000000000 + min * 60000).toISOString();
+  const feed = (slug: string, o: Partial<Feed>): Feed => ({ key: "#" + HA + "/" + slug, hub: A, hub_id: HA, slug, name: null, name_by: null, name_at: null, picture: null, picture_by: null, picture_at: null,
+    state: "inspecting", listed: true, unread: 0, sort_at: null, last: null, mention: "@feed:96f6f426/" + slug, link: "hubchat://feed?hub=" + HA + "&feed=" + slug, pending_create: false, gone: false, unavailable: null, ...o } as Feed);
+  const PIC = { picture_owner: null, revision: "r1", sha256: "feed-pic", width: 64, height: 64, bytes: 100 };
+  const SHOP_FEED = feed("shop-app", { name: "Shop app", state: "subscribed", unread: 3, sort_at: T(30), last: { post_id: "p3", from: BOB, preview: "Receipts done", files: 0, at: T(30), removed: false, outgoing: false } });
+  const DESIGN_FEED = feed("design", { name: "Design", state: "subscribed", unread: 0, sort_at: T(20), picture: PIC as Feed["picture"], last: { post_id: "p2", from: ME, preview: "", files: 2, at: T(20), removed: false, outgoing: true } });
+  const NOTES_FEED = feed("release-notes", { state: "inspecting", unread: 0, sort_at: T(-30), last: { post_id: "p1", from: "docs.x.123456", preview: "4.13.0 notes are up", files: 0, at: T(-31), removed: false, outgoing: false } });
+  const FEEDS = params.get("nofeeds") === "1" ? [] : [SHOP_FEED, DESIGN_FEED, NOTES_FEED];
+  const picPng = (() => { const c = document.createElement("canvas"); c.width = c.height = 64; const g = c.getContext("2d")!; g.fillStyle = "#3a7bd5"; g.fillRect(0, 0, 64, 64); g.fillStyle = "#f6d365"; g.fillRect(0, 32, 64, 32); return c.toDataURL("image/png").slice(22); })();
   let release: (() => void) | null = null;
   const hold = params.get("hold") === "1";
   Object.assign(api, mockApi, {
     state: async () => ({ ...await mockApi.state(), me: { id: "scratch", address: ME, name: "Scratch", about: "" }, hubs, platform, recovery_saved: true, file_background_hint: null }),
     directory: async () => directory,
-    chats: async () => [{ peer: PAT, last: chat(PAT).at(-1), unread: 0, needs_answer: 0 }],
+    chats: async () => [{ peer: PAT, last: chat(PAT).at(-1), unread: 0, needs_answer: 0 }, { peer: BOB, last: { ...message(BOB, -10, "Older", false) }, unread: 0, needs_answer: 0 }],
     chat: async (p: string) => chat(p),
     message: async () => null, picture: async () => null,
     transfers: async () => ({ rows: [], next: null }), onEvent: async () => () => {},
     openDm: async (p: string) => { calls.push("open:" + p); }, markRead: async () => {}, draft: async () => "", setDraft: async () => {}, draftAnswers: async () => ({ replies: [], picks: {} }),
     setupStatus: async () => null, sendRoute: async () => ({ pinned: null, automatic: A, next: A, hubs: [] }),
     loadOlder: async () => ({ added: 0, more: [], unreachable: [] }),
-    feeds: async () => [], threads: async () => [],
+    feeds: async () => FEEDS, threads: async () => [],
+    feedRemoveFromList: async (key: string) => { calls.push("remove:" + key); },
     feedRefs: async (refs: { mention: string; via?: string | null }[]) => {
       calls.push("feedRefs:" + refs.map((r) => r.mention + "@" + (r.via ?? "")).sort().join(","));
       if (hold) await new Promise<void>((r) => { release = r; });
@@ -60,12 +73,17 @@ async function run() {
     },
     openFeed: async (hubUrl: string, slug: string, create = false) => { calls.push("openFeed:" + hubUrl + "/" + slug + (create ? ":create" : "")); return { result: "opened", feed: { key: "#" + HA + "/" + slug } }; },
     feedSubscribe: async () => { calls.push("subscribe"); return { added: 0, were_unread: 0 }; },
-    feedPicture: async () => null,
+    feedPicture: async (key: string) => (key === DESIGN_FEED.key ? { ...PIC, data: picPng } : null),
   });
-  const root = createRoot(document.getElementById("root")!); root.render(<App />); await settled(2);
+  const root = createRoot(document.getElementById("root")!);
+  if (view === "rows") {
+    const { rows } = chatList({ chats: [], threads: [], feeds: FEEDS, open: null, folded: new Set(), draft: null, filter: "all", q: "", name: (a) => a, agent: () => false });
+    root.render(<PlatformCtx.Provider value="desktop"><div className="side"><div className="clist"><ChatRows rows={rows} selected={null} onOpen={(k) => calls.push("onOpen:" + k)} onOpenFeed={(k) => calls.push("onOpenFeed:" + k)} /></div></div></PlatformCtx.Provider>);
+  } else root.render(<App />);
+  await settled(2);
   const click = async (e: Element | null | undefined) => { (e as HTMLElement | null | undefined)?.click(); await settled(2); };
   const row = (name: string) => [...document.querySelectorAll(".crow")].find((e) => e.querySelector(".crow-name")?.textContent === name);
-  await click(row("Pat")); await settled(4);
+  if (view.startsWith("chip")) { await click(row("Pat")); await settled(4); } else await settled(4);
 
   const chip = (token: string, dir = "in") => document.querySelector<HTMLElement>(`.msg.${dir} .mtext a.fref[data-oref="${token}"]`);
   const shown = (a: HTMLElement | null) => { const n = a?.querySelector(".fname"); return n ? getComputedStyle(n, "::before").content : null; };
@@ -125,6 +143,69 @@ async function run() {
     check("before the core answers, a mention stays as written", !!shop && !shop.classList.contains("on") && !shop.classList.contains("off") && (shop.textContent ?? "").trim() === SHOP && shop.getBoundingClientRect().width > 60, shop?.outerHTML);
     (release as (() => void) | null)?.(); await settled(4);
     check("then becomes its chip", !!chip(SHOP)?.classList.contains("on"), chip(SHOP)?.outerHTML);
+  }
+  const frow = (key: string) => document.querySelector<HTMLElement>(`.crow.feed[data-chat="${key}"]`);
+  const order = () => [...document.querySelectorAll<HTMLElement>(".crow")].map((e) => e.dataset.chat ?? "");
+  const glyph = (e: Element | null | undefined) => e?.querySelector("svg path")?.getAttribute("d") ?? "";
+  const BELL = "M12 22c1.1 0 2-.9 2-2h-4c0 1.1.89 2 2 2zm6-6v-5";
+  const outsideLowerRight = (av: HTMLElement | null) => { const b = av?.querySelector<HTMLElement>(".fst"); if (!av || !b) return false; const a = av.getBoundingClientRect(), r = b.getBoundingClientRect(); return r.right > a.right && r.bottom > a.bottom && r.left > a.left + a.width / 2 && r.top > a.top + a.height / 2; };
+  const hexLayer = (av: HTMLElement | null) => { if (!av) return ""; const st = getComputedStyle(av, "::after"); return (st.maskImage || st.webkitMaskImage || "") + "|" + st.backgroundColor; };
+  if (view === "list" || (platform === "android" && view === "list")) {
+    const size = platform === "android" ? 52 : 44;
+    check("feeds are rows among the contacts, by their sort time: the subscribed feed's newest post on top, the inspected feed where you left it",
+      JSON.stringify(order()) === JSON.stringify([SHOP_FEED.key, DESIGN_FEED.key, PAT, BOB, NOTES_FEED.key]), order());
+    const shop = frow(SHOP_FEED.key), notes = frow(NOTES_FEED.key), design = frow(DESIGN_FEED.key);
+    const sav = shop?.querySelector<HTMLElement>(".av") ?? null, nav = notes?.querySelector<HTMLElement>(".av") ?? null;
+    check("a feed's avatar is the hexagon at the list's size, with its initials", !!sav?.classList.contains("k-feed") && sav.getBoundingClientRect().width === size && sav.textContent?.startsWith("SA") && /svg/.test(hexLayer(sav)), sav?.outerHTML);
+    check("initials from the slug when there is no display name", !!nav?.textContent?.startsWith("RN"), nav?.outerHTML);
+    check("a subscribed feed: the bell on a solid disc", !!sav?.querySelector(".fst.sub") && glyph(sav.querySelector(".fst")).startsWith(BELL) && sav.querySelector(".fst")?.getAttribute("title") === "Subscribed", sav?.innerHTML);
+    check("an inspected feed: the crossed bell in a hollow ring", !!nav?.querySelector(".fst.inspect") && glyph(nav.querySelector(".fst")).startsWith("M20 18.69") && nav.querySelector(".fst")?.getAttribute("title") === "Inspecting · no notifications", nav?.innerHTML);
+    check("the badge sits outside the hexagon, at the lower right", outsideLowerRight(sav) && outsideLowerRight(nav), sav?.innerHTML);
+    check("no presence dot on a feed", !shop?.querySelector(".pres") && !notes?.querySelector(".pres"));
+    const inkDisc = sav?.querySelector<HTMLElement>(".fst"), ring = nav?.querySelector<HTMLElement>(".fst");
+    const accent = cssVar("--accent");
+    check("both badges are neutral greys, never the accent", !!inkDisc && !!ring && getComputedStyle(inkDisc).backgroundColor === cssVar("--ink") && getComputedStyle(inkDisc).backgroundColor !== accent && getComputedStyle(ring).borderTopColor === cssVar("--faint"), inkDisc && [getComputedStyle(inkDisc).backgroundColor, getComputedStyle(ring!).borderTopColor]);
+    check("the subscribed feed's unread count", shop?.querySelector(".badge")?.textContent === "3" && shop.classList.contains("unread"), shop?.outerHTML.slice(0, 300));
+    check("no count and no dot of any kind on an inspected feed", !notes?.querySelector(".badge") && !notes?.classList.contains("unread"), notes?.outerHTML.slice(0, 300));
+    check("the name, else #slug", shop?.querySelector(".crow-name")?.textContent === "Shop app" && notes?.querySelector(".crow-name")?.textContent === "#release-notes");
+    check("the last post as sender: text", (shop?.querySelector(".crow-prev")?.textContent ?? "") === "Bob: Receipts done" && (notes?.querySelector(".crow-prev")?.textContent ?? "") === "docs.x.123456: 4.13.0 notes are up", [shop?.querySelector(".crow-prev")?.textContent, notes?.querySelector(".crow-prev")?.textContent]);
+    check("your own post of files: You: 2 files", (design?.querySelector(".crow-prev")?.textContent ?? "") === "You: 2 files", design?.querySelector(".crow-prev")?.textContent);
+    const img = design?.querySelector<HTMLImageElement>(".av.k-feed img");
+    check("a picture is cropped to the hexagon", !!img && /svg/.test(getComputedStyle(img).maskImage || getComputedStyle(img).webkitMaskImage || ""), design?.querySelector(".av")?.outerHTML.slice(0, 300));
+    const chips = [...document.querySelectorAll<HTMLElement>(platform === "android" ? ".fchips .fchip" : ".filters .fchip")];
+    const fchipFeeds = chips.find((c) => c.textContent?.startsWith("Feeds"));
+    check("a Feeds filter chip beside the kind filters", !!fchipFeeds && chips.indexOf(fchipFeeds) === chips.length - 1 && (platform === "android" || fchipFeeds.querySelector(".n")?.textContent === "3"), chips.map((c) => c.textContent));
+    await click(fchipFeeds);
+    check("the Feeds filter shows only feeds", JSON.stringify(order()) === JSON.stringify([SHOP_FEED.key, DESIGN_FEED.key, NOTES_FEED.key]), order());
+    await click(chips.find((c) => c.textContent?.startsWith("People")));
+    check("the People filter leaves feeds out", !order().some((k) => k.startsWith("#")), order());
+    await click(chips[0]);
+    await click(frow(NOTES_FEED.key));
+    check("a click on a feed row never opens a chat", !calls.some((c) => c.startsWith("open:")), calls);
+    if (platform === "desktop") {
+      await rightClick(frow(SHOP_FEED.key));
+      const items = menuItems().map((m) => m.text); await closeMenu();
+      check("a feed row's menu: Open, Copy mention, Remove from list", JSON.stringify(items.filter((t) => ["Open", "Copy mention", "Remove from list"].includes(t))) === JSON.stringify(["Open", "Copy mention", "Remove from list"]) && !items.includes("Close DM") && !items.includes("Block"), items);
+    }
+  } else if (platform === "desktop" && view === "list-remove") {
+    await rightClick(frow(NOTES_FEED.key));
+    [...document.querySelectorAll<HTMLElement>(".pop.ctx .mi")].find((b) => b.textContent === "Remove from list")?.click(); await settled(3);
+    check("removing an inspected feed asks nothing", calls.includes("remove:" + NOTES_FEED.key) && !document.querySelector(".modal.confirm"), calls);
+    await rightClick(frow(SHOP_FEED.key));
+    [...document.querySelectorAll<HTMLElement>(".pop.ctx .mi")].find((b) => b.textContent === "Remove from list")?.click(); await settled(3);
+    const dlg = document.querySelector<HTMLElement>(".modal.confirm");
+    check("removing a subscribed feed asks first, because it also unsubscribes", !!dlg && !calls.includes("remove:" + SHOP_FEED.key) && /unsubscribe/i.test(dlg.textContent ?? ""), dlg?.textContent);
+    // left open for the capture
+  } else if (platform === "desktop" && view === "rows") {
+    await click(frow(SHOP_FEED.key));
+    frow(NOTES_FEED.key)?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); await settled(2);
+    check("a click or Enter on a feed row opens the feed through onOpenFeed, never onOpen", calls.includes("onOpenFeed:" + SHOP_FEED.key) && calls.includes("onOpenFeed:" + NOTES_FEED.key) && !calls.some((c) => c.startsWith("onOpen:")), calls);
+  } else if (platform === "desktop" && view === "rail") {
+    await click(document.querySelector('[aria-label="Shrink the chat list"]'));
+    const rr = [...document.querySelectorAll<HTMLElement>(".rrow")];
+    const shopR = rr.find((b) => b.getAttribute("title") === "Shop app");
+    check("the collapsed list shows a feed as its hexagon with its badge and unread count", !!shopR?.querySelector(".av.k-feed .fst.sub") && shopR.querySelector(".badge")?.textContent === "3", rr.map((b) => b.outerHTML.slice(0, 160)));
+    check("an inspected feed in the collapsed list: the crossed bell, no count", !!rr.find((b) => b.getAttribute("title") === "#release-notes")?.querySelector(".fst.inspect") && !rr.find((b) => b.getAttribute("title") === "#release-notes")?.querySelector(".badge"));
   }
   window.feedsB2Result = { platform, view, checks, calls };
 }
