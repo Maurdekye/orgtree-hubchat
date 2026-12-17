@@ -234,8 +234,11 @@ export function FeedView({ feedKey: key, reading, onBack, onLeave, onOpenAddr, o
     api.feedReact(key, m.id, emoji, op).catch((e) => toast(errText(e)));
   }, [key]);
   const removePost = useCallback((m: Message) => { api.feedRemovePost(key, m.id).catch((e) => toast(errText(e))); }, [key]);
-  // a failed own post has no discard call in the model: Retry stays its way out (open point in the hand-in)
-  const noDelete = useCallback(() => toast("Feeds: discarding a failed post isn't built yet."), []);
+  // a failed own post's Delete drops it through the core; a sentence it answers (a try went out unanswered, or its key was
+  // used) is said as a toast, as a refusal is
+  const discardPost = useCallback((m: Message) => {
+    api.feedDiscardPost(key, m.id).then((said) => { if (said) toast(said); }, (e) => toast(errText(e)));
+  }, [key]);
   const openPrivately = useCallback((address: string) => onOpenAddr(address), [onOpenAddr]);
   const nameOf = useCallback((address: string) => displayName(getSnap().byAddr.get(address), address), []);
   // who wrote each post a quote may name: the loaded posts, and the quotes the core sent for posts not loaded
@@ -291,7 +294,7 @@ export function FeedView({ feedKey: key, reading, onBack, onLeave, onOpenAddr, o
       const c = getSnap().byAddr.get(p.from);
       out.push(
         <MessageView key={p.id} m={m} first={r.first} peerName={p.outgoing ? "You" : nameOf(p.from)} peerKind={kindOf(c)} quoted={quotes.get(p.id)} hover={platform === "desktop"}
-          reactCtx={reactCtx} feed={bubbleOf(p, m)} onReply={reply} onReact={canAct ? react : undefined} onDelete={noDelete} onJump={jump} onOpenAddr={onOpenAddr} onOpenFeed={onOpenFeed} onContactInfo={onContactInfo} />,
+          reactCtx={reactCtx} feed={bubbleOf(p, m)} onReply={reply} onReact={canAct ? react : undefined} onDelete={discardPost} onJump={jump} onOpenAddr={onOpenAddr} onOpenFeed={onOpenFeed} onContactInfo={onContactInfo} />,
       );
     }
   }
