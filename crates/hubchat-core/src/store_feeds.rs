@@ -351,7 +351,8 @@ impl Store {
                         })
                     })
                     .optional()?;
-                let sort_at = if subscribed { last.as_ref().map(|l| l.at.clone()) } else { inspected_at };
+                // subscribed: the newest cached post, else the last visit (a feed with no post yet keeps its place)
+                let sort_at = if subscribed { last.as_ref().map(|l| l.at.clone()).or(inspected_at) } else { inspected_at };
                 out.push(Feed {
                     key: feed_key(&hub_id, &slug),
                     mention: feed_mention(&hub_id, &slug, &ids),
