@@ -55,8 +55,9 @@ const theme = async (t) => { await ev(`localStorage.setItem('hubchat.theme', '${
 const openChat = async (name) => {
   let ok = false;
   for (let i = 0; i < 30 && !ok; i++) {
-    // the phone reopens the last chat after a restart: back to the list first
-    ok = await ev(`(() => { const r = [...document.querySelectorAll('.crow')].find((e) => e.innerText.includes(${JSON.stringify(name)})); if (!r) { document.querySelector('.appbar [aria-label=Back]')?.click(); return false; } r.click(); return true; })()`);
+    // the phone reopens the last chat after a restart: back to the list first. The row is found by its name line: a
+    // feed's row can name a chat in its preview ("Orgtree: Build 1399: green.")
+    ok = await ev(`(() => { const r = [...document.querySelectorAll('.crow')].find((e) => (e.querySelector('.crow-name')?.innerText ?? '').includes(${JSON.stringify(name)})); if (!r) { document.querySelector('.appbar [aria-label=Back]')?.click(); return false; } r.click(); return true; })()`);
     if (!ok) await sleep(150);
   }
   if (!ok) throw new Error('no chat row ' + name + ' in ' + JSON.stringify(await ev(`[...document.querySelectorAll('.crow')].map((e) => e.innerText.split(String.fromCharCode(10))[0])`)));
