@@ -398,6 +398,7 @@ Object.assign(api, {
     { peer: MAYA, last: chatsByPeer[MAYA][0], unread: 0 },
   ],
   threads: async () => threads,
+  feeds: async () => [],
   directory: async () => directory,
   transfers: async () => ({ rows: [], next: null }),
   onEvent: async () => () => {},
