@@ -412,9 +412,11 @@ impl Store {
                     )?;
                 } else {
                     tx.execute(
-                        "UPDATE feed_posts SET body=?4, body_bytes=?5, reactions=?6, read=MAX(read, ?7), was_unread=MAX(was_unread, ?8)
+                        // an own post the write path stored from its send receipt has no author_ref yet (A3 returns none)
+                        "UPDATE feed_posts SET body=?4, body_bytes=?5, reactions=?6, read=MAX(read, ?7), was_unread=MAX(was_unread, ?8),
+                           author_ref=CASE WHEN author_ref='' THEN ?9 ELSE author_ref END
                          WHERE hub_id=?1 AND slug=?2 AND id=?3",
-                        params![hub_id, slug, p.id, p.body, p.body_bytes.map(|b| b as i64), reactions, read, was_unread],
+                        params![hub_id, slug, p.id, p.body, p.body_bytes.map(|b| b as i64), reactions, read, was_unread, p.author_ref],
                     )?;
                 }
                 for (i, f) in p.files.iter().enumerate() {
