@@ -925,8 +925,18 @@ impl Engine {
     /// window's life; one that changes later (a hub connects, the feed goes)
     /// emits `feed_refs`. Never creates a feed or connects to a hub.
     pub async fn feed_refs(&self, refs: &[(String, Option<String>)]) -> Result<Vec<FeedRef>> {
-        let _ = refs;
-        Err(not_built("hc_feed_refs"))
+        let mut out = Vec::with_capacity(refs.len());
+        for (mention, via) in refs {
+            let k = (mention.clone(), via.clone());
+            if let Some(r) = self.feed_refs.lock().unwrap().get(&k).cloned() {
+                out.push(r);
+                continue;
+            }
+            let r = self.resolve_ref(mention, via.as_deref()).await?;
+            self.feed_refs.lock().unwrap().insert(k, r.clone());
+            out.push(r);
+        }
+        Ok(out)
     }
 
     async fn resolve_ref(&self, mention: &str, via: Option<&str>) -> Result<FeedRef> {
@@ -1214,8 +1224,17 @@ pub struct FeedRef {
 /// `/`, then a slug (K18; the shared fixture's `parse` rows): the hub part
 /// and the slug, or None when the whole string isn't one mention.
 pub(crate) fn parse_feed_mention(s: &str) -> Option<(Option<String>, String)> {
-    let _ = s;
-    None
+    let rest = s.strip_prefix("@feed:")?;
+    let (part, slug) = match rest.split_once('/') {
+        Some((p, slug)) => {
+            if !(8..=32).contains(&p.len()) || !p.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+                return None;
+            }
+            (Some(p.to_owned()), slug)
+        }
+        None => (None, rest),
+    };
+    crate::chat::valid_thread(slug).then(|| (part, slug.to_owned()))
 }
 
 /// The reader's hubs a mention may name (the shared fixture's `resolve`
