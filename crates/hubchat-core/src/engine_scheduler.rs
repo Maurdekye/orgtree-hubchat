@@ -169,6 +169,8 @@ impl Engine {
         } else if let Some(lid) = key.strip_prefix("download:") {
             self.transfers.lock().unwrap().remove(lid);
             let _ = self.store.download_worker_failed(lid);
+        } else if let Some(lid) = key.strip_prefix("feed-dl:") {
+            self.feed_download_worker_failed(lid);
         }
         self.host.file_work_changed();
     }

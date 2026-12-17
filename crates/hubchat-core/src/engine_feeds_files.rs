@@ -24,6 +24,9 @@ use crate::media::{media_type, span, MediaAnswer, MediaMeta, Ranged, MEDIA_CHUNK
 use crate::store::{feed_key, FeedDownloadJob, FeedPreviewInfo};
 use crate::{Error, Result};
 
+/// What a download whose bytes don't match their digest says (the chat's words).
+const DAMAGED: &str = "The downloaded file was damaged. Download it again.";
+
 impl Engine {
     /// `feedBody`: the whole text of a post (P1). A long post's is fetched once
     /// from the hub and kept; it marks nothing read.
@@ -104,7 +107,7 @@ impl Engine {
                 return true;
             }
             let key = format!("feed-dl:{}", j.local_id);
-            if active.values().any(|v| v == &key) {
+            if active.values().any(|v| v == &key) || self.transfers.lock().unwrap().contains_key(&j.local_id) {
                 continue;
             }
             let Ok(Some(route)) = self.feed_route(&j.hub_id) else { continue };
@@ -122,8 +125,15 @@ impl Engine {
     }
 
     /// One download: resume the partial, check the digest, publish, record.
-    pub(crate) async fn run_feed_download(&self, job: FeedDownloadJob, (_, client, _): (String, HubClient, u64)) -> Result<()> {
+    pub(crate) async fn run_feed_download(&self, mut job: FeedDownloadJob, (_, client, _): (String, HubClient, u64)) -> Result<()> {
         let Some(attempt) = self.store().feed_download_begin(&job.local_id)? else { return Ok(()) };
+        // mail's rule: progress more than a day old starts over, and its
+        // partial goes back to the disk through the sweeper
+        let fresh = std::path::Path::new(&job.partial).with_file_name(format!("{}.part", uuid::Uuid::new_v4().simple()));
+        if self.store().feed_download_restart_if_old(&job.local_id, attempt, &fresh.to_string_lossy(), unix_ms() as i64)? {
+            job.partial = fresh.to_string_lossy().into_owned();
+            job.confirmed = 0;
+        }
         let key = feed_key(&job.hub_id, &job.slug);
         let cancel = CancelFlag::default();
         self.transfers.lock().unwrap().insert(job.local_id.clone(), cancel.clone());
@@ -161,23 +171,30 @@ impl Engine {
                 let _ = crate::rt::fs::remove_file(&partial).await;
                 None
             }
-            Ok(Ok(d)) => {
-                let digest = file_sha256(&partial).await?;
-                if digest != d.sha256 || job.sha256.as_deref().is_some_and(|s| s != digest) {
-                    // damaged bytes are never published or resumed: from zero next time
+            Ok(Ok(d)) => match file_sha256(&partial).await {
+                Err(e) => Some(e.to_string()),
+                Ok(digest) if digest != d.sha256 || job.sha256.as_deref().is_some_and(|s| s != digest) => {
+                    // damaged bytes are never published or resumed, and not
+                    // fetched again by themselves: the chat's words and rule
                     let _ = crate::rt::fs::remove_file(&partial).await;
-                    self.store().feed_download_saved(&job.local_id, attempt, 0)?;
-                    Some("The downloaded file was damaged; it is fetched again.".to_string())
-                } else {
-                    match self.publish_feed_file(&job, &partial, &digest).await {
-                        Ok(path) => {
-                            self.store().feed_download_done(&job.local_id, attempt, &path)?;
-                            None
-                        }
-                        Err(e) => Some(e.to_string()),
+                    if self.store().feed_download_ended(&job.local_id, attempt, "failed", DAMAGED)? {
+                        self.feed_failure_noted(&job.hub_id, &job.slug, &job.post_id, DAMAGED, true)?;
                     }
+                    None
                 }
-            }
+                Ok(_) if !self.store().feed_download_current(&job.local_id, attempt)? => {
+                    // the post was withdrawn (or the job cancelled) meanwhile
+                    let _ = crate::rt::fs::remove_file(&partial).await;
+                    None
+                }
+                Ok(digest) => match self.publish_feed_file(&job, &partial, &digest).await {
+                    Ok((path, export)) => {
+                        self.store().feed_download_done(&job.local_id, attempt, &path, export.as_deref())?;
+                        None
+                    }
+                    Err(e) => Some(e.to_string()),
+                },
+            },
         };
         if let Some(why) = retry_later {
             self.store().feed_download_later(&job.local_id, attempt, unix_ms() as i64, &why)?;
@@ -186,23 +203,37 @@ impl Engine {
         Ok(())
     }
 
-    /// Hand a checked file over: the platform publishes it (Android), or it is
-    /// moved to a free name where downloads go.
-    async fn publish_feed_file(&self, job: &FeedDownloadJob, partial: &std::path::Path, digest: &str) -> Result<String> {
+    /// Hand a checked file over: the platform publishes it (Android: also its
+    /// publish key, whose receipt is committed afterwards), or it is moved to
+    /// a free name where downloads go.
+    async fn publish_feed_file(&self, job: &FeedDownloadJob, partial: &std::path::Path, digest: &str) -> Result<(String, Option<String>)> {
         let host = self.host.clone();
         let key = format!("{}-{}{}", job.local_id, digest, job.copy_key);
-        let (path, name) = (partial.to_path_buf(), job.name.clone());
-        let published = crate::rt::task::spawn_blocking(move || host.publish_download(&key, &path, &name))
+        let (path, name, k) = (partial.to_path_buf(), job.name.clone(), key.clone());
+        let published = crate::rt::task::spawn_blocking(move || host.publish_download(&k, &path, &name))
             .await
             .map_err(|e| Error::Invalid(format!("saving the file stopped ({e})")))??;
         if let Some(uri) = published {
             let _ = crate::rt::fs::remove_file(partial).await;
-            return Ok(uri);
+            return Ok((uri, Some(key)));
         }
         let dest = std::path::PathBuf::from(&job.destination);
         let dest = if crate::rt::fs::metadata(&dest).await.is_ok() { super::super::unique_path(&self.host.download_dir(), &job.name) } else { dest };
         crate::rt::fs::rename(partial, &dest).await?;
-        Ok(dest.to_string_lossy().into_owned())
+        Ok((dest.to_string_lossy().into_owned(), None))
+    }
+
+    /// The sender loop reaped a feed download's worker that panicked: the
+    /// download fails (the chat's words) and owes its failed-file notice.
+    pub(crate) fn feed_download_worker_failed(&self, local_id: &str) {
+        self.transfers.lock().unwrap().remove(local_id);
+        let job = self.store().feed_download_job(local_id).ok().flatten();
+        if matches!(self.store().feed_download_worker_failed(local_id), Ok(true)) {
+            if let Some(j) = job {
+                let _ = self.feed_failure_noted(&j.hub_id, &j.slug, &j.post_id, "Transfer worker stopped unexpectedly; retry", true);
+                self.host.event(Event::Feed { key: feed_key(&j.hub_id, &j.slug), full: false });
+            }
+        }
     }
 
     /// Where a feed file is on this device, and its name, for the shells' open

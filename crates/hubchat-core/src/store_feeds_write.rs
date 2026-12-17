@@ -1005,12 +1005,14 @@ impl Store {
         got.map_err(|why| Error::Invalid(why.into()))
     }
 
-    /// Downloads due now.
+    /// Downloads due now: queued, or left `running` by a worker that ended
+    /// without settling it (the process ended, the task panicked), as the
+    /// chat's queue takes them. The launcher skips one with a live worker.
     pub(crate) fn feed_downloads_due(&self, now_ms: i64) -> Result<Vec<FeedDownloadJob>> {
         self.with(|c| {
             let mut q = c.prepare(&format!(
                 "SELECT {JOB_COLS} FROM feed_download_jobs j JOIN feed_files f ON f.local_id=j.local_id
-                  WHERE j.state='queued' AND j.retry_at<=? ORDER BY j.retry_at, j.local_id LIMIT 16"
+                  WHERE j.state IN ('queued','running') AND j.retry_at<=? ORDER BY j.retry_at, j.local_id LIMIT 16"
             ))?;
             let rows = q.query_map([now_ms], job_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
             Ok(rows)
@@ -1025,14 +1027,59 @@ impl Store {
         })
     }
 
-    /// A download starts: its attempt number, or None when it isn't queued.
+    /// A download starts (again, after a worker that died): its attempt
+    /// number, or None when it is neither queued nor left running.
     pub(crate) fn feed_download_begin(&self, local_id: &str) -> Result<Option<i64>> {
         self.with(|c| {
             let tx = c.transaction()?;
-            let n = tx.execute("UPDATE feed_download_jobs SET state='running', attempt=attempt+1, error=NULL WHERE local_id=? AND state='queued'", [local_id])?;
+            let n = tx.execute("UPDATE feed_download_jobs SET state='running', attempt=attempt+1, error=NULL WHERE local_id=? AND state IN ('queued','running')", [local_id])?;
             let a = if n > 0 { Some(tx.query_row("SELECT attempt FROM feed_download_jobs WHERE local_id=?", [local_id], |r| r.get(0))?) } else { None };
             tx.commit()?;
             Ok(a)
+        })
+    }
+
+    /// Mail's rule (`expire_download_partial`): progress saved more than a day
+    /// ago starts over in a new partial; the old one goes to the download
+    /// sweeper (trigger `feed_download_partial_replaced`). True when it did.
+    pub(crate) fn feed_download_restart_if_old(&self, local_id: &str, attempt: i64, new_partial: &str, now_ms: i64) -> Result<bool> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE feed_download_jobs SET partial=?3, confirmed=0, updated_ms=?4, error='Starting over: the earlier progress was more than a day old.'
+                  WHERE local_id=?1 AND attempt=?2 AND state='running' AND updated_ms<=?4-86400000",
+                params![local_id, attempt, new_partial, now_ms],
+            )
+            .map(|n| n > 0)
+        })
+    }
+
+    /// A worker ended without settling its download (a panic): it fails with
+    /// the chat's words and can be retried. True when it was still running.
+    pub(crate) fn feed_download_worker_failed(&self, local_id: &str) -> Result<bool> {
+        self.with(|c| {
+            let tx = c.transaction()?;
+            let n = tx.execute(
+                "UPDATE feed_download_jobs SET state='failed', error='Transfer worker stopped unexpectedly; retry' WHERE local_id=? AND state='running'",
+                [local_id],
+            )?;
+            if n > 0 {
+                tx.execute("UPDATE feed_files SET state='failed', error='Transfer worker stopped unexpectedly; retry' WHERE local_id=?", [local_id])?;
+            }
+            tx.commit()?;
+            Ok(n > 0)
+        })
+    }
+
+    /// Whether a finished download may still be published: it is this
+    /// attempt's, still running, and its file row is still here (a post
+    /// withdrawn meanwhile takes both away).
+    pub(crate) fn feed_download_current(&self, local_id: &str, attempt: i64) -> Result<bool> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM feed_download_jobs j JOIN feed_files f ON f.local_id=j.local_id WHERE j.local_id=? AND j.attempt=? AND j.state='running')",
+                params![local_id, attempt],
+                |r| r.get(0),
+            )
         })
     }
 
@@ -1076,8 +1123,10 @@ impl Store {
     }
 
     /// The file is saved where the user finds it (a path, or on Android the
-    /// platform's own place for it).
-    pub(crate) fn feed_download_done(&self, local_id: &str, attempt: i64, path: &str) -> Result<bool> {
+    /// platform's own place for it). `export`: the platform's publish key,
+    /// whose receipt the chat's export sweeper commits (`export_cleanup`,
+    /// with no bytes of ours to delete).
+    pub(crate) fn feed_download_done(&self, local_id: &str, attempt: i64, path: &str, export: Option<&str>) -> Result<bool> {
         self.with(|c| {
             let tx = c.transaction()?;
             let n = tx.execute(
@@ -1086,6 +1135,9 @@ impl Store {
             )?;
             if n > 0 {
                 tx.execute("UPDATE feed_files SET state='done', local_path=?2, error=NULL WHERE local_id=?1", params![local_id, path])?;
+                if let Some(key) = export {
+                    tx.execute("INSERT OR IGNORE INTO export_cleanup(key, source, local_id) VALUES(?1, '', ?2)", params![key, local_id])?;
+                }
             }
             tx.commit()?;
             Ok(n > 0)
