@@ -149,7 +149,7 @@ test("a click on a chip whose feed was removed meanwhile says so, in the core's 
   const { feedOpenFailText } = await import("../src/lib/feedRefs.ts") as unknown as { feedOpenFailText: (r: { result: string; reason?: string }) => string };
   assert.equal((FEED_REASONS as Record<string, string>).gone, "This feed was removed by the hub's operator.");
   assert.equal(feedOpenFailText({ result: "gone" }), "This feed was removed by the hub's operator.", "not the missing words");
-  assert.equal(feedOpenFailText({ result: "missing" }), FEED_REASONS.missing);
+  assert.equal(feedOpenFailText({ result: "missing" }), "No feed with that name on your hubs.", "a toast's sentence");
   assert.equal(feedOpenFailText({ result: "unavailable", reason: "The hub is offline." }), "The hub is offline.");
 });
 

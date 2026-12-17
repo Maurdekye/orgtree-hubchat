@@ -84,10 +84,17 @@ export const FEED_REASONS = {
   gone: "This feed was removed by the hub's operator.",
 } as const;
 
-/** What a click on a chip says when its feed doesn't open after all (`openFeed`'s answer): removed meanwhile, the hub's
- *  reason, or not there. */
+/** A reason as a toast says it: a sentence, as a contact's (a capital, a full stop); the hover keeps the words as
+ *  they are. */
+export function feedToastText(reason: string): string {
+  const s = reason.trim();
+  return s && s[0]!.toUpperCase() + s.slice(1) + (/[.!?…]$/.test(s) ? "" : ".");
+}
+
+/** What a click on a chip says, as a toast, when its feed doesn't open after all (`openFeed`'s answer): removed
+ *  meanwhile, the hub's reason, or not there. */
 export function feedOpenFailText(res: { result: "missing" } | { result: "gone" } | { result: "unavailable"; reason: string }): string {
-  return res.result === "gone" ? FEED_REASONS.gone : res.result === "unavailable" ? res.reason : FEED_REASONS.missing;
+  return feedToastText(res.result === "gone" ? FEED_REASONS.gone : res.result === "unavailable" ? res.reason : FEED_REASONS.missing);
 }
 
 /** What the core says about a mention (B1's `FeedRef` in api.ts, the fields a chip reads). */

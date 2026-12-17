@@ -13,7 +13,7 @@
 import { useEffect, useLayoutEffect, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { api, type FeedRef } from "../api";
-import { feedChipView, feedOpenFailText, parseFeedToken } from "../lib/feedRefs";
+import { feedChipView, feedOpenFailText, feedToastText, parseFeedToken } from "../lib/feedRefs";
 import { initials } from "../lib/format";
 import type { MenuEntry } from "../lib/ctxmenu";
 import { useFeedPicture } from "../lib/pictures";
@@ -121,7 +121,7 @@ export function useFeedMentionMarks(root: RefObject<HTMLElement | null>, via: st
  *  a toast (the hover says it on desktop). */
 export function openFeedChip(chip: HTMLElement, onOpenFeed: ((key: string) => void) | undefined, android: boolean, toast: (text: string) => void): void {
   const { fhub, fslug } = chip.dataset;
-  if (!fhub || !fslug) { if (android && chip.title) toast(chip.title); return; }
+  if (!fhub || !fslug) { if (android && chip.title) toast(feedToastText(chip.title)); return; }
   void api.openFeed(fhub, fslug).then((res) => {
     if (res.result === "opened") onOpenFeed?.(res.feed.key);
     else toast(feedOpenFailText(res));
