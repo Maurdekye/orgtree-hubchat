@@ -3002,6 +3002,134 @@ mod open_tests {
         e.shutdown();
     }
 
+    // ---- K54: no subscription, no alert, also just after an unsubscribe
+
+    /// A hub that answers each connection in its own task, so a held answer
+    /// doesn't stop the next request. Each request takes the next answer
+    /// queued for its path (500 once they run out); an answer marked held
+    /// waits for `release`. Every request line is recorded.
+    #[allow(clippy::type_complexity)]
+    async fn held_hub(
+        routes: Vec<(&'static str, Vec<(serde_json::Value, bool)>)>,
+    ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>, std::sync::Arc<tokio::sync::Notify>, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let release = std::sync::Arc::new(tokio::sync::Notify::new());
+        type Queue = Vec<(&'static str, std::collections::VecDeque<(serde_json::Value, bool)>)>;
+        let routes: std::sync::Arc<std::sync::Mutex<Queue>> = std::sync::Arc::new(std::sync::Mutex::new(routes.into_iter().map(|(p, a)| (p, a.into())).collect()));
+        let (log, gate) = (seen.clone(), release.clone());
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = l.accept().await else { return };
+                let (log, gate, routes) = (log.clone(), gate.clone(), routes.clone());
+                tokio::spawn(async move {
+                    let mut bytes = Vec::new();
+                    let mut buf = [0u8; 8192];
+                    let split = loop {
+                        let Ok(n) = sock.read(&mut buf).await else { return };
+                        if n == 0 {
+                            return;
+                        }
+                        bytes.extend_from_slice(&buf[..n]);
+                        if let Some(at) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break at + 4;
+                        }
+                    };
+                    let head = String::from_utf8_lossy(&bytes[..split]).to_string();
+                    let len = head.to_ascii_lowercase().lines().find_map(|l| l.strip_prefix("content-length:").map(|n| n.trim().parse::<usize>().unwrap())).unwrap_or(0);
+                    while bytes.len() < split + len {
+                        let Ok(n) = sock.read(&mut buf).await else { return };
+                        if n == 0 {
+                            return;
+                        }
+                        bytes.extend_from_slice(&buf[..n]);
+                    }
+                    let line = head.lines().next().unwrap_or_default().to_owned();
+                    let path = line.split(' ').nth(1).unwrap_or_default().split('?').next().unwrap_or_default().to_owned();
+                    let answer = routes.lock().unwrap().iter_mut().find(|(p, _)| path == *p).and_then(|(_, q)| q.pop_front());
+                    log.lock().unwrap().push(line);
+                    let (status, data) = match answer {
+                        Some((a, held)) => {
+                            if held {
+                                gate.notified().await;
+                            }
+                            (200, a.to_string())
+                        }
+                        None => (500, json!({ "code": "internal", "detail": "no answer queued" }).to_string()),
+                    };
+                    let _ = sock
+                        .write_all(format!("HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", data.len(), data).as_bytes())
+                        .await;
+                });
+            }
+        });
+        (url, seen, release, handle)
+    }
+
+    fn unsubscribed_answer() -> serde_json::Value {
+        json!({ "feed_id": "build", "mode": "off", "listed": true, "rev": "3", "duplicate": false })
+    }
+
+    /// K54 ("what was queued before must not alert after"): a delivery page
+    /// asked for while subscribed, whose answer comes after the unsubscribe's
+    /// answer was kept, alerts nothing and writes no cursor of the gone
+    /// subscription back onto the row.
+    #[tokio::test]
+    async fn a_delivery_page_heard_after_the_unsubscribes_answer_alerts_nothing_and_keeps_no_cursor() {
+        let (e, host) = rec_engine();
+        let (url, seen, release, server) = held_hub(vec![
+            ("/api/feeds/delivery", vec![(delivery_page(json!([delivered_change(5)]), "M1"), true)]),
+            ("/api/feeds/state", vec![(unsubscribed_answer(), false)]),
+        ])
+        .await;
+        attach_hub(&e, &url, true);
+        let key = subscribed(&e, &url, &[]);
+        let meanwhile = async {
+            wait_until("the delivery request in flight", || asked(&seen, "POST /api/feeds/delivery ") == 1, || format!("{:?}", seen.lock().unwrap())).await;
+            e.feed_unsubscribe(&key).await.unwrap();
+            assert_eq!(e.feeds().unwrap()[0].state, "inspecting", "the unsubscribe's answer is kept");
+            release.notify_one();
+        };
+        let (drained, ()) = tokio::join!(e.drain_feed(ID, "build", false), meanwhile);
+        drained.unwrap();
+        assert!(incoming(&host).is_empty(), "K54: the page of a gone subscription alerts nothing: {:?}", incoming(&host));
+        let w = e.store.feed_window(ID, "build", &e.me().address()).unwrap().unwrap();
+        assert_eq!((w.subscribed, w.delivery_cursor.as_deref()), (false, None), "no cursor of the gone subscription is written back");
+        server.abort();
+        e.shutdown();
+    }
+
+    /// K54: a page heard while subscribed whose alert is still owed when the
+    /// unsubscribe's answer is kept (here the drain waits on its resolve for
+    /// a name change) alerts nothing: the alert goes only to a feed that is
+    /// subscribed when it is said.
+    #[tokio::test]
+    async fn an_alert_owed_when_the_unsubscribes_answer_is_kept_is_not_said() {
+        let (e, host) = rec_engine();
+        let (url, seen, release, server) = held_hub(vec![
+            ("/api/feeds/delivery", vec![(delivery_page(json!([delivered_change(5), { "type": "name", "at": "2026-12-17T11:20:00Z" }]), "M1"), false)]),
+            ("/api/feeds/resolve", vec![(head(true, "off", "3", "5"), true)]),
+            ("/api/feeds/state", vec![(unsubscribed_answer(), false)]),
+        ])
+        .await;
+        attach_hub(&e, &url, true);
+        let key = subscribed(&e, &url, &[]);
+        let meanwhile = async {
+            wait_until("the drain's resolve in flight", || asked(&seen, "GET /api/feeds/resolve?") == 1, || format!("{:?}", seen.lock().unwrap())).await;
+            e.feed_unsubscribe(&key).await.unwrap();
+            release.notify_one();
+        };
+        let (drained, ()) = tokio::join!(e.drain_feed(ID, "build", false), meanwhile);
+        drained.unwrap();
+        let ids: Vec<String> = e.store.feed_posts(ID, "build", &e.me().address()).unwrap().into_iter().map(|p| p.id).collect();
+        assert_eq!(ids, ["p5"], "the page came while subscribed: its post is kept");
+        assert!(incoming(&host).is_empty(), "K54: no alert for a feed that isn't subscribed when it is said: {:?}", incoming(&host));
+        server.abort();
+        e.shutdown();
+    }
+
     /// A6 and K45: `refresh` (what this reader sees changed) starts delivery
     /// again as a rebuild, reconciled at its end.
     #[tokio::test]

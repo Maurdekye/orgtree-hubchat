@@ -2339,6 +2339,32 @@ mod tests {
         assert!(s.hear_delivery_page(ID, "build", &delivery(serde_json::json!([change_post(4, ORG)]), "M10", false, false), ME).unwrap().alerts.is_empty());
     }
 
+    /// K54 ("what was queued before must not alert after"): a delivery page
+    /// asked for under a subscription and heard after the unsubscribe's answer
+    /// belongs to a subscription that is gone (the hub would answer it 409,
+    /// K4). It alerts nothing, writes no cursor back and leaves the row as the
+    /// unsubscribe left it; a reset page for it starts no rebuild.
+    #[test]
+    fn a_delivery_page_heard_after_the_unsubscribe_alerts_nothing_and_leaves_the_row_as_it_is() {
+        let s = store();
+        s.hear_feed(HUB, ID, &feed("build", "subscribe", true)).unwrap();
+        let first = s.hear_delivery_page(ID, "build", &delivery(serde_json::json!([change_post(4, ORG)]), "M1", false, false), ME).unwrap();
+        assert_eq!(first.alerts.len(), 1, "subscribed: a new post may notify");
+        s.heard_feed_state(ID, "build", false, true, "3").unwrap();
+        let late = s
+            .hear_delivery_page(ID, "build", &delivery(serde_json::json!([change_post(5, ORG), { "type": "name", "at": "2026-12-17T12:00:00Z" }]), "M2", false, false), ME)
+            .unwrap();
+        assert!(late.alerts.is_empty(), "K54: nothing alerts once the subscription is gone: {:?}", late.alerts);
+        assert!(!late.changed && !late.meta && !late.pictured, "nothing of the page is heard");
+        let ids: Vec<String> = s.feed_posts(ID, "build", ME).unwrap().into_iter().map(|p| p.id).collect();
+        assert_eq!(ids, ["p4"], "the gone subscription's page stores no post");
+        let w = s.feed_window(ID, "build", ME).unwrap().unwrap();
+        assert_eq!((w.subscribed, w.delivery_cursor.as_deref()), (false, None), "no cursor of the gone subscription is written back");
+        let reset = s.hear_delivery_page(ID, "build", &delivery(serde_json::json!([]), "M3", false, true), ME).unwrap();
+        assert!(!reset.reset, "a reset page of the gone subscription starts no rebuild");
+        assert_eq!(s.feed_window(ID, "build", ME).unwrap().unwrap().delivery_cursor, None);
+    }
+
     /// K52 (lead m8411c82491c9): a created feed's `list` key is owed inside
     /// the caller's transaction (a rollback takes it away), in `feed_op`'s
     /// form and by its rule: the same arguments keep their key, other `list`
