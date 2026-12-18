@@ -95,10 +95,18 @@ impl Engine {
             // the change carries only when; the picture itself is fetched (E2E fault 2)
             self.spawn_owed_feed_pictures(hub_id, vec![slug.to_owned()]);
         }
-        if let Some(last) = alerts.last() {
+        // K54: an alert is said only to a feed that is subscribed when it is
+        // said. A page heard while subscribed can wait here for later pages or
+        // the resolve above while an unsubscribe is answered; its alert then
+        // goes unsaid. Looked at once more after it is said: an unsubscribe
+        // answered in between closes what was shown (the shells close a feed's
+        // notification on `Feed` when it counts nothing unread, and an
+        // unsubscribed feed counts nothing).
+        let subscribed = || self.store().feed_window(hub_id, slug, &addr).ok().flatten().is_some_and(|w| w.subscribed && !w.gone);
+        if let Some(last) = alerts.last().filter(|_| subscribed()) {
             self.host.event(Event::FeedIncoming {
-                owner: addr,
-                key,
+                owner: addr.clone(),
+                key: key.clone(),
                 post_id: last.post_id.clone(),
                 from: last.from.clone(),
                 count: alerts.len() as u64,
@@ -106,6 +114,9 @@ impl Engine {
                 quiet: false,
                 catch_up,
             });
+            if !subscribed() {
+                self.host.event(Event::Feed { key, full: false });
+            }
         }
         Ok(())
     }

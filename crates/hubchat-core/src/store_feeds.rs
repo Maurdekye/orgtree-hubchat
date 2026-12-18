@@ -1364,14 +1364,23 @@ impl Store {
         self.with(|c| {
             let tx = c.transaction()?;
             let mut did = DeliveryPut::default();
-            let Some((rebuild, start, alerted)) = tx
-                .query_row("SELECT rebuild, start, alerted_seq FROM feeds WHERE hub_id=?1 AND slug=?2", [hub_id, slug], |r| {
-                    Ok((r.get::<_, bool>(0)?, r.get::<_, Option<i64>>(1)?, r.get::<_, i64>(2)?))
+            let Some((rebuild, start, alerted, subscribed)) = tx
+                .query_row("SELECT rebuild, start, alerted_seq, mode='subscribe' FROM feeds WHERE hub_id=?1 AND slug=?2", [hub_id, slug], |r| {
+                    Ok((r.get::<_, bool>(0)?, r.get::<_, Option<i64>>(1)?, r.get::<_, i64>(2)?, r.get::<_, bool>(3)?))
                 })
                 .optional()?
             else {
                 return Ok(did);
             };
+            // K54: a page asked for under a subscription that is gone (its
+            // unsubscribe was answered while the page was on its way) is the
+            // hub's word for that subscription only, which it would now answer
+            // 409 (K4). Nothing of it is kept: no alert, no cursor, no post and
+            // no rebuild, so the row stays as the unsubscribe left it, and the
+            // window reads the range by the hub's word at its next open (K45).
+            if !subscribed {
+                return Ok(did);
+            }
             if page.reset {
                 tx.execute("UPDATE feeds SET delivery_cursor='', rebuild=1 WHERE hub_id=?1 AND slug=?2", [hub_id, slug])?;
                 tx.execute("UPDATE feed_posts SET rebuilt=0 WHERE hub_id=?1 AND slug=?2", [hub_id, slug])?;
