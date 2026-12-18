@@ -16,13 +16,13 @@ const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwA
 
 /** A mock with no waiting (every step runs at once) unless `wait` says otherwise; it records every event, the
  *  window of `watch` at each of its `feed` events, and the toasts. */
-function world(query = "", o: { watch?: string; wait?: (ms: number) => Promise<void> } = {}) {
+function world(query = "", o: { watch?: string; wait?: (ms: number) => Promise<void>; now?: () => number } = {}) {
   const events: HcEvent[] = [], toasts: string[] = [], snaps: FeedTimeline[] = [];
   const hubs = [{ url: OFFICE, name: "office", state: "connected", error: null, retry_at_ms: null, max_attachment_bytes: 1 << 30,
     features: ["v2", "threads", "thread_pictures", "reactions", "feeds"], version: "2.11.0", hub_id: MOCK_FEEDS_HUB_ID, max_feed_history: 256 } as HubStatus];
   let api: ReturnType<typeof mockFeeds>["api"] | null = null;
   const m = mockFeeds({
-    params: new URLSearchParams(query), office: OFFICE, now: () => Date.now(), me: () => ME, hubs: () => hubs,
+    params: new URLSearchParams(query), office: OFFICE, now: o.now ?? (() => Date.now()), me: () => ME, hubs: () => hubs,
     emit: (e) => { events.push(e); if (api && o.watch && e.type === "feed" && e.key === o.watch) void api.feedTimeline(o.watch).then((t) => snaps.push(t)); },
     wait: o.wait ?? (async () => {}),
     toast: (t: string) => { toasts.push(t); },
@@ -123,6 +123,59 @@ test("the first post to a feed confirmed in New chat puts it on the hub and in t
   const t = await api.feedTimeline(key);
   assert.deepEqual(t.posts.map((p) => [p.id, p.seq, p.state]), [["opp1", "1", undefined]]);
   assert.equal(t.error, null);
+});
+
+// K60: a feed confirmed in New chat and not posted to yet. The mock answers as the core does.
+const OPS = feedKey(MOCK_FEEDS_HUB_ID, "ops-notes");
+/** A world whose posts stay queued (the pipeline's first wait never ends) and whose clock the test sets. */
+function held() {
+  let t = Date.parse("2026-12-18T22:00:00.000Z");
+  const w = world("", { wait: () => new Promise<void>(() => {}), now: () => t });
+  return { ...w, at: (iso: string) => { t = Date.parse(iso); } };
+}
+
+test("K60: a pending feed's row says it is empty and has no time until a post waits", async () => {
+  const { api } = held();
+  const opened = await api.openFeed(OFFICE, "ops-notes", true, "Ops notes");
+  assert.equal(opened.result, "opened");
+  assert.ok(opened.result === "opened" && opened.feed.empty && opened.feed.sort_at === null, "openFeed's row");
+  const row = await api.feedRow(OPS);
+  assert.deepEqual([row?.pending_create, row?.empty, row?.sort_at, row?.listed], [true, true, null, false]);
+});
+
+test("K60: feeds() holds a pending feed while a post waits in it, sorted by the newest waiting post", async () => {
+  const { api, at } = held();
+  await api.openFeed(OFFICE, "ops-notes", true, "Ops notes");
+  assert.ok(!(await api.feeds()).some((f) => f.key === OPS), "not before a post waits");
+  at("2026-12-18T22:01:00.000Z");
+  await api.feedSend({ id: "k1", key: OPS, body: "First.", attachments: [] });
+  at("2026-12-18T22:02:00.000Z");
+  await api.feedSend({ id: "k2", key: OPS, body: "Second.", attachments: [] });
+  await settle();
+  const rows = (await api.feeds()).filter((f) => f.key === OPS);
+  assert.equal(rows.length, 1, "one row");
+  assert.deepEqual([rows[0].pending_create, rows[0].empty, rows[0].sort_at, rows[0].name, rows[0].listed], [true, true, "2026-12-18T22:02:00.000Z", "Ops notes", false]);
+  assert.deepEqual(await api.feedRow(OPS), rows[0], "the window's row is the list's");
+  assert.equal(rows[0].last, null, "a waiting post is in no feed's row");
+  await api.feedDiscardPost(OPS, "k2");
+  assert.equal((await api.feeds()).find((f) => f.key === OPS)?.sort_at, "2026-12-18T22:01:00.000Z", "the newest post still waiting");
+  await api.feedDiscardPost(OPS, "k1");
+  assert.ok(!(await api.feeds()).some((f) => f.key === OPS), "the list lets go with the last waiting post");
+  assert.deepEqual([(await api.feedRow(OPS))?.pending_create, (await api.feedRow(OPS))?.sort_at], [true, null], "the window keeps its row");
+});
+
+test("K60: queueing a post in a pending feed sends feeds, and so does discarding it; a listed feed's post doesn't", async () => {
+  const { api, events } = held();
+  await api.openFeed(OFFICE, "ops-notes", true, null);
+  events.length = 0;
+  await api.feedSend({ id: "k1", key: OPS, body: "First.", attachments: [] });
+  assert.ok(events.some((e) => e.type === "feeds"), "queued: " + JSON.stringify(events));
+  events.length = 0;
+  await api.feedDiscardPost(OPS, "k1");
+  assert.ok(events.some((e) => e.type === "feeds"), "discarded: " + JSON.stringify(events));
+  events.length = 0;
+  await api.feedSend({ id: "k3", key: SHOP, body: "Not new.", attachments: [] });
+  assert.ok(!events.some((e) => e.type === "feeds"), "a listed feed's queue changes no list: " + JSON.stringify(events));
 });
 
 test("?feedfailed=1 shows a failed own post in #shop-app; Retry sends it, Delete drops it; the seeded world has none", async () => {
