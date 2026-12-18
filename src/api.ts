@@ -665,6 +665,16 @@ export interface Feed {
    *  every URL of it is turned off on this device, or it isn't one of your hubs any more. Null: usable. A hub that is
    *  only not connected at the moment stays usable: sends and marks queue as in a chat. */
   unavailable: string | null;
+  /** (data model rev 7, 5b) Only mentions and replies notify: the account's choice on this feed, the same on every
+   *  device of the account. Always false while inspecting. */
+  references_only: boolean;
+  /** (rev 7, 5b) Of `unread`, the posts the hub marked as a reference for you (a `@net:` mention of your address, or a
+   *  reply to your post; K56, K57): subscribed feeds only, 0 while inspecting. Posts cached before 5b never count. The
+   *  row's badge turns normal while this is above 0 (K56 point 2). */
+  unread_references: number;
+  /** (rev 7, 5b) Why the choice can't be made on this feed's hub now (it doesn't list `feed_references`); while
+   *  `unavailable` is set, that reason. Null: it can. */
+  references_unavailable: string | null;
 }
 
 /** A file on a feed post, shaped like `Attachment` so the chat's file components can be reused. Download, open and
@@ -1108,6 +1118,10 @@ export const makeApi = ({ invoke, listen, mediaUrl }: Transport) => ({
   feedSubscribe: (key: string) => invoke<FeedLoaded>("hc_feed_subscribe", { key }),
   /** Unsubscribe; the feed stays in the list as inspected. */
   feedUnsubscribe: (key: string) => invoke<void>("hc_feed_unsubscribe", { key }),
+  /** (rev 7, 5b) The "Subscribed" menu's choice: true = "Only mentions and replies", false = "All posts". Subscribed
+   *  feeds only; refused with `references_unavailable` on a hub without the capability (nothing is sent). Then the
+   *  `feeds` and `feed` events. */
+  feedSetReferencesOnly: (key: string, on: boolean) => invoke<void>("hc_feed_set_references_only", { key, on }),
   /** "Remove from list" on all your devices (unsubscribes too: ask first when subscribed). Works on a gone feed. */
   feedRemoveFromList: (key: string) => invoke<void>("hc_feed_remove_from_list", { key }),
   /** The info panel's subscribers, a page at a time (`after`: the previous page's `next`). */

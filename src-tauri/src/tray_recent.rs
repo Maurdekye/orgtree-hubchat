@@ -83,7 +83,8 @@ pub fn sync(app: &AppHandle) {
     let loaded = core().and_then(|c| c.tray_with_identity(None, |owner| {
         let (chats, dot) = c.store.tray_overview().map_err(|e|e.to_string())?;
         let feeds = c.store.recent_feeds(owner).map_err(|e|e.to_string())?;
-        let feed_unread: u64 = feeds.iter().map(|f| f.unread).sum();
+        // 5b: the dot counts what would alert; each row keeps its number
+        let feed_unread: u64 = feeds.iter().map(|f| f.alerting).sum();
         let directory = c.store.directory().map_err(|e|e.to_string())?;
         let chats = chats.into_iter().map(|chat| {
             let contact = directory.iter().find(|d|d.address == chat.peer);

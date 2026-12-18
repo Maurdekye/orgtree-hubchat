@@ -55,7 +55,11 @@ impl Store {
                 // as the window names it (`f.name || "#" + f.slug`): the Jump List checks the name it renders
                 name: f.name.filter(|n| !n.is_empty()).unwrap_or_else(|| format!("#{}", f.slug)),
                 unread: if f.state == "subscribed" { f.unread } else { 0 },
-                alerting: if f.state == "subscribed" { f.unread } else { 0 },
+                alerting: match (f.state == "subscribed", f.references_only) {
+                    (false, _) => 0,
+                    (true, false) => f.unread,
+                    (true, true) => f.unread_references,
+                },
                 at: f.sort_at,
                 key: f.key,
             })

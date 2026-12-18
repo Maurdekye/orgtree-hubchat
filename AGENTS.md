@@ -1,6 +1,30 @@
 # Hubchat development invariants
 
 - Rules for changes: threads docs/threads.md, rich messages docs/rich-messages.md, sketches docs/sketches.md, reactions docs/reactions.md, client kinds docs/client-kinds.md, take a photo docs/take-a-photo.md, Android 17 LAN docs/android-local-network.md, secure hubs docs/secure-hubs.md.
+- 2026-12-18: "Only mentions and replies notify me" (feeds 5b, K56; Mail hub feature `feed_references`; data model
+  rev 7). The hub marks each post that references the reader (a `@net:` mention of their address or a reply to their
+  post, K57) and keeps the account's choice `references_only` per feed; delivery stays COMPLETE, so the window, its
+  counts and its paging don't change (K45, K47, K48). The core keeps the choice on `feeds.references_only` and the
+  mark on `feed_posts.reference` (migration 34; posts cached before it have no mark and never count). The choice rides
+  every head and every `state` receipt (`hear_feed`, `heard_feed_state`, part of the row signature, so a head that
+  changes only it is a change); a row that goes off never holds it. Under the choice only a post marked as a reference
+  alerts (the delivery alert rule in store_feeds.rs); the shell's numbers come from ONE rule, "unread that would
+  alert" (`Store::feed_alerting_unread`, TS `alertingUnread` in lib/feednotify.ts): it closes a shown notification
+  (core.rs), decides the tray and taskbar dot (store_tray.rs, `RecentFeed.alerting`) and Web's badge; the row keeps
+  `unread` and adds `unread_references` (the badge turns normal while above 0, K56 point 2). When the choice goes from
+  on to off (a head, a receipt, or this device's call) nothing at or below the head the hub states then may alert,
+  so posts not drained yet stay quiet (addendum 6, 5c option a). A head lifts `alerted_seq` to the head it states IN
+  THE SAME STORE TRANSACTION as the flag (`Store::hear_feed_head`; a delivery page waiting on the store's mutex must
+  not run between the two); after this device's own call or a receipt, `raise_alert_floor` lifts it to the head a
+  resolve states (if that fails, the head this device knows). `feedSetReferencesOnly` (hc_feed_set_references_only)
+  sends `state` kind `references` and is never sent to a hub whose last /healthz lacked `feed_references`
+  (`references_unavailable`: "<hub name> can't do this yet (it needs a newer Mail hub)." or the row's `unavailable`;
+  kept per saved URL beside `feeds` and forgotten with it); not subscribed here: "Subscribe to this feed first."; the
+  hub's 422 not-subscribed: resolve, then "You're not subscribed to this feed any more.". The browser mock answers it
+  (default unchanged; `?feedchoice=1` puts shop-app, with one unread reference, and build, with none, under the choice; `?feedrefs=0` drops the feature). [decided: user via
+  feeds-design rev 17, 5b-contract-addendum rev 1, K56, K57; lead m557932274f68 (rev 7 and sentence 1); verified:
+  store_feeds tests going_off_clears_the_references_choice, a_head_that_turns_the_choice_off_raises_the_floor_*, under_the_choice_a_delivery_page_alerts_only_*,
+  every_cached_post_keeps_its_mark_*, the_references_capability_*; engine_feeds 5b tests; tools/feed-web-push.test.ts]
 - 2026-12-18: The core fetches the feed pictures a device owes itself (E2E fault 2: a picture set on one device
   never reached another). The hub's feed record and its delivery carry only `picture_at`, and the window asks
   `feedPicture` only for a row that already names a revision and a sha256, so the window can't do it.

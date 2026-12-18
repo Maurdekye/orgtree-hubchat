@@ -378,7 +378,8 @@ fn feed_label(store: &Store, key: &str) -> String {
 fn feed_unread(store: &Store, key: &str) -> Option<u64> {
     let me = store.meta("identity.address").ok().flatten().unwrap_or_default();
     let (hub_id, slug) = hubchat_core::store::feed_of(key)?;
-    store.feed_unread(hub_id, slug, &me).ok()
+    // 5b: what would alert (the unread references under the choice) closes the notification
+    store.feed_alerting_unread(hub_id, slug, &me).ok()
 }
 
 /// A feed's notification (design 5.3): "<feed> · <sender>" and the text, or

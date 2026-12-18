@@ -102,10 +102,10 @@ const st: State = {
 
 function seedHubs(): HubStatus[] {
   return [
-    // feeds (Mail hub 2.11.0; ./mockFeeds): ?feeds=0 leaves them out
+    // feeds (Mail hub 2.11.0; ./mockFeeds): ?feeds=0 leaves them out; ?feedrefs=0 leaves out feed_references (5b); ?feedchoice=1 puts shop-app (one unread reference) and build (none) under the choice
     params.get("feeds") === "0"
       ? { url: OFFICE, name: "office", state: "connected", error: null, retry_at_ms: null, max_attachment_bytes: GB, features: ["v2", "threads", "thread_pictures", "reactions"], version: "2.9.0", hub_id: MOCK_FEEDS_HUB_ID }
-      : { url: OFFICE, name: "office", state: "connected", error: null, retry_at_ms: null, max_attachment_bytes: GB, features: ["v2", "threads", "thread_pictures", "reactions", "feeds"], version: "2.11.0", hub_id: MOCK_FEEDS_HUB_ID, max_feed_history: 256 },
+      : { url: OFFICE, name: "office", state: "connected", error: null, retry_at_ms: null, max_attachment_bytes: GB, features: ["v2", "threads", "thread_pictures", "reactions", "feeds", ...(params.get("feedrefs") === "0" ? [] : ["feed_references"])], version: "2.11.0", hub_id: MOCK_FEEDS_HUB_ID, max_feed_history: 256 },
     params.get("lab") === "up"
       ? { url: LAB, name: "lab", state: "connected", error: null, retry_at_ms: null, max_attachment_bytes: 25 * 1048576, features: [] }
       : { url: LAB, name: "lab", state: "disconnected", error: "connection refused (os error 10061)", retry_at_ms: now() + 14000, max_attachment_bytes: 25 * 1048576, features: [] },

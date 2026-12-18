@@ -300,6 +300,9 @@ pub enum StateAnswer {
     Stale { rev: String },
     Missing,
     Gone,
+    /// 5b (addendum 4): 422 to a call that gave `references_only: true`, which
+    /// the hub takes only while the account ends up subscribed.
+    NotSubscribed,
 }
 
 /// What a `read` came to (A3): a page, or the feed isn't there (404), was
@@ -651,6 +654,7 @@ impl crate::HubClient {
         if_rev: &str,
         off: bool,
         listed: Option<bool>,
+        references_only: Option<bool>,
     ) -> crate::Result<StateAnswer> {
         let mut body = serde_json::json!({ "feed_id": feed_id, "op": op, "if_rev": if_rev });
         if off {
@@ -659,6 +663,10 @@ impl crate::HubClient {
         if let Some(l) = listed {
             body["listed"] = l.into();
         }
+        // 5b: only to a hub that lists `feed_references` (the caller checks)
+        if let Some(r) = references_only {
+            body["references_only"] = r.into();
+        }
         let a = self.feed_request(me, hub_id, "/api/feeds/state", &[], Some(body), None).await?;
         if a.ok() {
             return a.json().map(StateAnswer::Changed);
@@ -666,6 +674,7 @@ impl crate::HubClient {
         match a.status {
             404 => return Ok(StateAnswer::Missing),
             410 => return Ok(StateAnswer::Gone),
+            422 if references_only == Some(true) => return Ok(StateAnswer::NotSubscribed),
             _ => {}
         }
         if a.status == 409 {

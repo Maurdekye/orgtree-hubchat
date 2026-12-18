@@ -37,6 +37,9 @@ interface MockFeed {
   posts: HubPost[]; read: Set<number>; inspectedAt: number | null; lastSeen: number | null;
   /** A picture set here (the seeded one is revision 1, by Maya). */
   pictureRev?: number; pictureBy?: string; pictureAt?: number;
+  /** 5b (data model rev 7): only mentions and replies notify (the account's choice), and the posts the hub marked as
+   *  a reference for you (by seq). */
+  refsOnly?: boolean; refs?: Set<number>;
 }
 /** An own post not on the hub yet (the core's feed_outbox). */
 interface OutFile { local_id: string; id: string | null; name: string; bytes: number; mime: string | null; source: string; state: string; error: string | null }
@@ -80,6 +83,8 @@ function png(text: string): string | null {
 export function mockFeeds(ctx: MockFeedsContext) {
   const { params, emit, me, office, now } = ctx;
   const on = params.get("feeds") !== "0";
+  /** 5b: ?feedchoice=1 puts shop-app (one unread reference) and build (none) under "Only mentions and replies". */
+  const choice = params.get("feedchoice") === "1";
   const ORG = "orgtree.alex.7c41d2", MAYA = "maya.e71f2b", CI = "nightly-ci.alex.8d21e0", ME = "alex.3be2c9";
   const ref = (a: string) => "r-" + a.slice(-6);
   const t0 = now();
@@ -104,7 +109,9 @@ export function mockFeeds(ctx: MockFeedsContext) {
       mk(s, 11, ORG, 40, "Order history needs the checkout API from 4f2a91c; pulling it now.", { reactions: [{ emoji: "🎉", actors: [MAYA] }] }),
     ];
     add({ slug: s, name: "Shop app", name_by: MAYA, name_at: t0 - 2 * 864e5, picture: true, subscribed: true, listed: true, gone: false,
-      posts, read: new Set([1, 2, 3, 4, 5, 6, 7, 8]), inspectedAt: t0 - 110 * 60e3, lastSeen: 8 });
+      posts, read: new Set([1, 2, 3, 4, 5, 6, 7, 8]), inspectedAt: t0 - 110 * 60e3, lastSeen: 8,
+      // 5b, ?feedchoice=1: under "Only mentions and replies", the hub marked seq 10 as a reference for you (unread)
+      ...(choice ? { refsOnly: true, refs: new Set([10]) } : {}) });
   }
   {
     const s = "release-notes";
@@ -118,7 +125,9 @@ export function mockFeeds(ctx: MockFeedsContext) {
     // unread: 353-360 (8), 333-340 (8), 41-300 (260); everything else read
     const unread = (n: number) => (n >= 353 && n <= 360) || (n >= 333 && n <= 340) || (n >= 41 && n <= 300);
     add({ slug: s, name: "Build updates", name_by: CI, name_at: t0 - 9 * 864e5, picture: false, subscribed: true, listed: true,
-      gone: params.get("feedgone") === "build", posts, read: new Set(posts.filter((p) => !unread(p.seq)).map((p) => p.seq)), inspectedAt: t0 - 864e5, lastSeen: 400 });
+      gone: params.get("feedgone") === "build", posts, read: new Set(posts.filter((p) => !unread(p.seq)).map((p) => p.seq)), inspectedAt: t0 - 864e5, lastSeen: 400,
+      // 5b, ?feedchoice=1: under the choice with no reference at all (a quiet feed)
+      ...(choice ? { refsOnly: true, refs: new Set<number>() } : {}) });
   }
   {
     const s = "design-review";
@@ -156,6 +165,13 @@ export function mockFeeds(ctx: MockFeedsContext) {
   const pictureMeta = (f: MockFeed) => !f.picture ? null : f.pictureRev
     ? { revision: f.pictureRev + "-" + f.slug, sha256: "mock-" + f.slug + "-" + f.pictureRev, width: 64, height: 64, bytes: 1024 }
     : { revision: "1-" + f.slug, sha256: "mock-" + f.slug, width: 64, height: 64, bytes: 1024 };
+  /** 5b: why the choice can't be made (the core's `references_unavailable`): the row's reason, else a hub without
+   *  `feed_references`. */
+  const refsWhy = (hub: string, unavailable: string | null): string | null => {
+    if (unavailable) return unavailable;
+    const h = ctx.hubs().find((x) => x.url === hub);
+    return h && !h.features.includes("feed_references") ? `${h.name} can't do this yet (it needs a newer Mail hub).` : null;
+  };
   const preview = (p: HubPost) => p.removed ? "" : p.body.replace(/\s+/g, " ").slice(0, 120);
 
   const feedRow = (f: MockFeed): Feed => {
@@ -174,13 +190,17 @@ export function mockFeeds(ctx: MockFeedsContext) {
       empty: f.posts.length === 0,
       mention: feedMention(MOCK_FEEDS_HUB_ID, f.slug, myHubIds()), link: feedLink(MOCK_FEEDS_HUB_ID, f.slug),
       pending_create: false, gone: f.gone, unavailable: f.gone ? null : usable(office),
+      references_only: f.subscribed && !!f.refsOnly,
+      unread_references: f.subscribed ? visible.filter((p) => unreadOf(f, p) && !!f.refs?.has(p.seq)).length : 0,
+      references_unavailable: refsWhy(office, f.gone ? null : usable(office)),
     };
   };
   const pendingRow = (key: string, hub: string): Feed => {
     const slug = feedOf(key)!.slug;
     return { key, hub, hub_id: MOCK_FEEDS_HUB_ID, slug, name: pendingName.get(key) ?? null, name_by: null, name_at: null, picture: null, picture_by: null, picture_at: null,
       state: "inspecting", listed: false, unread: 0, sort_at: null, last: null, empty: false, mention: feedMention(MOCK_FEEDS_HUB_ID, slug, myHubIds()),
-      link: feedLink(MOCK_FEEDS_HUB_ID, slug), pending_create: true, gone: false, unavailable: usable(hub) };
+      link: feedLink(MOCK_FEEDS_HUB_ID, slug), pending_create: true, gone: false, unavailable: usable(hub),
+      references_only: false, unread_references: 0, references_unavailable: refsWhy(hub, usable(hub)) };
   };
   const quoteOf = (f: MockFeed | undefined, id: string | null) => {
     if (!id) return null;
@@ -332,12 +352,13 @@ export function mockFeeds(ctx: MockFeedsContext) {
       const key = keyOf(f.slug);
       if (windows.get(key)?.loaded.size) win(key).loaded.add(p.seq);
       emit({ type: "feed", key }); emit({ type: "feeds" });
-      emit({ type: "feed_incoming", owner: me() ?? ME, key, post_id: p.id, from: p.from, count: 1, preview: preview(p), quiet: false, catch_up: false });
+      // 5b: under the choice an unmarked post alerts nothing (as the core)
+      if (!f.refsOnly) emit({ type: "feed_incoming", owner: me() ?? ME, key, post_id: p.id, from: p.from, count: 1, preview: preview(p), quiet: false, catch_up: false });
     }, 40_000);
   }
 
   const api: Pick<Api, "feeds" | "findFeeds" | "resolveFeed" | "openFeed" | "feedRefs" | "feedTimeline" | "feedOpen" | "feedLoadOlder" |
-    "feedLoadUnread" | "feedJump" | "feedShowSkipped" | "feedReveal" | "feedTrim" | "feedShown" | "feedSubscribe" | "feedUnsubscribe" |
+    "feedLoadUnread" | "feedJump" | "feedShowSkipped" | "feedReveal" | "feedTrim" | "feedShown" | "feedSubscribe" | "feedUnsubscribe" | "feedSetReferencesOnly" |
     "feedRemoveFromList" | "feedSubscribers" | "feedFiles" | "feedPicture" | "feedSend" | "feedRetry" | "feedDiscardPost" | "feedRemovePost" | "feedReact" |
     "feedSetName" | "feedSetPicture" | "feedBody" | "feedDownload" | "feedCancelTransfer" | "feedOpenFile" | "feedFilePreview" | "feedMediaUrl"> = {
     feeds: async () => on ? [...feeds.values()].filter((f) => f.listed).map(feedRow) : [],
@@ -471,12 +492,20 @@ export function mockFeeds(ctx: MockFeedsContext) {
       const r = load(key, f, unread);
       return r;
     },
-    feedUnsubscribe: async (key) => { const f = need(key); f.subscribed = false; emit({ type: "feeds" }); },
+    // going off clears the choice (as the hub and the core)
+    feedUnsubscribe: async (key) => { const f = need(key); f.subscribed = false; f.refsOnly = false; emit({ type: "feeds" }); },
+    feedSetReferencesOnly: async (key, on) => {
+      const f = need(key), row = feedRow(f);
+      if (row.references_unavailable) throw new Error(row.references_unavailable);
+      if (!f.subscribed) throw new Error("Subscribe to this feed first.");
+      if (!!f.refsOnly === on) return;
+      f.refsOnly = on; changed(key, true);
+    },
     feedRemoveFromList: async (key) => {
       if (pendingCreate.delete(key)) return;
       const slug = slugOf(key), f = slug ? feeds.get(slug) : undefined;
       if (!f) return;
-      f.subscribed = false; f.listed = false; windows.delete(key); emit({ type: "feeds" });
+      f.subscribed = false; f.refsOnly = false; f.listed = false; windows.delete(key); emit({ type: "feeds" });
     },
     feedSubscribers: async (key) => {
       const f = need(key);

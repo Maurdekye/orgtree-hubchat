@@ -14,7 +14,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use super::Engine;
-use crate::hub_feeds::{FeedReadPage, MarkAnswer, ReadAnswer, Resolved, StateAnswer, SubscribersAnswer, NEEDS_FEEDS};
+use crate::hub_feeds::{FeedReadPage, MarkAnswer, ReadAnswer, Resolved, StateAnswer, SubscribersAnswer, NEEDS_FEEDS, NEEDS_REFERENCES};
 use crate::store::Feed;
 use crate::{Error, Result};
 
@@ -36,6 +36,7 @@ pub const FEED_COMMANDS: &[(&str, &str)] = &[
     ("hc_feed_shown", "feedShown"),
     ("hc_feed_subscribe", "feedSubscribe"),
     ("hc_feed_unsubscribe", "feedUnsubscribe"),
+    ("hc_feed_set_references_only", "feedSetReferencesOnly"),
     ("hc_feed_remove_from_list", "feedRemoveFromList"),
     ("hc_feed_subscribers", "feedSubscribers"),
     ("hc_feed_files", "feedFiles"),
@@ -108,6 +109,10 @@ impl Engine {
                 self.feed_shown(text("key")?, &ids).await.map(|()| Value::Null)
             }
             "hc_feed_unsubscribe" => self.feed_unsubscribe(text("key")?).await.map(|()| Value::Null),
+            "hc_feed_set_references_only" => {
+                let on = _args.get("on").and_then(Value::as_bool).ok_or_else(|| Error::Invalid(format!("{cmd}: `on` is missing")))?;
+                self.feed_set_references_only(text("key")?, on).await.map(|()| Value::Null)
+            }
             "hc_feed_remove_from_list" => self.feed_remove_from_list(text("key")?).await.map(|()| Value::Null),
             "hc_resolve_feed" => Ok(json!(self.resolve_feed(text("hub")?, text("slug")?).await?)),
             "hc_open_feed" => {
@@ -128,6 +133,8 @@ impl Engine {
     /// m574df7c1489d: the hub's head carries only `picture_at`).
     pub(crate) fn hear_feed_head(&self, url: &str, hub_id: &str, h: &crate::hub_feeds::FeedHead) -> Result<()> {
         let was = self.subscribed_here(hub_id, &h.feed.id);
+        // 5b (addendum 6): a head that turns the choice off raises the alert
+        // floor to the head it states, inside the store's own transaction
         self.store().hear_feed_head(url, hub_id, h)?;
         self.subscription_ended(hub_id, &h.feed.id, was);
         self.spawn_owed_feed_pictures(hub_id, vec![h.feed.id.clone()]);
@@ -189,7 +196,8 @@ impl Engine {
         let mut saved = vec![];
         for h in self.store().hubs()? {
             let (hub_id, feeds, _) = self.store().hub_feeds(&h.url)?;
-            saved.push(Reach { url: h.url, name: h.name, enabled: h.enabled, hub_id, feeds });
+            let references = self.store().hub_feed_references(&h.url)?;
+            saved.push(Reach { url: h.url, name: h.name, enabled: h.enabled, hub_id, feeds, references });
         }
         Ok(saved)
     }
@@ -298,7 +306,7 @@ impl Engine {
     /// K28). The retry key is stored first (A1); a stale `if_rev` is tried
     /// once more at the hub's current revision.
     async fn list_feed(&self, client: &crate::HubClient, hub_id: &str, slug: &str, rev: String) -> Result<()> {
-        let end = self.put_feed_state(client, hub_id, slug, "list", false, Some(true), rev).await?;
+        let end = self.put_feed_state(client, hub_id, slug, "list", false, Some(true), None, rev).await?;
         self.state_end(hub_id, slug, end)
     }
 
@@ -356,22 +364,27 @@ impl Engine {
                 self.host.event(crate::engine::Event::FeedGone { key: crate::store::feed_key(hub_id, slug) });
                 Err(Error::Refused(GONE_WORDS.into()))
             }
+            StateEnd::NotSubscribed => Err(Error::Refused(NOT_SUBSCRIBED_WORDS.into())),
         }
     }
 
     /// One `state` change (K28) with its retry key stored first (A1) under
     /// `kind`; a stale `if_rev` is tried once more at the hub's revision.
     #[allow(clippy::too_many_arguments)]
-    async fn put_feed_state(&self, client: &crate::HubClient, hub_id: &str, slug: &str, kind: &str, off: bool, listed: Option<bool>, mut rev: String) -> Result<StateEnd> {
+    async fn put_feed_state(&self, client: &crate::HubClient, hub_id: &str, slug: &str, kind: &str, off: bool, listed: Option<bool>, refs: Option<bool>, mut rev: String) -> Result<StateEnd> {
         for _ in 0..2 {
             let fresh = uuid::Uuid::new_v4().simple().to_string();
-            let op = self.store().feed_op(hub_id, slug, kind, &state_args(off, listed, &rev), &fresh, &crate::engine::now())?;
-            match client.set_feed_state(self.me(), hub_id, slug, &op, &rev, off, listed).await? {
+            let op = self.store().feed_op(hub_id, slug, kind, &state_args(off, listed, refs, &rev), &fresh, &crate::engine::now())?;
+            match client.set_feed_state(self.me(), hub_id, slug, &op, &rev, off, listed, refs).await? {
                 StateAnswer::Changed(r) => {
                     let was = self.subscribed_here(hub_id, slug);
-                    self.store().heard_feed_state(hub_id, slug, r.mode == "subscribe", r.listed, &r.rev)?;
+                    let was_refs = self.store().feed_references_only(hub_id, slug).unwrap_or(false);
+                    self.store().heard_feed_state(hub_id, slug, r.mode == "subscribe", r.listed, r.references_only, &r.rev)?;
                     self.subscription_ended(hub_id, slug, was);
                     self.store().feed_op_done(&op)?;
+                    if was_refs && r.mode == "subscribe" && !r.references_only {
+                        self.references_turned_off(client, hub_id, slug).await?;
+                    }
                     return Ok(StateEnd::Changed);
                 }
                 StateAnswer::Stale { rev: now } => {
@@ -386,9 +399,29 @@ impl Engine {
                     self.store().feed_op_done(&op)?;
                     return Ok(StateEnd::Gone);
                 }
+                StateAnswer::NotSubscribed => {
+                    self.store().feed_op_done(&op)?;
+                    return Ok(StateEnd::NotSubscribed);
+                }
             }
         }
         Err(Error::Refused("This feed's state kept changing on the hub. Try again.".into()))
+    }
+
+    /// 5b (addendum 6): a receipt said the choice went from on to off. Nothing
+    /// that came before the change may alert, so the floor rises to the head
+    /// the hub states now, through one more resolve; without an answer, to
+    /// the head this device knows (the change itself is done: no error).
+    async fn references_turned_off(&self, client: &crate::HubClient, hub_id: &str, slug: &str) -> Result<()> {
+        let head = match client.resolve_feed(self.me(), hub_id, slug).await {
+            Ok(Resolved::Found(h)) => Some(h.head),
+            Ok(_) => None,
+            Err(e) => {
+                crate::diag::failure(&format!("the resolve after the choice of {} went off", crate::diag::tag("feed", &crate::store::feed_key(hub_id, slug))), &e);
+                None
+            }
+        };
+        self.store().raise_alert_floor(hub_id, slug, head)
     }
 
     /// The hub's operator removed the feed (410): a row this device has is
@@ -1246,7 +1279,7 @@ impl Engine {
             return Ok(());
         }
         let client = self.feed_client(hub_id, slug)?;
-        let end = self.put_feed_state(&client, hub_id, slug, "unsubscribe", true, None, w.rev).await?;
+        let end = self.put_feed_state(&client, hub_id, slug, "unsubscribe", true, None, None, w.rev).await?;
         self.state_end(hub_id, slug, end)?;
         self.host.event(crate::engine::Event::Feeds);
         self.host.event(crate::engine::Event::Feed { key: key.into(), full: false });
@@ -1255,8 +1288,36 @@ impl Engine {
 
     /// `feedSetReferencesOnly` (5b, data model rev 7): only mentions and
     /// replies notify, or every post again.
-    pub async fn feed_set_references_only(&self, _key: &str, _on: bool) -> Result<()> {
-        Err(Error::Refused("Feeds: feedSetReferencesOnly isn't built yet.".into()))
+    /// Never sent to a hub without `feed_references` (the row's reason); a
+    /// choice that is already the row's sends nothing (K49). A 422 because
+    /// the account went off meanwhile: the head is kept first (the row turns
+    /// inspected, K54 closes what showed), then the sentence.
+    pub async fn feed_set_references_only(&self, key: &str, on: bool) -> Result<()> {
+        let (hub_id, slug, w) = self.feed_parts(key)?;
+        let Some(row) = self.feed_row(hub_id, slug)? else {
+            return Err(Error::Refused(NOT_ON_HUBS.into()));
+        };
+        if let Some(why) = row.references_unavailable {
+            return Err(Error::Refused(why));
+        }
+        if !w.subscribed {
+            return Err(Error::Refused(SUBSCRIBE_FIRST_WORDS.into()));
+        }
+        if row.references_only == on {
+            return Ok(());
+        }
+        let client = self.feed_client(hub_id, slug)?;
+        let end = self.put_feed_state(&client, hub_id, slug, "references", false, None, Some(on), w.rev).await?;
+        if end == StateEnd::NotSubscribed {
+            if let (Resolved::Found(h), Some((url, _, _))) = (client.resolve_feed(self.me(), hub_id, slug).await?, self.feed_route(hub_id)?) {
+                self.hear_feed_head(&url, hub_id, &h)?;
+                self.host.event(crate::engine::Event::Feeds);
+            }
+        }
+        self.state_end(hub_id, slug, end)?;
+        self.host.event(crate::engine::Event::Feeds);
+        self.host.event(crate::engine::Event::Feed { key: key.into(), full: false });
+        Ok(())
     }
 
     /// `feedRemoveFromList`: out of the list on all the account's devices
@@ -1281,7 +1342,7 @@ impl Engine {
             StateEnd::Gone
         } else {
             let client = self.feed_client(hub_id, slug)?;
-            self.put_feed_state(&client, hub_id, slug, "unlist", w.subscribed, Some(false), w.rev).await?
+            self.put_feed_state(&client, hub_id, slug, "unlist", w.subscribed, Some(false), None, w.rev).await?
         };
         if end != StateEnd::Changed {
             self.store().forget_feed(hub_id, slug)?;
@@ -1301,9 +1362,11 @@ fn still_subscribed(h: &crate::hub_feeds::FeedHead, held: Option<&str>) -> bool 
 }
 
 /// The stored arguments of a `state` request (its retry key is reused only
-/// for the same ones): `[off ]listed|unlisted| <if_rev>`.
-fn state_args(off: bool, listed: Option<bool>, rev: &str) -> String {
-    format!("{}{} {rev}", if off { "off " } else { "" }, match listed { Some(true) => "listed", Some(false) => "unlisted", None => "" })
+/// for the same ones): `[off ]listed|unlisted|[ references| everything] <if_rev>`
+/// (the choice of 5b only when the call gives it, so earlier keys read the same).
+fn state_args(off: bool, listed: Option<bool>, refs: Option<bool>, rev: &str) -> String {
+    let choice = match refs { Some(true) => " references", Some(false) => " everything", None => "" };
+    format!("{}{}{choice} {rev}", if off { "off " } else { "" }, match listed { Some(true) => "listed", Some(false) => "unlisted", None => "" })
 }
 
 /// How a `state` change ended: applied, or there is no feed to change.
@@ -1312,6 +1375,8 @@ enum StateEnd {
     Changed,
     Missing,
     Gone,
+    /// 5b: the hub took no choice because the account isn't subscribed (422).
+    NotSubscribed,
 }
 
 /// A page the window loads (design 5.3: 32 posts).
@@ -1478,6 +1543,10 @@ pub struct FeedLoad {
 
 /// The window's words (the mock's, src/lib/mockFeeds.ts).
 const NOT_ON_HUBS: &str = "This feed isn't on any of your hubs.";
+/// 5b (data model rev 7): the choice on a feed this device holds as not subscribed.
+const SUBSCRIBE_FIRST_WORDS: &str = "Subscribe to this feed first.";
+/// 5b (data model rev 7): the hub took no choice because the account went off meanwhile.
+const NOT_SUBSCRIBED_WORDS: &str = "You're not subscribed to this feed any more.";
 const GONE_WORDS: &str = "This feed was removed by the hub's operator.";
 /// A feed this device has a row for that its hub doesn't have (404).
 const MISSING_WORDS: &str = "This feed isn't on its hub.";
@@ -1545,6 +1614,12 @@ fn reached(f: &mut Feed, saved: &[Reach]) {
     if !f.gone {
         f.unavailable = why;
     }
+    // 5b: the choice needs `feed_references` on the URL the row goes through;
+    // while the controls are off, that reason shows instead
+    f.references_unavailable = match &f.unavailable {
+        Some(why) => Some(why.clone()),
+        None => saved.iter().find(|h| h.url == f.hub).filter(|h| !h.references).map(|h| format!("{} {NEEDS_REFERENCES}.", hub_name(h))),
+    };
 }
 
 /// One saved URL as the feed list sees it: its name, whether it is turned on
@@ -1556,6 +1631,8 @@ pub(crate) struct Reach {
     pub enabled: bool,
     pub hub_id: Option<String>,
     pub feeds: bool,
+    /// Its last /healthz listed `feed_references` (5b).
+    pub references: bool,
 }
 
 /// Which saved URL a feed's row goes through, and why its controls are off,
@@ -1584,7 +1661,7 @@ mod tests {
     use super::*;
 
     fn reach(url: &str, enabled: bool, hub_id: Option<&str>, feeds: bool) -> Reach {
-        Reach { url: url.into(), name: format!("hub {url}"), enabled, hub_id: hub_id.map(Into::into), feeds }
+        Reach { url: url.into(), name: format!("hub {url}"), enabled, hub_id: hub_id.map(Into::into), feeds, references: false }
     }
 
     /// K20 (lead review m952d6e82d45d, 2): one hub under two saved URLs. The
@@ -3620,7 +3697,7 @@ mod open_tests {
                 continue;
             }
             let saved: Vec<Reach> = row["hubs"].as_array().unwrap().iter().enumerate()
-                .map(|(i, h)| Reach { url: format!("http://{}-{i}/", h.as_str().unwrap()), name: String::new(), enabled: true, hub_id: Some(id(h.as_str().unwrap())), feeds: true })
+                .map(|(i, h)| Reach { url: format!("http://{}-{i}/", h.as_str().unwrap()), name: String::new(), enabled: true, hub_id: Some(id(h.as_str().unwrap())), feeds: true, references: false })
                 .collect();
             let via = row["via"].as_str().map(|v| saved.iter().find(|r| r.hub_id.as_deref() == Some(id(v).as_str())).unwrap().url.clone());
             let (part, _) = parse_feed_mention(row["mention"].as_str().unwrap()).unwrap();

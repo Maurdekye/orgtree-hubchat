@@ -25,7 +25,8 @@ export interface FeedUnread {
 
 /** "Unread that would alert" (5b, data model rev 7): every unread post, or the unread references under the choice. */
 export function alertingUnread(f: FeedUnread): number {
-  return f.unread;
+  if (f.state !== "subscribed") return 0;
+  return f.references_only ? f.unread_references : f.unread;
 }
 
 const ALL = "\u0000all";
@@ -39,8 +40,9 @@ export function feedTagsToClose(prev: ReadonlyMap<string, number>, feeds: readon
   const next = new Map<string, number>();
   let all = 0;
   for (const f of feeds) {
-    next.set(f.slug, (next.get(f.slug) ?? 0) + f.unread);
-    if (f.state === "subscribed") all += f.unread;
+    // 5b: what would alert (the unread references under the choice) keeps a notification open
+    next.set(f.slug, (next.get(f.slug) ?? 0) + (f.state === "subscribed" ? alertingUnread(f) : f.unread));
+    if (f.state === "subscribed") all += alertingUnread(f);
   }
   next.set(ALL, all);
   const tags: string[] = [];

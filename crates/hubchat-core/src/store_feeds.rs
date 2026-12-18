@@ -318,13 +318,21 @@ impl Store {
 
     /// Whether a saved URL's last /healthz listed `feed_references` (5b).
     /// Returns whether the record changed.
-    pub fn set_hub_feed_references(&self, _url: &str, _on: bool) -> Result<bool> {
-        Ok(false)
+    pub fn set_hub_feed_references(&self, url: &str, on: bool) -> Result<bool> {
+        if self.hub_feed_references(url)? == on {
+            return Ok(false);
+        }
+        let key = hub_feed_references_key(url);
+        self.with(|c| match on {
+            true => c.execute("INSERT INTO meta(key,value) VALUES(?,'yes') ON CONFLICT(key) DO UPDATE SET value=excluded.value", [key]).map(|_| ()),
+            false => c.execute("DELETE FROM meta WHERE key=?", [key]).map(|_| ()),
+        })?;
+        Ok(true)
     }
 
     /// Whether a saved URL's last /healthz listed `feed_references` (5b).
-    pub fn hub_feed_references(&self, _url: &str) -> Result<bool> {
-        Ok(false)
+    pub fn hub_feed_references(&self, url: &str) -> Result<bool> {
+        Ok(self.meta(&hub_feed_references_key(url))?.is_some())
     }
 
     /// The hub id a saved URL last reported, whether it has feeds, and its cap.
@@ -343,31 +351,48 @@ impl Store {
     pub fn hear_feed(&self, url: &str, hub_id: &str, f: &HubFeed) -> Result<bool> {
         self.with(|c| {
             let tx = c.transaction()?;
-            let before = feed_row_sig(&tx, hub_id, &f.id)?;
-            tx.execute(
-                "INSERT INTO feeds(hub_id, slug, hub) VALUES(?,?,?) ON CONFLICT(hub_id, slug) DO NOTHING",
-                params![hub_id, f.id, url],
-            )?;
-            tx.execute(
-                "UPDATE feeds SET name=?3, name_by=?4, name_at=?5, picture_at=?6, gone=0 WHERE hub_id=?1 AND slug=?2",
-                params![hub_id, f.id, f.name, f.name_by, f.name_at, f.picture_at],
-            )?;
-            if let Some(s) = &f.state {
-                let subscribed = s.mode == "subscribe";
-                tx.execute(
-                    "UPDATE feeds SET mode=?3, listed=?4, rev=?5, start=?6, last_inspected_at=COALESCE(?7, last_inspected_at),
-                       last_seen_post=COALESCE(?8, last_seen_post) WHERE hub_id=?1 AND slug=?2",
-                    params![hub_id, f.id, if subscribed { "subscribe" } else { "off" }, s.listed || subscribed, s.rev, s.start.map(|v| v as i64),
-                        s.last_inspected_at, s.last_seen_post],
-                )?;
-                sweep_unlisted(&tx, hub_id, &f.id)?;
-            }
-            let after = feed_row_sig(&tx, hub_id, &f.id)?;
+            let changed = hear_feed_in(&tx, url, hub_id, f)?;
             tx.commit()?;
-            Ok(before != after)
+            Ok(changed)
         })
     }
+}
 
+/// 5b: the row says subscribed with only references notifying (no row: no).
+fn refs_only_in(c: &rusqlite::Connection, hub_id: &str, slug: &str) -> rusqlite::Result<bool> {
+    c.query_row("SELECT mode='subscribe' AND references_only=1 FROM feeds WHERE hub_id=?1 AND slug=?2", [hub_id, slug], |r| r.get(0))
+        .optional()
+        .map(|v| v.unwrap_or(false))
+}
+
+/// `hear_feed` inside the caller's transaction (5b: `hear_feed_head` writes
+/// the head and the alert floor in the same one).
+fn hear_feed_in(tx: &rusqlite::Transaction, url: &str, hub_id: &str, f: &HubFeed) -> rusqlite::Result<bool> {
+    let before = feed_row_sig(tx, hub_id, &f.id)?;
+    tx.execute(
+        "INSERT INTO feeds(hub_id, slug, hub) VALUES(?,?,?) ON CONFLICT(hub_id, slug) DO NOTHING",
+        params![hub_id, f.id, url],
+    )?;
+    tx.execute(
+        "UPDATE feeds SET name=?3, name_by=?4, name_at=?5, picture_at=?6, gone=0 WHERE hub_id=?1 AND slug=?2",
+        params![hub_id, f.id, f.name, f.name_by, f.name_at, f.picture_at],
+    )?;
+    if let Some(s) = &f.state {
+        let subscribed = s.mode == "subscribe";
+        tx.execute(
+            // 5b: a row that is off never holds the choice (a new subscription starts with every post)
+            "UPDATE feeds SET mode=?3, listed=?4, rev=?5, start=?6, last_inspected_at=COALESCE(?7, last_inspected_at),
+               last_seen_post=COALESCE(?8, last_seen_post), references_only=?9 WHERE hub_id=?1 AND slug=?2",
+            params![hub_id, f.id, if subscribed { "subscribe" } else { "off" }, s.listed || subscribed, s.rev, s.start.map(|v| v as i64),
+                s.last_inspected_at, s.last_seen_post, subscribed && s.references_only],
+        )?;
+        sweep_unlisted(tx, hub_id, &f.id)?;
+    }
+    let after = feed_row_sig(tx, hub_id, &f.id)?;
+    Ok(before != after)
+}
+
+impl Store {
     /// Every feed in this device's list (listed, or subscribed), all hubs, in
     /// key order. `me`: our own address (own posts are never unread).
     pub fn feeds(&self, me: &str) -> Result<Vec<Feed>> {
@@ -392,14 +417,31 @@ impl Store {
     /// What `resolve` told of a feed (A3): the feed with our state, as
     /// `hear_feed`, and its head H, which never goes down. A feed that is on
     /// the hub is not pending any more (K20).
+    ///
+    /// 5b (addendum 6, lead mcce5720c7b9c): a head that turns the choice off
+    /// on a row that stays subscribed raises the alert floor to the head it
+    /// states, in the same transaction as the flag, so no delivery page can
+    /// run between the two and alert what came before the change.
     pub fn hear_feed_head(&self, url: &str, hub_id: &str, h: &crate::hub_feeds::FeedHead) -> Result<()> {
-        self.hear_feed(url, hub_id, &h.feed)?;
         self.with(|c| {
-            c.execute(
+            let tx = c.transaction()?;
+            let refs_before = refs_only_in(&tx, hub_id, &h.feed.id)?;
+            hear_feed_in(&tx, url, hub_id, &h.feed)?;
+            tx.execute(
                 "UPDATE feeds SET head=MAX(COALESCE(head, 0), ?3), pending_create=0, pending_name=NULL WHERE hub_id=?1 AND slug=?2",
                 params![hub_id, h.feed.id, h.head as i64],
-            )
-            .map(|_| ())
+            )?;
+            let subscribed = tx
+                .query_row("SELECT mode='subscribe' FROM feeds WHERE hub_id=?1 AND slug=?2", [hub_id, h.feed.id.as_str()], |r| r.get::<_, bool>(0))
+                .optional()?
+                .unwrap_or(false);
+            if refs_before && subscribed && !refs_only_in(&tx, hub_id, &h.feed.id)? {
+                tx.execute(
+                    "UPDATE feeds SET alerted_seq=MAX(alerted_seq, ?3) WHERE hub_id=?1 AND slug=?2",
+                    params![hub_id, h.feed.id, h.head as i64],
+                )?;
+            }
+            tx.commit()
         })
     }
 
@@ -428,19 +470,39 @@ impl Store {
         })
     }
 
-    /// Our own state on a feed as a `state` receipt gave it (K28).
-    pub fn heard_feed_state(&self, hub_id: &str, slug: &str, subscribed: bool, listed: bool, rev: &str) -> Result<()> {
+    /// Our own state on a feed as a `state` receipt gave it (K28), with the
+    /// choice of 5b (absent on the wire means false; a row that is off never
+    /// holds it).
+    pub fn heard_feed_state(&self, hub_id: &str, slug: &str, subscribed: bool, listed: bool, references_only: bool, rev: &str) -> Result<()> {
         self.with(|c| {
             c.execute(
                 // off: delivery's cursor belonged to that subscription (K4); a later one starts afresh
-                "UPDATE feeds SET mode=?3, listed=?4, rev=?5,
+                "UPDATE feeds SET mode=?3, listed=?4, rev=?5, references_only=?6,
                    delivery_cursor=CASE WHEN ?3='off' THEN NULL ELSE delivery_cursor END,
                    delivery_rev=CASE WHEN ?3='off' THEN NULL ELSE delivery_rev END,
                    start=CASE WHEN ?3='off' THEN NULL ELSE start END
                  WHERE hub_id=?1 AND slug=?2",
-                params![hub_id, slug, if subscribed { "subscribe" } else { "off" }, listed || subscribed, rev],
+                params![hub_id, slug, if subscribed { "subscribe" } else { "off" }, listed || subscribed, rev, subscribed && references_only],
             )?;
             sweep_unlisted(c, hub_id, slug)
+        })
+    }
+
+    /// 5b: the row says subscribed with only references notifying.
+    pub fn feed_references_only(&self, hub_id: &str, slug: &str) -> Result<bool> {
+        self.with(|c| refs_only_in(c, hub_id, slug))
+    }
+
+    /// 5b (addendum 6): the choice went from on to off, so nothing at or below
+    /// `head` may alert (the head the hub stated then; None: the head this
+    /// device knows).
+    pub fn raise_alert_floor(&self, hub_id: &str, slug: &str, head: Option<u64>) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE feeds SET alerted_seq=MAX(alerted_seq, COALESCE(?3, head, 0)) WHERE hub_id=?1 AND slug=?2",
+                params![hub_id, slug, head.map(|h| h as i64)],
+            )
+            .map(|_| ())
         })
     }
 
@@ -482,7 +544,16 @@ impl Store {
     /// under `references_only` the unread references; 0 while not subscribed.
     /// It closes a shown notification and decides the tray or taskbar dot.
     pub fn feed_alerting_unread(&self, hub_id: &str, slug: &str, me: &str) -> Result<u64> {
-        self.feed_unread(hub_id, slug, me)
+        self.with(|c| {
+            c.query_row(
+                "SELECT COUNT(*) FROM feed_posts p JOIN feeds f ON f.hub_id=p.hub_id AND f.slug=p.slug
+                  WHERE p.hub_id=?1 AND p.slug=?2 AND f.mode='subscribe' AND p.read=0 AND p.removed=0 AND p.sender<>?3
+                    AND (f.references_only=0 OR p.reference=1)",
+                params![hub_id, slug, me],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|n| n as u64)
+        })
     }
 
     pub fn feed_unread(&self, hub_id: &str, slug: &str, me: &str) -> Result<u64> {
@@ -1393,9 +1464,9 @@ impl Store {
         self.with(|c| {
             let tx = c.transaction()?;
             let mut did = DeliveryPut::default();
-            let Some((rebuild, start, alerted, subscribed)) = tx
-                .query_row("SELECT rebuild, start, alerted_seq, mode='subscribe' FROM feeds WHERE hub_id=?1 AND slug=?2", [hub_id, slug], |r| {
-                    Ok((r.get::<_, bool>(0)?, r.get::<_, Option<i64>>(1)?, r.get::<_, i64>(2)?, r.get::<_, bool>(3)?))
+            let Some((rebuild, start, alerted, subscribed, refs_only)) = tx
+                .query_row("SELECT rebuild, start, alerted_seq, mode='subscribe', references_only FROM feeds WHERE hub_id=?1 AND slug=?2", [hub_id, slug], |r| {
+                    Ok((r.get::<_, bool>(0)?, r.get::<_, Option<i64>>(1)?, r.get::<_, i64>(2)?, r.get::<_, bool>(3)?, r.get::<_, bool>(4)?))
                 })
                 .optional()?
             else {
@@ -1426,7 +1497,8 @@ impl Store {
                         put_posts_in(&tx, hub_id, slug, std::slice::from_ref(post), Came::Delivery, me)?;
                         tx.execute("UPDATE feed_posts SET rebuilt=1 WHERE hub_id=?1 AND slug=?2 AND id=?3", [hub_id, slug, post.id.as_str()])?;
                         did.changed = true;
-                        if !had && post.from != me && post.seq as i64 > floor {
+                        // 5b: under the choice only a post the hub marked as a reference alerts
+                        if !had && post.from != me && post.seq as i64 > floor && (!refs_only || post.reference) {
                             top = top.max(post.seq as i64);
                             did.alerts.push(FeedAlert { post_id: post.id.clone(), from: post.from.clone(), preview: preview(&post.body), seq: post.seq });
                         }
@@ -1700,18 +1772,19 @@ fn put_posts_in(tx: &rusqlite::Transaction, hub_id: &str, slug: &str, posts: &[H
         if had.is_none() {
             did.added += 1;
             tx.execute(
-                "INSERT INTO feed_posts(hub_id, slug, id, seq, sender, author_ref, at, body, body_bytes, reply_to, reactions, read, was_unread, delivered)
-                 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO feed_posts(hub_id, slug, id, seq, sender, author_ref, at, body, body_bytes, reply_to, reactions, read, was_unread, delivered, reference)
+                 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 params![hub_id, slug, p.id, p.seq as i64, p.from, p.author_ref, p.at, p.body, p.body_bytes.map(|b| b as i64), p.reply_to,
-                    reactions, read, was_unread, came == Came::Delivery],
+                    reactions, read, was_unread, came == Came::Delivery, p.reference],
             )?;
         } else {
             tx.execute(
                 // an own post the write path stored from its send receipt has no author_ref yet (A3 returns none)
+                // 5b: the mark is the hub's word for this account, as the text is
                 "UPDATE feed_posts SET body=?4, body_bytes=?5, reactions=?6, read=MAX(read, ?7), was_unread=MAX(was_unread, ?8),
-                   author_ref=CASE WHEN author_ref='' THEN ?9 ELSE author_ref END
+                   author_ref=CASE WHEN author_ref='' THEN ?9 ELSE author_ref END, reference=?10
                  WHERE hub_id=?1 AND slug=?2 AND id=?3",
-                params![hub_id, slug, p.id, p.body, p.body_bytes.map(|b| b as i64), reactions, read, was_unread, p.author_ref],
+                params![hub_id, slug, p.id, p.body, p.body_bytes.map(|b| b as i64), reactions, read, was_unread, p.author_ref, p.reference],
             )?;
         }
         for (i, f) in p.files.iter().enumerate() {
@@ -1734,7 +1807,7 @@ fn feed_rows(c: &rusqlite::Connection, filter: &str, args: &[&str], me: &str) ->
     let ids = known_hub_ids(c)?;
     let mut q = c.prepare(&format!(
         "SELECT hub_id, slug, hub, COALESCE(name, pending_name), name_by, name_at, picture_meta, picture_by, picture_at, mode, listed, gone,
-                last_inspected_at, last_seen_post, pending_create, head
+                last_inspected_at, last_seen_post, pending_create, head, references_only
            FROM feeds f WHERE {filter}
           ORDER BY hub_id, slug"
     ))?;
@@ -1745,20 +1818,22 @@ fn feed_rows(c: &rusqlite::Connection, filter: &str, args: &[&str], me: &str) ->
                 r.get::<_, Option<String>>(4)?, r.get::<_, Option<String>>(5)?, r.get::<_, Option<String>>(6)?,
                 r.get::<_, Option<String>>(7)?, r.get::<_, Option<String>>(8)?, r.get::<_, String>(9)?, r.get::<_, bool>(10)?,
                 r.get::<_, bool>(11)?, r.get::<_, Option<String>>(12)?, r.get::<_, Option<String>>(13)?, r.get::<_, bool>(14)?, r.get::<_, Option<i64>>(15)?,
+                r.get::<_, bool>(16)?,
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut out = Vec::with_capacity(rows.len());
-    for (hub_id, slug, hub, name, name_by, name_at, pic, picture_by, picture_at, mode, listed, gone, inspected_at, seen, pending_create, head) in rows {
+    for (hub_id, slug, hub, name, name_by, name_at, pic, picture_by, picture_at, mode, listed, gone, inspected_at, seen, pending_create, head, refs_only) in rows {
         let subscribed = mode == "subscribe";
-        let unread: u64 = if subscribed {
+        // the row's number, and of it the posts the hub marked as references (5b)
+        let (unread, unread_references): (u64, u64) = if subscribed {
             c.query_row(
-                "SELECT COUNT(*) FROM feed_posts WHERE hub_id=? AND slug=? AND read=0 AND removed=0 AND sender<>?",
+                "SELECT COUNT(*), COALESCE(SUM(reference), 0) FROM feed_posts WHERE hub_id=? AND slug=? AND read=0 AND removed=0 AND sender<>?",
                 params![hub_id, slug, me],
-                |r| r.get::<_, i64>(0),
-            )? as u64
+                |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64)),
+            )?
         } else {
-            0
+            (0, 0)
         };
         // subscribed: the newest post; inspecting: the last one you saw (`?3` stands for any id when subscribed)
         let last = c
@@ -1803,8 +1878,8 @@ fn feed_rows(c: &rusqlite::Connection, filter: &str, args: &[&str], me: &str) ->
             pending_create,
             gone,
             unavailable: None,
-            references_only: false,
-            unread_references: 0,
+            references_only: subscribed && refs_only,
+            unread_references,
             references_unavailable: None,
             hub_id,
             slug,
@@ -1816,11 +1891,11 @@ fn feed_rows(c: &rusqlite::Connection, filter: &str, args: &[&str], me: &str) ->
 /// What the list shows of one feed row, to tell whether a hub's word changed it.
 fn feed_row_sig(tx: &rusqlite::Transaction, hub_id: &str, slug: &str) -> rusqlite::Result<Option<String>> {
     tx.query_row(
-        "SELECT name, name_by, name_at, picture_at, mode, listed, gone, last_inspected_at, last_seen_post FROM feeds WHERE hub_id=? AND slug=?",
+        "SELECT name, name_by, name_at, picture_at, mode, listed, gone, last_inspected_at, last_seen_post, references_only FROM feeds WHERE hub_id=? AND slug=?",
         [hub_id, slug],
         |r| {
             let mut sig = String::new();
-            for i in 0..9 {
+            for i in 0..10 {
                 sig.push_str(&format!("{:?}|", r.get_ref(i)?));
             }
             Ok(sig)
@@ -2331,7 +2406,7 @@ mod tests {
         assert_eq!(kept, ["f-saved"], "a finished local copy stays");
         assert_eq!(count(&s, "SELECT COUNT(*) FROM feed_transfer_failures WHERE post_id='p5'"), 1, "the owed notice stays");
         assert_eq!(count(&s, "SELECT COUNT(*) FROM feed_pending_reactions WHERE post_id='p5'"), 1, "the pending reaction stays");
-        s.heard_feed_state(ID, "build", false, false, "9").unwrap();
+        s.heard_feed_state(ID, "build", false, false, false, "9").unwrap();
         assert_eq!(count(&s, "SELECT COUNT(*) FROM feed_files WHERE post_id='p5'"), 0, "out of the list: the kept file row goes");
         assert_eq!(count(&s, "SELECT COUNT(*) FROM feed_pending_reactions WHERE post_id='p5'"), 0);
     }
@@ -2392,7 +2467,7 @@ mod tests {
         s.hear_feed(HUB, ID, &feed("build", "subscribe", true)).unwrap();
         let first = s.hear_delivery_page(ID, "build", &delivery(serde_json::json!([change_post(4, ORG)]), "M1", false, false), ME).unwrap();
         assert_eq!(first.alerts.len(), 1, "subscribed: a new post may notify");
-        s.heard_feed_state(ID, "build", false, true, "3").unwrap();
+        s.heard_feed_state(ID, "build", false, true, false, "3").unwrap();
         let late = s
             .hear_delivery_page(ID, "build", &delivery(serde_json::json!([change_post(5, ORG), { "type": "name", "at": "2026-12-17T12:00:00Z" }]), "M2", false, false), ME)
             .unwrap();
@@ -2426,7 +2501,7 @@ mod tests {
         assert_eq!(s.owed_lists(ID).unwrap(), [("build".to_string(), "0".to_string())], "listed at the row's rev");
         assert_eq!(s.feed_op(ID, "build", "list", "listed 0", "k2", "now").unwrap(), "k1", "feed_op finds it");
         assert_eq!(s.owe_list_for_test(ID, "build", "k3"), "k1", "the same arguments keep their key");
-        s.heard_feed_state(ID, "build", false, false, "4").unwrap();
+        s.heard_feed_state(ID, "build", false, false, false, "4").unwrap();
         assert_eq!(s.owe_list_for_test(ID, "build", "k4"), "k4", "another rev is another request");
         assert_eq!(s.owed_lists(ID).unwrap(), [("build".to_string(), "4".to_string())]);
         assert_eq!(s.feed_ops_held().unwrap(), 1, "the old key went");
@@ -2537,7 +2612,7 @@ mod tests {
         let s = store();
         s.hear_feed(HUB, ID, &refs_feed("build", "subscribe", true)).unwrap();
         assert!(s.feeds(ME).unwrap()[0].references_only);
-        s.heard_feed_state(ID, "build", false, true, "2").unwrap();
+        s.heard_feed_state(ID, "build", false, true, false, "2").unwrap();
         assert!(!s.feeds(ME).unwrap()[0].references_only, "off: no choice");
         s.hear_feed(HUB, ID, &refs_feed("build", "subscribe", false)).unwrap();
         assert!(!s.feeds(ME).unwrap()[0].references_only, "a new subscription starts with every post");
@@ -2610,7 +2685,7 @@ mod tests {
         assert_eq!(s.recent_feeds(ME).unwrap()[0].unread, 2, "the tray row keeps its number");
         s.hear_feed(HUB, ID, &refs_feed("build", "subscribe", false)).unwrap();
         assert_eq!(s.feed_alerting_unread(ID, "build", ME).unwrap(), 2, "without it: every unread post");
-        s.heard_feed_state(ID, "build", false, true, "3").unwrap();
+        s.heard_feed_state(ID, "build", false, true, false, "3").unwrap();
         let f = s.feeds(ME).unwrap().into_iter().find(|f| f.slug == "build").unwrap();
         assert_eq!((f.unread, f.unread_references), (0, 0), "inspecting counts nothing");
         assert_eq!(s.feed_alerting_unread(ID, "build", ME).unwrap(), 0);

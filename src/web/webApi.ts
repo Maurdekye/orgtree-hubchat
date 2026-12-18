@@ -15,7 +15,7 @@ import { pickFile, pickFilesToSend, pickedText, stageWebPhoto, takePhotoFile } f
 import { saveFile, saveText } from "./save";
 import { scanQr } from "./scan";
 import { serverName, suggestedHubs } from "./suggest";
-import { feedTagsToClose, type FeedUnread } from "../lib/feednotify";
+import { alertingUnread, feedTagsToClose, type FeedUnread } from "../lib/feednotify";
 import { clearWebNotifications, closeWebTags, disablePush, enablePush, pendingChat, showUnread, syncPush, takePendingChat, watchPush } from "./push";
 import { afterForgettingPush, pushOffTellsHubs } from "../lib/signOut";
 import { newerBuild } from "./update";
@@ -316,7 +316,7 @@ export async function openCore(takeOver = false): Promise<Core | null> {
       void call<FeedUnread[]>("hc_feeds").then((feeds) => {
         const r = feedTagsToClose(feedUnread, feeds, chatsUnread);
         feedUnread = r.next;
-        feedsUnread = feeds.reduce((n, f) => n + (f.state === "subscribed" ? f.unread : 0), 0);
+        feedsUnread = feeds.reduce((n, f) => n + alertingUnread(f), 0);
         void closeWebTags(r.tags);
       }, () => { /* no identity yet, or a core without feeds */ });
     }, 400);

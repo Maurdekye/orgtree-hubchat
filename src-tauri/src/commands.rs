@@ -1842,6 +1842,11 @@ pub async fn hc_feed_unsubscribe(key: String) -> R<serde_json::Value> {
 }
 
 #[tauri::command]
+pub async fn hc_feed_set_references_only(key: String, on: bool) -> R<serde_json::Value> {
+    feed_call("hc_feed_set_references_only", serde_json::json!({ "key": key, "on": on })).await
+}
+
+#[tauri::command]
 pub async fn hc_feed_remove_from_list(key: String) -> R<serde_json::Value> {
     feed_call("hc_feed_remove_from_list", serde_json::json!({ "key": key })).await
 }

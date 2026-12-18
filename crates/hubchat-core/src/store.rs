@@ -458,6 +458,12 @@ END;
        CREATE INDEX pending_thread_moves_hub ON pending_thread_moves(target_hub, state, priority, next_try_at);"#,
     // 33: feeds (Hubchat 1.9.0, Mail hub 2.11.0 feature `feeds`; store_feeds.rs)
     include_str!("feeds.sql"),
+    // 34: 5b, "only mentions and replies notify me" (K56; Mail hub feature
+    // `feed_references`): the account's choice on a feed, and each cached
+    // post's mark (a reference for this account). Posts cached before it have
+    // no mark (accepted: addendum 6, release notes).
+    "ALTER TABLE feeds ADD COLUMN references_only INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE feed_posts ADD COLUMN reference INTEGER NOT NULL DEFAULT 0;",
 ];
 
 pub struct Store {
@@ -2467,6 +2473,7 @@ fn forget_hub_sync(tx: &rusqlite::Transaction, url: &str) -> rusqlite::Result<()
         store_feeds::hub_id_key(url),
         store_feeds::hub_feeds_key(url),
         store_feeds::hub_max_feed_history_key(url),
+        store_feeds::hub_feed_references_key(url),
         store_feeds::feeds_news_key(url),
         store_feeds::feeds_news_rebuild_key(url),
     ] {
