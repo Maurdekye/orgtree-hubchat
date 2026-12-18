@@ -3394,6 +3394,8 @@ mod open_tests {
         let e = test_engine();
         let (url, hub) = mock_hub(vec![]).await;
         attach_hub(&e, &url, true);
+        // the hub's name as its /healthz gave it (add_hub's second argument is when it was added)
+        e.store.hub_ok(&url, "Office", None, "2026-12-17T10:00:00Z").unwrap();
         let key = subscribed(&e, &url, &[]);
         let words = "Office can't do this yet (it needs a newer Mail hub).";
         assert_eq!(e.feeds().unwrap()[0].references_unavailable.as_deref(), Some(words));
