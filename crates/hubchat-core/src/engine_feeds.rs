@@ -127,9 +127,30 @@ impl Engine {
     /// follows when this device owes itself one (E2E fault 2, lead
     /// m574df7c1489d: the hub's head carries only `picture_at`).
     pub(crate) fn hear_feed_head(&self, url: &str, hub_id: &str, h: &crate::hub_feeds::FeedHead) -> Result<()> {
+        let was = self.subscribed_here(hub_id, &h.feed.id);
         self.store().hear_feed_head(url, hub_id, h)?;
+        self.subscription_ended(hub_id, &h.feed.id, was);
         self.spawn_owed_feed_pictures(hub_id, vec![h.feed.id.clone()]);
         Ok(())
+    }
+
+    /// Whether this device's row says the account subscribes to the feed now
+    /// (a store error reads as no).
+    fn subscribed_here(&self, hub_id: &str, slug: &str) -> bool {
+        self.store().feed_window(hub_id, slug, &self.me().address()).ok().flatten().is_some_and(|w| w.subscribed)
+    }
+
+    /// K54 (lead m0bf119bafb3d): wherever this device learns that a
+    /// subscription ended, `Feed{key}` fires once the row says so, so the
+    /// shells close what showed (a feed's notification goes on `Feed` when it
+    /// counts nothing unread, and a feed not subscribed, or no longer here,
+    /// counts nothing). `was`: the row's word before the write. Every mode
+    /// change passes here: a head (`hear_feed_head`), a `state` receipt
+    /// (`put_feed_state`), a row forgotten (`feed_remove_from_list`).
+    fn subscription_ended(&self, hub_id: &str, slug: &str, was: bool) {
+        if was && !self.subscribed_here(hub_id, slug) {
+            self.host.event(crate::engine::Event::Feed { key: crate::store::feed_key(hub_id, slug), full: false });
+        }
     }
 
     /// The client for a feed's hub: the first saved URL (in saved order) that
@@ -347,7 +368,9 @@ impl Engine {
             let op = self.store().feed_op(hub_id, slug, kind, &state_args(off, listed, &rev), &fresh, &crate::engine::now())?;
             match client.set_feed_state(self.me(), hub_id, slug, &op, &rev, off, listed).await? {
                 StateAnswer::Changed(r) => {
+                    let was = self.subscribed_here(hub_id, slug);
                     self.store().heard_feed_state(hub_id, slug, r.mode == "subscribe", r.listed, &r.rev)?;
+                    self.subscription_ended(hub_id, slug, was);
                     self.store().feed_op_done(&op)?;
                     return Ok(StateEnd::Changed);
                 }
@@ -1256,6 +1279,8 @@ impl Engine {
         };
         if end != StateEnd::Changed {
             self.store().forget_feed(hub_id, slug)?;
+            // a receipt's own change said it in put_feed_state
+            self.subscription_ended(hub_id, slug, w.subscribed);
         }
         self.host.event(crate::engine::Event::Feeds);
         Ok(())

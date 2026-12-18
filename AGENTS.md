@@ -96,7 +96,9 @@
   alert, also just after an unsubscribe): `hear_delivery_page` keeps nothing of a page for a row that
   is no longer subscribed (no alert, cursor, post or rebuild), and `drain_feed` says its alert only to a
   feed subscribed at that moment, then fires `Feed` if an unsubscribe landed in between, so the shells
-  close what showed. Feed news rides the sync's
+  close what showed. Wherever this device learns that a subscription ended (a head, a `state` receipt,
+  a row forgotten), `Engine::subscription_ended` fires `Feed` once the row says so, with the row's
+  word from before the write: a new site that writes `mode` keeps that pair. Feed news rides the sync's
   `feeds` cursor and is acted on before the cursor moves; work that fails stays due
   (`feed_news_due`, by feed and kind) and is tried again at later sync answers on the
   reactions' ladder. A connect asks no `read_state` (a `state` hint whose `read_rev` moved does). A `list` request
