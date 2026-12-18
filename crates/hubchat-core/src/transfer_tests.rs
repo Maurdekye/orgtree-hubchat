@@ -202,7 +202,7 @@ async fn missing_source_holds_entire_message_without_network_send() {
         url.clone(),
         HubRuntime {
             client: HubClient::new(address),
-            status: HubStatus {
+            status: HubStatus { hub_id: None, max_feed_history: None,
                 url,
                 name: "mock".into(),
                 state: HubState::Connected,
@@ -889,7 +889,7 @@ async fn legacy_sender_starts_new_session_and_uploads_snapshot_after_source_chan
         url.clone(),
         HubRuntime {
             client: client.clone(),
-            status: HubStatus {
+            status: HubStatus { hub_id: None, max_feed_history: None,
                 url: url.clone(),
                 name: "mock".into(),
                 state: HubState::Connected,

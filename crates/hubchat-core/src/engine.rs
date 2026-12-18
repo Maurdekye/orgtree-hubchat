@@ -343,6 +343,11 @@ pub struct HubStatus {
     /// Structured `hub_token_*` error code while in `TokenRequired`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_error: Option<String>,
+    /// The hub's own id from /healthz (Mail hub feeds), kept per URL once it
+    /// answered (`Store::hub_feeds`); feeds name the hub by it.
+    pub hub_id: Option<String>,
+    /// The hub's `max_feed_history` (Mail hub 2.11.0); None: unknown.
+    pub max_feed_history: Option<u32>,
 }
 
 struct HubRuntime {
@@ -1365,10 +1370,12 @@ impl Engine {
             v.retain(|s| s.url != h.url);
             let supports_reactions_cached = self.store.hub_supports_reactions(&h.url).unwrap_or(false);
             let tok = self.tokens.lock().unwrap().get(&h.url).cloned();
+            let kept = self.store.hub_feeds(&h.url).unwrap_or_default();
             v.push(HubStatus { url: h.url, name: h.name, state: HubState::Disabled, error: None,
                 retry_at_ms: None, max_attachment_bytes: h.max_attachment_bytes.unwrap_or(crate::hub::LEGACY_MAX_ATTACHMENT_BYTES),
                 features: Vec::new(), version: None, answered_ms: None, waiting_since_ms: None, translation: None, clock_offset_ms: None, supports_reactions_cached,
-                secure: false, has_token: tok.is_some(), token_hint: tok.as_ref().map(crate::hub::SecretToken::hint), token_error: None });
+                secure: false, has_token: tok.is_some(), token_hint: tok.as_ref().map(crate::hub::SecretToken::hint), token_error: None,
+                hub_id: kept.0, max_feed_history: kept.2 });
         }
         v.sort_by(|a, b| a.url.cmp(&b.url));
         v
@@ -1381,6 +1388,7 @@ impl Engine {
         let saved_tok = self.tokens.lock().unwrap().get(addr.as_str()).cloned();
         let has_token = saved_tok.is_some();
         let token_hint = saved_tok.as_ref().map(crate::hub::SecretToken::hint);
+        let kept = self.store.hub_feeds(addr.as_str()).unwrap_or_default();
         let client = HubClient::new(addr.clone())
             .with_access_token(saved_tok.as_ref().map(|t| t.expose().to_owned()))
             .bind_stop(stop.clone());
@@ -1412,6 +1420,8 @@ impl Engine {
                 has_token,
                 token_hint,
                 token_error: None,
+                hub_id: kept.0,
+                max_feed_history: kept.2,
             },
             retry_now: Arc::new(Notify::new()),
             kick: Arc::new(Notify::new()),
@@ -1695,6 +1705,8 @@ impl Engine {
             s.has_token = client.has_access_token();
             s.token_hint = client.access_token_hint();
             s.token_error = None;
+            s.hub_id = health.hub_id.clone();
+            s.max_feed_history = health.max_feed_history;
         });
         self.queue_changed.notify_one();
         // Optional image requests run concurrently and are dropped with this

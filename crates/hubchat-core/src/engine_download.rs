@@ -533,7 +533,7 @@ mod tests {
             url.into(),
             HubRuntime {
                 client: HubClient::new(HubAddress::parse(url).unwrap()),
-                status: HubStatus {
+                status: HubStatus { hub_id: None, max_feed_history: None,
                     url: url.into(),
                     name: "scratch".into(),
                     state: HubState::Connected,

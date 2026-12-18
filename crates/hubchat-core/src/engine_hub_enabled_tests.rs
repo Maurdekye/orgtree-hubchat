@@ -25,7 +25,7 @@ fn attach(e: &Engine, url: &str) -> (HubClient, CancelFlag) {
     let client = HubClient::new(HubAddress::parse(url).unwrap()).bind_stop(stop.clone());
     e.hubs.lock().unwrap().insert(url.into(), HubRuntime {
         client: client.clone(), stop: stop.clone(), retry_now: Arc::new(Notify::new()), kick: Arc::new(Notify::new()), fill: Arc::new(Notify::new()),
-        status: HubStatus { url: url.into(), name: "scratch".into(), state: HubState::Connected,
+        status: HubStatus { hub_id: None, max_feed_history: None, url: url.into(), name: "scratch".into(), state: HubState::Connected,
             error: None, retry_at_ms: None, max_attachment_bytes: 1_000_000, features: vec![],
             version: None, answered_ms: None, waiting_since_ms: None, translation: None, clock_offset_ms: None, supports_reactions_cached: false, secure: false, has_token: false, token_hint: None, token_error: None },
     });

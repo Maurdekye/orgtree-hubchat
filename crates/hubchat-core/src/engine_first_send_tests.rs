@@ -141,7 +141,7 @@ fn connect(engine: &Engine, start: u64) {
         url.clone(),
         HubRuntime {
             client: HubClient::new(addr),
-            status: HubStatus {
+            status: HubStatus { hub_id: None, max_feed_history: None,
                 url,
                 name: "scratch-only".into(),
                 state: HubState::Connected,

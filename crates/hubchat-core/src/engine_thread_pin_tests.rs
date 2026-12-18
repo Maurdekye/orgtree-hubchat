@@ -276,7 +276,7 @@ fn attach_hub(e: &Engine, url: &str, name: &str, state: HubState, features: &[&s
             retry_now: Arc::new(tokio::sync::Notify::new()),
             kick: Arc::new(tokio::sync::Notify::new()),
             fill: Arc::new(tokio::sync::Notify::new()),
-            status: HubStatus {
+            status: HubStatus { hub_id: None, max_feed_history: None,
                 url: url.to_owned(),
                 name: name.to_owned(),
                 state,

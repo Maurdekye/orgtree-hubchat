@@ -455,7 +455,7 @@ fn attach(e: &Engine, base: HubClient) -> HubClient {
             retry_now: Arc::new(tokio::sync::Notify::new()),
             kick: Arc::new(tokio::sync::Notify::new()),
             fill: Arc::new(tokio::sync::Notify::new()),
-            status: super::super::HubStatus {
+            status: super::super::HubStatus { hub_id: None, max_feed_history: None,
                 url,
                 name: "feed-proof".into(),
                 state: super::super::HubState::Connected,

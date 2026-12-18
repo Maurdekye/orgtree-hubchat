@@ -835,7 +835,7 @@ mod tests {
                 retry_now: std::sync::Arc::new(tokio::sync::Notify::new()),
                 kick: std::sync::Arc::new(tokio::sync::Notify::new()),
                 fill: std::sync::Arc::new(tokio::sync::Notify::new()),
-                status: crate::engine::HubStatus {
+                status: crate::engine::HubStatus { hub_id: None, max_feed_history: None,
                     url: url.to_string(),
                     name: "tpic".into(),
                     state: HubState::Connected,
