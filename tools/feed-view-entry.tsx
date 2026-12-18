@@ -577,6 +577,15 @@ async function run() {
       const head = { feed: view()?.dataset.feed ?? null, name: text(".conv-head .name, .appbar .n .ell"), slug: text(".slug"), n2, box: ta?.placeholder ?? null };
       check("create: after Create the window is on the new feed, with its name and #slug in the header", head.feed === k && head.name === "feed test" && head.slug === "#feed-test", head);
       check("create: the pending feed has its status line and the box to send the first post", head.feed === k && !!n2 && !!ta, head);
+      if (platform === "android") {
+        // its app bar menu: Feed info and Copy mention; no Remove from list (the core does nothing for it: K20)
+        if (view()?.dataset.feed === k) document.querySelector<HTMLElement>('.appbar [aria-label="More"]')?.click();
+        await until(() => !!document.querySelector('.sheet[aria-label="Feed menu"]'), 3000);
+        const items = [...(document.querySelector('.sheet[aria-label="Feed menu"]')?.querySelectorAll<HTMLElement>(".mi") ?? [])].map((b) => b.textContent);
+        check("create: Android: the new feed's menu has Feed info and Copy mention, and no Remove from list", JSON.stringify(items) === JSON.stringify(["Feed info", "Copy mention"]), items);
+        document.querySelector<HTMLElement>(".sheet-scrim")?.click();
+        await settle();
+      }
       // the info panel: the feed's name, and the picture's Change says why it can't be changed yet (the core refuses
       // feedSetPicture on a pending feed with the same sentence; info-picture-states checks it on a listed row)
       if (view()?.dataset.feed === k) await openInfo();
@@ -602,6 +611,26 @@ async function run() {
       const after = { listed: !!r, pending: r?.pending_create ?? null, feed: view()?.dataset.feed ?? null, posted: posted(), box: !!box };
       check("create: the first post from that box creates the feed: listed, not pending, and the window stays on it with the post", after.listed && after.pending === false && after.feed === k && after.posted, after);
       return { head, after };
+    },
+    "create-info-stays": async () => {
+      // desktop: the info panel stays open across feeds; open on a listed feed while you create another, it shows the
+      // new one (its close rule compares within one feed: the new key has no row until the core answers)
+      if (platform === "android") return { skipped: "android" };
+      await open("shop-app");
+      await openInfo();
+      const k = await createFeed("info kept");
+      await sleep(300);
+      const info = document.querySelector<HTMLElement>(".feed-info")?.textContent ?? null;
+      [...(document.querySelector(".feed-info .feed-picture")?.querySelectorAll<HTMLElement>("button") ?? [])].find((x) => x.textContent === "Change")?.click();
+      await until(() => !!document.querySelector(".tpic-body"), 2000);
+      const alert = document.querySelector<HTMLElement>('.tpic-body [role="alert"]')?.textContent ?? null;
+      [...(document.querySelector(".tpic-body")?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((x) => x.textContent?.trim() === "Cancel")?.click();
+      await settle();
+      const state = { feed: view()?.dataset.feed ?? null, info: info?.slice(0, 120) ?? null, alert };
+      check("create: desktop: the info panel open on a listed feed stays open on the feed you create, with its name and the pending sentence",
+        state.feed === k && !!info?.includes("info kept") && alert === "Send the first post to create this feed, then change it.", state);
+      await closeInfo();
+      return state;
     },
     "pending-discard": async () => {
       // K20: the core lists a pending feed while its first post is queued (store_feeds.rs `feeds`); discarding that post
