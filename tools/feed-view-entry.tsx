@@ -596,6 +596,9 @@ async function run() {
       const subs = { h: subsSec?.querySelector("h4")?.textContent ?? null, note: subsSec?.querySelector("[role=status]")?.textContent ?? null,
         retry: [...(subsSec?.querySelectorAll("button") ?? [])].some((x) => x.textContent === "Retry") };
       check("create: its info panel reads 'Subscribers (0)' and 'Nobody is subscribed', with no Retry", subs.h === "Subscribers (0)" && subs.note === "Nobody is subscribed" && !subs.retry, subs);
+      // its actions (K60 "Its menu"): Copy link and Copy mention; no Remove from list (the core does nothing for it)
+      const acts = [...(document.querySelectorAll<HTMLElement>(".feed-info .feed-acts button"))].map((b) => b.textContent);
+      check("create: its info panel offers Copy link and Copy mention, and no Remove from list", JSON.stringify(acts) === JSON.stringify(["Copy link", "Copy mention"]), acts);
       const info = document.querySelector<HTMLElement>(".feed-info")?.textContent ?? null;
       [...(document.querySelector(".feed-info .feed-picture")?.querySelectorAll<HTMLElement>("button") ?? [])].find((x) => x.textContent === "Change")?.click();
       await until(() => !!document.querySelector(".tpic-body"), 2000);
