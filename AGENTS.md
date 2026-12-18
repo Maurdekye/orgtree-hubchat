@@ -75,6 +75,17 @@
   kill-on-close Job: the hub and PostgreSQL children are stopped by `Drop` on every way out of a test, but a killed
   test process can't run it. The old `tests/common` helper (a Python hub that no longer exists) skips silently: don't
   copy it. [verified: tests/feeds_real_hub.rs]
+- 2026-12-18: A window can be open on a feed your list doesn't hold (alpha.3 user bug: Create opened a blank view).
+  A feed confirmed in the create step is `pending_create` and out of `snap.feeds` until a post is queued (K20), so
+  a window that looks its feed up in the list finds nothing and draws only the "?" and the Feed chip. Take the open
+  window's row from `useFeedRow(key)` (lib/store.ts), never from `snap.feeds`: the list's row, else the core's
+  (`api.feedRow`) while it is `pending_create`, else null. It keeps the core's row and reads it again also while
+  the list holds the feed (the key, a `feed` event for it, `feeds`, `feed_gone`, `hub`, `attached`; only the newest
+  read counts), so it never answers null between the list dropping a pending feed and the core's answer: a
+  discarded first post leaves the pending window open, and a feed that exists and leaves the list reads null at
+  once and is left (FeedView's onLeave, FeedInfo's onClose). FeedView, FeedInfo and
+  Android's FeedMenu use it. [decided: lead m04f57d7f000a; verified: tools/feed-view-entry.tsx create-pending,
+  pending-discard, left-the-list]
 - 2026-12-17: The open feed (Hubchat 1.9.0, Mail hub feeds; B3). `FeedView.tsx` is a SIBLING of
   `Conversation.tsx`, not a mode of it: both take `Timeline.tsx` (the fit, the jump button, the day and divider
   rows), MessageView (a post drawn as a message through `lib/feedpost.ts`; a `feed` prop adds the sender line
