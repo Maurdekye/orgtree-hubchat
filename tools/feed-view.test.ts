@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import type { FeedPost } from "../src/api";
 import {
   feedRows, topAction, fillAction, upJump, feedTitle, feedStatusLine, feedPlaceholder, feedFilesNote,
-  dividerText, sinceText, SKIPPED_TEXT, NEAR_TOP, type FeedRow,
+  dividerText, sinceText, SKIPPED_TEXT, NEAR_TOP, type FeedRow, FEED_QUIET_LINE, subscribedMenu, subscribedPick,
 } from "../src/lib/feedview.ts";
 
 const KEY = "#96f6f426-1c2b-4d5e-9f00-7a1b2c3d4e5f/shop-app";
@@ -135,4 +135,49 @@ test("the texts of the design, word for word", () => {
 test("a feed is called by its display name, else by #slug", () => {
   assert.equal(feedTitle({ name: "Shop app", slug: "shop-app" }), "Shop app");
   assert.equal(feedTitle({ name: null, slug: "release-notes" }), "#release-notes");
+});
+
+// ---- 5b: "only mentions and replies notify me" (K56 points 2 to 4; data model revision 7)
+
+test("5b: the header's line and the badge's tooltip in \"Only mentions and replies\" mode, word for word", () => {
+  assert.equal(FEED_QUIET_LINE, "Subscribed · only mentions and replies notify");
+  assert.equal(feedStatusLine("subscribed", true), FEED_QUIET_LINE);
+  assert.equal(feedStatusLine("subscribed", false), "Subscribed");
+  assert.equal(feedStatusLine("inspecting", true), "Inspecting · no notifications", "an inspected feed is never in the mode");
+});
+
+test("5b: the Subscribed menu is All posts, Only mentions and replies, a separator, Unsubscribe; the current mode carries the check", () => {
+  assert.deepEqual(subscribedMenu({ references_only: false, references_unavailable: null }), [
+    { choice: "all", label: "All posts", icon: "check", current: true, disabled: false, title: undefined },
+    { choice: "references", label: "Only mentions and replies", icon: "at", current: false, disabled: false, title: undefined },
+    "sep",
+    { choice: "unsubscribe", label: "Unsubscribe", icon: "close", current: false, disabled: false, title: undefined },
+  ]);
+  assert.deepEqual(subscribedMenu({ references_only: true, references_unavailable: null }), [
+    { choice: "all", label: "All posts", icon: "bell", current: false, disabled: false, title: undefined },
+    { choice: "references", label: "Only mentions and replies", icon: "check", current: true, disabled: false, title: undefined },
+    "sep",
+    { choice: "unsubscribe", label: "Unsubscribe", icon: "close", current: false, disabled: false, title: undefined },
+  ]);
+  // a Feed from before revision 7 (the fields absent): every post, the choice open
+  assert.deepEqual(subscribedMenu({}).map((e) => (e === "sep" ? e : [e.choice, e.current, e.disabled])), [["all", true, false], ["references", false, false], "sep", ["unsubscribe", false, false]]);
+});
+
+test("5b: a hub without the capability shows both choices disabled with its reason; Unsubscribe still works; nothing is emulated", () => {
+  const why = "Studio can't do this yet (it needs a newer Mail hub).";
+  const m = subscribedMenu({ references_only: false, references_unavailable: why });
+  assert.deepEqual(m.map((e) => (e === "sep" ? e : [e.choice, e.current, e.disabled, e.title])), [
+    ["all", true, true, why], ["references", false, true, why], "sep", ["unsubscribe", false, false, undefined],
+  ]);
+  for (const e of m) if (e !== "sep" && e.choice !== "unsubscribe") assert.equal(subscribedPick(e), null, e.choice + ": a disabled choice calls nothing");
+});
+
+test("5b: picking the other mode sets the flag; the current mode calls nothing; Unsubscribe unsubscribes", () => {
+  const [all, refs, , unsub] = subscribedMenu({ references_only: false, references_unavailable: null }) as Exclude<ReturnType<typeof subscribedMenu>[number], "sep">[];
+  assert.equal(subscribedPick(all), null, "already every post");
+  assert.deepEqual(subscribedPick(refs), { set: true });
+  assert.equal(subscribedPick(unsub), "unsubscribe");
+  const [all2, refs2] = subscribedMenu({ references_only: true, references_unavailable: null }) as Exclude<ReturnType<typeof subscribedMenu>[number], "sep">[];
+  assert.deepEqual(subscribedPick(all2), { set: false });
+  assert.equal(subscribedPick(refs2), null, "already only mentions and replies");
 });

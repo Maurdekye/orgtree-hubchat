@@ -99,6 +99,22 @@ test("the feed on screen is in the list even before it was listed", () => {
 // ---------------------------------------------------------------- what a feed row says (lib/feedList.ts)
 import { FEED_POST_REMOVED, feedRowView } from "../src/lib/feedList.ts";
 
+// ---- 5b: a feed in "Only mentions and replies" mode looks quiet (K56 point 2; data model revision 7)
+
+test("5b: in \"Only mentions and replies\" mode the row keeps its number, grey and not bold, until an unread mention or reply is among them", () => {
+  const last = { post_id: "p1", from: BOB, preview: "Receipts done", files: 0, at: at(52), removed: false, outgoing: false };
+  const name = (a: string) => a;
+  const quiet = (o: Partial<Feed> & Record<string, unknown>) => feedRowView(feed("shop-app", { state: "subscribed", unread: 4, sort_at: at(52), last, ...o }), name).quiet;
+  assert.equal(quiet({ references_only: true, unread_references: 0 }), true, "no unread reference: quiet");
+  assert.equal(quiet({ references_only: true, unread_references: 1 }), false, "an unread mention or reply: the normal badge");
+  assert.equal(quiet({ references_only: false, unread_references: 0 }), false, "every post notifies: never quiet");
+  assert.equal(quiet({}), false, "a Feed from before revision 7: never quiet");
+  assert.equal(quiet({ state: "inspecting", references_only: true, unread_references: 0 }), false, "inspecting: no number at all, so nothing to quiet");
+  // the number stays on the row: the list's own count is unchanged by the mode
+  const q = feed("shop-app", { state: "subscribed", unread: 4, sort_at: at(52), last, ...({ references_only: true, unread_references: 0 } as Partial<Feed>) });
+  assert.equal(row(list({ feeds: [q] }).rows, q.key).unread, 4);
+});
+
 test("a feed row: name or #slug, the last post as \"sender: text\", the time; an inspected row as you left it", () => {
   const names: Record<string, string> = { [BOB]: "Bob" };
   const name = (a: string) => names[a] ?? a;
