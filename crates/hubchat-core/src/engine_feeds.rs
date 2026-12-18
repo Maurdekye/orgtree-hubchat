@@ -2814,6 +2814,183 @@ mod open_tests {
         e.shutdown();
     }
 
+    // ---- a feed's picture heard from the hub (alpha.1 end-to-end step 8)
+
+    /// A hub that answers by path: each request takes the next answer queued
+    /// for the first matching path prefix (500 once they run out), and every
+    /// request line is recorded, so a test counts what each route was asked.
+    async fn route_hub(routes: Vec<(&'static str, Vec<serde_json::Value>)>) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let log = seen.clone();
+        let mut routes: Vec<(&'static str, std::collections::VecDeque<serde_json::Value>)> = routes.into_iter().map(|(p, a)| (p, a.into())).collect();
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = l.accept().await else { return };
+                let mut bytes = Vec::new();
+                let mut buf = [0u8; 8192];
+                let split = loop {
+                    let Ok(n) = sock.read(&mut buf).await else { break None };
+                    if n == 0 {
+                        break None;
+                    }
+                    bytes.extend_from_slice(&buf[..n]);
+                    if let Some(at) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break Some(at + 4);
+                    }
+                };
+                let Some(split) = split else { continue };
+                let head = String::from_utf8_lossy(&bytes[..split]).to_string();
+                let len = head.to_ascii_lowercase().lines().find_map(|l| l.strip_prefix("content-length:").map(|n| n.trim().parse::<usize>().unwrap())).unwrap_or(0);
+                while bytes.len() < split + len {
+                    let Ok(n) = sock.read(&mut buf).await else { break };
+                    if n == 0 {
+                        break;
+                    }
+                    bytes.extend_from_slice(&buf[..n]);
+                }
+                let line = head.lines().next().unwrap_or_default().to_owned();
+                let path = line.split(' ').nth(1).unwrap_or_default().split('?').next().unwrap_or_default().to_owned();
+                log.lock().unwrap().push(line);
+                let answer = routes.iter_mut().find(|(p, _)| path == *p).and_then(|(_, q)| q.pop_front());
+                let (status, data) = match answer {
+                    Some(a) => (200, a.to_string()),
+                    None => (500, json!({ "code": "internal", "detail": "no answer queued" }).to_string()),
+                };
+                let _ = sock
+                    .write_all(format!("HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", data.len(), data).as_bytes())
+                    .await;
+            }
+        });
+        (url, seen, handle)
+    }
+
+    fn asked(seen: &std::sync::Mutex<Vec<String>>, prefix: &str) -> usize {
+        seen.lock().unwrap().iter().filter(|l| l.starts_with(prefix)).count()
+    }
+
+    fn one_px_png() -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut enc = png::Encoder::new(&mut bytes, 1, 1);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header().unwrap().write_image_data(&[42, 128, 220, 255]).unwrap();
+        bytes
+    }
+
+    fn sha_hex(b: &[u8]) -> String {
+        use sha2::Digest as _;
+        hex::encode(sha2::Sha256::digest(b))
+    }
+
+    /// The hub's `GET /api/feeds/picture` answer (A2 FeedPicture; K29): a
+    /// set picture with its bytes, or a clear (`sha256` and `data` null).
+    fn picture_route(revision: &str, at: &str, by: &str, png: Option<&[u8]>) -> serde_json::Value {
+        use base64::Engine as _;
+        json!({
+            "revision": revision, "at": at, "by": by,
+            "sha256": png.map(sha_hex), "width": if png.is_some() { 1 } else { 0 }, "height": if png.is_some() { 1 } else { 0 },
+            "bytes": png.map_or("0".to_string(), |p| p.len().to_string()),
+            "data": png.map(|p| base64::engine::general_purpose::STANDARD.encode(p)),
+        })
+    }
+
+    fn delivery_page(changes: serde_json::Value, cursor: &str) -> serde_json::Value {
+        json!({ "changes": changes, "cursor": cursor, "more": false, "reset": false, "truncated": false })
+    }
+
+    /// The row's picture facts: (revision, sha256 is set, by).
+    fn picture_facts(e: &Engine) -> (Option<String>, Option<bool>, Option<String>) {
+        let row = e.feeds().unwrap().into_iter().next().expect("the feed's row");
+        (row.picture.as_ref().map(|p| p.revision.clone()), row.picture.as_ref().map(|p| p.sha256.is_some()), row.picture_by)
+    }
+
+    async fn wait_until(label: &str, mut cond: impl FnMut() -> bool, last: impl Fn() -> String) {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !cond() {
+            assert!(tokio::time::Instant::now() < deadline, "timed out after 3 s waiting for: {label}; last seen: {}", last());
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    }
+
+    /// End-to-end step 8 of 1.9.0-alpha.1: A set a feed's picture and B,
+    /// subscribed, never showed it. The delivery change carries only the
+    /// picture's revision and time; its digest, its setter and its bytes are
+    /// on the picture route alone. After a drain whose page moved the picture,
+    /// this device fetches it by itself (in the background, no window asking):
+    /// the row gets the picture's record and setter, the route is asked once,
+    /// a drain with nothing new asks it no more, and a later clear ends with
+    /// the clear's record (sha256 null, K29).
+    #[tokio::test]
+    async fn a_picture_heard_by_delivery_is_fetched_and_its_record_kept_on_the_row() {
+        let (e, _host) = rec_engine();
+        let png = one_px_png();
+        let rev1 = "00000000000000000001-1234567890abcdef1234567890abcdef";
+        let rev2 = "00000000000000000002-1234567890abcdef1234567890abcdef";
+        let (url, seen, server) = route_hub(vec![
+            ("/api/feeds/delivery", vec![
+                delivery_page(json!([{ "type": "picture", "revision": rev1, "at": "2026-12-17T11:30:00.000Z" }]), "M1"),
+                delivery_page(json!([]), "M1"),
+                delivery_page(json!([{ "type": "picture", "revision": rev2, "at": "2026-12-17T11:40:00.000Z" }]), "M2"),
+            ]),
+            ("/api/feeds/picture", vec![
+                picture_route(rev1, "2026-12-17T11:30:00.000Z", "team.123abc", Some(&png)),
+                picture_route(rev2, "2026-12-17T11:40:00.000Z", "team.123abc", None),
+            ]),
+        ])
+        .await;
+        attach_hub(&e, &url, true);
+        subscribed(&e, &url, &[]);
+        assert_eq!(picture_facts(&e), (None, None, None), "no picture before the drain");
+
+        e.drain_feed(ID, "build", false).await.unwrap();
+        assert_eq!(e.feeds().unwrap()[0].picture_at.as_deref(), Some("2026-12-17T11:30:00.000Z"), "the page moved the picture's time");
+        let set = (Some(rev1.to_string()), Some(true), Some("team.123abc".to_string()));
+        wait_until("the row's picture facts after the drain", || picture_facts(&e) == set, || format!("{:?}, requests {:?}", picture_facts(&e), seen.lock().unwrap())).await;
+        assert_eq!(asked(&seen, "GET /api/feeds/picture?"), 1, "asked once");
+
+        e.drain_feed(ID, "build", false).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(asked(&seen, "POST /api/feeds/delivery "), 2);
+        assert_eq!(asked(&seen, "GET /api/feeds/picture?"), 1, "nothing new: the picture route is asked no more");
+        assert_eq!(picture_facts(&e), set);
+
+        e.drain_feed(ID, "build", false).await.unwrap();
+        let cleared = (Some(rev2.to_string()), Some(false), Some("team.123abc".to_string()));
+        wait_until("the clear's record on the row", || picture_facts(&e) == cleared, || format!("{:?}, requests {:?}", picture_facts(&e), seen.lock().unwrap())).await;
+        assert_eq!(asked(&seen, "GET /api/feeds/picture?"), 2);
+        server.abort();
+        e.shutdown();
+    }
+
+    /// How a new device learns its feeds: a `state` hint resolves the feed,
+    /// and a head whose record has a `picture_at` gives the row its picture
+    /// too, fetched in the background without the window asking.
+    #[tokio::test]
+    async fn a_picture_heard_through_a_state_hint_is_fetched_for_the_row() {
+        let (e, _host) = rec_engine();
+        let png = one_px_png();
+        let rev1 = "00000000000000000001-1234567890abcdef1234567890abcdef";
+        let mut found = head(true, "off", "3", "4");
+        found["feed"]["picture_at"] = json!("2026-12-17T11:30:00.000Z");
+        let (url, seen, server) = route_hub(vec![
+            ("/api/feeds/resolve", vec![found]),
+            ("/api/feeds/picture", vec![picture_route(rev1, "2026-12-17T11:30:00.000Z", "team.123abc", Some(&png))]),
+        ])
+        .await;
+        attach_hub(&e, &url, true);
+        e.hear_feed_news(&url, &news(json!([{ "feed_id": "build", "type": "state" }]), false)).await;
+        assert_eq!(asked(&seen, "GET /api/feeds/resolve?"), 1);
+        assert_eq!(e.feeds().unwrap()[0].picture_at.as_deref(), Some("2026-12-17T11:30:00.000Z"), "the head's picture time");
+        let set = (Some(rev1.to_string()), Some(true), Some("team.123abc".to_string()));
+        wait_until("the row's picture facts after the state hint", || picture_facts(&e) == set, || format!("{:?}, requests {:?}", picture_facts(&e), seen.lock().unwrap())).await;
+        assert_eq!(asked(&seen, "GET /api/feeds/picture?"), 1, "asked once");
+        server.abort();
+        e.shutdown();
+    }
+
     /// A6 and K45: `refresh` (what this reader sees changed) starts delivery
     /// again as a rebuild, reconciled at its end.
     #[tokio::test]
