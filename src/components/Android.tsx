@@ -156,7 +156,8 @@ function MsgInfoScreen({ id, peer, back, onShowReply }: { id: string; peer: stri
  *  Remove from list), on the chat menu's sheet. */
 export function FeedMenu({ feedKey, onInfo, onClose }: { feedKey: string; onInfo: () => void; onClose: () => void }) {
   const f = useFeedRow(feedKey);
-  const acts = f ? [feedCopyMentionEntry(f), feedRemoveEntry(f)] : [];
+  // a feed not created yet has no list entry to remove (K20: the core does nothing for it)
+  const acts = !f ? [] : f.pending_create ? [feedCopyMentionEntry(f)] : [feedCopyMentionEntry(f), feedRemoveEntry(f)];
   return (
     <>
       <div className="sheet-scrim" onClick={onClose} />

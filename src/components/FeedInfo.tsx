@@ -40,8 +40,10 @@ export function FeedInfo({ feedKey: key, onClose, onContactInfo, onShowPost }: {
   const f: Feed | null = useFeedRow(key);
   const hub = f ? hubName(hubs, f.hub) : "";
   const listed = !!f;
-  const wasListed = useRef(listed);
-  useEffect(() => { if (wasListed.current && !listed) onClose(); wasListed.current = listed; }, [listed, onClose]);
+  // within one feed: the panel isn't keyed (desktop keeps it open across feeds), and a new key has no row until the
+  // core answers, so a change of key starts the rule again
+  const wasListed = useRef({ key, listed });
+  useEffect(() => { const w = wasListed.current; if (w.key === key && w.listed && !listed) onClose(); wasListed.current = { key, listed }; }, [key, listed, onClose]);
   const nameOf = useCallback((a: string) => displayName(snap.byAddr.get(a), a), [snap.byAddr]);
 
   // the subscribers, a hub call: read when the panel opens and when your own state on the feed changes (subscribe,
