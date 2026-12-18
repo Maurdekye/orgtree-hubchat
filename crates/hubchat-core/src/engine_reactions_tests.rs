@@ -725,6 +725,39 @@ mod upgrade_reprobe_tests {
         e.shutdown();
     }
 
+    /// Alpha finding #1, the second fault: the window's hub status carries the hub's id and its
+    /// `max_feed_history` (api.ts `HubStatus`; feedList.ts groups feeds by `hub_id`), connected
+    /// through the real path, and a disabled hub's row keeps what was last recorded for its URL.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_hubs_status_carries_its_id_and_feed_cap_also_when_disabled() {
+        const H1: &str = "96f6f426-1c2b-4d5e-9f00-7a1b2c3d4e5f";
+        let hub = UpgradeHub::start("2.11.0", &["sync", "stream", "typing", "feeds"]).await;
+        {
+            let mut st = hub.state.lock().unwrap();
+            st.hub_id = Some(H1.into());
+            st.max_feed_history = Some(256);
+        }
+        let (e, s, _cap, me) = setup();
+        seed(&s, &[&hub.url], "m-1", "bob.222222", &me, "hello");
+        let status = |e: &Engine| {
+            let h = e.hub_statuses().into_iter().find(|h| h.url == hub.url).unwrap();
+            let v = serde_json::to_value(&h).unwrap();
+            (v["state"].clone(), v["hub_id"].as_str().map(str::to_owned), v["max_feed_history"].as_u64())
+        };
+        e.start().unwrap();
+        wait_for("connected to the 2.11.0 hub", 5_000, || {
+            e.hub_statuses().iter().any(|h| h.url == hub.url && h.state == HubState::Connected)
+        })
+        .await;
+        let (_, id, max) = status(&e);
+        assert_eq!((id.as_deref(), max), (Some(H1), Some(256)), "a connected hub's status");
+        e.set_hub_enabled(&hub.url, false).unwrap();
+        let (state, id, max) = status(&e);
+        assert_eq!(state, serde_json::json!("disabled"));
+        assert_eq!((id.as_deref(), max), (Some(H1), Some(256)), "a disabled hub's row keeps its URL's record");
+        e.shutdown();
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn hub_upgrade_over_ws_1012_refreshes_features_and_enables_reactions() {
         let hub = UpgradeHub::start("2.8.0", &["sync", "stream", "typing"]).await;
