@@ -2,7 +2,7 @@
 // feed (`#/feed/<hub_id>/<slug>`), and the page closes a feed's browser notifications once it has nothing unread.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { navigateFeed, feedTagsToClose } from "../src/lib/feednotify.ts";
+import { navigateFeed, feedTagsToClose, alertingUnread } from "../src/lib/feednotify.ts";
 
 const APP = "https://chat.example/app/";
 
@@ -20,8 +20,8 @@ test("navigateFeed names nothing for another address", () => {
   assert.equal(navigateFeed(APP + "#/feed/%E0%A4%A/x"), null, "a broken escape opens nothing");
 });
 
-const feed = (hub: string, slug: string, unread: number, state: "subscribed" | "inspecting" = "subscribed") =>
-  ({ key: "#" + hub + "/" + slug, slug, unread, state });
+const feed = (hub: string, slug: string, unread: number, state: "subscribed" | "inspecting" = "subscribed", unread_references = 0, references_only = false) =>
+  ({ key: "#" + hub + "/" + slug, slug, unread, state, references_only, unread_references });
 
 test("a feed whose unread posts were read closes its hf-<slug> notification", () => {
   const first = feedTagsToClose(new Map(), [feed("h", "shop-app", 3)], 1);
@@ -60,4 +60,19 @@ test("a feed that left the list with unread posts closes its tag too", () => {
   let r = feedTagsToClose(new Map(), [feed("h", "a", 4)], 0);
   r = feedTagsToClose(r.next, [], 0);
   assert.deepEqual(r.tags.sort(), ["hc-new", "hf-a", "hf-many"]);
+});
+
+// ---- 5b: "only mentions and replies notify me" (K56; data model rev 7)
+
+test("what would alert: every unread post, or the unread references under the choice", () => {
+  assert.equal(alertingUnread(feed("h", "a", 3, "subscribed", 1)), 3);
+  assert.equal(alertingUnread(feed("h", "a", 3, "subscribed", 1, true)), 1);
+  assert.equal(alertingUnread(feed("h", "a", 3, "subscribed", 0, true)), 0);
+});
+
+test("under the choice a feed's notification closes once its unread references are read, its other posts still unread", () => {
+  let r = feedTagsToClose(new Map(), [feed("h", "build", 4, "subscribed", 1, true)], 0);
+  assert.deepEqual(r.tags, []);
+  r = feedTagsToClose(r.next, [feed("h", "build", 3, "subscribed", 0, true)], 0);
+  assert.deepEqual(r.tags.sort(), ["hc-new", "hf-build", "hf-many"], "the mention was read; the three plain posts alert nothing");
 });

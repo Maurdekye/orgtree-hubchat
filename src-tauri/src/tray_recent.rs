@@ -325,7 +325,7 @@ mod tests {
     /// K20: a feed's tray row is the hexagon with its name, unread when subscribed; its picture key comes in `sync`.
     #[test]
     fn a_feed_is_a_hexagon_row_and_subscribed_unread_lights_the_dots_and_counts() {
-        let f = hubchat_core::store::RecentFeed { key: "#96f6f426-1c2b-4d5e-9f00-7a1b2c3d4e5f/build".into(), name: "#build".into(), unread: 3, at: None };
+        let f = hubchat_core::store::RecentFeed { key: "#96f6f426-1c2b-4d5e-9f00-7a1b2c3d4e5f/build".into(), name: "#build".into(), unread: 3, alerting: 3, at: None };
         let row = feed_row(f);
         assert_eq!((row.peer.as_str(), row.name.as_str(), row.kind.as_str(), row.unread), ("#96f6f426-1c2b-4d5e-9f00-7a1b2c3d4e5f/build", "#build", "feed", 3));
         assert!(row.picture.is_none() && row.picture_key.is_none());

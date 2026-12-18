@@ -16,6 +16,14 @@ pub const FEATURE: &str = "feeds";
 /// What the UI says of a hub that cannot do feeds (A7: refused locally, drafts kept).
 pub const NEEDS_FEEDS: &str = "has no feeds (it needs Mail hub 2.11.0 or later)";
 
+/// The hub feature of 5b (addendum 1): every post says `reference` for the
+/// caller, and `state` takes `references_only`.
+pub const FEATURE_REFERENCES: &str = "feed_references";
+
+/// What the UI says of a feed's hub that can't take the choice (data model
+/// rev 7, lead m557932274f68), named as `NEEDS_FEEDS` is.
+pub const NEEDS_REFERENCES: &str = "can't do this yet (it needs a newer Mail hub)";
+
 /// A decimal string (A1) as a number.
 fn dec<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<u64, D::Error> {
     let s = String::deserialize(d)?;
@@ -56,6 +64,10 @@ pub struct FeedOwnState {
     /// The subscription boundary H while subscribed.
     #[serde(default, deserialize_with = "dec_opt")]
     pub start: Option<u64>,
+    /// 5b: only references notify (addendum 4). Absent means false: the hub
+    /// leaves it out while the account is off.
+    #[serde(default)]
+    pub references_only: bool,
 }
 fn zero() -> String {
     "0".into()
@@ -124,6 +136,10 @@ pub struct HubFeedPost {
     /// The caller's state before this answer marked it (P5); absent: unknown.
     #[serde(default)]
     pub read: Option<bool>,
+    /// 5b: a reference for the caller (a mention of its address or a reply to
+    /// its post, K56, K57; addendum 3). Absent means false.
+    #[serde(default)]
+    pub reference: bool,
 }
 
 /// A withdrawal reaching subscribers through delivery (A2 `FeedRemoval`).
@@ -269,6 +285,10 @@ pub struct FeedStateChanged {
     pub rev: String,
     #[serde(default)]
     pub duplicate: bool,
+    /// 5b (addendum 4). Absent means false, also on a receipt stored before
+    /// the hub's upgrade.
+    #[serde(default)]
+    pub references_only: bool,
 }
 
 /// What a `state` request came to: applied; stale (409 `revision`, K7/K28)

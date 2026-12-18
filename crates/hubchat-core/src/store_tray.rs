@@ -18,6 +18,10 @@ pub struct RecentFeed {
     pub name: String,
     /// Subscribed feeds only: an inspected feed is a row that counts nothing (K20).
     pub unread: u64,
+    /// Of those, what would alert (5b): `unread`, or the unread references
+    /// under `references_only`. The tray or taskbar dot counts this; the row
+    /// keeps `unread` (K56 point 2).
+    pub alerting: u64,
     /// `Feed::sort_at`: a subscribed feed's newest post, an inspected one's last visit.
     pub at: Option<String>,
 }
@@ -51,6 +55,7 @@ impl Store {
                 // as the window names it (`f.name || "#" + f.slug`): the Jump List checks the name it renders
                 name: f.name.filter(|n| !n.is_empty()).unwrap_or_else(|| format!("#{}", f.slug)),
                 unread: if f.state == "subscribed" { f.unread } else { 0 },
+                alerting: if f.state == "subscribed" { f.unread } else { 0 },
                 at: f.sort_at,
                 key: f.key,
             })

@@ -17,7 +17,16 @@ export function navigateFeed(address: string): string | null {
 }
 
 /** What the page knows of a feed for its notifications (`Feed`'s fields). */
-export interface FeedUnread { key: string; slug: string; unread: number; state: "subscribed" | "inspecting" }
+export interface FeedUnread {
+  key: string; slug: string; unread: number; state: "subscribed" | "inspecting";
+  /** 5b (data model rev 7): only mentions and replies notify; with `unread_references`, what would alert. */
+  references_only: boolean; unread_references: number;
+}
+
+/** "Unread that would alert" (5b, data model rev 7): every unread post, or the unread references under the choice. */
+export function alertingUnread(f: FeedUnread): number {
+  return f.unread;
+}
 
 const ALL = "\u0000all";
 

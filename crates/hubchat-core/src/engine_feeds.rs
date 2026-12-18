@@ -1253,6 +1253,12 @@ impl Engine {
         Ok(())
     }
 
+    /// `feedSetReferencesOnly` (5b, data model rev 7): only mentions and
+    /// replies notify, or every post again.
+    pub async fn feed_set_references_only(&self, _key: &str, _on: bool) -> Result<()> {
+        Err(Error::Refused("Feeds: feedSetReferencesOnly isn't built yet.".into()))
+    }
+
     /// `feedRemoveFromList`: out of the list on all the account's devices
     /// (`listed: false`, K28; with `mode: off` while subscribed, which the
     /// window asked about first). The cache stays for the row's next open.
@@ -3225,6 +3231,133 @@ mod open_tests {
         assert_eq!(hub.await.unwrap().len(), 1);
         assert!(e.store.feed_window(ID, "build", &e.me().address()).unwrap().is_none(), "the row went");
         assert!(feed_said(&host, &key), "K54: Feed{{key}} after the subscription ended: {:?}", host.0.lock().unwrap());
+        e.shutdown();
+    }
+
+    // ---- 5b: "only mentions and replies notify me" (K56, addendum 6, data model rev 7)
+
+    fn refs_head(mode: &str, refs: bool, rev: &str, head_seq: &str) -> serde_json::Value {
+        let mut h = head(true, mode, rev, head_seq);
+        if refs {
+            h["feed"]["state"]["references_only"] = true.into();
+        }
+        h
+    }
+
+    /// A subscribed row under the choice, at `rev` "2".
+    fn subscribed_refs(e: &Engine, url: &str) -> String {
+        let f: crate::hub_feeds::HubFeed = serde_json::from_value(refs_head("subscribe", true, "2", "0")["feed"].clone()).unwrap();
+        e.store.hear_feed(url, ID, &f).unwrap();
+        format!("#{ID}/build")
+    }
+
+    fn unmarked_page(seqs: &[u64]) -> serde_json::Value {
+        json!({ "changes": seqs.iter().map(|s| delivered_change(*s)).collect::<Vec<_>>(), "cursor": "M1", "more": false, "reset": false, "truncated": false })
+    }
+
+    /// Another device changes only the choice: the `state` hint's resolve
+    /// carries it with an unmoved `rev`, and the row takes it.
+    #[tokio::test]
+    async fn a_state_hint_that_moves_only_the_choice_updates_the_row() {
+        let (e, _host) = rec_engine();
+        let (url, hub) = mock_hub(vec![(200, refs_head("subscribe", true, "2", "0")), (200, unmarked_page(&[]))]).await;
+        attach_hub(&e, &url, true);
+        subscribed(&e, &url, &[]);
+        e.hear_feed_news(&url, &news(json!([{ "feed_id": "build", "type": "state" }]), false)).await;
+        assert_eq!(hub.await.unwrap().len(), 2);
+        assert!(e.feeds().unwrap()[0].references_only, "the choice came with the same rev");
+        e.shutdown();
+    }
+
+    /// Addendum 6: turned off on another device, the choice alerts nothing
+    /// that came before the change: the floor rises to the head the hint's
+    /// resolve states (9), so 7 stays quiet and 10 alerts.
+    #[tokio::test]
+    async fn the_choice_turned_off_elsewhere_alerts_nothing_that_came_before_it() {
+        let (e, host) = rec_engine();
+        let (url, hub) = mock_hub(vec![(200, refs_head("subscribe", false, "2", "9")), (200, unmarked_page(&[7, 10]))]).await;
+        attach_hub(&e, &url, true);
+        subscribed_refs(&e, &url);
+        e.hear_feed_news(&url, &news(json!([{ "feed_id": "build", "type": "state" }]), false)).await;
+        assert_eq!(hub.await.unwrap().len(), 2);
+        assert!(!e.feeds().unwrap()[0].references_only);
+        assert_eq!(incoming(&host), [("p10".to_string(), 1, false)], "7 came before the change");
+        e.shutdown();
+    }
+
+    /// Turned off here: `state` with only `references_only` (no mode, no
+    /// listed) at the held rev, then one more resolve whose head is the floor.
+    #[tokio::test]
+    async fn turning_the_choice_off_here_raises_the_alert_floor_to_the_head_the_hub_states_then() {
+        let (e, host) = rec_engine();
+        let (url, hub) = mock_hub(vec![
+            (200, json!({ "feed_id": "build", "mode": "subscribe", "listed": true, "rev": "2", "references_only": false, "duplicate": false })),
+            (200, refs_head("subscribe", false, "2", "9")),
+            (200, unmarked_page(&[8, 11])),
+        ])
+        .await;
+        attach_hub(&e, &url, true);
+        e.store.set_hub_feed_references(&url, true).unwrap();
+        let key = subscribed_refs(&e, &url);
+        e.feed_set_references_only(&key, false).await.unwrap();
+        assert!(!e.feeds().unwrap()[0].references_only);
+        e.drain_feed(ID, "build", false).await.unwrap();
+        let seen = hub.await.unwrap();
+        assert!(seen[0].line.starts_with("POST /api/feeds/state "), "{}", seen[0].line);
+        assert_eq!((seen[0].body["if_rev"].clone(), seen[0].body["references_only"].clone()), (json!("2"), json!(false)));
+        assert!(seen[0].body.get("mode").is_none() && seen[0].body.get("listed").is_none(), "{}", seen[0].body);
+        assert!(seen[1].line.starts_with("GET /api/feeds/resolve?"), "{}", seen[1].line);
+        assert_eq!(incoming(&host), [("p11".to_string(), 1, false)], "8 came before the change");
+        e.shutdown();
+    }
+
+    /// A hub without `feed_references` is never sent the choice; the row says why.
+    #[tokio::test]
+    async fn the_choice_is_never_sent_to_a_hub_without_the_capability() {
+        let e = test_engine();
+        let (url, hub) = mock_hub(vec![]).await;
+        attach_hub(&e, &url, true);
+        let key = subscribed(&e, &url, &[]);
+        let words = "Office can't do this yet (it needs a newer Mail hub).";
+        assert_eq!(e.feeds().unwrap()[0].references_unavailable.as_deref(), Some(words));
+        assert_eq!(e.feed_set_references_only(&key, true).await.unwrap_err().to_string(), words);
+        assert!(hub.await.unwrap().is_empty(), "nothing was sent");
+        e.store.set_hub_feed_references(&url, true).unwrap();
+        assert_eq!(e.feeds().unwrap()[0].references_unavailable, None);
+        e.shutdown();
+    }
+
+    /// A feed this device holds as not subscribed: refused, nothing sent.
+    #[tokio::test]
+    async fn the_choice_on_a_feed_not_subscribed_here_is_refused() {
+        let e = test_engine();
+        let (url, hub) = mock_hub(vec![]).await;
+        attach_hub(&e, &url, true);
+        e.store.set_hub_feed_references(&url, true).unwrap();
+        let key = listed(&e, &url);
+        assert_eq!(e.feed_set_references_only(&key, true).await.unwrap_err().to_string(), "Subscribe to this feed first.");
+        assert!(hub.await.unwrap().is_empty());
+        e.shutdown();
+    }
+
+    /// The hub refuses (422) because the account went off meanwhile: the
+    /// head comes first (the row turns inspected, K54 closes what showed),
+    /// then the sentence.
+    #[tokio::test]
+    async fn the_choice_refused_because_the_account_went_off_resolves_then_says_so() {
+        let (e, host) = rec_engine();
+        let (url, hub) = mock_hub(vec![
+            (422, json!({ "code": "invalid", "detail": "references_only needs a subscription" })),
+            (200, head(true, "off", "3", "4")),
+        ])
+        .await;
+        attach_hub(&e, &url, true);
+        e.store.set_hub_feed_references(&url, true).unwrap();
+        let key = subscribed(&e, &url, &[]);
+        assert_eq!(e.feed_set_references_only(&key, true).await.unwrap_err().to_string(), "You're not subscribed to this feed any more.");
+        assert_eq!(hub.await.unwrap().len(), 2);
+        assert_eq!(e.feeds().unwrap()[0].state, "inspecting");
+        assert!(feed_said(&host, &key), "K54: Feed{{key}} closes what showed");
         e.shutdown();
     }
 

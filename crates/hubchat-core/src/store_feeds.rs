@@ -112,6 +112,13 @@ pub struct Feed {
     pub gone: bool,
     /// Filled by the engine from the hub's connection; the store says None.
     pub unavailable: Option<String>,
+    /// 5b (data model rev 7): only references notify; false while inspecting.
+    pub references_only: bool,
+    /// 5b: of `unread`, the posts the hub marked as a reference; 0 while inspecting.
+    pub unread_references: u64,
+    /// 5b: why the choice can't be made on this feed's hub now; filled by the
+    /// engine as `unavailable` is, the store says None.
+    pub references_unavailable: Option<String>,
 }
 
 /// A file on a post (api.ts `FeedFile`).
@@ -218,6 +225,10 @@ pub(crate) fn hub_feeds_key(url: &str) -> String {
 pub(crate) fn hub_max_feed_history_key(url: &str) -> String {
     format!("hub.max_feed_history.{url}")
 }
+/// The URL's last /healthz listed `feed_references` (5b).
+pub(crate) fn hub_feed_references_key(url: &str) -> String {
+    format!("hub.feed_references.{url}")
+}
 /// The opt-in feed news cursor on that URL's sync (A6).
 pub(crate) fn feeds_news_key(url: &str) -> String {
     format!("feeds.news.{url}")
@@ -303,6 +314,17 @@ impl Store {
             tx.commit()
         })?;
         Ok(true)
+    }
+
+    /// Whether a saved URL's last /healthz listed `feed_references` (5b).
+    /// Returns whether the record changed.
+    pub fn set_hub_feed_references(&self, _url: &str, _on: bool) -> Result<bool> {
+        Ok(false)
+    }
+
+    /// Whether a saved URL's last /healthz listed `feed_references` (5b).
+    pub fn hub_feed_references(&self, _url: &str) -> Result<bool> {
+        Ok(false)
     }
 
     /// The hub id a saved URL last reported, whether it has feeds, and its cap.
@@ -456,6 +478,13 @@ impl Store {
     }
     /// A feed's unread number as its row shows it: subscribed only, never our
     /// own posts; 0 for a feed without a row (B4's notification clearing).
+    /// "Unread that would alert" (5b, data model rev 7): every unread post, or
+    /// under `references_only` the unread references; 0 while not subscribed.
+    /// It closes a shown notification and decides the tray or taskbar dot.
+    pub fn feed_alerting_unread(&self, hub_id: &str, slug: &str, me: &str) -> Result<u64> {
+        self.feed_unread(hub_id, slug, me)
+    }
+
     pub fn feed_unread(&self, hub_id: &str, slug: &str, me: &str) -> Result<u64> {
         self.with(|c| {
             c.query_row(
@@ -1774,6 +1803,9 @@ fn feed_rows(c: &rusqlite::Connection, filter: &str, args: &[&str], me: &str) ->
             pending_create,
             gone,
             unavailable: None,
+            references_only: false,
+            unread_references: 0,
+            references_unavailable: None,
             hub_id,
             slug,
         });
@@ -1836,6 +1868,7 @@ mod tests {
                 last_inspected_at: Some("2026-12-17T09:00:00.000Z".into()),
                 last_seen_post: None,
                 start: (mode == "subscribe").then_some(0),
+                references_only: false,
             }),
         }
     }
@@ -2465,5 +2498,131 @@ mod tests {
         assert!(rebuilt.alerts.is_empty() && end.alerts.is_empty(), "already announced");
         let seqs: Vec<String> = s.feed_posts(ID, "build", ME).unwrap().into_iter().map(|p| p.seq).collect();
         assert_eq!(seqs, ["2", "5", "7"], "2 lies at or below the start: a rebuild doesn't cover it");
+    }
+
+    // ---- 5b: "only mentions and replies notify me" (K56, addendum 6, data model rev 7)
+
+    fn refs_feed(slug: &str, mode: &str, refs: bool) -> HubFeed {
+        let mut f = feed(slug, mode, true);
+        f.state.as_mut().unwrap().references_only = refs;
+        f
+    }
+    fn marked(seq: u64, from: &str, reference: bool, read: bool) -> serde_json::Value {
+        let mut c = change_post(seq, from);
+        c["post"]["reference"] = reference.into();
+        c["post"]["read"] = read.into();
+        c
+    }
+    fn stored_mark(s: &Store, id: &str) -> bool {
+        s.with(|c| c.query_row("SELECT reference FROM feed_posts WHERE hub_id=?1 AND slug='build' AND id=?2", [ID, id], |r| r.get(0))).unwrap()
+    }
+
+    /// The choice rides every head: a head that changes only it is a change
+    /// the list hears (the row signature), and the row shows it.
+    #[test]
+    fn a_head_keeps_the_references_choice_and_a_change_of_it_alone_changes_the_row() {
+        let s = store();
+        s.hear_feed(HUB, ID, &refs_feed("build", "subscribe", false)).unwrap();
+        assert!(!s.feeds(ME).unwrap()[0].references_only);
+        assert!(s.hear_feed(HUB, ID, &refs_feed("build", "subscribe", true)).unwrap(), "only the choice moved: the list hears it");
+        assert!(s.feeds(ME).unwrap()[0].references_only);
+        assert!(!s.hear_feed(HUB, ID, &refs_feed("build", "subscribe", true)).unwrap(), "the same head again changes nothing");
+    }
+
+    /// The choice goes wherever the row goes off: a receipt that says off, a
+    /// head that says off (the hub leaves the field out then), and the
+    /// receipt of a change that keeps it.
+    #[test]
+    fn going_off_clears_the_references_choice() {
+        let s = store();
+        s.hear_feed(HUB, ID, &refs_feed("build", "subscribe", true)).unwrap();
+        assert!(s.feeds(ME).unwrap()[0].references_only);
+        s.heard_feed_state(ID, "build", false, true, "2").unwrap();
+        assert!(!s.feeds(ME).unwrap()[0].references_only, "off: no choice");
+        s.hear_feed(HUB, ID, &refs_feed("build", "subscribe", false)).unwrap();
+        assert!(!s.feeds(ME).unwrap()[0].references_only, "a new subscription starts with every post");
+        s.hear_feed(HUB, ID, &refs_feed("notes", "subscribe", true)).unwrap();
+        let mut off = refs_feed("notes", "off", false);
+        off.state.as_mut().unwrap().references_only = true;
+        s.hear_feed(HUB, ID, &off).unwrap();
+        let notes = s.feeds(ME).unwrap().into_iter().find(|f| f.slug == "notes").unwrap();
+        assert!(!notes.references_only, "a row that is off never holds the choice");
+    }
+
+    /// Under the choice only a post marked as a reference alerts, never an own
+    /// one; without it every post of others alerts as before.
+    #[test]
+    fn under_the_choice_a_delivery_page_alerts_only_the_posts_marked_as_references() {
+        let s = store();
+        s.hear_feed(HUB, ID, &refs_feed("build", "subscribe", true)).unwrap();
+        let page = delivery(serde_json::json!([marked(5, ORG, true, false), marked(6, ORG, false, false), marked(7, ME, true, false)]), "M1", false, false);
+        let did = s.hear_delivery_page(ID, "build", &page, ME).unwrap();
+        let ids: Vec<&str> = did.alerts.iter().map(|a| a.post_id.as_str()).collect();
+        assert_eq!(ids, ["p5"], "only the marked post of another");
+        s.hear_feed(HUB, ID, &refs_feed("notes", "subscribe", false)).unwrap();
+        let page = serde_json::json!({ "changes": [marked(5, ORG, true, false), marked(6, ORG, false, false)], "cursor": "N1", "more": false, "reset": false, "truncated": false });
+        let mut page: crate::hub_feeds::FeedDeliveryPage = serde_json::from_value(page).unwrap();
+        for c in &mut page.changes {
+            if let FeedChange::Post { post } = c {
+                post.feed_id = "notes".into();
+            }
+        }
+        let did = s.hear_delivery_page(ID, "notes", &page, ME).unwrap();
+        assert_eq!(did.alerts.len(), 2, "without the choice every post of others alerts");
+    }
+
+    /// A head that turns the choice off raises the alert floor to the head it
+    /// states in the same store call (lead mcce5720c7b9c): a device back after
+    /// being away hears the `state` hint and drains its backlog at once, and a
+    /// delivery page between the flag and the floor would alert all of it.
+    #[test]
+    fn a_head_that_turns_the_choice_off_raises_the_floor_with_the_flag() {
+        let s = store();
+        s.hear_feed(HUB, ID, &refs_feed("build", "subscribe", true)).unwrap();
+        let page = delivery(serde_json::json!([marked(5, ORG, true, false)]), "M1", false, false);
+        assert_eq!(s.hear_delivery_page(ID, "build", &page, ME).unwrap().alerts.len(), 1, "the floor is at 5");
+        let off = crate::hub_feeds::FeedHead { feed: refs_feed("build", "subscribe", false), head: 9, changes: None, now: None };
+        s.hear_feed_head(HUB, ID, &off).unwrap();
+        let page = delivery(serde_json::json!([marked(6, ORG, false, false), marked(7, ORG, true, false), marked(8, ORG, false, false), marked(9, ORG, false, false)]), "M2", false, false);
+        assert_eq!(s.hear_delivery_page(ID, "build", &page, ME).unwrap().alerts.len(), 0, "what came before the change alerts nothing");
+        let page = delivery(serde_json::json!([marked(10, ORG, false, false)]), "M3", false, false);
+        let ids: Vec<String> = s.hear_delivery_page(ID, "build", &page, ME).unwrap().alerts.into_iter().map(|a| a.post_id).collect();
+        assert_eq!(ids, ["p10"], "a post after it alerts, marked or not");
+    }
+
+    /// Every cached post keeps its mark, from delivery and from a read page;
+    /// the row counts the unread references, and what would alert follows the
+    /// choice (the notification close, the tray dot).
+    #[test]
+    fn every_cached_post_keeps_its_mark_and_the_counts_follow_the_choice() {
+        let s = store();
+        s.hear_feed(HUB, ID, &refs_feed("build", "subscribe", true)).unwrap();
+        let page = delivery(serde_json::json!([marked(1, ORG, true, false), marked(2, ORG, false, false), marked(3, ORG, true, true)]), "M1", false, false);
+        s.hear_delivery_page(ID, "build", &page, ME).unwrap();
+        let mut read = post("build", 9, ORG, Some(false));
+        read.reference = true;
+        s.put_posts(ID, "build", &[read], Came::Read, ME).unwrap();
+        assert!(stored_mark(&s, "p1") && !stored_mark(&s, "p2") && stored_mark(&s, "p9"), "the mark is kept from both");
+        let f = s.feeds(ME).unwrap().into_iter().find(|f| f.slug == "build").unwrap();
+        assert_eq!((f.unread, f.unread_references), (2, 1), "the number stays every unread post; of them one reference");
+        assert_eq!(s.feed_alerting_unread(ID, "build", ME).unwrap(), 1, "under the choice: the unread references");
+        assert_eq!(s.recent_feeds(ME).unwrap()[0].alerting, 1, "the tray dot counts the same");
+        assert_eq!(s.recent_feeds(ME).unwrap()[0].unread, 2, "the tray row keeps its number");
+        s.hear_feed(HUB, ID, &refs_feed("build", "subscribe", false)).unwrap();
+        assert_eq!(s.feed_alerting_unread(ID, "build", ME).unwrap(), 2, "without it: every unread post");
+        s.heard_feed_state(ID, "build", false, true, "3").unwrap();
+        let f = s.feeds(ME).unwrap().into_iter().find(|f| f.slug == "build").unwrap();
+        assert_eq!((f.unread, f.unread_references), (0, 0), "inspecting counts nothing");
+        assert_eq!(s.feed_alerting_unread(ID, "build", ME).unwrap(), 0);
+    }
+
+    /// The capability is kept per saved URL beside `feeds`, and forgotten with it.
+    #[test]
+    fn the_references_capability_is_kept_per_saved_url() {
+        let s = store();
+        assert!(!s.hub_feed_references(HUB).unwrap());
+        assert!(s.set_hub_feed_references(HUB, true).unwrap());
+        assert!(!s.set_hub_feed_references(HUB, true).unwrap(), "unchanged");
+        assert!(s.hub_feed_references(HUB).unwrap() && !s.hub_feed_references(HUB2).unwrap());
     }
 }
