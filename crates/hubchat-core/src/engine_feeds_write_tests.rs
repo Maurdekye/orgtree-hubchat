@@ -1465,3 +1465,55 @@ async fn a_feed_confirmed_in_the_create_step_has_its_row_before_the_list_holds_i
     assert_eq!(e.feed_row_of(&k).unwrap(), Some(listed));
     e.shutdown();
 }
+
+/// K60 (lead mf1cd151939c7): a feed confirmed in the create step says it is
+/// empty and has no sort time until a post waits in it. Queueing its first
+/// post puts it in the list and sends `feeds` at once, sorted by that post's
+/// queue time; discarding it sends `feeds` and the list lets go. After the
+/// receipt everything is as before (K52).
+#[tokio::test]
+async fn k60_a_pending_feed_is_empty_and_the_list_hears_of_its_waiting_post_at_once() {
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    let me = Identity::generate("alice").unwrap();
+    store.set_meta("identity.address", &me.address()).unwrap();
+    let cap = Arc::new(Capture(Mutex::new(Vec::new()), tempfile::tempdir().unwrap()));
+    let e = Engine::new(store.clone(), me, Profile::default(), cap.clone());
+    let (base, hub) = fake_hub(vec![
+        Answer::Json(404, json!({ "code": "feed_missing", "detail": "no such feed" })),
+        Answer::Json(200, receipt(true)),
+        Answer::Json(200, json!({ "feed_id": "build", "mode": "off", "listed": true, "rev": "1", "duplicate": false })),
+        Answer::Json(200, resolved(true, "off", "1", "9")),
+    ])
+    .await;
+    let client = attach(&e, base);
+    let url = client.address().to_string();
+    let k = key();
+    let feeds_sent = |cap: &Capture| cap.0.lock().unwrap().iter().any(|ev| matches!(ev, Event::Feeds));
+
+    e.open_feed(&url, "build", true, Some("Build updates")).await.unwrap();
+    let row = e.feed_row_of(&k).unwrap().unwrap();
+    assert_eq!((row.pending_create, row.empty, row.sort_at.as_deref(), row.last.is_none()), (true, true, None, true), "before a post waits");
+
+    cap.0.lock().unwrap().clear();
+    e.feed_send(post("c1", "Starting")).await.unwrap();
+    assert!(feeds_sent(&cap), "queueing the first post tells the list at once");
+    let queued = store.feed_outbox_post("c1").unwrap().unwrap().created_at;
+    let row = e.feeds().unwrap().into_iter().find(|f| f.key == k).expect("the list holds it while a post waits");
+    assert_eq!((row.pending_create, row.empty, row.sort_at.as_deref(), row.last.is_none()), (true, true, Some(queued.as_str()), true));
+    assert_eq!(e.feed_row_of(&k).unwrap(), Some(row), "the window's row is the list's");
+
+    cap.0.lock().unwrap().clear();
+    assert_eq!(e.feed_discard_post(&k, "c1").unwrap(), None);
+    assert!(feeds_sent(&cap), "discarding it tells the list");
+    assert!(!e.feeds().unwrap().iter().any(|f| f.key == k), "the list lets go");
+    let row = e.feed_row_of(&k).unwrap().unwrap();
+    assert_eq!((row.pending_create, row.empty, row.sort_at.as_deref()), (true, true, None), "the window keeps its row");
+
+    // the receipt: as before (K52), listed and no longer pending or empty
+    e.feed_send(post("c2", "Starting again")).await.unwrap();
+    e.send_feed_post("c2", (url.clone(), client, 0)).await.unwrap();
+    heard(hub, 4).await;
+    let row = e.feeds().unwrap().into_iter().find(|f| f.key == k).expect("the created feed stays in the list");
+    assert!(row.listed && !row.pending_create && !row.empty, "{row:?}");
+    e.shutdown();
+}
