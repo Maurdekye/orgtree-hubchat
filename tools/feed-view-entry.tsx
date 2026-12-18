@@ -92,7 +92,8 @@ async function run() {
   };
   const createFeed = async (name: string) => {
     const k = key(name.trim().toLowerCase().replace(/\s+/g, "-"));
-    if (platform === "android") { await toList(); document.querySelector<HTMLElement>(".fab")?.click(); }
+    // Android: back to the list however deep the earlier steps left the stack (toList stops after 4)
+    if (platform === "android") { for (let i = 0; i < 30 && !document.querySelector(".fab"); i++) { document.querySelector<HTMLElement>('.appbar [aria-label="Back"]')?.click(); await settle(); } document.querySelector<HTMLElement>(".fab")?.click(); }
     else window.dispatchEvent(new KeyboardEvent("keydown", { key: "n", ctrlKey: true, bubbles: true }));
     await until(() => !!document.getElementById("nc-q"), 3000);
     const q = document.getElementById("nc-q") as HTMLInputElement | null;
@@ -569,19 +570,27 @@ async function run() {
       // the whole path the user took (Hubchat 1.9.0-alpha.3): New chat, "Create #feed-test…", the create step, Create.
       // The feed is pending_create and not in your list until its first post (K20); its window shows it all the same:
       // the name, #slug, the status line, the box, and the info panel's reason. The first post from that box creates
-      // it: it is listed, not pending, and the window stays on it with the post.
+      // it: it is listed, not pending, and the window stays on it with the post. Name and slug are the user's (feed test).
       const k = await createFeed("feed test");
       const n2 = text(".conv-head .n2, .appbar .s") ?? "";
       const ta = view()?.querySelector<HTMLTextAreaElement>("textarea");
       const head = { feed: view()?.dataset.feed ?? null, name: text(".conv-head .name, .appbar .n .ell"), slug: text(".slug"), n2, box: ta?.placeholder ?? null };
       check("create: after Create the window is on the new feed, with its name and #slug in the header", head.feed === k && head.name === "feed test" && head.slug === "#feed-test", head);
-      check("create: the pending feed has its status line and the box to send the first post", !!n2 && !!ta, head);
-      await openInfo();
+      check("create: the pending feed has its status line and the box to send the first post", head.feed === k && !!n2 && !!ta, head);
+      // the info panel: the feed's name, and the picture's Change says why it can't be changed yet (the core refuses
+      // feedSetPicture on a pending feed with the same sentence; info-picture-states checks it on a listed row)
+      if (view()?.dataset.feed === k) await openInfo();
       const info = document.querySelector<HTMLElement>(".feed-info")?.textContent ?? null;
-      check("create: its info panel opens and says 'Send the first post to create this feed, then change it.'", !!info?.includes("Send the first post to create this feed, then change it."), info?.slice(0, 300));
+      [...(document.querySelector(".feed-info .feed-picture")?.querySelectorAll<HTMLElement>("button") ?? [])].find((x) => x.textContent === "Change")?.click();
+      await until(() => !!document.querySelector(".tpic-body"), 2000);
+      const alert = document.querySelector<HTMLElement>('.tpic-body [role="alert"]')?.textContent ?? null;
+      [...(document.querySelector(".tpic-body")?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((x) => x.textContent?.trim() === "Cancel")?.click();
+      await settle();
+      check("create: its info panel opens with the name, and the picture's Change says 'Send the first post to create this feed, then change it.'", !!info?.includes("feed test") && alert === "Send the first post to create this feed, then change it.", { alert, info: info?.slice(0, 200) });
       await closeInfo();
-      if (platform === "android" && view()?.dataset.feed !== k) await open("feed-test");
-      const box = view()?.querySelector<HTMLTextAreaElement>("textarea");
+      const back = { feed: view()?.dataset.feed ?? null, info: !!document.querySelector(".feed-info") };
+      check("create: after its info panel closes the window is still on the new feed", back.feed === k && !back.info, back);
+      const box = view()?.dataset.feed === k ? view()?.querySelector<HTMLTextAreaElement>("textarea") : null;
       if (box) { Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "The first post of feed test"); box.dispatchEvent(new Event("input", { bubbles: true })); await settle(); }
       view()?.querySelector<HTMLButtonElement>(".sendbtn")?.click();
       const row = async () => (await api.feeds()).find((r) => r.key === k) ?? null;
