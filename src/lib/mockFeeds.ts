@@ -357,11 +357,20 @@ export function mockFeeds(ctx: MockFeedsContext) {
     }, 40_000);
   }
 
-  const api: Pick<Api, "feeds" | "findFeeds" | "resolveFeed" | "openFeed" | "feedRefs" | "feedTimeline" | "feedOpen" | "feedLoadOlder" |
+  const api: Pick<Api, "feeds" | "feedRow" | "findFeeds" | "resolveFeed" | "openFeed" | "feedRefs" | "feedTimeline" | "feedOpen" | "feedLoadOlder" |
     "feedLoadUnread" | "feedJump" | "feedShowSkipped" | "feedReveal" | "feedTrim" | "feedShown" | "feedSubscribe" | "feedUnsubscribe" | "feedSetReferencesOnly" |
     "feedRemoveFromList" | "feedSubscribers" | "feedFiles" | "feedPicture" | "feedSend" | "feedRetry" | "feedDiscardPost" | "feedRemovePost" | "feedReact" |
     "feedSetName" | "feedSetPicture" | "feedBody" | "feedDownload" | "feedCancelTransfer" | "feedOpenFile" | "feedFilePreview" | "feedMediaUrl"> = {
     feeds: async () => on ? [...feeds.values()].filter((f) => f.listed).map(feedRow) : [],
+    // as the core: a feed this device knows, in the list or not (one confirmed in the create step: its pending row)
+    feedRow: async (key) => {
+      if (!feedOf(key)) throw `not a feed key: ${key}`;
+      if (!on) return null;
+      const slug = slugOf(key), f = slug ? feeds.get(slug) : undefined;
+      if (f) return feedRow(f);
+      const hub = pendingCreate.get(key);
+      return hub ? pendingRow(key, hub) : null;
+    },
     findFeeds: async (q) => {
       if (!on) return { hits: [], unavailable: [] };
       const why = usable(office);

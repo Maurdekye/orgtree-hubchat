@@ -1074,6 +1074,9 @@ export const makeApi = ({ invoke, listen, mediaUrl }: Transport) => ({
   // HubStatus.url. Drafts are the ordinary draft/setDraft with the feed key; uiState takes a feed key as its chat.
   /** Every feed in this device's list, all hubs. */
   feeds: () => invoke<Feed[]>("hc_feeds"),
+  /** One feed's row as this device has it, in the list or not; null when it has none. Asks the hub nothing.
+   *  For a window open on a feed the list doesn't hold: one confirmed in the create step, not posted to yet (K20). */
+  feedRow: (key: string) => invoke<Feed | null>("hc_feed_row", { key }),
   /** Search every hub of ours with feeds by slug or display-name prefix (K12); `q` empty: each hub's first page. */
   findFeeds: (q: string) => invoke<FeedSearch>("hc_find_feeds", { q }),
   /** Look a slug up on one hub without adding it to the list (the create step's "open that feed instead"). Creates nothing. */

@@ -662,6 +662,7 @@ pub fn run() {
             commands::hc_thread_picture,
             commands::hc_set_thread_picture,
             commands::hc_feeds,
+            commands::hc_feed_row,
             commands::hc_find_feeds,
             commands::hc_resolve_feed,
             commands::hc_open_feed,

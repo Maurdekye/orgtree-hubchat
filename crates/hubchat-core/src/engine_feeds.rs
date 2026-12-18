@@ -21,6 +21,7 @@ use crate::{Error, Result};
 /// Every feed command: its Tauri name and the api.ts call it serves.
 pub const FEED_COMMANDS: &[(&str, &str)] = &[
     ("hc_feeds", "feeds"),
+    ("hc_feed_row", "feedRow"),
     ("hc_find_feeds", "findFeeds"),
     ("hc_resolve_feed", "resolveFeed"),
     ("hc_open_feed", "openFeed"),
@@ -73,6 +74,7 @@ impl Engine {
         let text = |k: &str| _args.get(k).and_then(Value::as_str).ok_or_else(|| Error::Invalid(format!("{cmd}: `{k}` is missing")));
         match cmd {
             "hc_feeds" => Ok(json!(self.feeds()?)),
+            "hc_feed_row" => Ok(json!(self.feed_row_of(text("key")?)?)),
             "hc_feed_timeline" => Ok(json!(self.feed_timeline(text("key")?)?)),
             "hc_feed_open" => Ok(json!(self.feed_open(text("key")?)?)),
             "hc_feed_load_older" => Ok(json!(self.feed_load_older(text("key")?).await?)),
@@ -189,6 +191,19 @@ impl Engine {
             reached(f, &saved);
         }
         Ok(rows)
+    }
+
+    /// `feedRow`: one feed's row as this device has it, in the list or not
+    /// (the row `openFeed` answers with: the same `unavailable`,
+    /// `pending_create` and `name` from the create step); None when this
+    /// device has none. Asks the hub nothing. It is how a window open on a
+    /// feed the list doesn't hold gets its row: one confirmed in the create
+    /// step and not posted to yet (K20; lead m6f9250c0ffa8).
+    pub fn feed_row_of(&self, key: &str) -> Result<Option<Feed>> {
+        let Some((hub_id, slug)) = crate::store::feed_of(key) else {
+            return Err(Error::Invalid(format!("not a feed key: {key}")));
+        };
+        self.feed_row(hub_id, slug)
     }
 
     /// Every saved URL as the feed list sees it.
