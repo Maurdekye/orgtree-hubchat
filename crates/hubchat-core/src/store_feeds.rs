@@ -1855,8 +1855,15 @@ fn feed_rows(c: &rusqlite::Connection, filter: &str, args: &[&str], me: &str) ->
                 })
             })
             .optional()?;
-        // subscribed: the newest cached post, else the last visit (a feed with no post yet keeps its place)
-        let sort_at = if subscribed { last.as_ref().map(|l| l.at.clone()).or(inspected_at) } else { inspected_at };
+        // subscribed: the newest cached post, else the last visit (a feed with no post yet keeps its place);
+        // K60: a feed that isn't created yet sorts by the queue time of its newest waiting post, null with none
+        let sort_at = if pending_create {
+            c.query_row("SELECT MAX(created_at) FROM feed_outbox WHERE hub_id=? AND slug=?", params![hub_id, slug], |r| r.get::<_, Option<String>>(0))?
+        } else if subscribed {
+            last.as_ref().map(|l| l.at.clone()).or(inspected_at)
+        } else {
+            inspected_at
+        };
         out.push(Feed {
             key: feed_key(&hub_id, &slug),
             mention: feed_mention(&hub_id, &slug, &ids),
@@ -1872,8 +1879,9 @@ fn feed_rows(c: &rusqlite::Connection, filter: &str, args: &[&str], me: &str) ->
             listed: listed || subscribed,
             unread,
             sort_at,
-            // this device knows the feed has no post at all (its head is 0)
-            empty: head == Some(0) && last.is_none(),
+            // this device knows the feed has no post at all (its head is 0); K60: nor has a feed that isn't created
+            // yet (a waiting post is in no feed's row)
+            empty: (pending_create || head == Some(0)) && last.is_none(),
             last,
             pending_create,
             gone,

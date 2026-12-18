@@ -193,12 +193,16 @@ impl Engine {
             .zip(prepared.paths.iter().zip(prepared.digests.iter()))
             .map(|(a, (path, sha))| StagedFeedFile { name: a.name.clone(), bytes: a.bytes, source: a.source.clone(), staged_path: path.clone(), sha256: sha.clone() })
             .collect();
-        self.store().queue_feed_post_with(hub_id, slug, &post.id, &post.body, post.reply_to.as_deref(), &files, &now())?;
+        let out = self.store().queue_feed_post_with(hub_id, slug, &post.id, &post.body, post.reply_to.as_deref(), &files, &now())?;
         let _ = prepared.commit();
         if !files.is_empty() || post.body.len() > FEED_BODY_INLINE_MAX {
             self.host.file_work_changed();
         }
         self.host.event(Event::Feed { key: post.key.clone(), full: false });
+        if out.create_if_missing {
+            // K60: a post waiting in a feed that isn't created yet puts it in the list (Store::feeds); tell it at once
+            self.host.event(Event::Feeds);
+        }
         self.queue_changed.notify_one();
         Ok(())
     }
