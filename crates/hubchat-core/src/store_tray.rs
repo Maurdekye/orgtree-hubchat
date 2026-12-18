@@ -47,10 +47,14 @@ pub fn merge_recent<T>(chats: Vec<(String, T)>, feeds: Vec<(Option<String>, T)>)
 
 impl Store {
     /// The list's feeds as recent rows (K20). `me`: our own address (own posts are never unread).
+    /// A `pending_create` feed is left out (K60, option a): `Store::feeds` holds it while a post waits in it, but
+    /// the entry's link (the tray, the Jump List, Android's shortcuts) opens a feed without the create step, so it
+    /// would find no feed on the hub; it joins these lists once the hub has taken its first post (K20, K60).
     pub fn recent_feeds(&self, me: &str) -> Result<Vec<RecentFeed>> {
         Ok(self
             .feeds(me)?
             .into_iter()
+            .filter(|f| !f.pending_create)
             .map(|f| RecentFeed {
                 // as the window names it (`f.name || "#" + f.slug`): the Jump List checks the name it renders
                 name: f.name.filter(|n| !n.is_empty()).unwrap_or_else(|| format!("#{}", f.slug)),
