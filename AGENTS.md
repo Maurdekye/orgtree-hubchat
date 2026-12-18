@@ -1,6 +1,19 @@
 # Hubchat development invariants
 
 - Rules for changes: threads docs/threads.md, rich messages docs/rich-messages.md, sketches docs/sketches.md, reactions docs/reactions.md, client kinds docs/client-kinds.md, take a photo docs/take-a-photo.md, Android 17 LAN docs/android-local-network.md, secure hubs docs/secure-hubs.md.
+- 2026-12-18: Feeds against the REAL Mail hub (alpha finding #1: Create said "<hub> isn't connected." on a
+  connected hub with feeds; no feed test had met a real hub). `crates/hubchat-core/tests/feeds_real_hub.rs` starts
+  the `orgtree-mailhub` binary (Mail hub 2.11.0 or later) as a loopback child over a private PostgreSQL, two engines
+  on their own store files connect through `add_hub`, and every feed step goes through `Engine::feed_call` with the
+  shells' argument objects (the api.ts line cited at each call); nothing seeds the store (no `set_hub_feeds`). It
+  needs `HUBCHAT_TEST_MAILHUB` (the hub executable) and `HUBCHAT_TEST_PG` (a folder in the Mail hub's `HUB_TEST_PG`
+  form: PostgreSQL `bin/` and an initdb'ed `template/data`, superuser `hubtest`, password in `template/password.txt`;
+  the feeds team's `tools/make-hub-test-pg.sh <new folder>` makes one). Either unset FAILS with that message, never
+  skips, so `cargo test -p hubchat-core --test '*'` (or a bare `cargo test -p hubchat-core`) fails without them. CI
+  runs only `--lib` and `--test tls_trust` (build-linux.yml, device-trust.yml), so CI isn't affected. Run it inside a
+  kill-on-close Job: the hub and PostgreSQL children are stopped by `Drop` on every way out of a test, but a killed
+  test process can't run it. The old `tests/common` helper (a Python hub that no longer exists) skips silently: don't
+  copy it. [verified: tests/feeds_real_hub.rs]
 - 2026-12-17: The open feed (Hubchat 1.9.0, Mail hub feeds; B3). `FeedView.tsx` is a SIBLING of
   `Conversation.tsx`, not a mode of it: both take `Timeline.tsx` (the fit, the jump button, the day and divider
   rows), MessageView (a post drawn as a message through `lib/feedpost.ts`; a `feed` prop adds the sender line
