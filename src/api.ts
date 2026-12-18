@@ -644,19 +644,23 @@ export interface Feed {
   /** Unread posts: SUBSCRIBED feeds only, always 0 while inspecting. Exact however many (design 5.3). */
   unread: number;
   /** Sort time. Subscribed: its newest post. Inspecting: when you last opened and read it (the visit time, also for a
-   *  feed opened just now with no post). Null: never. */
+   *  feed opened just now with no post). `pending_create`: the queue time of its newest waiting post (queued, sending
+   *  or failed), null with none (K60). Null: never. */
   sort_at: string | null;
   /** Subscribed: the newest post. Inspecting: the last post you saw, as you left it. Null: none on this device (a
    *  feed listed from another device may have posts this one never loaded; see `empty`). */
   last: FeedLast | null;
-  /** This device knows the feed has no post at all (the hub said its head is 0). Only then does a row with `last` null
-   *  say "No posts yet"; otherwise its preview line stays blank (lead m39a9c1c44869). */
+  /** This device knows the feed has no post at all (the hub said its head is 0, or it is `pending_create`: a waiting
+   *  post is in no feed's row, K60). Only then does a row with `last` null say "No posts yet"; otherwise its preview line
+   *  stays blank (lead m39a9c1c44869). */
   empty: boolean;
   /** `@feed:<h>/<slug>` (K18). */
   mention: string;
   /** `hubchat://feed?hub=<hub_id>&feed=<slug>` (Hubchat Web copies its own `#/feed/...` form). */
   link: string;
-  /** Confirmed in the create step, not on the hub yet: the first post creates it. Only while its window is open. */
+  /** Confirmed in the create step, not on the hub yet: the first post creates it. `feeds()` holds it only while a post
+   *  waits in it (`feeds` fires when one is queued or discarded, K60); while its window is open the window has its row
+   *  from `feedRow` (K20). */
   pending_create: boolean;
   /** The hub's operator removed it (410 / `gone`): kept read-only with what this device has; nothing can be sent, and
    *  Remove from list still works. Its mention chips show "can't open". */

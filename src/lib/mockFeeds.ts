@@ -195,10 +195,13 @@ export function mockFeeds(ctx: MockFeedsContext) {
       references_unavailable: refsWhy(office, f.gone ? null : usable(office)),
     };
   };
+  /** K60: a feed confirmed in New chat, not on the hub yet: empty, sorted by its newest waiting post (null with none). */
   const pendingRow = (key: string, hub: string): Feed => {
     const slug = feedOf(key)!.slug;
+    const waiting = outbox.filter((o) => o.key === key).map((o) => o.at);
     return { key, hub, hub_id: MOCK_FEEDS_HUB_ID, slug, name: pendingName.get(key) ?? null, name_by: null, name_at: null, picture: null, picture_by: null, picture_at: null,
-      state: "inspecting", listed: false, unread: 0, sort_at: null, last: null, empty: false, mention: feedMention(MOCK_FEEDS_HUB_ID, slug, myHubIds()),
+      state: "inspecting", listed: false, unread: 0, sort_at: waiting.length ? iso(Math.max(...waiting)) : null, last: null, empty: true,
+      mention: feedMention(MOCK_FEEDS_HUB_ID, slug, myHubIds()),
       link: feedLink(MOCK_FEEDS_HUB_ID, slug), pending_create: true, gone: false, unavailable: usable(hub),
       references_only: false, unread_references: 0, references_unavailable: refsWhy(hub, usable(hub)) };
   };
@@ -361,7 +364,11 @@ export function mockFeeds(ctx: MockFeedsContext) {
     "feedLoadUnread" | "feedJump" | "feedShowSkipped" | "feedReveal" | "feedTrim" | "feedShown" | "feedSubscribe" | "feedUnsubscribe" | "feedSetReferencesOnly" |
     "feedRemoveFromList" | "feedSubscribers" | "feedFiles" | "feedPicture" | "feedSend" | "feedRetry" | "feedDiscardPost" | "feedRemovePost" | "feedReact" |
     "feedSetName" | "feedSetPicture" | "feedBody" | "feedDownload" | "feedCancelTransfer" | "feedOpenFile" | "feedFilePreview" | "feedMediaUrl"> = {
-    feeds: async () => on ? [...feeds.values()].filter((f) => f.listed).map(feedRow) : [],
+    // K60: and a feed confirmed in New chat while a post waits in it (as the core's Store::feeds)
+    feeds: async () => !on ? [] : [
+      ...[...feeds.values()].filter((f) => f.listed).map(feedRow),
+      ...[...pendingCreate].filter(([key]) => outbox.some((o) => o.key === key)).map(([key, hub]) => pendingRow(key, hub)),
+    ],
     // as the core: a feed this device knows, in the list or not (one confirmed in the create step: its pending row)
     feedRow: async (key) => {
       if (!feedOf(key)) throw `not a feed key: ${key}`;
@@ -548,6 +555,8 @@ export function mockFeeds(ctx: MockFeedsContext) {
       const o: OutPost = { id: post.id, key: post.key, body: post.body, reply_to: post.reply_to ?? null, at: now(), state: "queued", error: null,
         files: post.attachments.map((a, i) => ({ local_id: post.id + "-" + i, id: null, name: a.name, bytes: a.bytes, mime: mimeOf(a.name), source: a.source, state: "pending", error: null })) };
       outbox.push(o);
+      // K60: a post waiting in a feed that isn't created yet puts it in the list (discarding it takes it out)
+      if (pendingCreate.has(post.key)) emit({ type: "feeds" });
       void pipeline(o);
     },
     feedRetry: async (key, id) => {
