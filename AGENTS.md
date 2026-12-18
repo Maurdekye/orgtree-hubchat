@@ -1,6 +1,21 @@
 # Hubchat development invariants
 
 - Rules for changes: threads docs/threads.md, rich messages docs/rich-messages.md, sketches docs/sketches.md, reactions docs/reactions.md, client kinds docs/client-kinds.md, take a photo docs/take-a-photo.md, Android 17 LAN docs/android-local-network.md, secure hubs docs/secure-hubs.md.
+- 2026-12-18: The core fetches the feed pictures a device owes itself (E2E fault 2: a picture set on one device
+  never reached another). The hub's feed record and its delivery carry only `picture_at`, and the window asks
+  `feedPicture` only for a row that already names a revision and a sha256, so the window can't do it.
+  `Engine::fetch_owed_feed_pictures` (engine_feeds_write.rs) calls `feed_picture` for each owed feed, one at a time
+  in the background, never twice at once for one key (`feed_pictures_fetching`), stopping with the engine; a failure
+  is logged and left for the next trigger. Owed (`feed_picture_owed`) is state, not an edge: the row has a
+  `picture_at` and either no `picture_meta` or a kept record whose `at` is earlier (the hub writes the three times
+  from one column through one formatter, so they compare as text). Three triggers, and nothing else starts a pass:
+  a delivery page that moved the picture (end of `drain_feed`), every head heard, and `feeds_on_connect` for the
+  hub's feeds on this device. No event starts it, and a fetch that changes nothing fires none, so it can't loop.
+  EVERY head goes through `Engine::hear_feed_head`, never the store's directly: a new site that calls
+  `Store::hear_feed_head` skips the picture (the `state` hint is how a new device learns the account's feeds).
+  `Engine.this` is a `Weak<Engine>` (`Arc::new_cyclic`) so `&self` paths like the sync loop can spawn. [decided:
+  lead m30c06907758b, m574df7c1489d; verified: tests/feeds_real_hub.rs steps 8, 9, 11; engine_feeds open_tests
+  a_picture_heard_*; engine_feeds_write tests a_resolve_that_hears_a_pictured_head_*, the_owed_pictures_pass_*]
 - 2026-12-18: Feeds against the REAL Mail hub (alpha finding #1: Create said "<hub> isn't connected." on a
   connected hub with feeds; no feed test had met a real hub). `crates/hubchat-core/tests/feeds_real_hub.rs` starts
   the `orgtree-mailhub` binary (Mail hub 2.11.0 or later) as a loopback child over a private PostgreSQL, two engines
