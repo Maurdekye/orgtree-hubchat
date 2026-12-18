@@ -75,6 +75,8 @@ enum Answer {
     Json(u16, Value),
     Raw(String, Vec<u8>),
     HangUp,
+    /// Tell the first `Notify` the request is in, wait for the second, then answer.
+    Gated(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>, Box<Answer>),
 }
 
 /// A fake hub on a loopback port: one connection per answer, in order. It
@@ -102,7 +104,16 @@ async fn fake_hub(answers: Vec<Answer>) -> (HubClient, tokio::task::JoinHandle<V
             s.read_exact(&mut body).await.unwrap();
             let headers: Vec<String> = head.lines().skip(1).filter(|l| !l.is_empty()).map(str::to_owned).collect();
             seen.push((head.lines().next().unwrap().to_owned(), serde_json::from_slice(&body).unwrap_or(Value::Null), body, headers));
+            let a = match a {
+                Answer::Gated(arrived, go, inner) => {
+                    arrived.notify_one();
+                    go.notified().await;
+                    *inner
+                }
+                a => a,
+            };
             match a {
+                Answer::Gated(..) => unreachable!("one gate per answer"),
                 Answer::HangUp => drop(s),
                 Answer::Raw(head, body) => {
                     s.write_all(head.as_bytes()).await.unwrap();
@@ -1082,6 +1093,74 @@ async fn the_owed_pictures_pass_asks_only_for_rows_whose_kept_picture_is_older()
     assert_eq!(revision(), Some((rev2.to_owned(), false)), "the row says later: asked, the clear's record (K29)");
     e.fetch_owed_feed_pictures(HUB_ID, &build).await;
     assert_eq!(hub.await.unwrap().len(), 2, "a clear kept is not owed again");
+}
+
+/// The picture changes again while the pass's request is unanswered, and that
+/// request answers the earlier record: the pass that holds the key sees the
+/// row still owed and asks once more (lead mf231ce72f774).
+#[tokio::test]
+async fn a_picture_that_changes_again_while_its_fetch_is_in_flight_is_asked_once_more() {
+    let (e, s, _cap, me) = setup();
+    let png = one_px_png();
+    let rev1 = "00000000000000000001-1234567890abcdef1234567890abcdef";
+    let rev2 = "00000000000000000002-1234567890abcdef1234567890abcdef";
+    let (t1, t2) = ("2026-12-17T11:30:00.000Z", "2026-12-17T11:40:00.000Z");
+    listed_with_picture_at(&s, t1);
+    let (arrived, go) = (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Notify::new()));
+    let (base, hub) = fake_hub(vec![
+        Answer::Gated(arrived.clone(), go.clone(), Box::new(picture_answer(rev1, t1, Some("team.123abc"), Some(&png)))),
+        picture_answer(rev2, t2, Some("team.123abc"), Some(&png)),
+    ])
+    .await;
+    attach(&e, base);
+    let e2 = e.clone();
+    let pass = tokio::spawn(async move { e2.fetch_owed_feed_pictures(HUB_ID, &["build".to_owned()]).await });
+    arrived.notified().await;
+    // the row hears T2 while the first request is unanswered
+    listed_with_picture_at(&s, t2);
+    go.notify_one();
+    pass.await.unwrap();
+    let row = s.feeds(&me).unwrap().into_iter().find(|f| f.key == key()).unwrap();
+    assert_eq!(
+        (row.picture.as_ref().map(|p| p.revision.as_str()), row.picture_at.as_deref()),
+        (Some(rev2), Some(t2)),
+        "the row ends with the later picture"
+    );
+    let seen = tokio::time::timeout(std::time::Duration::from_secs(2), hub).await.expect("the picture route asked twice").unwrap();
+    assert_eq!(seen.len(), 2);
+}
+
+/// A hub that keeps answering an older `at` than the row's is asked three
+/// times (the first ask and two more) and the pass ends.
+#[tokio::test]
+async fn a_hub_that_keeps_answering_an_older_picture_is_asked_three_times_and_no_more() {
+    let (e, s, _cap, _me) = setup();
+    let png = one_px_png();
+    let rev1 = "00000000000000000001-1234567890abcdef1234567890abcdef";
+    let (t1, t2) = ("2026-12-17T11:30:00.000Z", "2026-12-17T11:40:00.000Z");
+    listed_with_picture_at(&s, t2);
+    let gate = || (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Notify::new()));
+    let (third, go3) = gate();
+    let (fourth, go4) = gate();
+    go3.notify_one();
+    go4.notify_one();
+    let old = || picture_answer(rev1, t1, Some("team.123abc"), Some(&png));
+    let (base, _hub) = fake_hub(vec![
+        old(),
+        old(),
+        Answer::Gated(third.clone(), go3, Box::new(old())),
+        Answer::Gated(fourth.clone(), go4, Box::new(old())),
+    ])
+    .await;
+    attach(&e, base);
+    tokio::time::timeout(std::time::Duration::from_secs(5), e.fetch_owed_feed_pictures(HUB_ID, &["build".to_owned()]))
+        .await
+        .expect("the pass ends");
+    tokio::time::timeout(std::time::Duration::from_millis(500), third.notified()).await.expect("asked a third time");
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(300), fourth.notified()).await.is_err(),
+        "never a fourth time"
+    );
 }
 
 #[tokio::test]
