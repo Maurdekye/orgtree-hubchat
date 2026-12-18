@@ -152,7 +152,7 @@ test("a feed row: name or #slug, the last post as \"sender: text\", the time; an
 import * as feedList from "../src/lib/feedList.ts";
 
 // confirmed in the create step, not posted to: the core's row (`useFeedRow`) says pending_create, empty, no sort time
-const pending = (slug: string, o: Partial<Feed> = {}): Feed => feed(slug, { name: "Feed test", state: "subscribed", listed: false, pending_create: true, ...({ empty: true } as Partial<Feed>), ...o });
+const pending = (slug: string, o: Partial<Feed> = {}): Feed => feed(slug, { name: "Feed test", state: "inspecting", listed: false, pending_create: true, ...({ empty: true } as Partial<Feed>), ...o });
 
 test("K60: an open pending feed's row leads the list, as a new chat's does, and counts in All and Feeds", () => {
   const p = pending("feed-test");
