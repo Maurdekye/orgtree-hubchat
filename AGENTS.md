@@ -11,6 +11,8 @@
   without an error and without a hub request. The mock answers it as the core (a known feed's row, else a create
   step's `pendingRow`, else `null`). [decided: lead m6f9250c0ffa8 (the seam); feeds-data-model.md rev 8; verified:
   engine_feeds_write test a_feed_confirmed_in_the_create_step_has_its_row_before_the_list_holds_it]
+- 2026-12-18: K60: a `pending_create` feed's row is `empty` and sorts by its newest waiting post (null with none); a post
+  queued in it sends `feeds`. Details: feeds-data-model.md rev 9. [verified: k60_a_pending_feed_is_empty_*, feeds-mock-write.test.ts]
 - 2026-12-18: "Only mentions and replies notify me" (feeds 5b, K56; Mail hub feature `feed_references`; data model
   rev 7). The hub marks each post that references the reader (a `@net:` mention of their address or a reply to their
   post, K57) and keeps the account's choice `references_only` per feed; delivery stays COMPLETE, so the window, its
