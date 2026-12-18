@@ -770,17 +770,22 @@ impl Engine {
             }
             // The rule again after each own fetch: a change heard while the
             // request was unanswered leaves the row owed, and a pass that
-            // found the key taken asked nothing. At most OWED_PICTURE_ASKS
-            // asks, so a hub that keeps answering an older `at` can't spin;
-            // a failed fetch ends the rounds.
+            // found the key taken asked nothing. The rounds end when an ask
+            // leaves the kept record's time where it was (no progress: a hub
+            // that keeps answering an older `at`, or one that can't be asked
+            // and the kept record was served), when a fetch fails, and after
+            // OWED_PICTURE_ASKS asks at most.
             let r = async {
                 for _ in 0..OWED_PICTURE_ASKS {
-                    if self.stopped.load(std::sync::atomic::Ordering::Relaxed)
-                        || !feed_picture_owed(&self.store().feed_picture_kept(&owner, hub_id, slug)?)
-                    {
+                    let before = self.store().feed_picture_kept(&owner, hub_id, slug)?;
+                    if self.stopped.load(std::sync::atomic::Ordering::Relaxed) || !feed_picture_owed(&before) {
                         break;
                     }
                     self.feed_picture(&key).await?;
+                    let after = self.store().feed_picture_kept(&owner, hub_id, slug)?;
+                    if kept_at(&after) == kept_at(&before) {
+                        break;
+                    }
                 }
                 Ok::<(), Error>(())
             }
@@ -855,9 +860,15 @@ impl Engine {
     }
 }
 
-/// A pass's asks for one feed's picture: the first and at most two more when
-/// the row is still owed after its own fetch (lead mf231ce72f774).
+/// A pass's asks for one feed's picture at most: the first and at most two
+/// more while the row is still owed and each ask made progress (lead
+/// mf231ce72f774, m82e1bd3468d6).
 const OWED_PICTURE_ASKS: usize = 3;
+
+/// When the kept picture of a feed was set, if one is kept.
+fn kept_at(k: &crate::store::FeedPictureKept) -> Option<&str> {
+    k.kept.as_ref().map(|(_, at)| at.as_str())
+}
 
 /// Whether this device owes itself a feed's picture: the hub said when it
 /// changed (`picture_at`), and the row has no picture record or the kept one
