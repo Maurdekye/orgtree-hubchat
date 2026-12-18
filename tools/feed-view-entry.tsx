@@ -589,6 +589,13 @@ async function run() {
       // the info panel: the feed's name, and the picture's Change says why it can't be changed yet (the core refuses
       // feedSetPicture on a pending feed with the same sentence; info-picture-states checks it on a listed row)
       if (view()?.dataset.feed === k) await openInfo();
+      // its subscribers: the core answers the empty page for a pending feed and asks the hub nothing (engine_feeds.rs
+      // feed_subscribers), so the section reads "Subscribers (0)" and "Nobody is subscribed", with no Retry
+      await until(() => !!document.querySelector(".feed-info .feed-subs [role=status]"), 3000);
+      const subsSec = document.querySelector<HTMLElement>(".feed-info .feed-subs");
+      const subs = { h: subsSec?.querySelector("h4")?.textContent ?? null, note: subsSec?.querySelector("[role=status]")?.textContent ?? null,
+        retry: [...(subsSec?.querySelectorAll("button") ?? [])].some((x) => x.textContent === "Retry") };
+      check("create: its info panel reads 'Subscribers (0)' and 'Nobody is subscribed', with no Retry", subs.h === "Subscribers (0)" && subs.note === "Nobody is subscribed" && !subs.retry, subs);
       const info = document.querySelector<HTMLElement>(".feed-info")?.textContent ?? null;
       [...(document.querySelector(".feed-info .feed-picture")?.querySelectorAll<HTMLElement>("button") ?? [])].find((x) => x.textContent === "Change")?.click();
       await until(() => !!document.querySelector(".tpic-body"), 2000);
@@ -635,13 +642,14 @@ async function run() {
     "pending-discard": async () => {
       // K20: the core lists a pending feed while its first post is queued (store_feeds.rs `feeds`); discarding that post
       // takes it out of the list again, and the window stays open on its pending row (the mock sends at once, so the
-      // list's side is shaped here: the core's own row, listed, while the post would be queued)
+      // list's side is shaped here: the core's own row as its list gives it while the post would be queued, still
+      // `listed: false` (store_feeds.rs `feeds`: a pending feed's list row isn't on the hub's list yet)
       const k = await createFeed("held back");
       const realFeeds = api.feeds;
       const head = () => ({ feed: view()?.dataset.feed ?? null, name: text(".conv-head .name, .appbar .n .ell"), slug: text(".slug"), box: !!view()?.querySelector("textarea") });
       try {
         const row = await api.feedRow(k);
-        api.feeds = async () => [...(await realFeeds()), ...(row ? [{ ...row, listed: true }] : [])];
+        api.feeds = async () => [...(await realFeeds()), ...(row ? [{ ...row }] : [])];
         deliver?.({ type: "feeds" }); await settle();
         const queued = head();
         api.feeds = realFeeds;
