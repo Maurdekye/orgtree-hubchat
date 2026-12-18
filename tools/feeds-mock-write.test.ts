@@ -178,6 +178,17 @@ test("K60: queueing a post in a pending feed sends feeds, and so does discarding
   assert.ok(!events.some((e) => e.type === "feeds"), "a listed feed's queue changes no list: " + JSON.stringify(events));
 });
 
+test("K60: feedRemoveFromList leaves a feed that isn't created yet as it is, as the core does", async () => {
+  const { api, events } = held();
+  await api.openFeed(OFFICE, "ops-notes", true, "Ops notes");
+  const before = await api.feedRow(OPS);
+  events.length = 0;
+  await api.feedRemoveFromList(OPS);
+  assert.deepEqual(await api.feedRow(OPS), before, "still the pending row");
+  assert.equal((await api.feedRow(OPS))?.pending_create, true);
+  assert.deepEqual(events, [], "no event");
+});
+
 test("?feedfailed=1 shows a failed own post in #shop-app; Retry sends it, Delete drops it; the seeded world has none", async () => {
   {
     const { api } = world();
