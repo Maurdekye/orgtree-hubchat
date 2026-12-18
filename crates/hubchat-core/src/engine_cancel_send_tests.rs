@@ -425,6 +425,7 @@ async fn delivered_receipt_carries_read_receipts_setting_and_webpush_opts_in() {
         translation: None,
         secure: false,
         hub_id: None,
+        max_feed_history: None,
         door_redacted: false,
         token: None,
     };
@@ -563,6 +564,7 @@ async fn recipient_sync_deleted_removes_row_drops_unread_drops_held_and_emits_un
         translation: None,
         secure: false,
         hub_id: None,
+        max_feed_history: None,
         door_redacted: false,
         token: None,
     };

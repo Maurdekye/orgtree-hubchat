@@ -282,8 +282,15 @@ pub(super) fn forget_hub(tx: &rusqlite::Transaction, url: &str) -> rusqlite::Res
 
 impl Store {
     /// What a saved URL's /healthz said for feeds: the hub's own id, whether it
-    /// has `feeds`, and its `max_feed_history` (A1). Kept per URL.
-    pub fn set_hub_feeds(&self, url: &str, hub_id: Option<&str>, feeds: bool, max_feed_history: Option<u32>) -> Result<()> {
+    /// has `feeds`, and its `max_feed_history` (A1). Kept per URL; written by
+    /// every session (`Engine::session`, a reprobe too). Returns whether the
+    /// record changed.
+    pub fn set_hub_feeds(&self, url: &str, hub_id: Option<&str>, feeds: bool, max_feed_history: Option<u32>) -> Result<bool> {
+        let before = self.hub_feeds(url)?;
+        let after = (hub_id.map(str::to_owned), feeds, max_feed_history);
+        if before == after {
+            return Ok(false);
+        }
         self.with(|c| {
             let tx = c.transaction()?;
             let put = |k: String, v: Option<String>| match v {
@@ -294,7 +301,8 @@ impl Store {
             put(hub_feeds_key(url), feeds.then(|| "yes".to_owned()))?;
             put(hub_max_feed_history_key(url), max_feed_history.map(|m| m.to_string()))?;
             tx.commit()
-        })
+        })?;
+        Ok(true)
     }
 
     /// The hub id a saved URL last reported, whether it has feeds, and its cap.

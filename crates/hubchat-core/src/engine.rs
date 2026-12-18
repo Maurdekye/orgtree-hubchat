@@ -1674,6 +1674,11 @@ impl Engine {
         self.store.set_hub_client_kinds(url, health.supports("client_kinds"))?;
         self.store.set_hub_reactions(url, supports_reactions)?;
         self.store.set_hub_thread_pictures(url, health.supports(crate::hub_threads::FEATURE_PICTURES))?;
+        // the feeds record (alpha finding #1): every feed route, the drain and the window read it
+        let feeds = health.supports(crate::hub_feeds::FEATURE);
+        if self.store.set_hub_feeds(url, health.hub_id.as_deref(), feeds, health.max_feed_history)? {
+            self.host.event(Event::Feeds);
+        }
         self.store.wake_transfer_retries(Some(url))?;
         self.body_changed.notify_one();
         self.set_status_for(url, stop, |s| {
