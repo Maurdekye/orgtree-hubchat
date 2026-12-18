@@ -673,9 +673,10 @@ impl Engine {
     /// `feedPicture`: the picture's bytes, for any feed on a connected hub
     /// with feeds, listed or not (data model, "Picture hook"). Kept per
     /// identity and feed, as a thread's picture is, and served from there
-    /// while the feed's row says nothing newer: its picture's revision is not
-    /// above the kept one, and the hub's last word on when the picture
-    /// changed (`picture_at`, from the list, resolve or open) is not later.
+    /// while the feed's row names a picture and says nothing newer: its
+    /// picture's revision is not above the kept one, and the hub's last word
+    /// on when the picture changed (`picture_at`, from the list, resolve or
+    /// open) is not later.
     /// Otherwise the hub is asked (bounded as every picture is), the answer
     /// verified (size, digest, PNG) before it is kept, and the feed's row
     /// moved to it, so the window asks for the revision it now shows. A
@@ -693,7 +694,10 @@ impl Engine {
         if let (Some((meta, picture_at)), Some((record, at))) = (&kept.row, &kept.kept) {
             let later = picture_at.as_deref().is_some_and(|t| t > at.as_str());
             let newer = meta.as_ref().is_some_and(|m| m.revision > record.meta.revision);
-            if !later && !newer {
+            // a row that names no picture (made again after its hub was
+            // removed or the feed left the list, while the picture stayed
+            // kept) is asked, so the answer moves it with its `by`
+            if !later && !newer && meta.is_some() {
                 return Ok(shown(record.clone()));
             }
         }
