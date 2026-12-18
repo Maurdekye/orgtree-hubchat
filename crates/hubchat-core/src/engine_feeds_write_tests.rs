@@ -1199,6 +1199,48 @@ async fn an_owed_picture_whose_hub_doesnt_answer_is_asked_once_and_the_pass_ends
     );
 }
 
+/// A row made again (its hub removed and added back, `forget_hub`, or the
+/// feed taken out of the list and opened again, `forget_feed`: both delete the
+/// row and leave the kept picture) names no picture while this device keeps
+/// one as new as its `picture_at`. The kept record must not be served without
+/// moving the row: the hub is asked, and the row names the revision with its
+/// `by` (lead m01d31148f986). `Store::wipe` at sign-out deletes all of `meta`,
+/// the kept pictures with it, so that path makes no such row.
+#[tokio::test]
+async fn a_row_made_again_with_a_kept_picture_is_moved_to_it_through_the_hub() {
+    let (e, s, _cap, me) = setup();
+    let png = one_px_png();
+    let rev1 = "00000000000000000001-1234567890abcdef1234567890abcdef";
+    let t1 = "2026-12-17T11:30:00.000Z";
+    let gate = || (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Notify::new()));
+    let (second, go2) = gate();
+    let (third, go3) = gate();
+    go2.notify_one();
+    go3.notify_one();
+    let answer = || picture_answer(rev1, t1, Some("team.123abc"), Some(&png));
+    let (base, _hub) = fake_hub(vec![
+        answer(),
+        Answer::Gated(second.clone(), go2, Box::new(answer())),
+        Answer::Gated(third.clone(), go3, Box::new(answer())),
+    ])
+    .await;
+    attach(&e, base);
+    let build = vec!["build".to_owned()];
+    listed_with_picture_at(&s, t1);
+    e.fetch_owed_feed_pictures(HUB_ID, &build).await;
+    let named = || s.feeds(&me).unwrap().into_iter().find(|f| f.key == key()).and_then(|f| f.picture.map(|p| (p.revision, f.picture_by)));
+    assert_eq!(named(), Some((rev1.to_owned(), Some("team.123abc".to_owned()))), "kept, and the row names it");
+    // the row goes; the kept picture stays; the row comes back naming nothing
+    s.forget_feed(HUB_ID, "build").unwrap();
+    listed_with_picture_at(&s, t1);
+    assert_eq!(named(), None, "the row made again names no picture");
+    e.fetch_owed_feed_pictures(HUB_ID, &build).await;
+    tokio::time::timeout(std::time::Duration::from_millis(500), second.notified()).await.expect("the hub is asked");
+    assert_eq!(named(), Some((rev1.to_owned(), Some("team.123abc".to_owned()))), "the row names the kept revision with its by");
+    e.fetch_owed_feed_pictures(HUB_ID, &build).await;
+    assert!(tokio::time::timeout(std::time::Duration::from_millis(300), third.notified()).await.is_err(), "then nothing is owed");
+}
+
 #[tokio::test]
 async fn a_feed_not_in_the_list_has_its_picture_fetched() {
     let (e, _s, _cap, _me) = setup();
