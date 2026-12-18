@@ -15,7 +15,7 @@ import { errText } from "../lib/native";
 import { toast } from "../lib/toast";
 import { openMenu } from "../lib/ctxmenu";
 import { displayName, hubName, kindOf } from "../lib/peers";
-import { useFeedTimeline, useSnap } from "../lib/store";
+import { useFeedRow, useFeedTimeline, useSnap } from "../lib/store";
 import { useFollowBottom } from "../lib/usefollowbottom";
 import { nextReactionOp } from "../lib/reactions";
 import { recordRecentEmoji } from "../lib/emojiPicker";
@@ -64,7 +64,8 @@ export function FeedView({ feedKey: key, reading, onBack, onLeave, onOpenAddr, o
   const hubs = snap.state?.hubs || [];
   // the address book: the same map until the directory is re-read, so the rows and the quotes' names follow it
   const byAddr = snap.byAddr;
-  const f = snap.feeds.find((x) => x.key === key) ?? null;
+  // the list's row, or the core's while the feed is pending_create (K20: confirmed in the create step, not posted to)
+  const f = useFeedRow(key);
   const picSrc = useFeedPicture(f?.key ?? null, f?.picture);
   // a feed that leaves your list while shown is left (onLeave), on both layouts
   const listed = !!f, wasListed = useRef(listed);

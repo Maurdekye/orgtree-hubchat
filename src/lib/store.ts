@@ -177,6 +177,10 @@ export function onFeedChange(key: string, f: (full: boolean) => void): () => voi
   return () => { s!.delete(f); };
 }
 function feedChanged(key: string, full = false) { feedSubs.get(key)?.forEach((f) => f(full)); }
+/** The open windows' rows (`useFeedRow`) read again on a `feeds`, `feed_gone`, `hub` or `attached` event, whether or
+ *  not the list it brings changed. */
+const feedRowSubs = new Set<() => void>();
+function feedRowsChanged() { feedRowSubs.forEach((f) => f()); }
 
 /** A feed's window as the core holds it (`api.feedTimeline`), re-read on every `feed` event for its key. Null until the
  *  first read for this key answers (the same null every render: AGENTS.md 2026-10-16), and for no key. An answer that
@@ -197,6 +201,50 @@ export function useFeedTimeline(key: string | null): FeedTimeline | null {
     return () => { live = false; };
   }, [key, tick]);
   return key && t?.key === key ? t.tl : null;
+}
+
+/** The open window's feed (K20: a window can be open on a feed your list doesn't hold): the list's row while the list
+ *  has one; otherwise the core's row (`api.feedRow`) while it is `pending_create` (confirmed in the create step, not
+ *  posted to yet); otherwise null. The core's row is kept and read again also while the list holds the feed: on the
+ *  key, a `feed` event for it, and `feeds`, `feed_gone`, `hub`, `attached`. So a pending feed whose queued first post
+ *  is discarded (the list lets go of it) goes straight back to its pending row and never reads null in between (its
+ *  window stays open), and a feed that exists and leaves the list reads null at once (its window is left: FeedView's
+ *  onLeave, FeedInfo's onClose). A pending row that stops being pending (the hub took the first post) is let go only
+ *  after the list is read again, so the window doesn't read null before the list holds the new feed. Only the newest
+ *  read's answer counts, and only for the key and account it was asked for. */
+export function useFeedRow(key: string | null): Feed | null {
+  const listed = useSyncExternalStore(subscribe, () => (key ? snap.feeds.find((x) => x.key === key) ?? null : null));
+  // the core's row for `key`, kept only while pending_create (else null)
+  const [kept, setKept] = useState<{ key: string; row: Feed | null } | null>(null);
+  const keptNow = useRef(kept);
+  const [tick, setTick] = useState(0);
+  const asked = useRef(0);
+  useEffect(() => {
+    if (!key) return;
+    const bump = () => setTick((n) => n + 1);
+    const off = onFeedChange(key, bump);
+    feedRowSubs.add(bump);
+    return () => { off(); feedRowSubs.delete(bump); };
+  }, [key]);
+  useEffect(() => {
+    if (!key) return;
+    const n = ++asked.current;
+    const owner = getSnap().state?.me?.address ?? null;
+    const same = () => n === asked.current && (getSnap().state?.me?.address ?? null) === owner;
+    api.feedRow(key).then(async (row) => {
+      if (!same()) return;
+      const next = row?.pending_create ? row : null;
+      // a pending row that stops being pending (the hub took the first post): the list holds the feed now or is about
+      // to; read it before letting go, so the window never reads null in between (it would be left)
+      if (!next && keptNow.current?.key === key && keptNow.current.row) { await refreshFeeds(); if (!same()) return; }
+      const had = keptNow.current;
+      const v = had?.key === key && JSON.stringify(had.row) === JSON.stringify(next) ? had : { key, row: next };
+      keptNow.current = v; setKept(v);
+    }, (e) => console.warn("hc_feed_row", e));
+  }, [key, tick]);
+  if (!key) return null;
+  if (listed) return listed;
+  return kept?.key === key ? kept.row : null;
 }
 
 // Narrow reads for components drawn once per row (a feed's sender line): each renders again only when what it shows
@@ -665,9 +713,9 @@ function onEvent(e: HcEvent) {
     case "incoming": typingEnded(e.peer); schedule("chats"); chatChanged(e.peer); break;
     case "file_lifecycle": schedule("state"); schedule("transfers"); break;
     // a hub that connects brings its threads, one that goes takes them: the list follows either
-    case "hub": schedule("state"); schedule("transfers"); schedule("threads"); schedule("feeds"); break;
+    case "hub": schedule("state"); schedule("transfers"); schedule("threads"); schedule("feeds"); feedRowsChanged(); break;
     case "directory": schedule("dir"); schedule("state"); break;
-    case "attached": schedule("state"); schedule("chats"); schedule("dir"); schedule("transfers"); schedule("threads"); schedule("feeds"); feedSubs.forEach((_, k) => feedChanged(k, true)); break;
+    case "attached": schedule("state"); schedule("chats"); schedule("dir"); schedule("transfers"); schedule("threads"); schedule("feeds"); feedSubs.forEach((_, k) => feedChanged(k, true)); feedRowsChanged(); break;
     case "typing": noteTyping(e.peer); break;
     case "status": schedule("state"); break;
     case "profile": schedule("state"); break;
@@ -679,9 +727,9 @@ function onEvent(e: HcEvent) {
       break;
     case "reaction": break;
     // feeds (feeds-data-model.md): the list, one feed's window; the notification surfaces and chips listen themselves
-    case "feeds": schedule("feeds"); break;
+    case "feeds": schedule("feeds"); feedRowsChanged(); break;
     case "feed": feedChanged(e.key, !!e.full); break;
-    case "feed_gone": schedule("feeds"); feedChanged(e.key, true); break;
+    case "feed_gone": schedule("feeds"); feedChanged(e.key, true); feedRowsChanged(); break;
     case "feed_incoming": case "feed_refs": break;
     case "reaction_failed": toast(e.reason); break;
     case "transfer":

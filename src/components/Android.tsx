@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { Message } from "../api";
 import { Icon } from "../lib/icons";
 import { displayName, kindOf } from "../lib/peers";
-import { getSnap, refreshThreads, useSendRoute, useSnap } from "../lib/store";
+import { getSnap, refreshThreads, useFeedRow, useSendRoute, useSnap } from "../lib/store";
 import { closeDm, openDm } from "../lib/dm";
 import { useNavigationIntent } from "../lib/navigationIntent";
 import { chatLink, chatLinkGo } from "../lib/chatlink";
@@ -155,8 +155,7 @@ function MsgInfoScreen({ id, peer, back, onShowReply }: { id: string; peer: stri
 /** An open feed's ⋮ menu (Feeds B3): Feed info, then the header entries of the list's feed menu (Copy mention,
  *  Remove from list), on the chat menu's sheet. */
 export function FeedMenu({ feedKey, onInfo, onClose }: { feedKey: string; onInfo: () => void; onClose: () => void }) {
-  const snap = useSnap();
-  const f = snap.feeds.find((x) => x.key === feedKey) ?? null;
+  const f = useFeedRow(feedKey);
   const acts = f ? [feedCopyMentionEntry(f), feedRemoveEntry(f)] : [];
   return (
     <>

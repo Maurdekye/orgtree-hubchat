@@ -9,7 +9,7 @@ import { closeMenu } from "../lib/ctxmenu";
 import { errText } from "../lib/native";
 import { fullWhen } from "../lib/format";
 import { displayName, hubName } from "../lib/peers";
-import { onFeedChange, useSnap } from "../lib/store";
+import { onFeedChange, useFeedRow, useSnap } from "../lib/store";
 import { toast } from "../lib/toast";
 import { feedTitle } from "../lib/feedview";
 import { postMessage } from "../lib/feedpost";
@@ -37,7 +37,7 @@ export function FeedInfo({ feedKey: key, onClose, onContactInfo, onShowPost }: {
   const owner = snap.state?.me?.address ?? "";
   const hubs = snap.state?.hubs || [];
   useEffect(() => () => { closeMenu(); }, [key, owner]);
-  const f: Feed | null = snap.feeds.find((x) => x.key === key) ?? null;
+  const f: Feed | null = useFeedRow(key);
   const hub = f ? hubName(hubs, f.hub) : "";
   const listed = !!f;
   const wasListed = useRef(listed);
