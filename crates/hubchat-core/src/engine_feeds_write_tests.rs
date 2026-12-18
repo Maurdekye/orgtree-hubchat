@@ -1056,6 +1056,34 @@ async fn a_resolve_that_hears_a_pictured_head_fetches_the_picture_into_the_row()
     assert!(seen[1].0.starts_with("GET /api/feeds/picture?"), "{}", seen[1].0);
 }
 
+/// Owed is state, not an edge: a row with `picture_at` and no record, or a
+/// kept record from earlier, is owed; a kept one as new as the row is not.
+#[tokio::test]
+async fn the_owed_pictures_pass_asks_only_for_rows_whose_kept_picture_is_older() {
+    let (e, s, _cap, me) = setup();
+    let png = one_px_png();
+    let rev1 = "00000000000000000001-1234567890abcdef1234567890abcdef";
+    let rev2 = "00000000000000000002-1234567890abcdef1234567890abcdef";
+    listed_with_picture_at(&s, "2026-12-17T11:30:00.000Z");
+    let (base, hub) = fake_hub(vec![
+        picture_answer(rev1, "2026-12-17T11:30:00.000Z", Some("team.123abc"), Some(&png)),
+        picture_answer(rev2, "2026-12-17T11:40:00.000Z", Some("team.123abc"), None),
+    ])
+    .await;
+    attach(&e, base);
+    let build = vec!["build".to_owned()];
+    let revision = || s.feeds(&me).unwrap().into_iter().find(|f| f.key == key()).unwrap().picture.map(|p| (p.revision, p.sha256.is_some()));
+    e.fetch_owed_feed_pictures(HUB_ID, &build).await;
+    assert_eq!(revision(), Some((rev1.to_owned(), true)), "no record: owed");
+    e.fetch_owed_feed_pictures(HUB_ID, &build).await;
+    assert_eq!(revision(), Some((rev1.to_owned(), true)), "kept as new as the row: not asked");
+    listed_with_picture_at(&s, "2026-12-17T11:40:00.000Z");
+    e.fetch_owed_feed_pictures(HUB_ID, &build).await;
+    assert_eq!(revision(), Some((rev2.to_owned(), false)), "the row says later: asked, the clear's record (K29)");
+    e.fetch_owed_feed_pictures(HUB_ID, &build).await;
+    assert_eq!(hub.await.unwrap().len(), 2, "a clear kept is not owed again");
+}
+
 #[tokio::test]
 async fn a_feed_not_in_the_list_has_its_picture_fetched() {
     let (e, _s, _cap, _me) = setup();

@@ -732,6 +732,54 @@ impl Engine {
         }
     }
 
+    /// The pictures this device owes itself (E2E fault 2, lead m30c06907758b),
+    /// started in the background. The hub's feed record and its delivery
+    /// carry only `picture_at`; the window asks `feedPicture` only for a row
+    /// that already names a revision and a digest, so the core fetches it.
+    /// Started by three things only: a delivery page that moved a feed's
+    /// picture (`drain_feed`), an open or resolve that heard a feed's head,
+    /// and a connect, for the hub's feeds on this device. No event starts it,
+    /// and a fetch that changes nothing fires none, so it can't loop.
+    pub(crate) fn spawn_owed_feed_pictures(&self, hub_id: &str, slugs: Vec<String>) {
+        let Some(me) = self.this.upgrade() else { return };
+        if slugs.is_empty() || self.stopped.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        let hub_id = hub_id.to_owned();
+        crate::rt::spawn(async move { me.fetch_owed_feed_pictures(&hub_id, &slugs).await });
+    }
+
+    /// One feed at a time, each through `feed_picture` (which asks, verifies,
+    /// keeps, moves the row and fires the events), never twice at once for
+    /// the same key, stopping with the engine. A row is owed when it has a
+    /// `picture_at` and either no picture record or a kept one from earlier
+    /// (state, not edges: a first fetch that failed, a store written before
+    /// this, a second device all heal at the next trigger). A failure is
+    /// logged and left for the next trigger.
+    pub(crate) async fn fetch_owed_feed_pictures(&self, hub_id: &str, slugs: &[String]) {
+        let owner = self.me().address();
+        for slug in slugs {
+            if self.stopped.load(std::sync::atomic::Ordering::Relaxed) {
+                return;
+            }
+            let key = crate::store::feed_key(hub_id, slug);
+            // the key first, then the rule: a pass that finds it taken, or
+            // finds the picture kept once the other pass ended, asks nothing
+            if !self.feed_pictures_fetching.lock().unwrap().insert(key.clone()) {
+                continue;
+            }
+            let r = match self.store().feed_picture_kept(&owner, hub_id, slug) {
+                Ok(k) if feed_picture_owed(&k) => self.feed_picture(&key).await.map(|_| ()),
+                Ok(_) => Ok(()),
+                Err(e) => Err(e),
+            };
+            self.feed_pictures_fetching.lock().unwrap().remove(&key);
+            if let Err(e) = r {
+                crate::diag::failure(&format!("owed feed picture of {}", crate::diag::tag("feed", &key)), &e);
+            }
+        }
+    }
+
     /// The sender loop's small feed writes: per connected feed hub with
     /// reactions or removals due, one lane drains them in order.
     pub(super) fn launch_feed_controls(
@@ -793,6 +841,15 @@ impl Engine {
         }
         Ok(())
     }
+}
+
+/// Whether this device owes itself a feed's picture: the hub said when it
+/// changed (`picture_at`), and the row has no picture record or the kept one
+/// is from earlier. The times are the same column through one formatter on
+/// the hub (the record, delivery and the picture route), so they compare as text.
+pub(crate) fn feed_picture_owed(k: &crate::store::FeedPictureKept) -> bool {
+    let Some((meta, Some(at))) = &k.row else { return false };
+    meta.is_none() || k.kept.as_ref().is_some_and(|(_, kept_at)| kept_at.as_str() < at.as_str())
 }
 
 fn ms_of(t: &str) -> Option<i64> {

@@ -456,6 +456,12 @@ pub struct Engine {
     /// Each feed window's load in flight and its last failure, by feed key
     /// (engine_feeds `feed_open`; memory only).
     feed_loads: Mutex<HashMap<String, engine_feeds::FeedLoad>>,
+    /// The feed keys whose picture this device is fetching for itself now
+    /// (engine_feeds_write `fetch_owed_feed_pictures`; memory only).
+    feed_pictures_fetching: Mutex<std::collections::HashSet<String>>,
+    /// This engine, for background work started where only `&self` is at
+    /// hand (the sync loop's feed news and connect).
+    this: std::sync::Weak<Engine>,
     /// `feedRefs`' answers by (mention, via), kept for the window's life
     /// (engine_feeds; memory only).
     feed_refs: Mutex<HashMap<(String, Option<String>), engine_feeds::FeedRef>>,
@@ -487,7 +493,9 @@ impl Engine {
         profile: Profile,
         host: Arc<dyn Host>,
     ) -> Arc<Self> {
-        Arc::new(Self {
+        Arc::new_cyclic(|this| Self {
+            this: this.clone(),
+            feed_pictures_fetching: Mutex::new(std::collections::HashSet::new()),
             store,
             me,
             profile: Mutex::new(profile),

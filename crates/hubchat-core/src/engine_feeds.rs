@@ -121,6 +121,17 @@ impl Engine {
         }
     }
 
+    /// Every head the hub tells this device about is kept through here:
+    /// resolve, open and their kin, the drain's resolves and the `state`
+    /// hint (how a new device learns the account's feeds). Its picture
+    /// follows when this device owes itself one (E2E fault 2, lead
+    /// m574df7c1489d: the hub's head carries only `picture_at`).
+    pub(crate) fn hear_feed_head(&self, url: &str, hub_id: &str, h: &crate::hub_feeds::FeedHead) -> Result<()> {
+        self.store().hear_feed_head(url, hub_id, h)?;
+        self.spawn_owed_feed_pictures(hub_id, vec![h.feed.id.clone()]);
+        Ok(())
+    }
+
     /// The client for a feed's hub: the first saved URL (in saved order) that
     /// is connected now and whose last /healthz reported this `hub_id` with
     /// `feeds`. `(url, client, max_attachment_bytes)`, as `connected_hubs`.
@@ -219,7 +230,7 @@ impl Engine {
             Resolved::Missing => Ok(FeedOpened::Missing),
             Resolved::Gone => self.gone(&hub_id, slug),
             Resolved::Found(h) => {
-                self.store().hear_feed_head(&url, &hub_id, &h)?;
+                self.hear_feed_head(&url, &hub_id, &h)?;
                 self.opened(&hub_id, slug)
             }
         }
@@ -249,7 +260,7 @@ impl Engine {
             Resolved::Missing => Ok(FeedOpened::Missing),
             Resolved::Gone => self.gone(&hub_id, slug),
             Resolved::Found(h) => {
-                self.store().hear_feed_head(&url, &hub_id, &h)?;
+                self.hear_feed_head(&url, &hub_id, &h)?;
                 let st = h.feed.state.clone();
                 let listed = st.as_ref().is_some_and(|s| s.listed || s.mode == "subscribe");
                 if !listed {
@@ -496,7 +507,7 @@ impl Engine {
             Resolved::Found(h) => h,
         };
         let held = self.store().feed_window(hub_id, slug, &me.address())?.map(|w| w.rev);
-        self.store().hear_feed_head(&url, hub_id, &head)?;
+        self.hear_feed_head(&url, hub_id, &head)?;
         let Some(w) = self.store().feed_window(hub_id, slug, &me.address())? else { return Ok(()) };
         if w.subscribed {
             let mut edge = w.edge_known;
@@ -772,7 +783,7 @@ impl Engine {
     async fn edge_first(&self, url: &str, client: &crate::HubClient, hub_id: &str, slug: &str, held_rev: &str) -> Result<bool> {
         let still = match client.resolve_feed(self.me(), hub_id, slug).await? {
             Resolved::Found(h) => {
-                self.store().hear_feed_head(url, hub_id, &h)?;
+                self.hear_feed_head(url, hub_id, &h)?;
                 still_subscribed(&h, Some(held_rev))
             }
             Resolved::Gone => {
@@ -983,7 +994,7 @@ impl Engine {
             did.added += put.added;
             did.were_unread += put.were_unread;
             match client.resolve_feed(me, hub_id, slug).await? {
-                Resolved::Found(h) => self.store().hear_feed_head(&url, hub_id, &h)?,
+                Resolved::Found(h) => self.hear_feed_head(&url, hub_id, &h)?,
                 Resolved::Gone => {
                     self.gone(hub_id, slug)?;
                     self.host.event(crate::engine::Event::FeedGone { key: key.into() });

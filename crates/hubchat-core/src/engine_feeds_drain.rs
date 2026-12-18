@@ -33,7 +33,7 @@ impl Engine {
         let me = self.me();
         let addr = me.address();
         let mut alerts = Vec::new();
-        let (mut changed, mut meta, mut full, mut restarted) = (false, false, false, false);
+        let (mut changed, mut meta, mut full, mut restarted, mut pictured) = (false, false, false, false, false);
         for _ in 0..DRAIN_PAGES {
             let Some(w) = self.store().feed_window(hub_id, slug, &addr)? else { return Ok(()) };
             if !w.subscribed || w.gone {
@@ -47,6 +47,7 @@ impl Engine {
                     changed |= did.changed;
                     meta |= did.meta;
                     changed |= did.pictured;
+                    pictured |= did.pictured;
                     if did.reset {
                         full = true;
                         continue;
@@ -63,7 +64,7 @@ impl Engine {
                     restarted = true;
                     match client.resolve_feed(me, hub_id, slug).await? {
                         Resolved::Found(h) => {
-                            self.store().hear_feed_head(&url, hub_id, &h)?;
+                            self.hear_feed_head(&url, hub_id, &h)?;
                             self.store().restart_delivery(hub_id, slug, false)?;
                             self.host.event(Event::Feeds);
                         }
@@ -83,12 +84,16 @@ impl Engine {
         }
         if meta {
             if let Resolved::Found(h) = client.resolve_feed(me, hub_id, slug).await? {
-                self.store().hear_feed_head(&url, hub_id, &h)?;
+                self.hear_feed_head(&url, hub_id, &h)?;
             }
         }
         if changed || full || meta {
             self.host.event(Event::Feed { key: key.clone(), full });
             self.host.event(Event::Feeds);
+        }
+        if pictured {
+            // the change carries only when; the picture itself is fetched (E2E fault 2)
+            self.spawn_owed_feed_pictures(hub_id, vec![slug.to_owned()]);
         }
         if let Some(last) = alerts.last() {
             self.host.event(Event::FeedIncoming {
@@ -210,7 +215,7 @@ impl Engine {
         let Some((_, client, _)) = self.feed_route(hub_id)? else { return Ok(()) };
         match client.resolve_feed(self.me(), hub_id, slug).await? {
             Resolved::Found(h) => {
-                self.store().hear_feed_head(url, hub_id, &h)?;
+                self.hear_feed_head(url, hub_id, &h)?;
                 self.host.event(Event::Feeds);
                 let read_rev = h.feed.state.as_ref().map(|s| s.read_rev.clone());
                 if read_rev.is_some() && read_rev != self.store().feed_read_rev(hub_id, slug)? {
@@ -248,6 +253,9 @@ impl Engine {
             // No read_state here: the marks of other devices come with a
             // state hint whose read_rev moved (P7), through the kept news cursor.
         }
+        // the pictures this device owes itself for the hub's feeds it holds (E2E fault 2)
+        let slugs = self.store().feeds_of_hub(&hub_id).unwrap_or_default().into_iter().map(|(slug, _)| slug).collect();
+        self.spawn_owed_feed_pictures(&hub_id, slugs);
     }
 
     /// P7: the account's exact read marks, every page, kept only after the
