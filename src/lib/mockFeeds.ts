@@ -518,7 +518,8 @@ export function mockFeeds(ctx: MockFeedsContext) {
       f.refsOnly = on; changed(key, true);
     },
     feedRemoveFromList: async (key) => {
-      if (pendingCreate.delete(key)) return;
+      // as the core (feed_remove_from_list): a feed that isn't created yet has no list entry to change; it stays as it is
+      if (pendingCreate.has(key)) return;
       const slug = slugOf(key), f = slug ? feeds.get(slug) : undefined;
       if (!f) return;
       f.subscribed = false; f.refsOnly = false; f.listed = false; windows.delete(key); emit({ type: "feeds" });
