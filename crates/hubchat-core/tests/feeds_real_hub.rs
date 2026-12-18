@@ -653,28 +653,26 @@ async fn feeds_whole_scenario_against_the_real_hub() {
     let pic = a.ok("step 8 picture", "hc_feed_set_picture", json!({ "key": key, "data": png_b64(), "crop": null })).await;
     assert!(pic.is_object(), "step 8: setting the picture answers the picture: {pic}");
     // The row draws it through useFeedPicture (pictures.ts:125), which asks api.feedPicture (api.ts:1118) only once the
-    // row's `picture` names a revision and a sha256.
-    let t0 = Instant::now();
+    // row's `picture` names a revision and a sha256: B's engine fetches what the delivery's change announced, and B's
+    // window makes no hc_feed_picture call here (lead m30c06907758b).
     let pictured = |r: &Value| r["picture"]["sha256"].is_string() && r["picture_by"] == a_addr.as_str();
-    while !b.feed_row(&key).await.is_some_and(|r| pictured(&r)) && t0.elapsed() < Duration::from_secs(20) {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    let row = b.feed_row(&key).await.unwrap();
-    if !pictured(&row) {
-        faults.push(format!(
-            "step 8: 20 s after A set the picture, B's row has no picture to draw, so useFeedPicture never asks feedPicture: {row}"
-        ));
-    }
-    // what happens when it is asked anyway
+    let row = until!("step 8: B's row has A's picture to draw", 20, async { b.feed_row(&key).await.filter(|r| pictured(r)) }, async {
+        format!("{:?}", b.feed_row(&key).await)
+    });
     let p = b.ok("step 8 picture on B", "hc_feed_picture", json!({ "key": key })).await;
-    assert!(p["data"].is_string(), "step 8: B fetches the feed's picture: {p}");
-    let row = b.feed_row(&key).await.unwrap();
-    assert!(pictured(&row), "step 8: after feedPicture B's row has the picture: {row}");
+    assert!(p["data"].is_string(), "step 8: B's kept picture serves the window: {p}");
+    assert_eq!(p["sha256"], row["picture"]["sha256"], "step 8: {p}");
+    // A clears it (K29: a clear has a revision, no sha256): B's row ends with that record, not the old picture.
+    a.ok("step 8 clear", "hc_feed_set_picture", json!({ "key": key, "data": null, "crop": null })).await;
+    until!("step 8: B's row has the cleared picture", 20, async {
+        b.feed_row(&key).await.filter(|r| r["picture"].is_object() && r["picture"]["sha256"].is_null() && r["picture_by"] == a_addr.as_str())
+    }, async { format!("{:?}", b.feed_row(&key).await) });
 
     // 9. A feed mention written by A (K18) opens on B: A makes #release and mentions it in #build.
     let made = a.ok("step 9 create", "hc_open_feed", json!({ "hub": url, "slug": "release", "create": true, "name": "Releases" })).await;
     let rkey = made["feed"]["key"].as_str().unwrap().to_owned();
     post(&a, &rkey, "a-post-release", "1.9.0 is out", json!([])).await;
+    a.ok("step 9 picture", "hc_feed_set_picture", json!({ "key": rkey, "data": png_b64(), "crop": null })).await;
     let mention = a.feed_row(&rkey).await.expect("step 9: A lists #release")["mention"].as_str().unwrap().to_owned();
     assert_eq!(mention, format!("@feed:{}/release", &hub_id.replace('-', "")[..8]), "step 9: K18's form");
     let text = format!("Notes are in {mention}");
@@ -693,6 +691,10 @@ async fn feeds_whole_scenario_against_the_real_hub() {
     let opened = b.ok("step 9 open", "hc_open_feed", json!({ "hub": r["hub"], "slug": "release", "create": null, "name": null })).await;
     assert_eq!(opened["result"], "opened", "step 9: {opened}");
     assert_eq!(opened["feed"]["state"], "inspecting", "step 9: a chip opens a feed inspected: {opened}");
+    // #release had its picture before B ever heard of it: opening it brings it, with no delivery (B doesn't subscribe)
+    until!("step 9: B's #release row has A's picture to draw", 20, async { b.feed_row(&rkey).await.filter(|r| pictured(r)) }, async {
+        format!("{:?}", b.feed_row(&rkey).await)
+    });
 
     // 10. B unsubscribes (api.feedUnsubscribe, api.ts:1110); B's engine restarts on the same store and keeps it all.
     b.ok("step 10", "hc_feed_unsubscribe", json!({ "key": key })).await;

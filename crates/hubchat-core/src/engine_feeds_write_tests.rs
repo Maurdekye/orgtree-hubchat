@@ -1022,6 +1022,40 @@ async fn a_feed_picture_whose_bytes_dont_match_is_refused_and_not_kept() {
     assert_eq!(hub.await.unwrap().len(), 2);
 }
 
+/// E2E fault 2: the hub's head carries only `picture_at`; a resolve that
+/// hears it fetches the picture itself, with no `feedPicture` from the window.
+#[tokio::test]
+async fn a_resolve_that_hears_a_pictured_head_fetches_the_picture_into_the_row() {
+    let (e, s, _cap, me) = setup();
+    let png = one_px_png();
+    let rev1 = "00000000000000000001-1234567890abcdef1234567890abcdef";
+    let at = "2026-12-17T11:30:00.000Z";
+    let head = json!({ "feed": { "id": "build", "name": "Build updates", "name_at": at, "name_by": "team.123abc", "picture_at": at,
+                                  "state": { "mode": "off", "listed": false, "rev": "0", "read_rev": "0", "last_inspected_at": null, "last_seen_post": null } },
+                       "head": "0", "changes": "M1", "now": at });
+    let (base, hub) = fake_hub(vec![Answer::Json(200, head), picture_answer(rev1, at, Some("team.123abc"), Some(&png))]).await;
+    let url = attach(&e, base).address().to_string();
+    let r = e.feed_call("hc_resolve_feed", &json!({"hub": url, "slug": "build"})).await.unwrap();
+    assert_eq!(r["result"], "opened", "{r}");
+    // resolve keeps the feed's row unlisted: read it as feedPicture does
+    let t0 = std::time::Instant::now();
+    let row = loop {
+        let row = s.feed_picture_kept(&me, HUB_ID, "build").unwrap().row.expect("resolve keeps the feed's row");
+        if row.0.is_some() || t0.elapsed() > std::time::Duration::from_secs(5) {
+            break row;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    };
+    assert_eq!(
+        row.0.as_ref().map(|p| (p.revision.as_str(), p.sha256.clone())),
+        Some((rev1, Some(sha(&png)))),
+        "the row names the picture the window can ask for"
+    );
+    assert_eq!(row.1.as_deref(), Some(at));
+    let seen = hub.await.unwrap();
+    assert!(seen[1].0.starts_with("GET /api/feeds/picture?"), "{}", seen[1].0);
+}
+
 #[tokio::test]
 async fn a_feed_not_in_the_list_has_its_picture_fetched() {
     let (e, _s, _cap, _me) = setup();
