@@ -696,6 +696,81 @@ async fn feeds_whole_scenario_against_the_real_hub() {
         format!("{:?}", b.feed_row(&rkey).await)
     });
 
+    // 11. A second device of B: the same identity on a fresh store, connected through add_hub (lead m3b50636b4667).
+    // It learns the account's feeds from the hub alone (the first sync answer's feed news, one resolve per feed);
+    // the test calls nothing but hc_feeds until the open below. What fails is collected.
+    let b2 = {
+        let db = dir.path().join("bob2.db");
+        let (engine, host) = engine_on("bob2", &b.id, &db, dir.path());
+        Device { name: "bob2", engine, host, id: b.id.clone(), db }
+    };
+    connect(&b2, &w).await;
+    let t0 = Instant::now();
+    let learned = |r: &Option<Value>, rr: &Option<Value>| {
+        r.as_ref().is_some_and(|r| r["state"] == "subscribed" && r["name"] == "Build news")
+            && rr.as_ref().is_some_and(|rr| rr["listed"] == true)
+    };
+    let (mut row2, mut rrow2) = (b2.feed_row(&key).await, b2.feed_row(&rkey).await);
+    while !learned(&row2, &rrow2) && t0.elapsed() < Duration::from_secs(20) {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        (row2, rrow2) = (b2.feed_row(&key).await, b2.feed_row(&rkey).await);
+    }
+    if !learned(&row2, &rrow2) {
+        faults.push(format!(
+            "step 11: 20 s after connecting, B's second device doesn't hold #build subscribed as \"Build news\" and #release listed: #build {row2:?}, #release {rrow2:?}"
+        ));
+    }
+    if let Some(row2) = &row2 {
+        // read marks are per account: what B read on its first device is read on the second
+        let t0 = Instant::now();
+        let mut unread = (b.feed_row(&key).await.map(|r| r["unread"].clone()), row2["unread"].clone());
+        while unread.0.as_ref() != Some(&unread.1) && t0.elapsed() < Duration::from_secs(10) {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let r2 = b2.feed_row(&key).await.map_or(Value::Null, |r| r["unread"].clone());
+            unread = (b.feed_row(&key).await.map(|r| r["unread"].clone()), r2);
+        }
+        if unread.0.as_ref() != Some(&unread.1) {
+            faults.push(format!("step 11: #build's unread differs: B's first device {:?}, its second {}", unread.0, unread.1));
+        }
+    }
+    // the pictures, without asking: #build's cleared record, #release's picture (trigger three, and the state hint's heads)
+    let t0 = Instant::now();
+    let pictures = |r: &Option<Value>, rr: &Option<Value>| {
+        r.as_ref().is_some_and(|r| r["picture"].is_object() && r["picture"]["sha256"].is_null())
+            && rr.as_ref().is_some_and(|rr| pictured(rr))
+    };
+    let (mut row2, mut rrow2) = (b2.feed_row(&key).await, b2.feed_row(&rkey).await);
+    while !pictures(&row2, &rrow2) && t0.elapsed() < Duration::from_secs(20) {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        (row2, rrow2) = (b2.feed_row(&key).await, b2.feed_row(&rkey).await);
+    }
+    if !pictures(&row2, &rrow2) {
+        faults.push(format!(
+            "step 11: B's second device lacks the pictures (#build's cleared record, #release's picture): #build {row2:?}, #release {rrow2:?}"
+        ));
+    }
+    // the window opens #build there (api.feedOpen, api.ts:1089): the posts, with the removed one removed
+    match b2.call("hc_feed_open", json!({ "key": key })).await {
+        Err(e) => faults.push(format!("step 11: feedOpen on B's second device: {e}")),
+        Ok(_) => {
+            let t0 = Instant::now();
+            let shows = |t: &Value| {
+                post_by_body(t, second).is_some()
+                    && post_by_body(t, with_file).is_some()
+                    && post_by_id(t, &b_first).map_or(true, |p| p["removed"] == true && p["body"] != first)
+            };
+            let mut t2 = timeline(&b2, &key).await;
+            while !shows(&t2) && t0.elapsed() < Duration::from_secs(20) {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                t2 = timeline(&b2, &key).await;
+            }
+            if !shows(&t2) {
+                faults.push(format!("step 11: B's second device's #build timeline lacks the posts or shows the removed one: {t2}"));
+            }
+        }
+    }
+    let _ = b2.shut().await;
+
     // 10. B unsubscribes (api.feedUnsubscribe, api.ts:1110); B's engine restarts on the same store and keeps it all.
     b.ok("step 10", "hc_feed_unsubscribe", json!({ "key": key })).await;
     until!("step 10: B's row inspecting", 10, async { b.feed_row(&key).await.filter(|r| r["state"] == "inspecting") }, async {
