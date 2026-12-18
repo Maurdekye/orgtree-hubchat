@@ -3,14 +3,14 @@
 // counts is decided in lib/threads.ts (`chatList`, tools/threads-list.test.ts); these components draw it.
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent as ReactMouseEvent } from "react";
 import { api, type Feed } from "../api";
-import { feedRowView } from "../lib/feedList";
+import { feedMenuShape, feedRowView, withPendingFeed } from "../lib/feedList";
 import { useFeedPicture } from "../lib/pictures";
 import { toast } from "../lib/toast";
 import { errText } from "../lib/native";
 import { Icon, Logo } from "../lib/icons";
 import { shortWhen } from "../lib/format";
 import { displayName, isAgent, kindCategory, kindOf, msgTime, plainText, preview } from "../lib/peers";
-import { getSnap, useSnap, useTypingPeers } from "../lib/store";
+import { getSnap, useFeedRow, useSnap, useTypingPeers } from "../lib/store";
 import { blockEntry } from "./Block";
 import { openMenu, type MenuEntry, type MenuItem } from "../lib/ctxmenu";
 import { copyText } from "../lib/native";
@@ -32,14 +32,18 @@ export function useFilteredChats(filter: ChatFilter, q: string, open: string | n
   const snap = useSnap();
   const folded = useFolded();
   const drafting = useThreadDraft()?.contact ?? null;
-  const { chats, threads, byAddr, feeds } = snap;
+  const { chats, threads, byAddr } = snap;
+  // K60: a feed confirmed in the create step and not posted to has a row while its window is open, the window's own
+  // (useFeedRow); the list adds it only when its feeds don't hold that key. Android passes no open key.
+  const pendingRow = useFeedRow(open?.startsWith("#") ? open : null);
+  const feeds = useMemo(() => withPendingFeed(snap.feeds, pendingRow, open), [snap.feeds, pendingRow, open]);
   const list = useMemo(() => chatList({
     chats, threads, feeds, open, folded, draft: drafting, filter, q,
     name: (a) => displayName(byAddr.get(a), a),
     agent: (a) => isAgent(byAddr.get(a)),
     category: (a) => kindCategory(byAddr.get(a)),
   }), [chats, threads, feeds, byAddr, open, folded, drafting, filter, q]);
-  return { rows: list.rows, counts: list.counts, total: chats.length + feeds.length };
+  return { rows: list.rows, counts: list.counts, total: chats.length + snap.feeds.length };
 }
 
 /** The "Copy mention" entry of every menu: copies exactly `mention`. */
@@ -96,12 +100,9 @@ export function FeedRemoveConfirm() {
 
 /** A feed's menu (its row; the header without Open): Open, Copy mention, Remove from list. */
 export function feedMenuEntries(feed: Feed, o: { open?: (key: string) => void } = {}): MenuEntry[] {
-  return [
-    ...(o.open ? [{ label: "Open", icon: "forum" as const, run: () => o.open!(feed.key) }] : []),
-    feedCopyMentionEntry(feed),
-    "sep",
-    feedRemoveEntry(feed),
-  ];
+  // one rule (feedMenuShape): a feed not created yet has Open and Copy mention only (K60)
+  return feedMenuShape(feed, !!o.open).map((k): MenuEntry => k === "open" ? { label: "Open", icon: "forum", run: () => o.open!(feed.key) }
+    : k === "mention" ? feedCopyMentionEntry(feed) : k === "remove" ? feedRemoveEntry(feed) : "sep");
 }
 
 /** A feed row's avatar: the hexagon with the feed's picture or initials and its state badge. */

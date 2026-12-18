@@ -320,7 +320,8 @@ export function chatList(i: ListInput): ChatList {
     if (qq && !(f.name ?? "").toLowerCase().includes(qq) && !f.slug.includes(qSlug) && !(asName && f.slug.includes(asName))) continue;
     const subscribed = f.state === "subscribed";
     shown.push({
-      contact: f.key, rank: Infinity, activity: time(f.sort_at), first: false,
+      // the feed on screen with nothing yet (K60: confirmed in the create step, not posted to) leads, as a new chat does
+      contact: f.key, rank: Infinity, activity: time(f.sort_at), first: time(f.sort_at) === 0 && f.key === i.open,
       rows: [{ peer: f.key, last: null, unread: subscribed ? f.unread : 0, needs_answer: 0, feed: f, hubShown: (labels.get(label(f)) ?? 0) > 1 }],
     });
   }

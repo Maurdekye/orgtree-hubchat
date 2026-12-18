@@ -7,6 +7,21 @@ import type { Feed, FeedState } from "../api";
 import { slugify } from "./chatkey.ts";
 import { DRAFT_UNUSABLE } from "./threads.ts";
 
+/** K60: the list's feeds plus the open window's row (`useFeedRow`) when that row is a feed confirmed in the create step
+ *  and not posted to (`pending_create`), is the one on screen, and the list's own feeds don't hold its key. Otherwise
+ *  the same array, so a list that adds nothing renders nothing new. Android passes no open key: there is no row there. */
+export function withPendingFeed<F extends Pick<Feed, "key" | "pending_create">>(feeds: readonly F[], row: F | null, open: string | null): readonly F[] {
+  if (!row || !open || row.key !== open || !row.pending_create || feeds.some((f) => f.key === open)) return feeds;
+  return [...feeds, row];
+}
+
+/** The entries of a feed's menu, one rule for the list's row and Android's ⋮ menu of the open feed: Open (when the
+ *  menu offers it), Copy mention, then a separator and Remove from list. A feed not created yet (`pending_create`) has
+ *  no list entry to remove (K20, K60: the core does nothing for it), so neither of the last two. */
+export function feedMenuShape(f: Pick<Feed, "pending_create">, withOpen: boolean): ("open" | "mention" | "sep" | "remove")[] {
+  return [...(withOpen ? ["open" as const] : []), "mention", ...(f.pending_create ? [] : ["sep" as const, "remove" as const])];
+}
+
 /** A post its author removed, in the list as in the feed's view (K24). */
 export const FEED_POST_REMOVED = "Post removed";
 

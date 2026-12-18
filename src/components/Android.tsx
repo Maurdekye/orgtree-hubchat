@@ -21,7 +21,7 @@ import { startTailnetWatch } from "../lib/tailnet";
 import { startLocalNetworkWatch } from "../lib/localNetwork";
 import { startUpdateChecks } from "../lib/updates";
 import { isSetupLink, startSetup, useSetupChat } from "../lib/setup";
-import { ChatRows, EmptyChats, feedCopyMentionEntry, feedRemoveEntry, useFilteredChats, type ChatFilter } from "./ChatList";
+import { ChatRows, EmptyChats, feedMenuEntries, useFilteredChats, type ChatFilter } from "./ChatList";
 import { ContactInfo } from "./ContactInfo";
 import { blockEntry } from "./Block";
 import { MARK_READ_LABEL, markChatRead } from "../lib/markread";
@@ -45,7 +45,7 @@ import { endJoin, routeLink, startJoin, useJoin, type JoinReq } from "../lib/joi
 import { copyText, errText } from "../lib/native";
 import { mentionWireToken } from "../lib/mentions";
 import { toast } from "../lib/toast";
-import { closeMenu as closeContextMenu } from "../lib/ctxmenu";
+import { closeMenu as closeContextMenu, type MenuItem } from "../lib/ctxmenu";
 import { SettingsList, SettingsSection, TABS, type SetTab } from "./Settings";
 import { ThreadPictureModalHost } from "./ThreadPictureModal";
 import { ImageViewer } from "./AttImage";
@@ -156,8 +156,8 @@ function MsgInfoScreen({ id, peer, back, onShowReply }: { id: string; peer: stri
  *  Remove from list), on the chat menu's sheet. */
 export function FeedMenu({ feedKey, onInfo, onClose }: { feedKey: string; onInfo: () => void; onClose: () => void }) {
   const f = useFeedRow(feedKey);
-  // a feed not created yet has no list entry to remove (K20: the core does nothing for it)
-  const acts = !f ? [] : f.pending_create ? [feedCopyMentionEntry(f)] : [feedCopyMentionEntry(f), feedRemoveEntry(f)];
+  // the list's feed menu without Open (one rule, feedMenuShape): a feed not created yet has no Remove from list (K60)
+  const acts = !f ? [] : feedMenuEntries(f).filter((e): e is MenuItem => e !== "sep");
   return (
     <>
       <div className="sheet-scrim" onClick={onClose} />
