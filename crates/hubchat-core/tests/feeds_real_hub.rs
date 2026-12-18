@@ -317,6 +317,21 @@ impl Device {
         self.host.events.lock().unwrap().iter().filter(|e| matches!(e, Event::FeedIncoming { key: k, .. } if k == key)).count()
     }
 
+    /// The feed_incoming events for `key`, oldest first: what a notification would say, and how many posts it
+    /// stands for (the engine raises one per drain, for the last alerting post, with their `count`).
+    fn alert_previews(&self, key: &str) -> Vec<(String, u64)> {
+        self.host
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|e| match e {
+                Event::FeedIncoming { key: k, preview, count, .. } if k == key => Some((preview.clone(), *count)),
+                _ => None,
+            })
+            .collect()
+    }
+
     async fn shut(self) -> (Identity, PathBuf) {
         self.engine.shutdown();
         (self.id, self.db)
@@ -564,7 +579,7 @@ async fn connect_saved(d: &Device, w: &World) {
     }
 }
 
-/// Steps 1 to 10, in order.
+/// Steps 1 to 12 (11 and 12 run before 10, which unsubscribes B).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn feeds_whole_scenario_against_the_real_hub() {
     let w = world("whole").await;
@@ -769,6 +784,64 @@ async fn feeds_whole_scenario_against_the_real_hub() {
             }
         }
     }
+
+    // 12. 5b, "Only mentions and replies" (K56, K57; lead mcce5720c7b9c). Needs a Mail hub with `feed_references`:
+    // against a hub without it, B's row says why and the call is refused, which this step reports as a failure.
+    let row = b.feed_row(&key).await.expect("step 12: B lists #build");
+    assert!(row["references_unavailable"].is_null(), "step 12: the hub offers the choice (it needs feed_references): {row}");
+    assert_eq!(row["references_only"], false, "step 12: {row}");
+    // B turns it on (the Subscribed menu: api.feedSetReferencesOnly, api.ts)
+    b.ok("step 12 on", "hc_feed_set_references_only", json!({ "key": key, "on": true })).await;
+    until!("step 12: B's row shows the choice", 10, async { b.feed_row(&key).await.filter(|r| r["references_only"] == true) }, async {
+        format!("{:?}", b.feed_row(&key).await)
+    });
+    // the choice is the account's: B's second device hears it (the state hint) without asking
+    until!("step 12: B's second device shows the choice", 20, async { b2.feed_row(&key).await.filter(|r| r["references_only"] == true) }, async {
+        format!("{:?}", b2.feed_row(&key).await)
+    });
+    // A sends a plain post, then one that mentions B (K57: `@net:` and B's address)
+    let base = b.feed_row(&key).await.unwrap();
+    let (unread0, refs0) = (base["unread"].as_u64().unwrap(), base["unread_references"].as_u64().unwrap());
+    let alerts0 = b.feed_events(&key);
+    let plain = "A plain note under the choice";
+    let to_b = format!("@net:{b_addr} can you check the nightly?");
+    post(&a, &key, "a-post-plain-1", plain, json!([])).await;
+    post(&a, &key, "a-post-mention-b", &to_b, json!([])).await;
+    let row = until!("step 12: B's row counts both posts", 30, async {
+        b.feed_row(&key).await.filter(|r| r["unread"].as_u64() == Some(unread0 + 2))
+    }, async { format!("{:?}", b.feed_row(&key).await) });
+    assert_eq!(row["unread_references"].as_u64(), Some(refs0 + 1), "step 12: of them one is a reference: {row}");
+    until!("step 12: B is alerted for the mention", 10, async { (b.feed_events(&key) > alerts0).then_some(()) }, async {
+        format!("{:?}", b.alert_previews(&key))
+    });
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let said = b.alert_previews(&key)[alerts0..].to_vec();
+    assert!(said.len() == 1 && said[0].0.contains("can you check the nightly"), "step 12: only the mention alerts B, the plain post doesn't: {said:?}");
+    assert_eq!(said[0].1, 1, "step 12: the alert stands for the mention alone, the plain post isn't counted in it: {said:?}");
+    // one more plain post while the choice is on, heard by B before the change (it must stay quiet after it)
+    let quiet = "Another plain note, before the change";
+    post(&a, &key, "a-post-plain-2", quiet, json!([])).await;
+    until!("step 12: B's row counts the quiet post", 30, async {
+        b.feed_row(&key).await.filter(|r| r["unread"].as_u64() == Some(unread0 + 3))
+    }, async { format!("{:?}", b.feed_row(&key).await) });
+    // B turns it off: what came before the change alerts nothing, a plain post after it alerts again
+    let alerts1 = b.feed_events(&key);
+    b.ok("step 12 off", "hc_feed_set_references_only", json!({ "key": key, "on": false })).await;
+    until!("step 12: B's row shows all posts notify again", 10, async { b.feed_row(&key).await.filter(|r| r["references_only"] == false) }, async {
+        format!("{:?}", b.feed_row(&key).await)
+    });
+    let after = "A plain note after the change";
+    post(&a, &key, "a-post-plain-3", after, json!([])).await;
+    until!("step 12: B is alerted for the plain post after the change", 30, async { (b.feed_events(&key) > alerts1).then_some(()) }, async {
+        format!("{:?}", b.alert_previews(&key))
+    });
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let said = b.alert_previews(&key)[alerts1..].to_vec();
+    assert!(said.len() == 1 && said[0].0.contains(after), "step 12: only the post after the change alerts, nothing from before it: {said:?}");
+    assert_eq!(said[0].1, 1, "step 12: the alert stands for that post alone, none from before the change is counted in it: {said:?}");
+    until!("step 12: B's second device shows all posts notify again", 20, async { b2.feed_row(&key).await.filter(|r| r["references_only"] == false) }, async {
+        format!("{:?}", b2.feed_row(&key).await)
+    });
     let _ = b2.shut().await;
 
     // 10. B unsubscribes (api.feedUnsubscribe, api.ts:1110); B's engine restarts on the same store and keeps it all.

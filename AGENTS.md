@@ -54,7 +54,7 @@
   a_picture_heard_*; engine_feeds_write tests a_resolve_that_hears_a_pictured_head_*, the_owed_pictures_pass_*]
 - 2026-12-18: Feeds against the REAL Mail hub (alpha finding #1: Create said "<hub> isn't connected." on a
   connected hub with feeds; no feed test had met a real hub). `crates/hubchat-core/tests/feeds_real_hub.rs` starts
-  the `orgtree-mailhub` binary (Mail hub 2.11.0 or later) as a loopback child over a private PostgreSQL, two engines
+  the `orgtree-mailhub` binary (Mail hub 2.11.0 or later; step 12 of the whole scenario, 5b, needs a hub with `feed_references` and fails on one without) as a loopback child over a private PostgreSQL, two engines
   on their own store files connect through `add_hub`, and every feed step goes through `Engine::feed_call` with the
   shells' argument objects (the api.ts line cited at each call); nothing seeds the store (no `set_hub_feeds`). It
   needs `HUBCHAT_TEST_MAILHUB` (the hub executable) and `HUBCHAT_TEST_PG` (a folder in the Mail hub's `HUB_TEST_PG`
