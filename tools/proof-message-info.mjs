@@ -8,7 +8,7 @@ if (!process.env.HUBCHAT_JOB_CONTAINED || !/^(?:C:[\\/]orgtree-build|S:[\\/]orgt
 const req = createRequire(path.join(process.env.HUBCHAT_DOM_DEPENDENCY_ROOT, 'package.json'));
 fs.mkdirSync(out, { recursive: true });
 await req('esbuild').build({ entryPoints: [repo + '/tools/message-info-entry.tsx'], outfile: out + '/entry.js', bundle: true,
-  platform: 'browser', format: 'iife', jsx: 'automatic', nodePaths: [process.env.HUBCHAT_DEPENDENCY_ROOT], loader: { '.md': 'text' },
+  platform: 'browser', format: 'iife', jsx: 'automatic', nodePaths: [process.env.HUBCHAT_DEPENDENCY_ROOT, path.join(process.env.HUBCHAT_DEPENDENCY_ROOT, 'node_modules'), path.join(process.env.HUBCHAT_DOM_DEPENDENCY_ROOT, 'node_modules')], loader: { '.md': 'text', '.woff2':'file','.woff':'file','.ttf':'file' },
   define: { 'process.env.NODE_ENV': '"test"' } });
 const common = ['tokens.css', 'base.css', 'app.css'];
 for (const platform of ['desktop', 'android']) {

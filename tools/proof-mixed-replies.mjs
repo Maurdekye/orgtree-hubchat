@@ -14,8 +14,8 @@ const orgDeps = createRequire(path.join(process.env.HUBCHAT_DOM_DEPENDENCY_ROOT,
 const esbuild = orgDeps('esbuild'), base = process.env.HUBCHAT_PHONE_BASE;
 fs.mkdirSync(out, { recursive: true });
 await esbuild.build({ entryPoints: [path.join(repo, 'tools/answer-separation.fixture.tsx')], outfile: path.join(out, 'entry.mjs'),
-  bundle: true, format: 'esm', platform: 'browser', jsx: 'automatic', plugins: [{ name: 'dependencies-and-red', setup(b) {
-    b.onResolve({ filter: /^[^./][^:]*/ }, a => ({ path: deps.resolve(a.path === 'qrcode' ? 'qrcode/lib/browser.js' : a.path) }));
+  bundle: true, format: 'esm', platform: 'browser', jsx: 'automatic', loader: { '.md': 'text', '.woff2':'file','.woff':'file','.ttf':'file' }, plugins: [{ name: 'dependencies-and-red', setup(b) {
+    b.onResolve({ filter: /^[^./][^:]*/ }, a=>{if(a.kind==='url-token')return undefined;const n=a.path==='qrcode'?'qrcode/lib/browser.js':a.path;try{return{path:deps.resolve(n)};}catch{return{path:orgDeps.resolve(n)};}});
     if (base) b.onLoad({ filter: /[/\\](Composer\.tsx|store\.ts)$/ }, a => {
       const rel = path.relative(repo, a.path).replaceAll('\\', '/');
       if (!['src/components/Composer.tsx', 'src/lib/store.ts'].includes(rel)) return;
