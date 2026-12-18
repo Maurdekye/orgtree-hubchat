@@ -85,6 +85,32 @@ async function run() {
     await settle();
   };
 
+  // the create step as the user takes it: New chat, the name typed, "Create #<slug>…", the step's Create; the window
+  // the step opens is waited for (the feed's key in .feed-view), whatever it then shows
+  const setValue = (el: HTMLInputElement | HTMLTextAreaElement, v: string) => {
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), "value")!.set!.call(el, v); el.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  const createFeed = async (name: string) => {
+    const k = key(name.trim().toLowerCase().replace(/\s+/g, "-"));
+    if (platform === "android") { await toList(); document.querySelector<HTMLElement>(".fab")?.click(); }
+    else window.dispatchEvent(new KeyboardEvent("keydown", { key: "n", ctrlKey: true, bubbles: true }));
+    await until(() => !!document.getElementById("nc-q"), 3000);
+    const q = document.getElementById("nc-q") as HTMLInputElement | null;
+    if (q) setValue(q, name);
+    await until(() => !!document.querySelector(".nc-feed-create:not([disabled])"), 3000);
+    document.querySelector<HTMLElement>(".nc-feed-create")?.click();
+    await until(() => !!document.getElementById("fc-name"), 3000);
+    const fc = document.getElementById("fc-name") as HTMLInputElement | null;
+    if (fc && fc.value !== name) setValue(fc, name);
+    await settle();
+    const go = [...document.querySelectorAll<HTMLButtonElement>("button.btn.primary")].find((b) => b.textContent?.trim() === "Create" && b.closest(".modal, .sheet, .dialog, [role=dialog]")) ??
+      [...document.querySelectorAll<HTMLButtonElement>("button.btn.primary")].find((b) => b.textContent?.trim() === "Create");
+    go?.click();
+    await until(() => view()?.dataset.feed === k && !document.getElementById("fc-name"), 4000);
+    await settle();
+    return k;
+  };
+
   const steps: Record<string, () => Promise<unknown>> = {
     "subscribed-header": async () => {
       await open("shop-app");
@@ -538,6 +564,35 @@ async function run() {
         answer = null; api.feedTimeline = realTl; api.feedDiscardPost = realDiscard;
         deliver?.({ type: "feed", key: k }); await settle();
       }
+    },
+    "create-pending": async () => {
+      // the whole path the user took (Hubchat 1.9.0-alpha.3): New chat, "Create #feed-test…", the create step, Create.
+      // The feed is pending_create and not in your list until its first post (K20); its window shows it all the same:
+      // the name, #slug, the status line, the box, and the info panel's reason. The first post from that box creates
+      // it: it is listed, not pending, and the window stays on it with the post.
+      const k = await createFeed("feed test");
+      const n2 = text(".conv-head .n2, .appbar .s") ?? "";
+      const ta = view()?.querySelector<HTMLTextAreaElement>("textarea");
+      const head = { feed: view()?.dataset.feed ?? null, name: text(".conv-head .name, .appbar .n .ell"), slug: text(".slug"), n2, box: ta?.placeholder ?? null };
+      check("create: after Create the window is on the new feed, with its name and #slug in the header", head.feed === k && head.name === "feed test" && head.slug === "#feed-test", head);
+      check("create: the pending feed has its status line and the box to send the first post", !!n2 && !!ta, head);
+      await openInfo();
+      const info = document.querySelector<HTMLElement>(".feed-info")?.textContent ?? null;
+      check("create: its info panel opens and says 'Send the first post to create this feed, then change it.'", !!info?.includes("Send the first post to create this feed, then change it."), info?.slice(0, 300));
+      await closeInfo();
+      if (platform === "android" && view()?.dataset.feed !== k) await open("feed-test");
+      const box = view()?.querySelector<HTMLTextAreaElement>("textarea");
+      if (box) { Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "The first post of feed test"); box.dispatchEvent(new Event("input", { bubbles: true })); await settle(); }
+      view()?.querySelector<HTMLButtonElement>(".sendbtn")?.click();
+      const row = async () => (await api.feeds()).find((r) => r.key === k) ?? null;
+      const posted = () => [...(view()?.querySelectorAll<HTMLElement>(".msg") ?? [])].some((m) => m.textContent?.includes("The first post of feed test"));
+      const t = performance.now();
+      while (performance.now() - t < 5000 && !((await row())?.pending_create === false && posted())) await sleep(100);
+      await settle();
+      const r = await row();
+      const after = { listed: !!r, pending: r?.pending_create ?? null, feed: view()?.dataset.feed ?? null, posted: posted(), box: !!box };
+      check("create: the first post from that box creates the feed: listed, not pending, and the window stays on it with the post", after.listed && after.pending === false && after.feed === k && after.posted, after);
+      return { head, after };
     },
   };
   window.feedFixture = { checks, platform, step: async (name) => { const f = steps[name]; if (!f) throw Error("no step " + name); return f(); } };
