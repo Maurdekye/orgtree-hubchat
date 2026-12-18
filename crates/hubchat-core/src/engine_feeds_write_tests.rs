@@ -1130,36 +1130,72 @@ async fn a_picture_that_changes_again_while_its_fetch_is_in_flight_is_asked_once
     assert_eq!(seen.len(), 2);
 }
 
-/// A hub that keeps answering an older `at` than the row's is asked three
-/// times (the first ask and two more) and the pass ends.
+/// A hub that keeps answering an older `at` than the row's: the first ask
+/// keeps a record (none to T1 is progress), the second leaves it at T1 (no
+/// progress), and the pass ends after two asks (lead m82e1bd3468d6).
 #[tokio::test]
-async fn a_hub_that_keeps_answering_an_older_picture_is_asked_three_times_and_no_more() {
+async fn a_hub_that_keeps_answering_an_older_picture_is_asked_until_an_ask_makes_no_progress() {
     let (e, s, _cap, _me) = setup();
     let png = one_px_png();
     let rev1 = "00000000000000000001-1234567890abcdef1234567890abcdef";
     let (t1, t2) = ("2026-12-17T11:30:00.000Z", "2026-12-17T11:40:00.000Z");
     listed_with_picture_at(&s, t2);
     let gate = || (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Notify::new()));
+    let (second, go2) = gate();
     let (third, go3) = gate();
-    let (fourth, go4) = gate();
+    go2.notify_one();
     go3.notify_one();
-    go4.notify_one();
     let old = || picture_answer(rev1, t1, Some("team.123abc"), Some(&png));
     let (base, _hub) = fake_hub(vec![
         old(),
-        old(),
+        Answer::Gated(second.clone(), go2, Box::new(old())),
         Answer::Gated(third.clone(), go3, Box::new(old())),
-        Answer::Gated(fourth.clone(), go4, Box::new(old())),
     ])
     .await;
     attach(&e, base);
     tokio::time::timeout(std::time::Duration::from_secs(5), e.fetch_owed_feed_pictures(HUB_ID, &["build".to_owned()]))
         .await
         .expect("the pass ends");
-    tokio::time::timeout(std::time::Duration::from_millis(500), third.notified()).await.expect("asked a third time");
+    tokio::time::timeout(std::time::Duration::from_millis(500), second.notified()).await.expect("asked a second time");
     assert!(
-        tokio::time::timeout(std::time::Duration::from_millis(300), fourth.notified()).await.is_err(),
-        "never a fourth time"
+        tokio::time::timeout(std::time::Duration::from_millis(300), third.notified()).await.is_err(),
+        "never a third time: the second ask made no progress"
+    );
+}
+
+/// The hub can't be asked and a record is kept: `feed_picture` serves the
+/// kept one, which is no progress, so the owed row is asked once and the
+/// pass ends (lead m82e1bd3468d6).
+#[tokio::test]
+async fn an_owed_picture_whose_hub_doesnt_answer_is_asked_once_and_the_pass_ends() {
+    let (e, s, _cap, _me) = setup();
+    let png = one_px_png();
+    let rev1 = "00000000000000000001-1234567890abcdef1234567890abcdef";
+    let (t1, t2) = ("2026-12-17T11:30:00.000Z", "2026-12-17T11:40:00.000Z");
+    listed_with_picture_at(&s, t1);
+    let gate = || (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Notify::new()));
+    let (first, go1) = gate();
+    let (again, go2) = gate();
+    go1.notify_one();
+    go2.notify_one();
+    let (base, _hub) = fake_hub(vec![
+        picture_answer(rev1, t1, Some("team.123abc"), Some(&png)),
+        Answer::Gated(first.clone(), go1, Box::new(Answer::HangUp)),
+        Answer::Gated(again.clone(), go2, Box::new(Answer::HangUp)),
+    ])
+    .await;
+    attach(&e, base);
+    let build = vec!["build".to_owned()];
+    // a record kept at T1, then the row hears T2: owed
+    e.fetch_owed_feed_pictures(HUB_ID, &build).await;
+    listed_with_picture_at(&s, t2);
+    tokio::time::timeout(std::time::Duration::from_secs(10), e.fetch_owed_feed_pictures(HUB_ID, &build))
+        .await
+        .expect("the pass ends");
+    tokio::time::timeout(std::time::Duration::from_millis(500), first.notified()).await.expect("the owed row is asked");
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(300), again.notified()).await.is_err(),
+        "asked once: the kept record served is no progress"
     );
 }
 
