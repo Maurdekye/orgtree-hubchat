@@ -768,11 +768,23 @@ impl Engine {
             if !self.feed_pictures_fetching.lock().unwrap().insert(key.clone()) {
                 continue;
             }
-            let r = match self.store().feed_picture_kept(&owner, hub_id, slug) {
-                Ok(k) if feed_picture_owed(&k) => self.feed_picture(&key).await.map(|_| ()),
-                Ok(_) => Ok(()),
-                Err(e) => Err(e),
-            };
+            // The rule again after each own fetch: a change heard while the
+            // request was unanswered leaves the row owed, and a pass that
+            // found the key taken asked nothing. At most OWED_PICTURE_ASKS
+            // asks, so a hub that keeps answering an older `at` can't spin;
+            // a failed fetch ends the rounds.
+            let r = async {
+                for _ in 0..OWED_PICTURE_ASKS {
+                    if self.stopped.load(std::sync::atomic::Ordering::Relaxed)
+                        || !feed_picture_owed(&self.store().feed_picture_kept(&owner, hub_id, slug)?)
+                    {
+                        break;
+                    }
+                    self.feed_picture(&key).await?;
+                }
+                Ok::<(), Error>(())
+            }
+            .await;
             self.feed_pictures_fetching.lock().unwrap().remove(&key);
             if let Err(e) = r {
                 crate::diag::failure(&format!("owed feed picture of {}", crate::diag::tag("feed", &key)), &e);
@@ -842,6 +854,10 @@ impl Engine {
         Ok(())
     }
 }
+
+/// A pass's asks for one feed's picture: the first and at most two more when
+/// the row is still owed after its own fetch (lead mf231ce72f774).
+const OWED_PICTURE_ASKS: usize = 3;
 
 /// Whether this device owes itself a feed's picture: the hub said when it
 /// changed (`picture_at`), and the row has no picture record or the kept one

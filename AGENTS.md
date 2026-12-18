@@ -6,7 +6,9 @@
   `feedPicture` only for a row that already names a revision and a sha256, so the window can't do it.
   `Engine::fetch_owed_feed_pictures` (engine_feeds_write.rs) calls `feed_picture` for each owed feed, one at a time
   in the background, never twice at once for one key (`feed_pictures_fetching`), stopping with the engine; a failure
-  is logged and left for the next trigger. Owed (`feed_picture_owed`) is state, not an edge: the row has a
+  is logged and left for the next trigger. The pass holding a key checks the rule again after its own fetch and
+  asks again while still owed (a change heard mid-request), at most `OWED_PICTURE_ASKS` (3) asks, a failure ending
+  them. Owed (`feed_picture_owed`) is state, not an edge: the row has a
   `picture_at` and either no `picture_meta` or a kept record whose `at` is earlier (the hub writes the three times
   from one column through one formatter, so they compare as text). Three triggers, and nothing else starts a pass:
   a delivery page that moved the picture (end of `drain_feed`), every head heard, and `feeds_on_connect` for the
