@@ -1,6 +1,16 @@
 # Hubchat development invariants
 
 - Rules for changes: threads docs/threads.md, rich messages docs/rich-messages.md, sketches docs/sketches.md, reactions docs/reactions.md, client kinds docs/client-kinds.md, take a photo docs/take-a-photo.md, Android 17 LAN docs/android-local-network.md, secure hubs docs/secure-hubs.md.
+- 2026-12-18: A feed has a row the list doesn't hold while a window is open on it (K20; the user's alpha.3 bug: creating
+  a feed opened a blank view, no name, no composer). A feed confirmed in the create step (`openFeed` with `create`) is
+  `pending_create` and stays out of `feeds()` until a post is queued, so the window can't take its row from the list
+  alone. `feedRow(key)` (`hc_feed_row`, `Engine::feed_row_of`) answers the row `openFeed` answers with (the same
+  `unavailable`, `pending_create`, `name` from the create step) for any feed this device holds, listed or not; `null`
+  for a key with no row, an error for one that isn't a feed key; it asks the hub nothing. Every call the view makes on
+  mount (`feedRow`, `feedTimeline`, `feedOpen`, the composer's `draft` and `draftAnswers`) answers for such a feed
+  without an error and without a hub request. The mock answers it as the core (a known feed's row, else a create
+  step's `pendingRow`, else `null`). [decided: lead m6f9250c0ffa8 (the seam); feeds-data-model.md rev 8; verified:
+  engine_feeds_write test a_feed_confirmed_in_the_create_step_has_its_row_before_the_list_holds_it]
 - 2026-12-18: "Only mentions and replies notify me" (feeds 5b, K56; Mail hub feature `feed_references`; data model
   rev 7). The hub marks each post that references the reader (a `@net:` mention of their address or a reply to their
   post, K57) and keeps the account's choice `references_only` per feed; delivery stays COMPLETE, so the window, its
