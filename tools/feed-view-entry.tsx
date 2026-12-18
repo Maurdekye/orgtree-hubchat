@@ -594,6 +594,26 @@ async function run() {
       check("create: the first post from that box creates the feed: listed, not pending, and the window stays on it with the post", after.listed && after.pending === false && after.feed === k && after.posted, after);
       return { head, after };
     },
+    "pending-discard": async () => {
+      // K20: the core lists a pending feed while its first post is queued (store_feeds.rs `feeds`); discarding that post
+      // takes it out of the list again, and the window stays open on its pending row (the mock sends at once, so the
+      // list's side is shaped here: the core's own row, listed, while the post would be queued)
+      const k = await createFeed("held back");
+      const realFeeds = api.feeds;
+      const head = () => ({ feed: view()?.dataset.feed ?? null, name: text(".conv-head .name, .appbar .n .ell"), slug: text(".slug"), box: !!view()?.querySelector("textarea") });
+      try {
+        const row = await api.feedRow(k);
+        api.feeds = async () => [...(await realFeeds()), ...(row ? [{ ...row, listed: true }] : [])];
+        deliver?.({ type: "feeds" }); await settle();
+        const queued = head();
+        api.feeds = realFeeds;
+        deliver?.({ type: "feeds" }); await settle(); await sleep(300);
+        const discarded = head();
+        check("pending: while its queued first post lists it, the window shows the feed", queued.feed === k && queued.name === "held back" && queued.box, queued);
+        check("pending: the first post discarded (the list holds it no more), the window stays open on its pending row, with the box", discarded.feed === k && discarded.name === "held back" && discarded.slug === "#held-back" && discarded.box, discarded);
+        return { queued, discarded };
+      } finally { api.feeds = realFeeds; }
+    },
   };
   window.feedFixture = { checks, platform, step: async (name) => { const f = steps[name]; if (!f) throw Error("no step " + name); return f(); } };
 }
