@@ -147,3 +147,49 @@ test("a feed row: name or #slug, the last post as \"sender: text\", the time; an
     assert.equal(feedRowView(feed("x", { state, sort_at: at(2), ...({ empty: false } as Partial<Feed>) }), name).text, "", state + ": empty false");
   }
 });
+
+// ---------------------------------------------------------------- K60: the row of a feed that isn't created yet
+import * as feedList from "../src/lib/feedList.ts";
+
+// confirmed in the create step, not posted to: the core's row (`useFeedRow`) says pending_create, empty, no sort time
+const pending = (slug: string, o: Partial<Feed> = {}): Feed => feed(slug, { name: "Feed test", state: "subscribed", listed: false, pending_create: true, ...({ empty: true } as Partial<Feed>), ...o });
+
+test("K60: an open pending feed's row leads the list, as a new chat's does, and counts in All and Feeds", () => {
+  const p = pending("feed-test");
+  const shop = feed("shop-app", { name: "Shop app", state: "subscribed", sort_at: at(52) });
+  const l = list({ chats: [chat(BOB, 59)], feeds: [shop, p], open: p.key });
+  assert.deepEqual(keys(l.rows), [p.key, BOB, shop.key], "first, before the newest chat");
+  assert.equal(row(l.rows, p.key).feed, p);
+  assert.equal(row(l.rows, p.key).unread, 0);
+  assert.deepEqual([l.counts.all, l.counts.feeds], [3, 2]);
+  assert.deepEqual(keys(list({ chats: [chat(BOB, 59)], feeds: [shop, p], open: p.key, filter: "feeds" }).rows), [p.key, shop.key]);
+});
+
+test("K60: with a first post waiting, the pending row sorts by that post's time, open or not", () => {
+  const p = pending("feed-test", { sort_at: at(45) });
+  const shop = feed("shop-app", { state: "subscribed", sort_at: at(52) });
+  for (const open of [p.key, null]) assert.deepEqual(keys(list({ chats: [chat(BOB, 41)], feeds: [shop, p], open }).rows), [shop.key, p.key, BOB], String(open));
+});
+
+test("K60: the list adds the open window's pending row only when its own feeds don't hold that key; otherwise the same array", () => {
+  const add = (feedList as Record<string, unknown>).withPendingFeed as (feeds: readonly Feed[], row: Feed | null, open: string | null) => readonly Feed[];
+  assert.equal(typeof add, "function", "lib/feedList.ts withPendingFeed");
+  const shop = feed("shop-app"), p = pending("feed-test"), feeds = [shop];
+  assert.deepEqual(add(feeds, p, p.key).map((f) => f.key), [shop.key, p.key], "open and pending: added");
+  assert.equal(add(feeds, null, p.key), feeds, "no row for the open key");
+  assert.equal(add(feeds, p, null), feeds, "not open: no row (Android passes null)");
+  assert.equal(add(feeds, p, BOB), feeds, "another chat open: no row");
+  assert.equal(add(feeds, feed("feed-test"), feeds[0].key.replace("shop-app", "feed-test")), feeds, "a row that isn't pending_create is the list's business");
+  const held = [shop, { ...p, pending_create: false }];
+  assert.equal(add(held, p, p.key), held, "the list already holds the key (a first post waiting)");
+  assert.deepEqual(keys(list({ chats: [chat(BOB, 41)], feeds: add(feeds, p, BOB), open: BOB }).rows), [BOB, shop.key], "closed: the row is gone");
+});
+
+test("K60: one menu rule: a pending feed has Open and Copy mention, no separator, no Remove from list", () => {
+  const shape = (feedList as Record<string, unknown>).feedMenuShape as (f: Feed, withOpen: boolean) => string[];
+  assert.equal(typeof shape, "function", "lib/feedList.ts feedMenuShape");
+  assert.deepEqual(shape(pending("feed-test"), true), ["open", "mention"]);
+  assert.deepEqual(shape(pending("feed-test"), false), ["mention"], "Android's ⋮ menu of the open feed");
+  assert.deepEqual(shape(feed("shop-app"), true), ["open", "mention", "sep", "remove"]);
+  assert.deepEqual(shape(feed("shop-app"), false), ["mention", "sep", "remove"]);
+});
