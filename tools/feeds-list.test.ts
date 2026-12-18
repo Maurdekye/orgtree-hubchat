@@ -120,7 +120,7 @@ test("a feed row: name or #slug, the last post as \"sender: text\", the time; an
   const name = (a: string) => names[a] ?? a;
   const last = (o: Partial<NonNullable<Feed["last"]>> = {}) => ({ post_id: "p1", from: BOB, preview: "Receipts done", files: 0, at: at(52), removed: false, outgoing: false, ...o });
   const sub = feedRowView(feed("shop-app", { name: "Shop app", state: "subscribed", sort_at: at(52), last: last() }), name);
-  assert.deepEqual(sub, { name: "Shop app", sender: "Bob", text: "Receipts done", muted: false, time: at(52), state: "subscribed" });
+  assert.deepEqual(sub, { name: "Shop app", sender: "Bob", text: "Receipts done", muted: false, time: at(52), state: "subscribed", quiet: false });
   assert.equal(feedRowView(feed("release-notes", { last: last({ from: "docs.x.123456" }), sort_at: at(5) }), name).name, "#release-notes");
   assert.equal(feedRowView(feed("release-notes", { last: last({ from: "docs.x.123456" }), sort_at: at(5) }), name).sender, "docs.x.123456", "a sender the directory doesn't name shows its address");
   // inspected: the time you last read it, not the post's

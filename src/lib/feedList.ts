@@ -13,10 +13,13 @@ export const FEED_POST_REMOVED = "Post removed";
 /** A feed row's words: its display name or `#slug`; the last post as "sender: text" (your own "You"); muted when there
  *  is no text to show (a removed post, no post yet); and its time: a subscribed feed's newest post, an inspected
  *  feed's last visit (the row stays as you left it, with the last post you saw and the time you last read it). */
-export function feedRowView(f: Feed, name: (address: string) => string): { name: string; sender: string | null; text: string; muted: boolean; time: string | null; state: FeedState } {
+/** `quiet` (5b, K56 point 2): a subscribed feed in "Only mentions and replies" mode with no unread reference: its
+ *  number stays, grey and not bold; the normal badge while `unread_references` is above 0. */
+export function feedRowView(f: Feed, name: (address: string) => string): { name: string; sender: string | null; text: string; muted: boolean; time: string | null; state: FeedState; quiet: boolean } {
   const last = f.last;
   const time = f.state === "subscribed" ? last?.at ?? f.sort_at : f.sort_at ?? last?.at ?? null;
-  const base = { name: f.name || "#" + f.slug, time, state: f.state };
+  const quiet = f.state === "subscribed" && f.references_only === true && !(f.unread_references > 0);
+  const base = { name: f.name || "#" + f.slug, time, state: f.state, quiet };
   // no last post here: "No posts yet" only when this device knows the feed has none (B1's `Feed.empty`, optional until
   // it lands); a feed listed from another device may have posts this one never stored: a blank line, the time kept
   if (!last) return (f as Feed & { empty?: boolean }).empty === true ? { ...base, sender: null, text: "No posts yet", muted: true } : { ...base, sender: null, text: "", muted: false };

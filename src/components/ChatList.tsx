@@ -107,7 +107,7 @@ export function feedMenuEntries(feed: Feed, o: { open?: (key: string) => void } 
 /** A feed row's avatar: the hexagon with the feed's picture or initials and its state badge. */
 function FeedRowAvatar({ feed, size, badge = true }: { feed: Feed; size: number; badge?: boolean }) {
   const src = useFeedPicture(feed.key, feed.picture);
-  return <FeedAvatar name={feed.name} slug={feed.slug} size={size} src={src} state={badge ? feed.state : null} />;
+  return <FeedAvatar name={feed.name} slug={feed.slug} size={size} src={src} state={badge ? feed.state : null} quiet={feed.references_only === true} />;
 }
 
 /** Desktop right-click on a chat (user 2026-10-09 05:54Z): what the chat's
@@ -240,13 +240,13 @@ export function ChatRows({ rows, selected, onOpen, onOpenFeed, onInfo, onCloseDm
             : <>{v.sender ? <span className="you">{v.sender}:</span> : null}<span className="t" dir="auto">{plainText(v.text, snap.feeds)}</span></>;
           const open = () => { if (Date.now() - pressedAt.current <= PRESS_CLICK_MS) return; onOpenFeed?.(f.key); };
           return (
-            <div key={c.peer} data-chat={c.peer} className={"crow feed" + (selected === c.peer ? " sel" : "") + (c.unread ? " unread" : "")} onClick={open} role="button" tabIndex={0}
+            <div key={c.peer} data-chat={c.peer} className={"crow feed" + (selected === c.peer ? " sel" : "") + (c.unread && !v.quiet ? " unread" : "") + (c.unread && v.quiet ? " quiet" : "")} onClick={open} role="button" tabIndex={0}
               onContextMenu={(e) => { e.preventDefault(); if (platform === "android") pressedAt.current = Date.now(); openMenu(e.clientX, e.clientY, feedMenuEntries(f, { open: onOpenFeed })); }}
               onKeyDown={pressKeys(() => onOpenFeed?.(f.key))}>
               <FeedRowAvatar feed={f} size={platform === "android" ? 52 : 44} />
               <div className="crow-main">
                 <div className="crow-l1"><span className="crow-name" title={v.name}>{v.name}</span>{hub ? <span className="crow-hub">{hub}</span> : null}<span className="crow-time">{v.time ? shortWhen(Date.parse(v.time)) : ""}</span></div>
-                <div className="crow-l2"><span className="crow-prev">{prev}</span>{c.unread ? <span className="badge" title={unreadLabel(c.unread)} role="img" aria-label={unreadLabel(c.unread)}>{c.unread}</span> : null}</div>
+                <div className="crow-l2"><span className="crow-prev">{prev}</span>{c.unread ? <span className={"badge" + (v.quiet ? " quiet" : "")} title={unreadLabel(c.unread)} role="img" aria-label={unreadLabel(c.unread)}>{c.unread}</span> : null}</div>
               </div>
             </div>
           );

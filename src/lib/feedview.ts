@@ -78,8 +78,36 @@ export function upJump(n: number): { show: boolean; count: number; label: string
 
 /** A feed's name: its display name, else `#slug` (design 5.1). */
 export const feedTitle = (f: { name: string | null; slug: string }): string => f.name || "#" + f.slug;
-/** The header's state line (design 5.3); the hub follows it. */
-export const feedStatusLine = (s: FeedState): string => (s === "subscribed" ? "Subscribed" : "Inspecting · no notifications");
+/** (5b, K56) A subscribed feed in "Only mentions and replies" mode: the header's line and the badge's tooltip. */
+export const FEED_QUIET_LINE = "Subscribed · only mentions and replies notify";
+/** The header's state line (design 5.3); the hub follows it. `referencesOnly`: `Feed.references_only` (5b). */
+export const feedStatusLine = (s: FeedState, referencesOnly = false): string =>
+  (s === "subscribed" ? (referencesOnly ? FEED_QUIET_LINE : "Subscribed") : "Inspecting · no notifications");
+
+/** One entry of the Subscribed button's menu (5b, K56 point 3). `icon` names a lib/icons icon: the current mode
+ *  carries the check; `title` is a disabled entry's reason. */
+export interface SubscribedEntry { choice: "all" | "references" | "unsubscribe"; label: string; icon: "check" | "bell" | "at" | "close"; current: boolean; disabled: boolean; title: string | undefined }
+/** The Subscribed button's menu: All posts, Only mentions and replies, a separator, Unsubscribe (K56 point 3). On a
+ *  hub without `feed_references` (`references_unavailable`, data model rev 7) both choices are disabled with its
+ *  reason and nothing is emulated; Unsubscribe always works. Absent fields (a Feed from before rev 7) are false. */
+export function subscribedMenu(f: { references_only?: boolean; references_unavailable?: string | null }): (SubscribedEntry | "sep")[] {
+  const refs = f.references_only === true, why = f.references_unavailable ?? undefined;
+  const choice = (c: "all" | "references", label: string, icon: "bell" | "at", current: boolean): SubscribedEntry =>
+    ({ choice: c, label, icon: current ? "check" : icon, current, disabled: !!why, title: why });
+  return [
+    choice("all", "All posts", "bell", !refs),
+    choice("references", "Only mentions and replies", "at", refs),
+    "sep",
+    { choice: "unsubscribe", label: "Unsubscribe", icon: "close", current: false, disabled: false, title: undefined },
+  ];
+}
+/** What picking an entry does: set the flag (`feedSetReferencesOnly(key, set)`), unsubscribe, or nothing (the current
+ *  mode, or a disabled choice). */
+export function subscribedPick(e: SubscribedEntry): { set: boolean } | "unsubscribe" | null {
+  if (e.choice === "unsubscribe") return "unsubscribe";
+  if (e.current || e.disabled) return null;
+  return { set: e.choice === "references" };
+}
 export const feedPlaceholder = (slug: string, hub: string): string => `Message #${slug}. Everyone on ${hub} can read it.`;
 export const feedFilesNote = (hub: string): string => `Everyone on ${hub} can open files you post here.`;
 export const dividerText = (n: number): string => `${n} unread`;

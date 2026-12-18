@@ -10,6 +10,7 @@ import { avatarFallback } from "../lib/avatarFallback";
 import { displayName, kindBase, kindInfo, kindOf, presence, splitAddr, tickInfo, type Kind, type ShownState, dmPresence } from "../lib/peers";
 import { useToasts } from "../lib/toast";
 import { appVersion } from "../lib/native";
+import { FEED_QUIET_LINE } from "../lib/feedview";
 
 export type Platform = "desktop" | "android";
 export const PlatformCtx = createContext<Platform>("desktop");
@@ -77,18 +78,22 @@ export function Avatar({ kind, name, size, pres, presTitle, address, picture, lo
 export type FeedBadgeState = "inspecting" | "subscribed";
 /** What a feed's badge says on hover: the words of the feed's header line (design 5.3). */
 export const FEED_BADGE_TITLE: Record<FeedBadgeState, string> = { inspecting: "Inspecting · no notifications", subscribed: "Subscribed" };
+/** (5b, K56) A subscribed feed in "Only mentions and replies" mode: the badge stays the bell; its tooltip is the
+ *  header's line. */
+export const FEED_BADGE_QUIET = FEED_QUIET_LINE;
 
 /** A feed's avatar (design 5.4): the flat hexagon (`.av.k-feed`, lib/hexagon.ts) with its picture cropped to it or
  *  the initials of its display name, else of its slug; in place of the status dot its state badge (5.1): a crossed
  *  bell in a hollow ring while you only inspect, a bell on a solid disc once subscribed. `state` null: no badge (a
- *  mention chip, New chat's search hits). `src`: the picture's data, from the feed picture hook. */
-export function FeedAvatar({ name, slug, size, src, state }: { name: string | null | undefined; slug: string; size: number; src?: string | null; state?: FeedBadgeState | null }) {
+ *  mention chip, New chat's search hits). `src`: the picture's data, from the feed picture hook. `quiet`: `Feed.references_only`
+ *  (5b): the same bell, the mode in its tooltip. */
+export function FeedAvatar({ name, slug, size, src, state, quiet }: { name: string | null | undefined; slug: string; size: number; src?: string | null; state?: FeedBadgeState | null; quiet?: boolean }) {
   const fallback = avatarFallback("person", name || slug, true);
   const [failed, setFailed] = useState<string | null>(null);
   return (
     <span className={"av s" + size + " " + fallback.cls}>
       {src && src !== failed ? <img src={src} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} onError={() => setFailed(src)} /> : fallback.text}
-      {state ? <i className={"fst " + (state === "subscribed" ? "sub" : "inspect")} title={FEED_BADGE_TITLE[state]}><Icon name={state === "subscribed" ? "bell" : "bell_off"} /></i> : null}
+      {state ? <i className={"fst " + (state === "subscribed" ? "sub" : "inspect")} title={state === "subscribed" && quiet ? FEED_BADGE_QUIET : FEED_BADGE_TITLE[state]}><Icon name={state === "subscribed" ? "bell" : "bell_off"} /></i> : null}
     </span>
   );
 }

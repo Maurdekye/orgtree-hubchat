@@ -154,9 +154,9 @@ function useFeedFind(q: string | null): readonly FeedMentionRow[] | null {
   return q !== null && r?.q === q ? r.rows : null;
 }
 
-function FeedMentionAvatar({ f }: { f: FeedMentionRow }) {
+function FeedMentionAvatar({ f, quiet }: { f: FeedMentionRow; quiet?: boolean }) {
   const src = useFeedPicture(f.key, f.picture as PictureMeta | null);
-  return <FeedAvatar name={f.name} slug={f.slug} size={24} src={src} state={f.own ? f.state : null} />;
+  return <FeedAvatar name={f.name} slug={f.slug} size={24} src={src} state={f.own ? f.state : null} quiet={quiet} />;
 }
 
 export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos, onRemoveReply, onUnpick, onCancelReply, onSent, ref, off, of, via, onUnsendLast, draftQuestion = null, onChangeQuestion, feed }: Props) {
@@ -790,7 +790,7 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
               <KindGlyph kind={kindOf(c)} />
               <span className="mention-addr mono ell">{"@net:" + c.address}</span>
             </> : f ? <>
-              <FeedMentionAvatar f={f} />
+              <FeedMentionAvatar f={f} quiet={f.own && snap.feeds.find((x) => x.key === f.key)?.references_only === true} />
               <span className="mention-name ell">{f.name || "#" + f.slug}</span>
               <span className="mention-addr mono ell">{f.mention}</span>
             </> : null}

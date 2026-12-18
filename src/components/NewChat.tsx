@@ -57,12 +57,12 @@ function useFeedSearch(q: string): FeedSearch | null {
 }
 
 /** A feed found: its hexagon (with its badge when it is in your list), its name or #slug, then its #slug and hub. */
-function FeedHitRow({ h, hub, onOpen }: { h: FeedHit; hub: string; onOpen: () => void }) {
+function FeedHitRow({ h, hub, quiet, onOpen }: { h: FeedHit; hub: string; quiet?: boolean; onOpen: () => void }) {
   const platform = usePlatform();
   const src = useFeedPicture(h.key, h.picture);
   return (
     <div className="nc-row nc-feed" role="button" tabIndex={0} onClick={onOpen} onKeyDown={pressKeys(onOpen)}>
-      <FeedAvatar name={h.name} slug={h.slug} size={platform === "android" ? 52 : 40} src={src} state={h.listed ? h.state : null} />
+      <FeedAvatar name={h.name} slug={h.slug} size={platform === "android" ? 52 : 40} src={src} state={h.listed ? h.state : null} quiet={quiet} />
       <div className="t"><div className="t1">{h.name || "#" + h.slug}</div><div className="t2">#{h.slug} · {hub}</div></div>
     </div>
   );
@@ -150,7 +150,8 @@ function FeedCreateStep({ initial, taken: found, onCancel, onOpenFeed }: { initi
  *  a slug none of them has, one "Create #slug…" entry that opens the create step. Opening a feed adds it to your list
  *  as inspected; it never subscribes you. */
 function FeedResults({ q, onOpenFeed }: { q: string; onOpenFeed?: (key: string) => void }) {
-  const hubs = useSnap().state?.hubs || [];
+  const snap = useSnap();
+  const hubs = snap.state?.hubs || [];
   const found = useFeedSearch(q);
   const [creating, setCreating] = useState<string | null>(null);
   const view = newChatFeeds(q, found?.hits ?? [], hubs);
@@ -164,7 +165,7 @@ function FeedResults({ q, onOpenFeed }: { q: string; onOpenFeed?: (key: string) 
   return (
     <>
       <div className="nc-sec">Feeds</div>
-      {view.hits.map((h) => <FeedHitRow key={h.key} h={h} hub={hubName(h.hub)} onOpen={() => open(h)} />)}
+      {view.hits.map((h) => <FeedHitRow key={h.key} h={h} hub={hubName(h.hub)} quiet={snap.feeds.find((x) => x.key === h.key)?.references_only === true} onOpen={() => open(h)} />)}
       {found?.unavailable.map((u) => <div key={u.hub} className="help">{hubName(u.hub)}: {u.reason}</div>)}
       {c ? (
         <button type="button" className="nc-row nc-feed-create" disabled={!!c.off} title={c.off ?? undefined} onClick={() => setCreating(c.name)}>

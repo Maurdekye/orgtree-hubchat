@@ -18,6 +18,9 @@ export interface MenuItem {
   title?: string;
   /** Shown in red (destructive). */
   bad?: boolean;
+  /** One of a set of choices (5b, the Subscribed menu's modes): read out as a radio item, checked or not. Its icon
+   *  shows the state; the item leaves it unset otherwise. */
+  checked?: boolean;
 }
 export type MenuEntry = MenuItem | "sep";
 export interface MenuReactions {

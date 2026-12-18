@@ -120,6 +120,9 @@ input:focus-visible, textarea:focus-visible { outline: none; }
 .chip.warn { color: var(--warn); border-color: transparent; background: var(--warn-soft); }
 .chip.bad { color: var(--bad); border-color: transparent; background: var(--bad-soft); }
 .badge { min-width: 20px; height: 20px; padding: 0 6px; border-radius: 10px; background: var(--accent); color: var(--accent-ink); font-size: 11.5px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; font-variant-numeric: tabular-nums; }
+/* 5b (K56 point 2): a feed in "Only mentions and replies" mode with no unread reference keeps its number in a neutral
+   grey badge, its row not bold (ChatList.tsx `.crow.quiet`, lib/feedList.ts `quiet`); the normal badge while one is unread */
+.badge.quiet { background: var(--line); color: var(--ink); }
 
 /* ------------------------------------------------------------ avatars */
 .av { position: relative; display: inline-flex; align-items: center; justify-content: center; flex: none; font-weight: 600; letter-spacing: .01em; user-select: none; border-radius: 50%; }
