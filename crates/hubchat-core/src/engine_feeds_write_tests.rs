@@ -1390,3 +1390,78 @@ async fn a_creating_receipt_owes_the_list_request_in_its_own_transaction() {
     assert_eq!(s.owed_lists(HUB_ID).unwrap(), [("build".to_owned(), "0".to_owned())], "owed with the receipt, before any request");
     assert_eq!(s.feed_ops_held().unwrap(), 1);
 }
+
+/// The user's alpha.3 bug (lead m6f9250c0ffa8): a feed confirmed in the
+/// create step isn't in the list until a post is queued (K20), so the
+/// window takes its row from `feedRow`. That row is `openFeed`'s (name from
+/// the create step, `pending_create`), and every call the view makes when it
+/// mounts (feedRow, feedTimeline, feedOpen, the composer's draft and its
+/// answers) answers without an error and asks the hub nothing. After the
+/// first post is queued the list holds it too; after the receipt it is
+/// listed and pending no more.
+#[tokio::test]
+async fn a_feed_confirmed_in_the_create_step_has_its_row_before_the_list_holds_it() {
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    let me = Identity::generate("alice").unwrap();
+    store.set_meta("identity.address", &me.address()).unwrap();
+    let cap = Arc::new(Capture(Mutex::new(Vec::new()), tempfile::tempdir().unwrap()));
+    let e = Engine::new(store.clone(), me, Profile::default(), cap.clone());
+    let (base, hub) = fake_hub(vec![
+        Answer::Json(404, json!({ "code": "feed_missing", "detail": "no such feed" })),
+        Answer::Json(200, receipt(true)),
+        Answer::Json(200, json!({ "feed_id": "build", "mode": "off", "listed": true, "rev": "1", "duplicate": false })),
+        Answer::Json(200, resolved(true, "off", "1", "9")),
+    ])
+    .await;
+    let client = attach(&e, base);
+    let url = client.address().to_string();
+    let k = key();
+
+    let answered = match e.open_feed(&url, "build", true, Some("Build updates")).await.unwrap() {
+        crate::engine::engine_feeds::FeedOpened::Opened { feed } => *feed,
+        other => panic!("not opened: {other:?}"),
+    };
+    assert!(e.feeds().unwrap().is_empty(), "the list doesn't hold it before a post is queued (K20)");
+    let row = e.feed_row_of(&k).unwrap().expect("the create step's feed has its row");
+    assert_eq!(row, answered, "the row openFeed answered with");
+    assert_eq!(
+        (row.key.as_str(), row.hub.as_str(), row.slug.as_str(), row.name.as_deref(), row.pending_create, row.listed, row.unavailable.as_deref()),
+        (k.as_str(), url.as_str(), "build", Some("Build updates"), true, false, None)
+    );
+    assert_eq!(e.feed_call("hc_feed_row", &json!({ "key": k })).await.unwrap(), json!(row), "the bridge answers the same row");
+
+    // what the view asks when it mounts: no error, nothing to the hub (the hub's next answer is the send's)
+    let t = e.feed_timeline(&k).unwrap();
+    assert_eq!((t.posts.len(), t.loading, t.error.as_deref()), (0, false, None));
+    let t = e.feed_open(&k).unwrap();
+    assert_eq!((t.posts.len(), t.loading, t.error.as_deref()), (0, false, None));
+    for cmd in ["hc_feed_timeline", "hc_feed_open"] {
+        assert!(e.feed_call(cmd, &json!({ "key": k })).await.is_ok(), "{cmd}");
+    }
+    assert_eq!(store.draft(&k).unwrap(), None, "the composer's draft");
+    assert!(store.draft_answers(&k).unwrap().is_none(), "the composer's answers");
+
+    // a key with no row is none; one that isn't a feed key is an error
+    let none = feed_key(HUB_ID, "nothing");
+    assert_eq!(e.feed_row_of(&none).unwrap(), None);
+    assert_eq!(e.feed_call("hc_feed_row", &json!({ "key": none })).await.unwrap(), Value::Null);
+    assert!(e.feed_row_of("build").is_err());
+    assert!(e.feed_call("hc_feed_row", &json!({ "key": "build" })).await.is_err());
+    assert!(e.feed_call("hc_feed_row", &json!({})).await.is_err(), "no key");
+
+    // the first post is queued: the list holds it, still pending, and so does feedRow
+    e.feed_send(post("c1", "Starting")).await.unwrap();
+    let listed = e.feeds().unwrap().into_iter().find(|f| f.key == k).expect("the list holds it once a post is queued");
+    assert!(listed.pending_create && !listed.listed, "{listed:?}");
+    assert_eq!(e.feed_row_of(&k).unwrap().as_ref(), Some(&listed), "both hold the same row");
+
+    // the receipt: listed, pending no more, in both
+    e.send_feed_post("c1", (url.clone(), client, 0)).await.unwrap();
+    let seen = heard(hub, 4).await;
+    let lines: Vec<String> = seen.iter().map(|x| path_of(&x.0)).collect();
+    assert_eq!(lines, ["GET /api/feeds/resolve", "POST /api/feeds/send", "POST /api/feeds/state", "GET /api/feeds/resolve"], "the view's calls asked the hub nothing");
+    let listed = e.feeds().unwrap().into_iter().find(|f| f.key == k).expect("the created feed stays in the list");
+    assert!(listed.listed && !listed.pending_create, "{listed:?}");
+    assert_eq!(e.feed_row_of(&k).unwrap(), Some(listed));
+    e.shutdown();
+}
