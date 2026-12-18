@@ -3130,6 +3130,79 @@ mod open_tests {
         e.shutdown();
     }
 
+    // ---- K54, lead m0bf119bafb3d: wherever this device learns that a
+    // subscription ended, `Feed{key}` fires once the row says so (the shells
+    // close a feed's notification on `Feed` when it counts nothing unread)
+
+    fn feed_said(host: &RecHost, key: &str) -> bool {
+        host.0.lock().unwrap().iter().any(|ev| matches!(ev, Event::Feed { key: k, .. } if k == key))
+    }
+
+    fn not_subscribed(e: &Engine) -> bool {
+        e.store.feed_window(ID, "build", &e.me().address()).unwrap().is_none_or(|w| !w.subscribed)
+    }
+
+    /// Another device's unsubscribe, heard through the `state` hint.
+    #[tokio::test]
+    async fn an_unsubscribe_heard_through_a_state_hint_fires_the_feeds_event() {
+        let (e, host) = rec_engine();
+        let (url, hub) = mock_hub(vec![(200, head(true, "off", "3", "4"))]).await;
+        attach_hub(&e, &url, true);
+        let key = subscribed(&e, &url, &[]);
+        e.hear_feed_news(&url, &news(json!([{ "feed_id": "build", "type": "state" }]), false)).await;
+        assert_eq!(hub.await.unwrap().len(), 1);
+        assert!(not_subscribed(&e));
+        assert!(feed_said(&host, &key), "K54: Feed{{key}} after the subscription ended: {:?}", host.0.lock().unwrap());
+        e.shutdown();
+    }
+
+    /// The drain's 409 whose resolve says `off`.
+    #[tokio::test]
+    async fn a_stale_delivery_cursor_whose_resolve_says_off_fires_the_feeds_event() {
+        let (e, host) = rec_engine();
+        let (url, hub) = mock_hub(vec![
+            (409, json!({ "code": "feed_conflict", "reason": "scope", "detail": "not subscribed" })),
+            (200, head(true, "off", "5", "8")),
+        ])
+        .await;
+        attach_hub(&e, &url, true);
+        let key = subscribed(&e, &url, &[]);
+        e.drain_feed(ID, "build", false).await.unwrap();
+        assert_eq!(hub.await.unwrap().len(), 2);
+        assert!(not_subscribed(&e));
+        assert!(feed_said(&host, &key), "K54: Feed{{key}} after the subscription ended: {:?}", host.0.lock().unwrap());
+        e.shutdown();
+    }
+
+    /// "Remove from list" on a subscribed feed (it unsubscribes too).
+    #[tokio::test]
+    async fn removing_a_subscribed_feed_from_the_list_fires_the_feeds_event() {
+        let (e, host) = rec_engine();
+        let (url, hub) = mock_hub(vec![(200, json!({ "feed_id": "build", "mode": "off", "listed": false, "rev": "3", "duplicate": false }))]).await;
+        attach_hub(&e, &url, true);
+        let key = subscribed(&e, &url, &[]);
+        e.feed_remove_from_list(&key).await.unwrap();
+        assert_eq!(hub.await.unwrap().len(), 1);
+        assert!(not_subscribed(&e));
+        assert!(feed_said(&host, &key), "K54: Feed{{key}} after the subscription ended: {:?}", host.0.lock().unwrap());
+        e.shutdown();
+    }
+
+    /// "Remove from list" on a subscribed feed its hub doesn't have (404):
+    /// the row goes here, and with it the subscription.
+    #[tokio::test]
+    async fn removing_a_subscribed_feed_its_hub_does_not_have_fires_the_feeds_event() {
+        let (e, host) = rec_engine();
+        let (url, hub) = mock_hub(vec![(404, json!({ "code": "feed_not_found", "detail": "no such feed" }))]).await;
+        attach_hub(&e, &url, true);
+        let key = subscribed(&e, &url, &[]);
+        e.feed_remove_from_list(&key).await.unwrap();
+        assert_eq!(hub.await.unwrap().len(), 1);
+        assert!(e.store.feed_window(ID, "build", &e.me().address()).unwrap().is_none(), "the row went");
+        assert!(feed_said(&host, &key), "K54: Feed{{key}} after the subscription ended: {:?}", host.0.lock().unwrap());
+        e.shutdown();
+    }
+
     /// A6 and K45: `refresh` (what this reader sees changed) starts delivery
     /// again as a rebuild, reconciled at its end.
     #[tokio::test]
