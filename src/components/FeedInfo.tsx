@@ -12,6 +12,7 @@ import { displayName, hubName } from "../lib/peers";
 import { onFeedChange, useFeedRow, useSnap } from "../lib/store";
 import { toast } from "../lib/toast";
 import { feedTitle } from "../lib/feedview";
+import { feedMenuShape } from "../lib/feedList";
 import { postMessage } from "../lib/feedpost";
 import { seedFeedPicture, useFeedPicture } from "../lib/pictures";
 import { feedCopyLinkEntry, feedCopyMentionEntry, feedRemoveEntry } from "./ChatList";
@@ -151,7 +152,10 @@ export function FeedInfo({ feedKey: key, onClose, onContactInfo, onShowPost }: {
       </div>
       <div className="info-sec feed-acts">
         {/* B2's entries: the row's menu, the header and this panel ask the same question in the one dialog */}
-        {[feedCopyLinkEntry(f, web), feedCopyMentionEntry(f), feedRemoveEntry(f)].map((a, i) => <button key={a.label} className={"btn sm" + (i === 2 ? " bad" : "")} onClick={a.run}>{a.icon ? <Icon name={a.icon} /> : null}{a.label}</button>)}
+        {/* Remove from list only where the row's menu has it (feedMenuShape: not for a feed that isn't created yet, K60) */}
+        {[{ a: feedCopyLinkEntry(f, web), bad: false }, { a: feedCopyMentionEntry(f), bad: false },
+          ...(feedMenuShape(f, false).includes("remove") ? [{ a: feedRemoveEntry(f), bad: true }] : [])]
+          .map(({ a, bad }) => <button key={a.label} className={"btn sm" + (bad ? " bad" : "")} onClick={a.run}>{a.icon ? <Icon name={a.icon} /> : null}{a.label}</button>)}
       </div>
     </>
   );
