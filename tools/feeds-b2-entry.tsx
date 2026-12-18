@@ -1,8 +1,8 @@
 // Mounted App, synthetic API only: Feeds B2 (Hubchat 1.9.0, Mail hub feeds; design rev 14 sections 5.1, 5.2, 5.4,
 // 5.5). No native calls, files or network; the feed calls are answered here, deterministically.
 // ?platform=desktop|android
-// ?view= desktop: chip | chip-menu | chip-pending | chip-focus | previews | list | list-remove | rows | rail | newchat | newchat-taken | newchat-one | newchat-step | newchat-step-one | newchat-found | composer ;
-//   android: chip-tap | list | newchat | newchat-step | newchat-found | composer
+// ?view= desktop: chip | chip-menu | chip-pending | chip-focus | previews | list | list-remove | rows | rail | newchat | newchat-taken | newchat-one | newchat-step | newchat-step-one | newchat-found | composer | pending ;
+//   android: chip-tap | list | newchat | newchat-step | newchat-found | composer | pending
 import { createRoot } from "react-dom/client";
 import { ChatRows } from "../src/components/ChatList";
 import { CtxMenu } from "../src/components/CtxMenu";
@@ -14,6 +14,8 @@ import App from "../src/App";
 import { api, type Contact, type Feed, type FeedRef, type HubStatus, type Message } from "../src/api";
 import { mockApi } from "../src/lib/mock";
 import { FEED_REASONS } from "../src/lib/feedRefs";
+import { feedKey } from "../src/lib/feedkey";
+import { MOCK_FEEDS_HUB_ID } from "../src/lib/mockFeeds";
 
 declare global { interface Window { feedsB2Result?: { platform: string; view: string; checks: { name: string; ok: boolean; detail?: unknown }[]; calls: string[] }; feedsB2Error?: string; feedsB2WantForce?: boolean } }
 const settle = () => new Promise<void>((r) => setTimeout(r, 70));
@@ -35,6 +37,7 @@ async function run() {
   const view = params.get("view") || "chip";
   const checks: { name: string; ok: boolean; detail?: unknown }[] = [], calls: string[] = [];
   const check = (name: string, ok: unknown, detail?: unknown) => checks.push({ name, ok: !!ok, ...(ok ? {} : { detail }) });
+  if (view === "pending") { await pendingRow(platform, check); window.feedsB2Result = { platform, view, checks, calls }; return; }
 
   const contact = (address: string, name: string): Contact => ({ address, kind: "person", org_name: "", username: name, blurb: "", online: true, last_seen: null, hubs: [A], picture: null });
   const directory: Contact[] = [contact(ME, "Scratch"), contact(PAT, "Pat"), contact(BOB, "Bob")];
@@ -389,5 +392,92 @@ async function run() {
     // left open for the capture
   }
   window.feedsB2Result = { platform, view, checks, calls };
+}
+// K60, the user's path on the real browser mock (its feeds and outbox, as lib/mockFeeds.ts answers like the core): New
+// chat, "feed test", "Create #feed-test…", Create. The feed is pending_create until its first post is on the hub.
+async function pendingRow(platform: string, check: (name: string, ok: unknown, detail?: unknown) => void) {
+  const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+  const until = async (f: () => boolean, ms: number) => { const t = performance.now(); while (performance.now() - t < ms) { if (f()) return true; await sleep(25); } return f(); };
+  const settle = async () => { for (let i = 0; i < 3; i++) await new Promise<void>((r) => requestAnimationFrame(() => r())); await sleep(150); };
+  Object.assign(api, mockApi);
+  if (platform === "desktop") document.hasFocus = () => true;
+  sessionStorage.clear();
+  createRoot(document.getElementById("root")!).render(<App />);
+  await until(() => !!document.querySelector(".crow"), 4000);
+  const k = feedKey(MOCK_FEEDS_HUB_ID, "feed-test");
+  const view = () => document.querySelector<HTMLElement>(".feed-view");
+  const rows = () => [...document.querySelectorAll<HTMLElement>(".clist .crow, .rail .crow")];
+  const rowOf = () => document.querySelector<HTMLElement>(`.crow[data-chat="${CSS.escape(k)}"]`);
+  const setValue = (el: HTMLInputElement | HTMLTextAreaElement, v: string) => { Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), "value")!.set!.call(el, v); el.dispatchEvent(new Event("input", { bubbles: true })); };
+  const create = async () => {
+    if (platform === "android") document.querySelector<HTMLElement>(".fab")?.click();
+    else window.dispatchEvent(new KeyboardEvent("keydown", { key: "n", ctrlKey: true, bubbles: true }));
+    await until(() => !!document.getElementById("nc-q"), 3000);
+    const q = document.getElementById("nc-q") as HTMLInputElement | null;
+    if (q) setValue(q, "feed test");
+    await until(() => !!document.querySelector(".nc-feed-create:not([disabled])"), 3000);
+    const offer = document.querySelector<HTMLElement>(".nc-feed-create")?.textContent ?? "";
+    document.querySelector<HTMLElement>(".nc-feed-create")?.click();
+    await until(() => !!document.getElementById("fc-name"), 3000);
+    [...document.querySelectorAll<HTMLButtonElement>("button.btn.primary")].find((b) => b.textContent?.trim() === "Create")?.click();
+    await until(() => view()?.dataset.feed === k && !document.getElementById("fc-name"), 4000);
+    await settle();
+    return offer;
+  };
+  const offer = await create();
+  check("the user's path: New chat offers Create #feed-test… and Create opens the new feed", offer.includes("Create #feed-test") && view()?.dataset.feed === k, { offer, feed: view()?.dataset.feed });
+  if (platform === "android") {
+    for (let i = 0; i < 4 && !document.querySelector(".fab"); i++) { document.querySelector<HTMLElement>('.appbar [aria-label="Back"]')?.click(); await settle(); }
+    check("K60: Android: after Create and Back the list has no row for the feed (the window is closed, as a new chat's)", !!document.querySelector(".fab") && !rowOf(), { list: !!document.querySelector(".fab"), keys: rows().map((r) => r.dataset.chat) });
+    return;
+  }
+  const first = rows()[0];
+  const seen = { first: first?.dataset.chat ?? null, sel: !!first?.classList.contains("sel"), name: first?.querySelector(".crow-name")?.textContent ?? null,
+    hex: !!first?.querySelector(".av.k-feed"), prev: first?.querySelector(".crow-prev")?.textContent ?? null };
+  check("K60: the list's first row is the new feed, selected, with its name, the hexagon and No posts yet",
+    seen.first === k && seen.sel && seen.name === "feed test" && seen.hex && seen.prev === "No posts yet", seen);
+  const right = async (e: HTMLElement | null) => { if (!e) return; const r = e.getBoundingClientRect(); e.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: r.x + 4, clientY: r.y + 4, button: 2 })); await settle(); };
+  const menu = () => [...document.querySelectorAll<HTMLElement>(".pop.ctx .mi")].map((b) => b.textContent);
+  const seps = () => document.querySelectorAll(".pop.ctx .sep, .pop.ctx hr, .pop.ctx [role=separator]").length;
+  const closeMenu = async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); await settle(); };
+  await right(rowOf());
+  const m = { items: menu(), seps: seps() };
+  check("K60: its right-click menu has Open and Copy mention only, no separator", JSON.stringify(m.items) === JSON.stringify(["Open", "Copy mention"]) && m.seps === 0, m);
+  await closeMenu();
+  // another chat: the first contact's row
+  const other = () => rows().find((r) => !r.classList.contains("feed")) ?? null;
+  const otherKey = other()?.dataset.chat ?? null;
+  other()?.click(); await settle();
+  check("K60: open another chat and the row is gone", !!otherKey && !rowOf() && !view(), { otherKey, keys: rows().map((r) => r.dataset.chat) });
+  await create();
+  check("K60: open the feed again through New chat and its row is back, first and selected", rows()[0]?.dataset.chat === k && !!rowOf()?.classList.contains("sel"), rows().map((r) => r.dataset.chat).slice(0, 3));
+  // the first post: the mock takes it after 300 ms queued and 500 ms sending; its 500 ms step is held here until the
+  // waiting row has been looked at, so nothing depends on the machine's speed
+  const real = window.setTimeout, held: (() => void)[] = [];
+  (window as { setTimeout: unknown }).setTimeout = ((f: () => void, ms?: number, ...a: unknown[]) => ms === 500 ? (held.push(() => f()), 0) : real(f, ms, ...(a as []))) as typeof setTimeout;
+  try {
+    const box = view()?.querySelector<HTMLTextAreaElement>("textarea");
+    if (box) { setValue(box, "The first post of feed test"); await settle(); }
+    view()?.querySelector<HTMLButtonElement>(".sendbtn")?.click();
+    await until(() => held.length > 0, 3000);
+    await settle();
+    const listed = (await api.feeds()).find((f) => f.key === k);
+    other()?.click(); await settle();
+    const w = { held: held.length, listed: !!listed, pending: listed?.pending_create ?? null, row: !!rowOf(), prev: rowOf()?.querySelector(".crow-prev")?.textContent ?? null, view: view()?.dataset.feed ?? null };
+    check("K60: while the first post waits the row stays, also with another chat open, still No posts yet", w.held > 0 && w.listed && w.pending === true && w.row && w.prev === "No posts yet" && w.view !== k, w);
+  } finally {
+    (window as { setTimeout: unknown }).setTimeout = real;
+    for (const f of held.splice(0)) f();
+  }
+  // the hub takes it: the feed is created, listed (inspected, K28) and no longer pending
+  const t0 = performance.now();
+  while (performance.now() - t0 < 4000 && (await api.feeds()).find((f) => f.key === k)?.pending_create !== false) await sleep(50);
+  await settle();
+  await right(rowOf());
+  const row = (await api.feeds()).find((f) => f.key === k);
+  const after = { listed: !!row, pending: row?.pending_create ?? null, row: !!rowOf(), prev: rowOf()?.querySelector(".crow-prev")?.textContent ?? null, items: menu() };
+  check("K60: once the hub has the post it is an ordinary row, and Remove from list is back",
+    after.listed && after.pending === false && after.row && JSON.stringify(after.items) === JSON.stringify(["Open", "Copy mention", "Remove from list"]), after);
+  await closeMenu();
 }
 run().catch((e) => { window.feedsB2Error = String(e?.stack || e); });

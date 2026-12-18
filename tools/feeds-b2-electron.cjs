@@ -14,10 +14,19 @@ const all=[['desktop','chip',''],['desktop','chip-menu',''],['desktop','chip-pen
  ['desktop','list',''],['desktop','list-remove',''],['desktop','rows',''],['desktop','rail',''],['android','list',''],
  ['desktop','newchat',''],['desktop','newchat-taken','q=design'],['desktop','newchat-one','onehub=1'],['android','newchat',''],
  ['desktop','newchat-step',''],['desktop','newchat-step-one','onehub=1'],['android','newchat-step',''],['desktop','newchat-found','q=design'],['android','newchat-found','q=design'],
- ['desktop','composer',''],['android','composer','']];
+ ['desktop','composer',''],['android','composer',''],['desktop','pending',''],['android','pending','']];
 const views=only.length?all.filter(([p,v])=>only.includes(p+'/'+v)):all;
 // What the source before each piece fails, view by view (and nothing else).
 const expectedRed={
+ // K60 before its fix (the list adds no pending row, and its menu offers Remove from list): predicted; the mock's
+ // list of a feed whose first post waits is the core seat's (2b95b72) and already holds, as does Android's missing row
+ k60:{
+  'desktop/pending':[
+   "K60: its right-click menu has Open and Copy mention only, no separator",
+   "K60: open the feed again through New chat and its row is back, first and selected",
+   "K60: the list's first row is the new feed, selected, with its name, the hexagon and No posts yet",
+  ],
+ },
  // before the chip's React part (FeedMention.tsx): md() writes the chip's link, nothing draws it or opens it. Observed at
  // 69a702f (+ edd17c2 d7fc2a3 for the runner). The selection check passes there: nothing hides the token yet
  chip:{
