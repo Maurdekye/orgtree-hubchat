@@ -517,6 +517,8 @@ export function mockFeeds(ctx: MockFeedsContext) {
       f.subscribed = false; f.refsOnly = false; f.listed = false; windows.delete(key); emit({ type: "feeds" });
     },
     feedSubscribers: async (key) => {
+      // a feed waiting for its first post: the empty page, as the core answers it without asking the hub (K20)
+      if (pendingCreate.has(key)) return { rows: [], count: 0, next: null };
       const f = need(key);
       const rows = [ORG, MAYA, CI].map((address) => ({ address, author_ref: ref(address) }));
       if (f.subscribed) rows.push({ address: me() ?? ME, author_ref: ref(me() ?? ME) });
