@@ -1517,3 +1517,45 @@ async fn k60_a_pending_feed_is_empty_and_the_list_hears_of_its_waiting_post_at_o
     assert!(row.listed && !row.pending_create && !row.empty, "{row:?}");
     e.shutdown();
 }
+
+/// K60 (lead mb70ff9fe3bcb, option a): a feed that isn't created yet is in
+/// the chat list while a post waits in it, but not in the tray's recent list,
+/// the Jump List or Android's shortcuts: their entry's link can't open it
+/// (K20). After the receipt it is in all three.
+#[tokio::test]
+async fn k60_a_pending_feed_is_in_the_list_but_not_in_the_tray_the_jump_list_or_the_shortcuts() {
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    let me = Identity::generate("alice").unwrap();
+    let addr = me.address();
+    store.set_meta("identity.address", &addr).unwrap();
+    let cap = Arc::new(Capture(Mutex::new(Vec::new()), tempfile::tempdir().unwrap()));
+    let e = Engine::new(store.clone(), me, Profile::default(), cap.clone());
+    let (base, hub) = fake_hub(vec![
+        Answer::Json(404, json!({ "code": "feed_missing", "detail": "no such feed" })),
+        Answer::Json(200, receipt(true)),
+        Answer::Json(200, json!({ "feed_id": "build", "mode": "off", "listed": true, "rev": "1", "duplicate": false })),
+        Answer::Json(200, resolved(true, "off", "1", "9")),
+    ])
+    .await;
+    let client = attach(&e, base);
+    let url = client.address().to_string();
+    let k = key();
+    let where_is = |store: &Store| {
+        (
+            store.feeds(&addr).unwrap().iter().any(|f| f.key == k),
+            store.recent_feeds(&addr).unwrap().iter().any(|f| f.key == k),
+            store.shortcut_rows(false, None, &addr).unwrap().iter().any(|r| r.peer == k),
+        )
+    };
+
+    e.open_feed(&url, "build", true, Some("Build updates")).await.unwrap();
+    e.feed_send(post("c1", "Starting")).await.unwrap();
+    assert!(e.feed_row_of(&k).unwrap().unwrap().pending_create, "still pending while the post waits");
+    assert_eq!(where_is(&store), (true, false, false), "in the list; not in the tray, the Jump List or the shortcuts");
+
+    e.send_feed_post("c1", (url.clone(), client, 0)).await.unwrap();
+    heard(hub, 4).await;
+    assert!(!e.feed_row_of(&k).unwrap().unwrap().pending_create, "created");
+    assert_eq!(where_is(&store), (true, true, true), "after the receipt: in all three");
+    e.shutdown();
+}
