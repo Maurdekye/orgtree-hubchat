@@ -25,6 +25,16 @@
   feeds-design rev 17, 5b-contract-addendum rev 1, K56, K57; lead m557932274f68 (rev 7 and sentence 1); verified:
   store_feeds tests going_off_clears_the_references_choice, a_head_that_turns_the_choice_off_raises_the_floor_*, under_the_choice_a_delivery_page_alerts_only_*,
   every_cached_post_keeps_its_mark_*, the_references_capability_*; engine_feeds 5b tests; tools/feed-web-push.test.ts]
+- 2026-12-18: "Only mentions and replies notify me" in the view (5b, Hubchat 1.9.0). The choice lives ONLY in the menu of
+  the feed header's Subscribed button (desktop and Android share `subBtn`): All posts, Only mentions and replies, a
+  separator, Unsubscribe; the current mode carries the `check` icon and is a checked `menuitemradio` (`MenuItem.checked`).
+  The rules are pure in `lib/feedview.ts` (`subscribedMenu`, `subscribedPick`, `FEED_QUIET_LINE`); the other mode calls
+  `feedSetReferencesOnly`, the current one calls nothing. A hub without `feed_references` (`Feed.references_unavailable`)
+  shows both choices disabled with that reason; nothing is emulated. The mode's words are the header's line and every
+  feed badge's tooltip (`FeedAvatar quiet`); the badge stays the subscribed bell. The row (`feedRowView` `quiet`) keeps its
+  number in a grey `.badge.quiet`, the row not bold, while `unread_references` is 0; the normal badge once a reference is
+  unread. No info-panel section, no row-menu entry. Absent fields (a Feed from before rev 7) mean false. [decided: user
+  via K56 points 2 to 4; data model rev 7; verified: tools/feed-view.test.ts, feeds-list.test.ts]
 - 2026-12-18: The core fetches the feed pictures a device owes itself (E2E fault 2: a picture set on one device
   never reached another). The hub's feed record and its delivery carry only `picture_at`, and the window asks
   `feedPicture` only for a row that already names a revision and a sha256, so the window can't do it.
