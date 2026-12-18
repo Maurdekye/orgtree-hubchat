@@ -300,6 +300,11 @@ mod upgrade_reprobe_tests {
         reactions_on_m1: Vec<Reaction>,
         reaction_seq: u64,
         reaction_posts: Vec<(String, String, String)>,
+        /// Mail hub 2.11.0 `/healthz`: the hub's id and its `max_feed_history` (feeds), sent when set.
+        hub_id: Option<String>,
+        max_feed_history: Option<u32>,
+        /// Requests to `/api/feeds...` (a feed call reached the hub).
+        feed_requests: usize,
     }
 
     struct UpgradeHub {
@@ -326,6 +331,9 @@ mod upgrade_reprobe_tests {
                 version: version.into(),
                 features: features.iter().map(|s| s.to_string()).collect(),
                 close_ws_code: None,
+                hub_id: None,
+                max_feed_history: None,
+                feed_requests: 0,
                 pending_typing_only: false,
                 pending_changes: Vec::new(),
                 reactions_on_m1: Vec::new(),
@@ -486,17 +494,24 @@ mod upgrade_reprobe_tests {
         let (status, body) = if first.contains("/healthz") {
             healthz_count.fetch_add(1, Ordering::SeqCst);
             let st = state.lock().unwrap();
-            (
-                200,
-                json!({
-                    "ok": true,
-                    "name": "star-hub",
-                    "orgs": 1,
-                    "version": st.version,
-                    "features": st.features,
-                    "max_attachment_bytes": 1_000_000
-                }),
-            )
+            let mut h = json!({
+                "ok": true,
+                "name": "star-hub",
+                "orgs": 1,
+                "version": st.version,
+                "features": st.features,
+                "max_attachment_bytes": 1_000_000
+            });
+            if let Some(id) = &st.hub_id {
+                h["hub_id"] = json!(id);
+            }
+            if let Some(m) = st.max_feed_history {
+                h["max_feed_history"] = json!(m);
+            }
+            (200, h)
+        } else if first.contains("/api/feeds") {
+            state.lock().unwrap().feed_requests += 1;
+            (200, json!({ "ok": true }))
         } else if first.contains("/api/register") {
             (200, json!({ "name": "star-hub", "roster": [] }))
         } else if first.contains("/api/roster") {
@@ -659,6 +674,55 @@ mod upgrade_reprobe_tests {
             );
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
+    }
+
+    /// Alpha finding #1 (Hubchat 1.9.0-alpha.1, every feed call answered "<hub> isn't connected."):
+    /// a hub's `/healthz` feeds word (its id, `feeds`, `max_feed_history`) is recorded when the engine
+    /// connects through its real path, nothing seeded by hand: a hub saved before 1.9.0 has no record
+    /// until it answers. A feed call then reaches the hub. A reprobe rewrites the record (here the hub
+    /// loses `feeds` and answers with another id), and the feeds event tells the window.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_hubs_feeds_word_is_recorded_on_connect_and_rewritten_by_a_reprobe() {
+        const H1: &str = "96f6f426-1c2b-4d5e-9f00-7a1b2c3d4e5f";
+        const H2: &str = "3e7a9b10-55aa-4c1d-8b2e-fedcba987654";
+        let hub = UpgradeHub::start("2.11.0", &["sync", "stream", "typing", "feeds"]).await;
+        {
+            let mut st = hub.state.lock().unwrap();
+            st.hub_id = Some(H1.into());
+            st.max_feed_history = Some(256);
+        }
+        let (e, s, cap, me) = setup();
+        seed(&s, &[&hub.url], "m-1", "bob.222222", &me, "hello");
+        assert_eq!(s.hub_feeds(&hub.url).unwrap(), (None, false, None), "a hub saved before 1.9.0 has no record");
+        e.start().unwrap();
+        wait_for("connected to the 2.11.0 hub", 5_000, || {
+            e.hub_statuses().iter().any(|h| h.url == hub.url && h.state == HubState::Connected)
+                && hub.parked_syncs.load(Ordering::SeqCst) >= 1
+        })
+        .await;
+        assert_eq!(s.hub_feeds(&hub.url).unwrap(), (Some(H1.to_string()), true, Some(256)), "the record from /healthz");
+        let before = hub.state.lock().unwrap().feed_requests;
+        match e.resolve_feed(&hub.url, "build").await {
+            Ok(crate::engine::engine_feeds::FeedOpened::Unavailable { reason }) => panic!("resolve answered: {reason}"),
+            _ => {}
+        }
+        assert!(hub.state.lock().unwrap().feed_requests > before, "resolveFeed asked the hub");
+
+        cap.0.lock().unwrap().clear();
+        {
+            let mut st = hub.state.lock().unwrap();
+            st.features = vec!["sync".into(), "stream".into(), "typing".into()];
+            st.hub_id = Some(H2.into());
+            st.max_feed_history = None;
+            st.close_ws_code = Some(1012);
+        }
+        hub.notify.notify_waiters();
+        wait_for("the reprobe rewrites the record", 8_000, || s.hub_feeds(&hub.url).unwrap() == (Some(H2.to_string()), false, None)).await;
+        assert!(
+            cap.0.lock().unwrap().iter().any(|ev| matches!(ev, Event::Feeds)),
+            "the feeds event fires when the record changes, so the list redraws"
+        );
+        e.shutdown();
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
