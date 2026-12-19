@@ -17,6 +17,11 @@ test('download command selects Android bridge before desktop opener', () => {
   assert.match(fn, /#\[cfg\(target_os = "android"\)\][\s\S]*crate::android::open_download\(&path, &name\)/);
   assert.match(fn, /#\[cfg\(not\(target_os = "android"\)\)\]/);
 });
+test('feed file command selects the same Android bridge before desktop opener', () => {
+  const fn = command('hc_feed_open_file');
+  assert.match(fn, /#\[cfg\(target_os = "android"\)\][\s\S]*crate::android::open_download\(&path, &name\)/);
+  assert.match(fn, /#\[cfg\(not\(target_os = "android"\)\)\]/);
+});
 test('JNI bridge reaches the Android file opener and propagates errors', () => {
   assert.match(read('src-tauri/src/android.rs'), /pub fn open_download[\s\S]*"openDownload"/);
   assert.match(read(native+'java/dev/orgtree/hubchat/ConnectionService.kt'), /fun openDownload[\s\S]*DownloadOpener.open/);
