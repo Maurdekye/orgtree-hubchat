@@ -10,14 +10,23 @@ app.commandLine.appendSwitch('mute-audio');app.disableHardwareAcceleration();app
 app.on('window-all-closed',()=>{});
 const sessionOf=pid=>{try{return Number(execFileSync('powershell',['-NoProfile','-NonInteractive','-Command',`(Get-Process -Id ${pid}).SessionId`],{encoding:'utf8',windowsHide:true}).trim());}catch{return null;}};
 // [platform, view, extra query]
-const all=[['desktop','chip',''],['desktop','chip-picture',''],['android','chip-picture',''],['desktop','chip-menu',''],['desktop','chip-pending','hold=1'],['desktop','chip-focus',''],['desktop','previews',''],['android','chip-tap',''],
+const all=[['desktop','dir-feeds',''],['android','dir-feeds',''],['desktop','dir-nofeeds','onehub=1'],['desktop','dir-all',''],['desktop','chip',''],['desktop','chip-picture',''],['android','chip-picture',''],['desktop','chip-menu',''],['desktop','chip-pending','hold=1'],['desktop','chip-focus',''],['desktop','previews',''],['android','chip-tap',''],
  ['desktop','list',''],['desktop','list-remove',''],['desktop','rows',''],['desktop','rail',''],['android','list',''],
  ['desktop','newchat',''],['desktop','newchat-taken','q=design'],['desktop','newchat-one','onehub=1'],['android','newchat',''],
  ['desktop','newchat-step',''],['desktop','newchat-step-one','onehub=1'],['android','newchat-step',''],['desktop','newchat-found','q=design'],['android','newchat-found','q=design'],
  ['desktop','composer',''],['android','composer',''],['desktop','pending',''],['android','pending','']];
 const views=only.length?all.filter(([p,v])=>only.includes(p+'/'+v)):all;
 // What the source before each piece fails, view by view (and nothing else).
+const DIRRED=["a Feeds chip follows the kinds, after Systems","Feeds lists the feeds on your hubs and no contacts","one feed search for the visit, with nothing typed (each hub's list once)","the header counts feeds","a feed's row: its hexagon with its picture, its state badge when in your list, #slug and the hub","the hub filter narrows the feeds, asking nothing more","the search matches a feed's name or slug, one search per typed pause","a click opens the feed, inspected, as elsewhere"];
 const expectedRed={
+ // the Directory's Feeds filter (the user's request 2026-12-19 14:15:55Z): before it, there is no Feeds chip and All
+ // has no feeds. Predicted at the chip fix
+ dir:{
+  'desktop/dir-feeds':DIRRED,
+  'android/dir-feeds':DIRRED,
+  'desktop/dir-nofeeds':["a hub without feeds adds nothing and says nothing"],
+  'desktop/dir-all':["All has a Feeds section after the people","a search under All finds feeds too"],
+ },
  // the user's alpha.5 report (2026-12-19): the chip draws what the core answered first (no picture, the old name),
  // not the feed the list holds. Predicted at c591a7d
  pic:{
@@ -203,7 +212,7 @@ const expectedRed={
   ],
  },
 };
-const shots={'desktop/chip':'desktop-chip','desktop/chip-picture':'desktop-chip-picture','android/chip-picture':'android-chip-picture','desktop/chip-focus':'desktop-chip-focus','desktop/previews':'desktop-previews','desktop/newchat-step':'desktop-newchat-step','desktop/newchat-step-one':'desktop-newchat-step-one','android/newchat-step':'android-newchat-step','desktop/newchat-found':'desktop-newchat-found','android/newchat-found':'android-newchat-found','desktop/chip-menu':'desktop-chip-menu','android/chip-tap':'android-chip-tap','desktop/list':'desktop-list','desktop/list-remove':'desktop-list-remove','desktop/rail':'desktop-rail','android/list':'android-list','desktop/newchat-one':'desktop-newchat-taken','android/newchat':'android-newchat','desktop/composer':'desktop-composer','android/composer':'android-composer'};
+const shots={'desktop/dir-feeds':'desktop-dir-feeds','android/dir-feeds':'android-dir-feeds','desktop/dir-all':'desktop-dir-all','desktop/chip':'desktop-chip','desktop/chip-picture':'desktop-chip-picture','android/chip-picture':'android-chip-picture','desktop/chip-focus':'desktop-chip-focus','desktop/previews':'desktop-previews','desktop/newchat-step':'desktop-newchat-step','desktop/newchat-step-one':'desktop-newchat-step-one','android/newchat-step':'android-newchat-step','desktop/newchat-found':'desktop-newchat-found','android/newchat-found':'android-newchat-found','desktop/chip-menu':'desktop-chip-menu','android/chip-tap':'android-chip-tap','desktop/list':'desktop-list','desktop/list-remove':'desktop-list-remove','desktop/rail':'desktop-rail','android/list':'android-list','desktop/newchat-one':'desktop-newchat-taken','android/newchat':'android-newchat','desktop/composer':'desktop-composer','android/composer':'android-composer'};
 app.whenReady().then(async()=>{
  session.defaultSession.setPermissionRequestHandler((_w,_p,cb)=>cb(false));session.defaultSession.setPermissionCheckHandler(()=>false);
  session.defaultSession.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*']},(_,cb)=>cb({cancel:true}));

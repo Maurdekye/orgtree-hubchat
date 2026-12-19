@@ -1,12 +1,13 @@
 // Mounted App, synthetic API only: Feeds B2 (Hubchat 1.9.0, Mail hub feeds; design rev 14 sections 5.1, 5.2, 5.4,
 // 5.5). No native calls, files or network; the feed calls are answered here, deterministically.
 // ?platform=desktop|android
-// ?view= desktop: chip | chip-picture | chip-menu | chip-pending | chip-focus | previews | list | list-remove | rows | rail | newchat | newchat-taken | newchat-one | newchat-step | newchat-step-one | newchat-found | composer | pending ;
-//   android: chip-tap | chip-picture | list | newchat | newchat-step | newchat-found | composer | pending
+// ?view= desktop: dir-feeds | dir-nofeeds | dir-all | chip | chip-picture | chip-menu | chip-pending | chip-focus | previews | list | list-remove | rows | rail | newchat | newchat-taken | newchat-one | newchat-step | newchat-step-one | newchat-found | composer | pending ;
+//   android: dir-feeds | chip-tap | chip-picture | list | newchat | newchat-step | newchat-found | composer | pending
 import { createRoot } from "react-dom/client";
 import { ChatRows } from "../src/components/ChatList";
 import { CtxMenu } from "../src/components/CtxMenu";
 import { NewChatResults } from "../src/components/NewChat";
+import { Directory } from "../src/components/Directory";
 import { PlatformCtx, Toasts } from "../src/components/ui";
 import * as feedMention from "../src/components/FeedMention";
 import { chatList } from "../src/lib/threads";
@@ -92,6 +93,16 @@ async function run() {
     feedSubscribe: async () => { calls.push("subscribe"); return { added: 0, were_unread: 0 }; },
     findFeeds: async (q: string) => {
       calls.push("find:" + q);
+      if (view.startsWith("dir")) {
+        // the Directory (the user's 14:15:55Z request): Studio has four feeds, Lab one; with onehub=1 Lab has no feeds
+        const hit = (hubUrl: string, hubId: string, slug: string, name: string | null, listed: boolean, state = "inspecting") =>
+          ({ key: "#" + hubId + "/" + slug, hub: hubUrl, hub_id: hubId, slug, name, picture: slug === "design" ? PIC : null, listed, state, mention: "@feed:" + hubId.slice(0, 8) + "/" + slug });
+        const one = params.get("onehub") === "1";
+        const all = [hit(A, HA, "design", "Design", true, "subscribed"), hit(A, HA, "shop-app", "Shop app", true, "subscribed"), hit(A, HA, "design-review", "Design review", false), hit(A, HA, "zines", null, false),
+          ...(one ? [] : [hit(B, HB, "lab-notes", "Lab notes", false)])];
+        const qq = q.trim().replace(/^#/, "").toLowerCase();
+        return { hits: all.filter((h) => h.slug.startsWith(qq) || (h.name ?? "").toLowerCase().startsWith(qq)), unavailable: one ? [{ hub: B, reason: "Lab has no feeds (it needs Mail hub 2.11.0 or later)." }] : [] };
+      }
       const all = [
         { key: DESIGN_FEED.key, hub: A, hub_id: HA, slug: "design", name: "Design", picture: null, listed: true, state: "subscribed", mention: DESIGN_FEED.mention },
         { key: "#" + HA + "/design-review", hub: A, hub_id: HA, slug: "design-review", name: "Design review", picture: null, listed: false, state: "inspecting", mention: "@feed:96f6f426/design-review" },
@@ -106,6 +117,10 @@ async function run() {
   if (view === "rows") {
     const { rows } = chatList({ chats: [], threads: [], feeds: FEEDS, open: null, folded: new Set(), draft: null, filter: "all", q: "", name: (a) => a, agent: () => false });
     root.render(<PlatformCtx.Provider value="desktop"><div className="side"><div className="clist"><ChatRows rows={rows} selected={null} onOpen={(k) => calls.push("onOpen:" + k)} onOpenFeed={(k) => calls.push("onOpenFeed:" + k)} /></div></div><CtxMenu /></PlatformCtx.Provider>);
+  } else if (view.startsWith("dir")) {
+    root.render(<PlatformCtx.Provider value={platform}><Directory onOpen={(a) => calls.push("onOpen:" + a)} onOpenFeed={(k: string) => calls.push("onOpenFeed:" + k)} onClose={() => {}} onBack={() => {}} /><Toasts /></PlatformCtx.Provider>);
+    const { refreshAll } = await import("../src/lib/store");
+    await refreshAll();
   } else if (view.startsWith("newchat")) {
     const q = params.get("q") ?? "Shop app";
     root.render(<PlatformCtx.Provider value={platform}><div className="modal"><div className="modal-b"><div className="nc-res"><NewChatResults q={q} r={null} onOpen={(a) => calls.push("onOpen:" + a)} onDirectory={() => {}} onOpenFeed={(k) => calls.push("onOpenFeed:" + k)} /></div></div></div><Toasts /></PlatformCtx.Provider>);
@@ -128,7 +143,53 @@ async function run() {
   const closeMenu = async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); await settled(1); };
   const cssVar = (name: string) => { const p = document.createElement("span"); p.style.color = `var(${name})`; document.body.append(p); const c = getComputedStyle(p).color; p.remove(); return c; };
 
-  if (platform === "desktop" && view === "chip") {
+  // ---- the Directory's Feeds filter (the user's request 2026-12-19 14:15:55Z, the coordinator's rulings)
+  const kindChips = () => [...document.querySelectorAll<HTMLElement>(".fchip:not(.hubf)")];
+  const hubChip = (name: string) => [...document.querySelectorAll<HTMLElement>(".fchip.hubf")].find((b) => b.textContent === name);
+  const feedRows = () => [...document.querySelectorAll<HTMLElement>(".nc-row.nc-feed")];
+  const feedNames = () => feedRows().map((r) => r.querySelector(".t1")?.textContent ?? "");
+  const contactRows = () => document.querySelectorAll(".nc-row.dir-row").length;
+  const finds = () => calls.filter((c) => c.startsWith("find:"));
+  const typeSearch = async (text: string) => {
+    const box = document.querySelector<HTMLInputElement>(".dir-tools input, .to-field input");
+    if (!box) return;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(box, text);
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+    await settled(6);
+  };
+  const subLine = () => (document.querySelector(".modal-h .dim, .appbar .sub")?.textContent ?? "");
+  if (view === "dir-feeds") {
+    const labels = kindChips().map((b) => b.textContent);
+    check("a Feeds chip follows the kinds, after Systems", labels.at(-1) === "Feeds" && labels.indexOf("Feeds") === labels.indexOf(labels.includes("Systems") ? "Systems" : "Agents") + 1, labels);
+    // All shows feeds too, so the visit's one search starts with the Directory
+    const before = 0;
+    await click(kindChips().find((b) => b.textContent === "Feeds"));
+    await settled(6);
+    check("Feeds lists the feeds on your hubs and no contacts", contactRows() === 0 && JSON.stringify(feedNames()) === JSON.stringify(["Design", "Shop app", "Design review", "#zines", "Lab notes"]), { names: feedNames(), contacts: contactRows() });
+    check("one feed search for the visit, with nothing typed (each hub's list once)", JSON.stringify(finds().slice(before)) === JSON.stringify(["find:"]), finds());
+    check("the header counts feeds", /5 feeds on your hubs/.test(subLine()), subLine());
+    const design = feedRows()[0];
+    check("a feed's row: its hexagon with its picture, its state badge when in your list, #slug and the hub", !!design?.querySelector(".av.k-feed img") && !!design?.querySelector(".fst.sub") && /#design/.test(design?.querySelector(".t2")?.textContent ?? "") && !!design?.querySelector(".t2 .hubchip"), design?.outerHTML);
+    await click(hubChip("Lab"));
+    check("the hub filter narrows the feeds, asking nothing more", JSON.stringify(feedNames()) === JSON.stringify(["Lab notes"]) && finds().length === before + 1, { names: feedNames(), finds: finds() });
+    await click(hubChip(platform === "android" ? "All hubs" : "All"));
+    await typeSearch("des");
+    check("the search matches a feed's name or slug, one search per typed pause", JSON.stringify(feedNames()) === JSON.stringify(["Design", "Design review"]) && JSON.stringify(finds().slice(before)) === JSON.stringify(["find:", "find:des"]), { names: feedNames(), finds: finds() });
+    await click(feedRows()[1]);
+    await settled(3);
+    check("a click opens the feed, inspected, as elsewhere", calls.includes("openFeed:" + A + "/design-review") && calls.includes("onOpenFeed:#" + HA + "/design-review") && !calls.includes("subscribe"), calls);
+  } else if (view === "dir-nofeeds") {
+    await click(kindChips().find((b) => b.textContent === "Feeds"));
+    await settled(6);
+    const text = document.querySelector(".dir-list, .scr-body")?.textContent ?? "";
+    check("a hub without feeds adds nothing and says nothing", JSON.stringify(feedNames()) === JSON.stringify(["Design", "Shop app", "Design review", "#zines"]) && !text.includes("Mail hub 2.11.0"), { names: feedNames(), text });
+  } else if (view === "dir-all") {
+    const secs = () => [...document.querySelectorAll(".nc-sec")].map((e) => e.textContent ?? "");
+    check("All has a Feeds section after the people", secs().at(-1) === "Feeds · 5" && secs().length > 1 && contactRows() > 0, secs());
+    await typeSearch("shop");
+    check("a search under All finds feeds too", JSON.stringify(feedNames()) === JSON.stringify(["Shop app"]) && secs().at(-1) === "Feeds · 1", { names: feedNames(), secs: secs() });
+    check("the header still counts contacts", /on your 2 hubs/.test(subLine()), subLine());
+  } else if (platform === "desktop" && view === "chip") {
     const shop = chip(SHOP), notes = chip(NOTES), missing = chip(MISSING), ambig = chip(AMBIG), bare = chip(BARE);
     check("one feedRefs request for the message's chips, each with the hub that carried it", calls.filter((c) => c.startsWith("feedRefs:")).some((c) => c === "feedRefs:" + [AMBIG, BARE, MISSING, NOTES, SHOP].map((m) => m + "@" + A).sort().join(",")), calls);
     check("a feed that opens shows its display name in a chip with its hexagon's letters", !!shop?.classList.contains("on") && shown(shop) === '"Shop app"' && letters(shop) === '"SA"', shop?.outerHTML);
