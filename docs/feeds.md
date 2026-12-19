@@ -54,6 +54,20 @@ from its "Rules for changes" line. New feed entries go here, in the same form, n
   comes back only while the list holds it (a post waits, K60). The restore reads nothing (K35). [decided: user
   2026-12-19 07:40:09Z via K61, K62; verified: tools/feed-view.test.ts, tools/last-chat.test.ts, proof-feed-view
   create-pending and restart-restore]
+- 2026-12-19: K65, the feed header has the chat header's buttons. After Subscribe the desktop header has `history`
+  "Re-fetch posts", `copy` "Copy mention", `info` and `close` "Remove from list", with the chat header's `icon-btn`
+  class, icons and order (`Conversation.tsx`). Which ones follows `feedHeaderShape` (lib/feedview.ts), built on the
+  menu's one rule `feedMenuShape`: a feed not created yet has Copy mention and info only, a gone one no Re-fetch.
+  Copy mention and Remove from list run the list menu's own entries (`feedCopyMentionEntry`, `feedRemoveEntry` in
+  ChatList.tsx: a subscribed feed asks first). Re-fetch is offered only where the window is open: the desktop header
+  and Android's ⋮ menu of the open feed (`FeedMenu`), never the list row's menu (a read marks, K35). `refetchFeed`
+  (lib/refetch.ts) calls `feedOpen`, whose load answers at once and runs on; only that load sets the timeline's
+  `loading` and `error`, and its end sends a `feed` event. It counts only re-reads asked after `feedOpen` answered,
+  waits for `loading` to end, and says "Found N new posts." (posts the window holds that it didn't before), "No
+  missing posts found." or the error's own words; a second press while one runs says "Already re-fetching this feed's
+  posts…". It doesn't fetch the whole history as a chat's Re-fetch does: that would mark posts read that nobody saw.
+  [decided: the user 2026-12-19 08:38:13Z, lead and coordinator 08:44Z via K65; verified: tools/feed-view.test.ts,
+  proof-feed-view header-buttons, header-pending and feed-menu (loads, failures and removals shaped on the mock)]
 - 2026-12-19: K62 (added at review) and K64 in the view. A read window whose last load failed (`FeedTimeline.error`,
   kept by the core until the next `feedOpen`) calls `feedOpen` again on every `hub` event, whichever hub's, and on
   `attached` (`onHubChange` in lib/store.ts, the rule `feedReopenOnHub` in lib/feedview.ts): a hub saved under two
