@@ -122,6 +122,13 @@ export function subscribedPick(e: SubscribedEntry): { set: boolean } | "unsubscr
 export function feedReopenOnHub(o: { reading: boolean; error: string | null | undefined }): boolean {
   return o.reading && !!o.error;
 }
+/** K66 V5.3: the core's hole signal (`stale` on the feed's own event: the copy isn't current and the core stopped
+ *  following the feed) asks `feedOpen` once at once when the window is being read; otherwise nothing, since the next
+ *  return to reading asks anyway (K35). The core keeps the limit of one signal per feed in 10 s. */
+export function feedOpenOnStale(o: { reading: boolean; stale: boolean }): boolean {
+  void o;
+  return false;
+}
 /** K61: Subscribe is off until the feed's first post; the core answers `feedSubscribe` with the same sentence. */
 export const FEED_SUBSCRIBE_PENDING = "Send the first post to create this feed, then subscribe.";
 /** Why the header's Subscribe (and Subscribed) button is off, its `title` and accessible description; null: it is on.

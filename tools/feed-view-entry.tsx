@@ -758,6 +758,42 @@ async function run() {
       } finally { api.feedTimeline = realTl; api.feedOpen = realOpen; back(); failing = false; deliver?.({ type: "feed", key: k }); await settle(); }
       return out;
     },
+    "stale": async () => {
+      // K66 V5.3: the core's hole signal, `stale` on the feed's own event, asks feedOpen once at once in a window that is
+      // being read; in one nobody reads it asks nothing, and the return to reading asks (K35). The event is delivered
+      // here as the core sends it; the calls counted are the ones it makes before deliver returns (as reopen-on-hub)
+      const k = key("release-notes");
+      await open("release-notes");
+      const realOpen = api.feedOpen;
+      const calls: string[] = [];
+      api.feedOpen = (kk: string) => { calls.push(kk); return realOpen(kk); };
+      const hasFocus = document.hasFocus.bind(document);
+      const away = () => {
+        if (platform === "android") Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+        else document.hasFocus = () => false;
+        window.dispatchEvent(new Event("blur")); document.dispatchEvent(new Event("visibilitychange"));
+      };
+      const back = () => {
+        if (platform === "android") delete (document as unknown as { visibilityState?: string }).visibilityState;
+        else document.hasFocus = hasFocus;
+        window.dispatchEvent(new Event("focus")); document.dispatchEvent(new Event("visibilitychange"));
+      };
+      const ev = async (e: Parameters<NonNullable<typeof deliver>>[0]) => { calls.length = 0; deliver?.(e); const made = [...calls]; await settle(); return made; };
+      const out: Record<string, unknown> = {};
+      try {
+        out.read = await ev({ type: "feed", key: k, stale: true });
+        out.plain = await ev({ type: "feed", key: k });
+        check("K66: a stale feed event asks feedOpen once in a window being read; an ordinary one asks nothing",
+          JSON.stringify(out.read) === JSON.stringify([k]) && (out.plain as string[]).length === 0, out);
+        away(); await settle();
+        out.away = await ev({ type: "feed", key: k, stale: true });
+        calls.length = 0; back(); await settle();
+        out.back = [...calls];
+        check("K66: in a window nobody reads a stale event asks nothing, and the return to reading asks once",
+          (out.away as string[]).length === 0 && JSON.stringify(out.back) === JSON.stringify([k]), out);
+        return out;
+      } finally { api.feedOpen = realOpen; back(); await settle(); }
+    },
     "viewing": async () => {
       // K66 V7: the view tells the core which feed's window is on screen (open, and the document visible, focused or
       // not), or null: when the window opens, another feed takes its place, the window closes, and the document

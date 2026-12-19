@@ -6,7 +6,7 @@ import type { FeedPost } from "../src/api";
 import {
   feedRows, topAction, fillAction, upJump, feedTitle, feedStatusLine, feedPlaceholder, feedFilesNote,
   dividerText, sinceText, SKIPPED_TEXT, NEAR_TOP, type FeedRow, FEED_QUIET_LINE, subscribedMenu, subscribedPick,
-  FEED_SUBSCRIBE_PENDING, feedSubscribeWhy, feedReopenOnHub,
+  FEED_SUBSCRIBE_PENDING, feedSubscribeWhy, feedReopenOnHub, feedOpenOnStale,
 } from "../src/lib/feedview.ts";
 
 const KEY = "#96f6f426-1c2b-4d5e-9f00-7a1b2c3d4e5f/shop-app";
@@ -236,4 +236,12 @@ test("K64: everything else counts as before (unread at the opening, arrived whil
   const a = post({ at: at(16, 0), was_unread: true }), b = post({ at: at(16, 1), unread: true }), c = post({ at: at(16, 2), unread: true });
   assert.equal(sinceOf(feedRows({ unread_behind: 0, posts: [a, b, c] })), 3);
   assert.equal(sinceOf(feedRows({ unread_behind: 0, posts: [a, b, c] }, new Set())), 3);
+});
+
+// ---- K66 V5.3: the hole's signal (`stale` on the feed event)
+
+test("K66: a stale feed event asks feedOpen when the window is being read, and only then", () => {
+  assert.equal(feedOpenOnStale({ reading: true, stale: true }), true);
+  assert.equal(feedOpenOnStale({ reading: false, stale: true }), false, "the next return to reading asks (K35)");
+  assert.equal(feedOpenOnStale({ reading: true, stale: false }), false, "an ordinary feed event asks nothing");
 });
