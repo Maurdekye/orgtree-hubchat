@@ -165,6 +165,16 @@ from its "Rules for changes" line. New feed entries go here, in the same form, n
   number in a grey `.badge.quiet`, the row not bold, while `unread_references` is 0; the normal badge once a reference is
   unread. No info-panel section, no row-menu entry. Absent fields (a Feed from before rev 7) mean false. [decided: user
   via K56 points 2 to 4; data model rev 7; verified: tools/feed-view.test.ts, feeds-list.test.ts]
+- 2026-12-19: A feed that isn't in your list has its picture (K68). `FeedHit` and `FeedRef` carry `picture_at` (the
+  hub's list answer's and resolved head's word; `picture` stays the row's). `feedPicture(key, pictureAt)` (the window
+  sends `pictureAt`, as `freshCopy`) for a feed this device holds NO row for serves the kept record while its `at` isn't
+  earlier than `pictureAt`; else it asks the hub once and keeps the answer at the later of its time and `pictureAt`, a
+  clear (or a hub that never had one) as a clear record, so it isn't asked again. One request per feed at a time
+  (`unlisted_picture_gates`) and two at once on the device (`unlisted_picture_slots`, not `preview_slots`). It moves no
+  row and fires no `feeds`/`feed` event. The 80 kept pictures (`trim_feed_pictures`): the oldest kept for rowless feeds
+  go first; a listed feed's picture goes only when a listed one is kept. Without `pictureAt`, or for a feed with a row,
+  as before (K29's owed fetch). The mock: #ops-handbook, `pictureRequests` / `window.__hcFeedPictures`. [decided: user
+  via K68; coordinator m9a1e0fcc7433; verified: engine_feeds_write tests k68_*, tools/feeds-unlisted-pictures.test.ts]
 - 2026-12-18: The core fetches the feed pictures a device owes itself (E2E fault 2: a picture set on one device
   never reached another). The hub's feed record and its delivery carry only `picture_at`, and the window asks
   `feedPicture` only for a row that already names a revision and a sha256, so the window can't do it.
