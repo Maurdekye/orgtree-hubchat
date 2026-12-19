@@ -795,6 +795,19 @@ async function run() {
         calls.length = 0; window.dispatchEvent(new Event("pagehide")); await settle();
         out.pagehide = [...calls];
         check("K66: the page going (the app closing) tells the core null", JSON.stringify(out.pagehide) === JSON.stringify([null]), out.pagehide);
+        // the calls reach the core in the order the view made them, one at a time (lead 09:44Z): the first answer is
+        // held back while another feed takes the window's place; the second call waits for it
+        let release: () => void = () => {};
+        calls.length = 0;
+        api.feedViewing = async (kk: string | null) => { calls.push(kk); if (calls.length === 1) await new Promise<void>((r) => { release = r; }); };
+        await open("release-notes");
+        const held = [...calls];
+        release(); await settle();
+        out.ordered = { held, after: [...calls] };
+        check("K66: feedViewing calls go one at a time: the next is sent only when the one before has answered, and the core gets the view's last value last",
+          held.length === 1 && calls.length >= 2 && last() === k && calls.indexOf(k) === calls.length - 1, out.ordered);
+        api.feedViewing = async (kk: string | null) => { calls.push(kk); };
+        await open("shop-app");
         // the window closes: the feed leaves the list (as Remove from list does), and its window is left
         calls.length = 0;
         api.feeds = async () => (await realFeeds()).filter((r) => r.key !== k2);
