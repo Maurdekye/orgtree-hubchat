@@ -15,12 +15,12 @@ import { errText } from "../lib/native";
 import { toast } from "../lib/toast";
 import { openMenu } from "../lib/ctxmenu";
 import { displayName, hubName, kindOf } from "../lib/peers";
-import { onHubChange, useFeedRow, useFeedTimeline, useSnap } from "../lib/store";
+import { onFeedChange, onHubChange, useFeedRow, useFeedTimeline, useSnap } from "../lib/store";
 import { tellFeedViewing, useDocumentVisible } from "../lib/visibility";
 import { useFollowBottom } from "../lib/usefollowbottom";
 import { nextReactionOp } from "../lib/reactions";
 import { recordRecentEmoji } from "../lib/emojiPicker";
-import { countsSince, feedReopenOnHub, feedRows, feedStatusLine, feedSubscribeWhy, feedTitle, dividerText, fillAction, sinceText, SKIPPED_TEXT, subscribedMenu, subscribedPick, topAction, upJump } from "../lib/feedview";
+import { countsSince, feedOpenOnStale, feedReopenOnHub, feedRows, feedStatusLine, feedSubscribeWhy, feedTitle, dividerText, fillAction, sinceText, SKIPPED_TEXT, subscribedMenu, subscribedPick, topAction, upJump } from "../lib/feedview";
 import { postsById } from "../lib/feedpost";
 import { useFeedPicture } from "../lib/pictures";
 import { postsOnScreen } from "../lib/attops";
@@ -113,6 +113,11 @@ export function FeedView({ feedKey: key, reading, onBack, onLeave, onOpenAddr, o
     window.addEventListener("pagehide", off);
     return () => { window.removeEventListener("pagehide", off); off(); };
   }, [key, onScreen]);
+  // K66 V5.3: the core's hole signal (`stale` on the feed event) asks feedOpen once at once while the window is read;
+  // otherwise the next return to reading asks (the K35 effect above). The core keeps its one-per-10-s limit
+  useEffect(() => onFeedChange(key, (_full, stale) => {
+    if (feedOpenOnStale({ reading: readingNow.current, stale })) void api.feedOpen(key).catch((e) => toast(errText(e)));
+  }), [key]);
   const subscribedNow = useRef(false);
   subscribedNow.current = f?.state === "subscribed";
   useEffect(() => {

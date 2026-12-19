@@ -126,8 +126,7 @@ export function feedReopenOnHub(o: { reading: boolean; error: string | null | un
  *  following the feed) asks `feedOpen` once at once when the window is being read; otherwise nothing, since the next
  *  return to reading asks anyway (K35). The core keeps the limit of one signal per feed in 10 s. */
 export function feedOpenOnStale(o: { reading: boolean; stale: boolean }): boolean {
-  void o;
-  return false;
+  return o.reading && o.stale;
 }
 /** K61: Subscribe is off until the feed's first post; the core answers `feedSubscribe` with the same sentence. */
 export const FEED_SUBSCRIBE_PENDING = "Send the first post to create this feed, then subscribe.";

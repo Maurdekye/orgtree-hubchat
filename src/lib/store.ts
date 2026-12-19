@@ -169,14 +169,15 @@ export function dropMessageLocal(peer: string, id: string) {
 function chatChanged(peer: string, full = false) { chatSubs.get(peer)?.forEach((f) => f(full)); }
 
 // ------------------------------------------------------- per-feed changes
-const feedSubs = new Map<string, Set<(full: boolean) => void>>();
-/** `f(full)` on every `feed` event for `key` (a feed's window: feeds-data-model.md). */
-export function onFeedChange(key: string, f: (full: boolean) => void): () => void {
+const feedSubs = new Map<string, Set<(full: boolean, stale: boolean) => void>>();
+/** `f(full, stale)` on every `feed` event for `key` (a feed's window: feeds-data-model.md). `stale` (K66 V5.3): the
+ *  core's hole signal, the copy isn't current and the core stopped following the feed (FeedView asks feedOpen). */
+export function onFeedChange(key: string, f: (full: boolean, stale: boolean) => void): () => void {
   let s = feedSubs.get(key); if (!s) feedSubs.set(key, (s = new Set()));
   s.add(f);
   return () => { s!.delete(f); };
 }
-function feedChanged(key: string, full = false) { feedSubs.get(key)?.forEach((f) => f(full)); }
+function feedChanged(key: string, full = false, stale = false) { feedSubs.get(key)?.forEach((f) => f(full, stale)); }
 /** The open windows' rows (`useFeedRow`) read again on a `feeds`, `feed_gone`, `hub` or `attached` event, whether or
  *  not the list it brings changed. */
 const feedRowSubs = new Set<() => void>();
@@ -735,7 +736,7 @@ function onEvent(e: HcEvent) {
     case "reaction": break;
     // feeds (feeds-data-model.md): the list, one feed's window; the notification surfaces and chips listen themselves
     case "feeds": schedule("feeds"); feedRowsChanged(); break;
-    case "feed": feedChanged(e.key, !!e.full); break;
+    case "feed": feedChanged(e.key, !!e.full, !!e.stale); break;
     case "feed_gone": schedule("feeds"); feedChanged(e.key, true); feedRowsChanged(); break;
     case "feed_incoming": case "feed_refs": break;
     case "reaction_failed": toast(e.reason); break;
