@@ -546,7 +546,7 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onOpenFeed, onL
   // in a thread header the kind chip (and the thread's status with it) gives way before the thread chip (the lead's
   // round 4: the thread's name says which conversation is open)
   const row = useRef<HTMLDivElement>(null);
-  const kindOn = useKindPart(row, peer + "|" + (threadName || "") + "|" + name);
+  const kindOn = useKindPart(row, peer + "|" + (threadName || "") + "|" + name + "|" + (c ? kind : ""));
   // the header's steps when its row is short (lib/headfit.ts, as the feed header's; the user 2026-12-19 "Fix both the
   // same way"): the name and status line truncate, then the avatar hides; it has no labelled button, so it stops there
   const headEl = useRef<HTMLDivElement>(null);
