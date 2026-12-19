@@ -1305,6 +1305,7 @@ fn path_of(line: &str) -> String {
 /// `created: false`, lists the feed through the core's `list_created_feed`
 /// (its key owed before anything can fail), THEN resolves it by hub id for
 /// the hub's name and state; the hub's name wins over the one typed here.
+/// K63: then the own post's mark goes (the feed is only inspected).
 #[tokio::test]
 async fn a_first_posts_receipt_lists_the_feed_then_resolves_it_also_when_the_hub_says_it_existed() {
     for created in [true, false] {
@@ -1314,14 +1315,15 @@ async fn a_first_posts_receipt_lists_the_feed_then_resolves_it_also_when_the_hub
             Answer::Json(200, receipt(created)),
             Answer::Json(200, json!({ "feed_id": "build", "mode": "off", "listed": true, "rev": "1", "duplicate": false })),
             Answer::Json(200, resolved(true, "off", "1", "9")),
+            Answer::Json(200, k63_marked()),
         ])
         .await;
         let client = attach(&e, base);
         e.feed_send(post("c1", "Starting")).await.unwrap();
         e.send_feed_post("c1", (client.address().to_string(), client, 0)).await.unwrap();
-        let seen = heard(hub, 3).await;
+        let seen = heard(hub, 4).await;
         let lines: Vec<String> = seen.iter().map(|x| path_of(&x.0)).collect();
-        assert_eq!(lines, ["POST /api/feeds/send", "POST /api/feeds/state", "GET /api/feeds/resolve"], "created: {created}");
+        assert_eq!(lines, ["POST /api/feeds/send", "POST /api/feeds/state", "GET /api/feeds/resolve", "POST /api/feeds/mark_read"], "created: {created}");
         let b = &seen[1].1;
         assert_eq!((b["feed_id"].as_str(), b["listed"].as_bool(), b["if_rev"].as_str()), (Some("build"), Some(true), Some("0")));
         assert!(b["op"].as_str().is_some_and(valid_op), "a stored retry key (A1)");
@@ -1353,17 +1355,25 @@ async fn a_creating_receipt_whose_state_and_resolve_fail_leaves_the_feed_listed_
 
 /// K52: the receipt reads nothing, in any feed. In a feed that delivery
 /// doesn't bring, the post moves into the cache under the hub's id and the
-/// window hears of it; no `read`, no `mark_read`, no `resolve` goes.
+/// window hears of it; no `read`, no `resolve` goes. K63 (2026-12-19): the
+/// only other request is the own post's `mark_read` (its id, with the
+/// visit), which reads no other post.
 #[tokio::test]
 async fn a_receipt_in_a_feed_that_isnt_delivered_reads_nothing_and_the_window_hears_of_it() {
     let (e, s, cap, _me) = setup();
-    let (base, hub) = fake_hub(vec![Answer::Json(200, receipt(false)), Answer::Json(200, resolved(true, "off", "1", "9"))]).await;
+    let (base, hub) = fake_hub(vec![
+        Answer::Json(200, receipt(false)),
+        Answer::Json(200, k63_marked()),
+        Answer::Json(200, resolved(true, "off", "1", "9")),
+    ])
+    .await;
     let client = attach(&e, base);
     e.feed_send(post("c1", "Starting")).await.unwrap();
     cap.0.lock().unwrap().clear();
     e.send_feed_post("c1", (client.address().to_string(), client, 0)).await.unwrap();
     // anything more would have gone before send_feed_post returned
-    assert!(tokio::time::timeout(std::time::Duration::from_millis(300), hub).await.is_err(), "only the send went to the hub");
+    assert!(tokio::time::timeout(std::time::Duration::from_millis(300), hub).await.is_err(), "only the send and the own post's mark went to the hub");
+    assert!(s.owed_feed_marks(HUB_ID, "build", 100).unwrap().is_empty(), "the hub took the own post's mark (K63)");
     assert!(s.feed_outbox_post("c1").unwrap().is_none(), "the receipt settled it");
     let t = e.feed_timeline(&key()).unwrap();
     assert!(t.posts.iter().any(|p| p.id == "p9" && p.seq == "9" && p.outgoing), "our post, under the hub's id and number");
