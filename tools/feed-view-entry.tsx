@@ -154,6 +154,42 @@ async function run() {
       apart: !!hb && !!pb && hb.right <= pb.left + 0.5, hits: hitsOwn(h),
     };
   };
+  // a header's name row and status line (the lead's round 2): the name keeps its room, the chips and the slug give way
+  // whole, the last in the row first, and the name ends in an ellipsis only when it stands alone; the status line drops
+  // whole parts, a dot never ends it. A part is "in" its row's box, "out" of it, or "partly" in it (cut)
+  const rowNow = () => {
+    const h = document.querySelector<HTMLElement>("section.conv .conv-head");
+    const parts = (row: HTMLElement | null | undefined) => {
+      if (!row) return [];
+      const rb = row.getBoundingClientRect();
+      return [...row.children].filter((el) => getComputedStyle(el).visibility !== "hidden").map((el) => {
+        const b = el.getBoundingClientRect();
+        const inside = b.width > 0 && b.left >= rb.left - 0.5 && b.right <= rb.right + 0.5 && b.top >= rb.top - 0.5 && b.bottom <= rb.bottom + 0.5;
+        const out = b.width === 0 || b.right <= rb.left + 0.5 || b.left >= rb.right - 0.5 || b.bottom <= rb.top + 0.5 || b.top >= rb.bottom - 0.5;
+        return { cls: el.getAttribute("class") ?? "", text: (el.textContent ?? "").slice(0, 30), w: Math.round(b.width), state: inside ? "in" : out ? "out" : "partly" };
+      });
+    };
+    const n1 = h?.querySelector<HTMLElement>(".who .n1"), n2 = h?.querySelector<HTMLElement>(".who .n2");
+    const name = n1?.querySelector<HTMLElement>(":scope > .name");
+    const a = parts(n1), b = parts(n2);
+    const nameFull = !!name && name.scrollWidth <= name.clientWidth + 0.5;
+    const alone = a.filter((p) => p.state === "in").length === 1;
+    const lastIn = b.filter((p) => p.state === "in").at(-1);
+    return {
+      width: window.innerWidth, name: name?.textContent ?? null, nameW: name?.clientWidth ?? 0, nameFull, n1: a, n2: b,
+      nameFirst: !!name && a[0]?.cls.split(" ").includes("name") && a[0].state === "in" && (nameFull || alone),
+      whole: [...a, ...b].every((p) => p.state !== "partly") && !(lastIn && lastIn.cls.split(" ").includes("sep")),
+    };
+  };
+  const headRow = async (what: "feed" | "chat", w: number) => {
+    if (platform === "android") return { skipped: "android" };
+    if (what === "feed") { await open("shop-app"); await openInfo(); } else await openChat(MAYA_DM);
+    await settle();
+    const out = rowNow();
+    check(what + " header at " + w + " px with the info panel open: the name comes first (whole, or alone in its row and ending in an ellipsis)", out.width === w && out.nameFirst, out);
+    check(what + " header at " + w + " px: no chip, slug or dot is partly inside its row, and no dot ends the status line", out.width === w && out.whole, out);
+    return out;
+  };
   const headerFits = async (slug: string, what: string) => {
     if (platform === "android") return { skipped: "android" };
     await open(slug); await openInfo(); await settle();
@@ -1013,6 +1049,12 @@ async function run() {
       check("chat header at the default 1180 px with Contact info open: nothing gives way (the avatar shows)", out.width === 1180 && out.avatar && out.inside && out.apart, out);
       return out;
     },
+    // the name row and the status line where they gave way wrongly (the lead's round 2): the feed at 1120 px read
+    // "#shop-app" without its name and "Subscribed •"; at 1070 its Feed chip was cut to "Fe" and the hub chip to "v";
+    // the chat at 990 px showed one letter of the name beside a whole Person chip
+    "head-row-feed-1120": async () => headRow("feed", 1120),
+    "head-row-feed-1070": async () => headRow("feed", 1070),
+    "head-row-chat-990": async () => headRow("chat", 990),
     "header-pending": async () => {
       // K65: a feed that isn't created yet has Copy mention and info only (nothing to fetch or to remove); on Android its
       // ⋮ menu has Feed info and Copy mention
