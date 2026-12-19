@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, type Message, type PendingInviteFile } from "../api";
 import { getSnap, onChatChange, useSnap } from "./store";
 import { isFeedKey } from "./feedkey";
+import { lastChatVerdict } from "./lastchat";
 
 export function useForeground(platform: "desktop" | "android"): boolean {
   const calc = () => document.visibilityState === "visible" && (platform === "android" || document.hasFocus());
@@ -100,34 +101,42 @@ export function startTake(p: Promise<boolean> | undefined): void { if (p) startT
 const lastKey = (me: string) => "hubchat.lastchat." + me;
 
 /** Reopening Hubchat brings back the chat that was open (user 2026-10-09
- *  19:00Z). `current` is the open chat (null on the list); it is kept per
- *  identity. Once the chat list has loaded, and after the start's link and
- *  notification takes, the kept chat is opened again, unless something else
- *  was opened first (`busy`, or a chat already open) or the chat is no
- *  longer in the list (deleted, or its contact gone). */
+ *  19:00Z), a feed too (K62). `current` is the open chat (null on the list);
+ *  it is kept per identity. Once the chat list has loaded, and after the
+ *  start's link and notification takes, the kept chat is opened again, unless
+ *  something else was opened first (`busy`, or a chat already open) or the
+ *  chat is no longer in the list (deleted, or its contact gone). A feed key
+ *  is decided once the feeds have loaded (`lastChatVerdict`, ./lastchat.ts);
+ *  the restore reads nothing itself (K35). */
 export function useLastChat(current: string | null, busy: boolean, open: (peer: string) => void): void {
   const snap = useSnap();
   const me = snap.state?.me?.address || "";
   // until the restore has had its turn, the open chat isn't written down
   const [done, setDone] = useState(false);
+  // the start's takes have answered: whether one found something (null: not yet)
+  const [took, setTook] = useState<boolean | null>(null);
   const live = useRef({ current, busy, open });
   live.current = { current, busy, open };
   useEffect(() => {
-    if (done || !snap.chatsReady || !me) return;
+    if (done || took !== null || !snap.chatsReady || !me) return;
     let alive = true;
     // a tick first, so the start's takes have been made
-    void new Promise((r) => setTimeout(r, 0)).then(() => Promise.all(startTakes)).then((took) => {
-      if (!alive) return;
-      const l = live.current;
-      const p = localStorage.getItem(lastKey(me));
-      // the state a take just set may not have rendered yet: `took` says so
-      // (an open thread without a message here has no summary, and is still a chat that was open: docs/threads.md)
-      const s = getSnap();
-      if (!took.includes(true) && p && l.current === null && !l.busy && (s.chats.some((c) => c.peer === p) || s.threads.some((t) => t.key === p && t.open))) l.open(p);
-      setDone(true);
-    });
+    void new Promise((r) => setTimeout(r, 0)).then(() => Promise.all(startTakes)).then((t) => { if (alive) setTook(t.includes(true)); });
     return () => { alive = false; };
-  }, [done, snap.chatsReady, me]);
+  }, [done, took, snap.chatsReady, me]);
+  // decided after the takes, and again while a feed key waits for the feeds: then until something else is opened
+  // (current, busy), which ends the wait
+  useEffect(() => {
+    if (done || took === null || !me) return;
+    const l = live.current;
+    // the state a take just set may not have rendered yet: `took` says so
+    const s = getSnap();
+    const kept = localStorage.getItem(lastKey(me));
+    const v = lastChatVerdict({ kept, took, current: l.current, busy: l.busy }, s);
+    if (v === "wait") return;
+    if (v === "open" && kept) l.open(kept);
+    setDone(true);
+  }, [done, took, me, snap.feedsReady, current, busy]);
   useEffect(() => {
     if (!done || !me) return;
     if (current) localStorage.setItem(lastKey(me), current); else localStorage.removeItem(lastKey(me));
