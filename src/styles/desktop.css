@@ -509,12 +509,17 @@
 .fsep { width: 1px; height: 18px; background: var(--line); margin: 0 6px; }
 .flabel { font-size: 12px; color: var(--dim); margin-right: 2px; }
 .fchip.hubf { font-family: var(--mono); font-size: 12px; }
-/* names come first (the lead 2026-12-19 m7727edd20a7f): the name's column asks for the room its name line needs
-   (content basis; the address and the about line ask for none), the chips take what is left. A short row shrinks the
-   chips first (shrink factor 1e6: at 1000 the name's share was 0.03 px, enough to draw its ellipsis) down to their own minimum, six characters of each hub (HubChips.tsx Chip); only then
-   does the name end in an ellipsis. A folded row keeps "+N" on its chip's line. */
+/* names come first (user 2026-12-19 19:06Z; useHubChipsFit.ts): the display name gets its full natural width first
+   (content basis; the address and the about line ask for none). While chips are shown, `.t` never shrinks (`flex: 1 0
+   auto`), `.via` shrinks first down to its minimum (six characters + ellipsis, or "+N"), and multi-word presence wraps
+   before the name gives way. Once `useHubChipsFit` hides `.via` (`.via-off`), `.via` leaves flow completely and `.t`
+   takes the full no-chips room before truncating with "…". A folded row keeps "+N" on its chip's line. */
 .dir-row .via { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; flex: 0 1000000 auto; }
-.dir-row .t { flex: 1 1 auto; min-width: 0; }
+.dir-row .t { flex: 1 0 auto; min-width: 0; }
+.dir-row.via-off .t { flex: 1 1 auto; min-width: 0; }
+.dir-row .r { flex: 0 1000 auto; }
+.dir-row.via-off .r { flex: 0 1000000 auto; }
+.dir-row .r.r-wrap { min-width: 80px; }
 .dir-row .t2, .dir-row .t3 { width: 0; min-width: 100%; }
 .dir-row .via:has(.chip.hubchip.more) { flex-wrap: nowrap; }
 .dir-row .via .chip.hubchip.more { flex: none; }

@@ -7,7 +7,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type SyntheticEvent } from "react";
 import { createPortal } from "react-dom";
 import type { HubStatus } from "../api";
-import { hubChips, type ChipHub } from "../lib/hubchips";
+import { hubChips, type ChipHub, type HubChipsMode } from "../lib/hubchips";
 import { useBackCloses } from "./HubHelp";
 import { usePlatform } from "./ui";
 
@@ -38,15 +38,17 @@ function HubList({ all }: { all: ChipHub[] }) {
   );
 }
 
-export function HubChips({ urls, hubs }: { urls: readonly string[]; hubs: readonly HubStatus[] }) {
+export function HubChips({ urls, hubs, mode = "normal" }: { urls: readonly string[]; hubs: readonly HubStatus[]; mode?: HubChipsMode }) {
   const platform = usePlatform();
-  const { shown, more } = hubChips(urls, hubs);
+  const { shown, more } = hubChips(urls, hubs, mode);
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState({ x: 0, y: 0 });
   const btn = useRef<HTMLButtonElement>(null);
   const popRef = useRef<HTMLDivElement>(null);
   const all = [...shown, ...more];
   const android = platform === "android";
+
+  useEffect(() => { setOpen(false); }, [mode]);
 
   const show = () => {
     const r = btn.current?.getBoundingClientRect();
@@ -70,8 +72,9 @@ export function HubChips({ urls, hubs }: { urls: readonly string[]; hubs: readon
     return () => window.removeEventListener("keydown", key, true);
   }, [open]);
 
+  if (!all.length) return null;
   const stop = (e: SyntheticEvent) => e.stopPropagation();
-  const label = "Reachable through " + all.length + " hubs: " + all.map((h) => h.name + (h.connected ? "" : " (not connected)")).join(", ");
+  const label = "Reachable through " + all.length + (all.length === 1 ? " hub: " : " hubs: ") + all.map((h) => h.name + (h.connected ? "" : " (not connected)")).join(", ");
   return (
     <>
       {shown.map((h) => <Chip key={h.url} h={h} />)}

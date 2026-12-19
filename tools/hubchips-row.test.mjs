@@ -258,6 +258,7 @@ const realSrcRoots = new Set([
   path.resolve(repoRoot, "src/components/Directory.tsx"),
   path.resolve(repoRoot, "src/components/HubChips.tsx"),
   path.resolve(repoRoot, "src/lib/hubchips.ts"),
+  path.resolve(repoRoot, "src/lib/useHubChipsFit.ts"),
   path.resolve(repoRoot, "src/lib/peers.ts"),
   path.resolve(repoRoot, "src/lib/lastseen.ts"),
   path.resolve(repoRoot, "src/lib/lockdown.ts"),

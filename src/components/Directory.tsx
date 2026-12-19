@@ -7,12 +7,14 @@
 // typed it browses) asked once per visit and once per typed pause, never per row. Typing narrows what the visit has at
 // once, by any part of a name (lib/directoryFeeds.ts); the hub's search adds what lies past a hub's first page. A hub
 // without feeds adds nothing; a hub with feeds that didn't answer is named with why, as New chat names it.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type Contact, type FeedHit, type FeedSearch, type HubStatus } from "../api";
 import { dirFeedRows, feedsCountLine, mergeFeedHits, unansweredFeedHubs } from "../lib/directoryFeeds";
+import { knownHubs } from "../lib/hubchips";
 import { Icon } from "../lib/icons";
 import { displayName, kindBase, kindOf, lastAround, presence, type KindBase } from "../lib/peers";
 import { useSnap } from "../lib/store";
+import { useHubChipsFit } from "../lib/useHubChipsFit";
 import { HubChips } from "./HubChips";
 import { HubHelpLink } from "./HubHelp";
 import { chatMenu } from "./ChatList";
@@ -64,22 +66,28 @@ export const listed = (dir: Contact[], me: string | undefined) => dir.filter((c)
 export function ContactRow({ c, hubs, onOpen, onInfo, pick }: { c: Contact; hubs: HubStatus[]; onOpen: (address: string) => void; onInfo?: (address: string) => void; pick?: { on: boolean; off?: string } }) {
   const platform = usePlatform();
   const p = presence(c, hubs);
-  // past two hubs the first chip and "+N" (HubChips, user 2026-12-19 m093c9b4426d8)
-  const via = <HubChips urls={c.hubs} hubs={hubs} />;
+  const rowRef = useRef<HTMLDivElement>(null);
+  const name = displayName(c, c.address);
+  const kind = kindOf(c);
+  const known = useMemo(() => knownHubs(c.hubs, hubs), [c.hubs, hubs]);
+  const fitKey = name + "\0" + kind + "\0" + p.short + "\0" + (pick ? "1" : "0") + "\0" + known.map((h) => h.name).join("\0");
+  const { mode, rWrap } = useHubChipsFit(rowRef, known, platform, fitKey);
+  // names win over chips (user 2026-12-19 19:06Z): normal -> "+N" (all hubs) -> hidden before the name truncates
+  const via = mode !== "none" ? <HubChips urls={c.hubs} hubs={hubs} mode={mode} /> : null;
   return (
-    <div className={"nc-row dir-row" + (pick ? " pick" + (pick.on ? " on" : "") + (pick.off ? " off" : "") : "")} data-pick={pick ? c.address : undefined}
+    <div ref={rowRef} className={"nc-row dir-row" + (via ? "" : " via-off") + (pick ? " pick" + (pick.on ? " on" : "") + (pick.off ? " off" : "") : "")} data-pick={pick ? c.address : undefined}
       onClick={() => { if (!pick?.off) onOpen(c.address); }} role={pick ? "checkbox" : "button"} aria-checked={pick ? pick.on : undefined} aria-disabled={pick?.off ? true : undefined}
       title={pick?.off} tabIndex={0} onKeyDown={pressKeys(() => { if (!pick?.off) onOpen(c.address); })}
       onContextMenu={platform === "desktop" && !pick ? (e) => chatMenu(e, c.address, onOpen, onInfo, "Message") : undefined}>
       <PeerAvatar address={c.address} c={c} hubs={hubs} size={platform === "android" ? 44 : 40} />
       <div className="t">
-        <div className="t1"><span className="nm">{displayName(c, c.address)}</span> <KindGlyph kind={kindOf(c)} /></div>
+        <div className="t1"><span className="nm">{name}</span> <KindGlyph kind={kind} /></div>
         <div className="t2" title={c.address}><Addr a={c.address} /></div>
         {pick?.off ? <div className="t3 pick-why">{pick.off}</div> : c.blurb ? <div className="t3" title={c.blurb}>{c.blurb}</div> : null}
-        {platform === "android" ? <div className="via">{via}</div> : null}
+        {platform === "android" && via ? <div className="via">{via}</div> : null}
       </div>
-      {platform === "desktop" ? <div className="via">{via}</div> : null}
-      <div className="r"><span>{p.short}</span></div>
+      {platform === "desktop" && via ? <div className="via">{via}</div> : null}
+      <div className={"r" + (rWrap ? " r-wrap" : "")}><span>{p.short}</span></div>
       {pick ? <span className="pick-mark" aria-hidden="true">{pick.on ? <Icon name="check_circle" /> : null}</span> : null}
     </div>
   );

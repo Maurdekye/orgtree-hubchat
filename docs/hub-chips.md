@@ -6,15 +6,28 @@ full list". The coordinator's rulings and the lead's (feeds team, 2026-12-19) fi
 
 ## The rule
 
-`src/lib/hubchips.ts` `hubChips(urls, hubs)`: a contact on up to two known hubs shows one chip per hub, as before.
-On three or more it shows the first chip and a "+N" chip (N = the rest), in the order of `Contact.hubs`. A hub the app
-doesn't know is skipped and not counted. Logic test: `tools/hubchips.test.ts`.
+`src/lib/hubchips.ts` `hubChips(urls, hubs, mode)` and `hubChipsFit(...)`: names win over hub chips (user 2026-12-19
+19:06Z). The display name gets its full natural width first, and chips only get the leftover space:
+
+1. **Normal (`"normal"`)**: up to two known hubs show one chip per hub; three or more show the first chip and `"+(N-1)"`,
+   in the order of `Contact.hubs`. While space is between full chip width and the six-character + ellipsis floor, chips
+   shrink first.
+2. **Count only (`"count"`)**: when leftover space is too small for the normal chip set (e.g. first chip + `"+(N-1)"`, or
+   a single chip's minimum), show only `"+N"` where `N` is the total number of known hubs (e.g. `"+4"`). Hover/focus on
+   desktop or tap on Android still shows the full hub list, as before.
+3. **Hidden (`"none"`)**: when even `"+N"` doesn't fit, hide `.via` completely (removed from flex flow so it takes no
+   width and no flex gap). Only after chips are gone may the display name shorten with `"…"`; it never gets less space
+   than it would have with no chips at all.
+
+A hub the app doesn't know is skipped and not counted. Logic and mounted row tests: `tools/hubchips.test.ts` and
+`tools/hubchips-row.test.mjs`.
 
 ## Where
 
-One component, `HubChips` (`src/components/HubChips.tsx`), used by `ContactRow` (`Directory.tsx`), so it is the same
-in the Directory, New chat, Forward to (pick rows) and Feed info's subscribers. `ContactRow` is the only place that
-draws hub chips on a contact row; a new contact row uses `ContactRow` or `HubChips`, never its own chips.
+One component, `HubChips` (`src/components/HubChips.tsx`), driven by `useHubChipsFit` (`src/lib/useHubChipsFit.ts`)
+inside `ContactRow` (`Directory.tsx`), so it is the same in the Directory, New chat, Forward to (pick rows) and Feed
+info's subscribers. `ContactRow` is the only place that draws hub chips on a contact row; a new contact row uses
+`ContactRow` or `HubChips`, never its own chips.
 
 ## The full list
 
@@ -27,20 +40,19 @@ draws hub chips on a contact row; a new contact row uses `ContactRow` or `HubChi
 
 ## Layout
 
-- The name truncates with an ellipsis before the kind glyph and the chips; it never wraps and never meets them.
-- Desktop, names first (the lead 2026-12-19 m7727edd20a7f): the name takes the room its text needs (only the name
-  line asks; the address and the about line don't), the chips take what is left. A short row shrinks the chips first,
-  down to their minimum: six characters of each hub name and the ellipsis (a shorter name in full, "+N" in full).
-  Only then does the name end in an ellipsis. Built with flexbox alone: the name's column has a content basis, the
-  chips a shrink factor of 1e6 (at 1000 the name still lost 0.03 px, enough to draw its ellipsis), and each chip's
-  text is two parts: the first five characters, and the rest in a track of at least `1ch + 1em` that shrinks to its
-  first character and the whole ellipsis, "riverb…" (`HubChips.tsx` `Chip`). CSS keeps a box's first character and
-  clips the ellipsis instead, and the ellipsis comes from a fallback font wider than the mono cell: a 1.5ch rest drew
-  "riverbe." (the lead, m8d1138a55eb5). A name of six characters or fewer is one part, in full.
+- The name truncates with an ellipsis before the kind glyph only after chips are hidden; it never wraps and never meets
+  the chips. The address line under the name truncates on its own (`width: 0; min-width: 100%`), unchanged.
+- Desktop: `useHubChipsFit` measures the row's room, fixed siblings (avatar, presence floor, pick mark), full name line,
+  and chip minimums without mutating DOM or depending on the current mode (so resizing cannot oscillate). While chips
+  are shown, `.t` keeps `flex: 1 0 auto` (never loses subpixels to chips or presence), `.via` shrinks first (`1e6`) down
+  to each chip's six-character + ellipsis floor (`HubChips.tsx` `Chip`), and multi-word presence wraps before the name
+  gives way. When `mode === "none"`, `.via` is omitted (`.via-off`), giving `.t` the exact no-chips width. A row whose
+  name and chips both fit renders identically to before.
 - A folded row keeps "+N" on its chip's line through `.via:has(.more)`. `:has()` needs WebKitGTK 2.42 or later on
   Linux; an older one lets "+N" wrap under its chip, nothing worse.
-- Android: the chips sit under the name, as before; "+N" keeps the chip's height (its tap area reaches past it through
-  `::after`), so a folded row is no taller than a one-hub row.
+- Android: the chips sit under the name, inside `.t`; `useHubChipsFit` checks `.t`'s available width so narrow rows
+  collapse to `"+N"` (or hide) rather than wrapping or overflowing, and `"+N"` keeps the chip's height (its tap area
+  reaches past it through `::after`), so a folded row is no taller than a one-hub row.
 
 Mounted check: `tools/proof-hubchips.mjs` (desktop at 760 px with the 352 px Feed info panel, Android at 360 and
 320 px).

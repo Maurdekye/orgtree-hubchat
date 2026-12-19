@@ -414,7 +414,13 @@
 .fchips.dir-f { flex-wrap: nowrap; overflow-x: auto; }
 .fchips .fsep { width: 1px; height: 22px; background: var(--line); margin: 0 4px; flex: none; align-self: center; }
 .fchip.hubf { font-family: var(--mono); font-size: 12.5px; }
+.dir-row .t { flex: 1 1 auto; min-width: 0; }
+.dir-row .t2, .dir-row .t3, .dir-row .via { width: 0; min-width: 100%; }
+.dir-row .r { flex: 0 1000000 auto; }
+.dir-row .r.r-wrap { min-width: 88px; }
 .dir-row .via { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 4px; }
+.dir-row .via:has(.chip.hubchip.more) { flex-wrap: nowrap; }
+.dir-row .via .chip.hubchip.more { flex: none; }
 .chip.hubchip.stale { opacity: .55; border-style: dashed; }
 .fchips.dir-f .fchip { flex: none; white-space: nowrap; }
 /* the app's version beside the chat list's title (user 2026-10-09 07:42Z) */
