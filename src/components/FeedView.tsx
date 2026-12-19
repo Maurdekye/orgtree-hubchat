@@ -17,6 +17,7 @@ import { openMenu } from "../lib/ctxmenu";
 import { displayName, hubName, kindOf } from "../lib/peers";
 import { onFeedChange, onHubChange, useFeedRow, useFeedTimeline, useSnap } from "../lib/store";
 import { useHeadFit } from "../lib/useHeadFit";
+import { gone, useLineParts } from "../lib/useLineParts";
 import { tellFeedViewing, useDocumentVisible } from "../lib/visibility";
 import { refetchFeed } from "../lib/refetch";
 import { useFollowBottom } from "../lib/usefollowbottom";
@@ -389,6 +390,9 @@ export function FeedView({ feedKey: key, reading, onBack, onLeave, onOpenAddr, o
   // status line truncate, then the avatar hides, then Subscribe / Subscribed (its labelled button) shows only its icon
   const head = useRef<HTMLDivElement>(null);
   const fit = useHeadFit(head, key + "/" + (subscribed ? 1 : 0) + "/" + (f ? feedHeaderShape(f).join() : "-"));
+  // the status line gives way as the chat header's does (lib/useLineParts.ts): the hub chip goes whole, with its dot
+  const line = useRef<HTMLDivElement>(null);
+  const parts = useLineParts(line, key + "/" + (hubLabel || ""));
   const subLabel = subscribed ? "Subscribed" : "Subscribe";
   const subIconOnly = fit >= 2;
   const subAttrs = { disabled: !!subWhy, title: subWhy ?? (subIconOnly ? subLabel : undefined), "aria-label": subIconOnly ? subLabel : undefined };
@@ -439,7 +443,7 @@ export function FeedView({ feedKey: key, reading, onBack, onLeave, onOpenAddr, o
         <span className={"conv-av" + (fit >= 1 ? " head-off" : "")} onClick={onFeedInfo} title="Feed info">{avatar}</span>
         <div className="who" onClick={onFeedInfo} title="Feed info">
           <div className="n1"><span className="name">{title}</span>{f?.name ? <span className="slug">#{f.slug}</span> : null}<span className="chip k-feed">Feed</span></div>
-          <div className="n2"><span className="ptext">{status}</span>{hubLabel ? <><span className="sep" /><span className="chip hubchip" title={"Posts go through hub " + hubLabel}>via {hubLabel}</span></> : null}</div>
+          <div className="n2" ref={line}><span className="ptext">{status}</span>{hubLabel ? <><span className={"sep" + gone(parts.hub)} /><span className="chip hubchip" title={"Posts go through hub " + hubLabel}>via {hubLabel}</span></> : null}</div>
         </div>
         {subBtn}
         {/* K65: the chat header's row after Subscribe, with its class, icons and order; which buttons follows the menu's
