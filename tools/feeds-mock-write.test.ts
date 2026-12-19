@@ -189,6 +189,16 @@ test("K60: feedRemoveFromList leaves a feed that isn't created yet as it is, as 
   assert.deepEqual(events, [], "no event");
 });
 
+test("K61: feedSubscribe on a feed that isn't created yet answers the core's sentence and changes nothing", async () => {
+  const { api, events } = held();
+  await api.openFeed(OFFICE, "ops-notes", true, "Ops notes");
+  const before = await api.feedRow(OPS);
+  events.length = 0;
+  await assert.rejects(api.feedSubscribe(OPS), (e: unknown) => String(e) === "Send the first post to create this feed, then subscribe.");
+  assert.deepEqual(await api.feedRow(OPS), before, "still the pending row");
+  assert.deepEqual(events, [], "no event");
+});
+
 test("?feedfailed=1 shows a failed own post in #shop-app; Retry sends it, Delete drops it; the seeded world has none", async () => {
   {
     const { api } = world();

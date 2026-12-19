@@ -1559,3 +1559,33 @@ async fn k60_a_pending_feed_is_in_the_list_but_not_in_the_tray_the_jump_list_or_
     assert_eq!(where_is(&store), (true, true, true), "after the receipt: in all three");
     e.shutdown();
 }
+
+/// K61 (the user, 2026-12-19): Subscribe on a feed that isn't created yet
+/// answers at once with "Send the first post to create this feed, then
+/// subscribe." and asks the hub nothing (before: the hub's 404, "This feed
+/// isn't on its hub.").
+#[tokio::test]
+async fn k61_subscribe_on_a_feed_that_isnt_created_yet_answers_at_once_and_asks_the_hub_nothing() {
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    let me = Identity::generate("alice").unwrap();
+    store.set_meta("identity.address", &me.address()).unwrap();
+    let cap = Arc::new(Capture(Mutex::new(Vec::new()), tempfile::tempdir().unwrap()));
+    let e = Engine::new(store.clone(), me, Profile::default(), cap.clone());
+    let (base, hub) = fake_hub(vec![
+        Answer::Json(404, json!({ "code": "feed_missing", "detail": "no such feed" })),
+        // what the hub would answer a subscribe to a feed it doesn't have
+        Answer::Json(404, json!({ "code": "feed_missing", "detail": "no such feed" })),
+    ])
+    .await;
+    let client = attach(&e, base);
+    let url = client.address().to_string();
+    let k = key();
+    e.open_feed(&url, "build", true, Some("Build updates")).await.unwrap();
+    let err = e.feed_subscribe(&k).await.unwrap_err().to_string();
+    assert!(err.contains("Send the first post to create this feed, then subscribe."), "{err}");
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert!(!hub.is_finished(), "the hub heard only the create step's look, no subscribe");
+    hub.abort();
+    assert!(e.feed_row_of(&k).unwrap().unwrap().pending_create, "still waiting for its first post");
+    e.shutdown();
+}
