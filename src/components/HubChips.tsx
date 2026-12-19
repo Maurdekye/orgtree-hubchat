@@ -13,10 +13,12 @@ import { usePlatform } from "./ui";
 
 const chipTitle = (h: ChipHub) => "Reachable through " + h.name + (h.connected ? "" : " (not connected)");
 
-// The chip's text in two parts: the first six characters never shrink, the rest shrinks to its ellipsis. So a short row
-// cuts a chip to "maurde…" and no further (the lead 2026-12-19 m7727edd20a7f), and a shorter name always shows in full.
+// The chip's text in two parts: the first five characters never shrink, the rest shrinks to its sixth character and the
+// ellipsis (CSS keeps a box's first character and clips the ellipsis instead, so the rest starts at the sixth). A short
+// row cuts a chip to "maurde…" and no further (the lead 2026-12-19 m7727edd20a7f, m8d1138a55eb5); a name of six
+// characters or fewer is one part, always in full.
 function Chip({ h }: { h: ChipHub }) {
-  const cs = [...h.name], head = cs.slice(0, 6).join(""), tail = cs.slice(6).join("");
+  const cs = [...h.name], cut = cs.length > 6, head = cut ? cs.slice(0, 5).join("") : h.name, tail = cut ? cs.slice(5).join("") : "";
   return (
     <span className={"chip hubchip" + (h.connected ? "" : " stale")} title={chipTitle(h)}>
       <span className={"hn" + (tail ? " split" : "")}><span className="h6">{head}</span>{tail ? <span className="hr">{tail}</span> : null}</span>

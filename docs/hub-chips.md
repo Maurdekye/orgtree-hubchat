@@ -33,8 +33,10 @@ draws hub chips on a contact row; a new contact row uses `ContactRow` or `HubChi
   down to their minimum: six characters of each hub name and the ellipsis (a shorter name in full, "+N" in full).
   Only then does the name end in an ellipsis. Built with flexbox alone: the name's column has a content basis, the
   chips a shrink factor of 1e6 (at 1000 the name still lost 0.03 px, enough to draw its ellipsis), and each chip's
-  text is two parts, the first six characters and a rest of at least 1.5ch that shrinks to its ellipsis (at 1ch
-  Chromium clips a letter instead of drawing it) (`HubChips.tsx` `Chip`).
+  text is two parts: the first five characters, and the rest in a track of at least `1ch + 1em` that shrinks to its
+  first character and the whole ellipsis, "maurde…" (`HubChips.tsx` `Chip`). CSS keeps a box's first character and
+  clips the ellipsis instead, and the ellipsis comes from a fallback font wider than the mono cell: a 1.5ch rest drew
+  "maurdek." (the lead, m8d1138a55eb5). A name of six characters or fewer is one part, in full.
 - A folded row keeps "+N" on its chip's line through `.via:has(.more)`. `:has()` needs WebKitGTK 2.42 or later on
   Linux; an older one lets "+N" wrap under its chip, nothing worse.
 - Android: the chips sit under the name, as before; "+N" keeps the chip's height (its tap area reaches past it through
