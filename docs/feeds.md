@@ -10,6 +10,21 @@ own guide, [feeds-write-path.md](feeds-write-path.md).
 Moved verbatim from AGENTS.md on 2026-12-19 to keep it under the 60,000-byte integration cap; AGENTS.md points here
 from its "Rules for changes" line. New feed entries go here, in the same form, not into AGENTS.md.
 
+- 2026-12-19: The Directory's Feeds filter (Directory.tsx, lib/directoryFeeds.ts). A Feeds chip after the kinds lists
+  the feeds on your hubs instead of contacts; All ends with a "Feeds" section. It asks only `findFeeds`: once per
+  visit with nothing typed (each hub's `list` without `q`, its first page of 50, `SEARCH_PAGE`), then once per typed
+  pause (180 ms) for a text not asked yet; never per row, no resolve, no picture fetch. Typing narrows what the visit
+  has at once by any part of the name or slug; the hub's search (a prefix, K12) adds by key what lies past a first
+  page. The hub chip filters by hub id (a hub counts once however many saved addresses reach it). The header under
+  Feeds is the browse's total, whatever is typed or chosen ("1 feed on your hub", "5 feeds on your hubs"). A hub
+  without the `feeds` feature adds nothing and says nothing; a connected hub with it that didn't answer gets New
+  chat's line (name: reason), and "No feeds on your hubs yet" shows only when none is in that state. Rows are New
+  chat's `FeedHitRow` with the hub as a chip and open through `openFeedHit` (inspected). Pictures show only for feeds
+  in your list (the hub's list carries `picture_at`, no revision or hash), and the hub's list reports no subscriber
+  count or last post time, so a row shows neither. Feeds past a hub's first page appear only through a search.
+  [decided: user 2026-12-19 14:15:55Z (request) with the coordinator's rulings; lead mae773b875807 (round 2);
+  verified: tools/directory-feeds.test.ts, tools/feeds-b2-entry.tsx dir-* views, engine_feeds
+  the_directory_asks_each_hub_once_per_visit_and_once_per_search]
 - 2026-12-19: K66, the viewing room in the view (V7, V5.3). FeedView tells the core which feed's window is on screen:
   `feedViewing(key)` while it is mounted and the document is visible, focused or not (`useDocumentVisible` in
   lib/visibility.ts: weaker than reading, which stays the rule for `feedOpen` and marks), and `null` when the
