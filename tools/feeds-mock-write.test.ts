@@ -224,6 +224,15 @@ test("K63: an own post in an inspected feed is its last, with its time; a subscr
   assert.deepEqual([shop?.last?.post_id, shop?.last?.outgoing, shop?.sort_at, shop?.state], ["shp12", true, "2026-12-19T08:05:00.000Z", "subscribed"], "its newest post");
 });
 
+test("K66 V7: feedViewing takes the feed on screen and null, quietly", async () => {
+  const { api, events } = world();
+  await api.feedOpen(SHOP);
+  events.length = 0;
+  assert.equal(await api.feedViewing(SHOP), undefined);
+  assert.equal(await api.feedViewing(null), undefined);
+  assert.deepEqual(events, [], "no event");
+});
+
 test("?feedfailed=1 shows a failed own post in #shop-app; Retry sends it, Delete drops it; the seeded world has none", async () => {
   {
     const { api } = world();

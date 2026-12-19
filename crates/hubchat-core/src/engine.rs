@@ -459,6 +459,9 @@ pub struct Engine {
     /// The feed keys whose picture this device is fetching for itself now
     /// (engine_feeds_write `fetch_owed_feed_pictures`; memory only).
     feed_pictures_fetching: Mutex<std::collections::HashSet<String>>,
+    /// The feed whose window is on screen, as the view last said
+    /// (`feedViewing`, K66 V7; engine_feeds_view; memory only).
+    feed_viewing: Mutex<Option<String>>,
     /// This engine, for background work started where only `&self` is at
     /// hand (the sync loop's feed news and connect).
     this: std::sync::Weak<Engine>,
@@ -496,6 +499,7 @@ impl Engine {
         Arc::new_cyclic(|this| Self {
             this: this.clone(),
             feed_pictures_fetching: Mutex::new(std::collections::HashSet::new()),
+            feed_viewing: Mutex::new(None),
             store,
             me,
             profile: Mutex::new(profile),
@@ -4469,6 +4473,8 @@ pub mod engine_feeds;
 mod engine_feeds_drain;
 #[path = "engine_feeds_write.rs"]
 mod engine_feeds_write;
+#[path = "engine_feeds_view.rs"]
+mod engine_feeds_view;
 
 #[path = "engine_reactions.rs"]
 mod engine_reactions;
