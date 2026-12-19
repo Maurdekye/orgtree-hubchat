@@ -32,7 +32,7 @@ for(const platform of ['desktop','android']){
  fs.writeFileSync(out+'/'+platform+'.html',`<!doctype html><html class="theme-dark" data-platform="${platform}"><head><meta charset="utf-8"><link rel="stylesheet" href="${platform}.css">${own}</head><body><div id="root" style="height:100vh"></div><script>window.addEventListener('error',e=>window.feedFixtureError=e.message);</script><script src="entry.js"></script></body></html>`);
 }
 const env={...process.env};delete env.ELECTRON_RUN_AS_NODE;delete env.NODE_OPTIONS;
-const p=spawnSync(dom('electron'),[repo+'/tools/feed-view-electron.cjs'],{env,encoding:'utf8',windowsHide:true,timeout:180000,maxBuffer:4e6});
+const p=spawnSync(dom('electron'),[repo+'/tools/feed-view-electron.cjs'],{env,encoding:'utf8',windowsHide:true,timeout:300000,maxBuffer:4e6});
 fs.writeFileSync(out+'/electron.log',(p.stdout||'')+(p.stderr||'')+(p.error?String(p.error):''));
 fs.rmSync(path.join(out,'user-data'),{recursive:true,force:true});
 console.log(JSON.stringify({status:p.status,signal:p.signal,error:p.error?.message||null}));console.log((p.stdout+p.stderr).slice(-6000));

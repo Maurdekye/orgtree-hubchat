@@ -224,11 +224,15 @@ async function run() {
       } finally { api.feedSubscribers = real; await closeInfo(); }
     },
     "info-picture": async () => {
-      // design 5.3: the picture with a Change control, as the name has; the thread picture's editor (a file, the crop,
-      // Remove), through feedSetPicture; the picture itself in the section and in the hero
+      // the user 2026-12-19 "pic and name change should work the same way as pic and name change ui for your own
+      // profile": the profile's picture button (the picture with its pencil, a corner Remove) in the hero, and the
+      // profile's picture field (PictureEditor) under it; through feedSetPicture. No separate Picture section
       const k = key("shop-app");
       const sets: { key: string; data: string | null; crop: unknown }[] = [];
-      const realSet = api.feedSetPicture, realPrev = api.picturePreview;
+      const realSet = api.feedSetPicture, realPrev = api.picturePreview, realClick = HTMLInputElement.prototype.click;
+      let asked = 0;
+      // the file chooser is never opened: a file input's click is counted instead
+      HTMLInputElement.prototype.click = function (this: HTMLInputElement) { if (this.type === "file") { asked++; return; } realClick.call(this); };
       const cv = document.createElement("canvas"); cv.width = 80; cv.height = 60;
       const g = cv.getContext("2d")!; g.fillStyle = "#3a7"; g.fillRect(0, 0, 80, 60); g.fillStyle = "#fff"; g.fillRect(20, 10, 30, 30);
       const b64 = cv.toDataURL("image/png").split(",")[1];
@@ -237,62 +241,101 @@ async function run() {
         sets.push({ key: kk, data: data ? "png" : null, crop: crop ?? null });
         return { revision: "2-shop-app", sha256: data ? "new" : null, width: 64, height: 64, bytes: data ? 900 : 0, data: data ? b64 : null } as Awaited<ReturnType<typeof api.feedSetPicture>>;
       };
-      const dlg = () => document.querySelector<HTMLElement>(".tpic-body");
-      const btn = (label: string) => [...(dlg()?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((b) => b.textContent?.trim() === label) ?? null;
+      const field = () => document.querySelector<HTMLElement>(".feed-info .feed-pic-edit .field");
+      const btn = (label: string) => [...(field()?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((b) => b.textContent?.trim() === label) ?? null;
       try {
         await openInfo();
         const info = () => document.querySelector<HTMLElement>(".feed-info");
-        await until(() => !!info()?.querySelector(".feed-picture img") && !!info()?.querySelector(".info-hero img"), 3000);
-        const secImg = info()?.querySelector<HTMLImageElement>(".feed-picture img"), heroImg = info()?.querySelector<HTMLImageElement>(".info-hero img");
-        check("the Picture section shows the feed's picture, and the hero too (not 'Set' or 'None')", !!secImg?.src.startsWith("data:image/png;base64,") && !!heroImg?.src.startsWith("data:image/png;base64,") && !/^(Set|None)$/.test(info()?.querySelector(".feed-picture .addrbox span")?.textContent ?? ""), { sec: secImg?.src.slice(0, 30), hero: heroImg?.src.slice(0, 30), text: info()?.querySelector(".feed-picture")?.textContent });
-        [...(info()?.querySelectorAll<HTMLElement>(".feed-picture button") ?? [])].find((b) => b.textContent === "Change")?.click();
-        await until(() => !!dlg(), 2000);
-        check("Change opens the picture editor: Choose new image, and Remove for a feed that has one", !!btn("Choose new image") && !!btn("Remove"), dlg()?.textContent);
-        const input = dlg()?.querySelector<HTMLInputElement>('input[type="file"]');
+        const picBtn = () => info()?.querySelector<HTMLElement>('.profile-picture-button[aria-label="Change feed picture"]') ?? null;
+        await until(() => !!picBtn()?.querySelector("img"), 3000);
+        const look = { img: picBtn()?.querySelector("img")?.getAttribute("src")?.slice(0, 22) ?? null, pencil: !!picBtn()?.querySelector(".profile-picture-pencil"),
+          remove: !!info()?.querySelector('.profile-picture-remove[aria-label="Remove feed picture"]'), section: !!info()?.querySelector(".feed-picture") };
+        check("the feed's picture is the profile's picture button in the hero (the picture, its pencil, a corner Remove), with no separate Picture section",
+          look.img === "data:image/png;base64," && look.pencil && look.remove && !look.section, look);
+        picBtn()?.click();
+        await until(() => !!field(), 2000);
+        check("pressing the picture asks for a file and opens the profile's picture field under the hero (its help, Cancel)",
+          asked === 1 && !!field()?.querySelector(".help")?.textContent?.startsWith("Static PNG, JPEG or WebP") && !!btn("Cancel"), { asked, field: field()?.textContent ?? null });
+        const input = info()?.querySelector<HTMLInputElement>('input[type="file"][aria-label="Choose feed picture"]');
         const blob = await new Promise<Blob>((r) => cv.toBlob((x) => r(x!), "image/png"));
         if (input) { const dt = new DataTransfer(); dt.items.add(new File([blob], "pic.png", { type: "image/png" })); input.files = dt.files; input.dispatchEvent(new Event("change", { bubbles: true })); }
-        await until(() => !!btn("Save picture") && !!dlg()?.querySelector(".tpic-preview-box img"), 3000);
+        await until(() => !!btn("Save picture") && !!field()?.querySelector('[aria-label="Square crop preview"] img'), 3000);
         btn("Save picture")?.click();
-        await until(() => sets.length > 0 && !dlg(), 3000);
-        check("a chosen file shows its crop, and Save picture sets it through feedSetPicture with the crop; the editor closes", sets.length === 1 && sets[0].key === k && sets[0].data === "png" && !!sets[0].crop && !dlg(), { sets, open: !!dlg() });
-        [...(info()?.querySelectorAll<HTMLElement>(".feed-picture button") ?? [])].find((b) => b.textContent === "Change")?.click();
-        await until(() => !!btn("Remove"), 2000);
-        btn("Remove")?.click();
-        await until(() => sets.length > 1 && !dlg(), 3000);
-        check("Remove clears it: feedSetPicture with null", sets.length === 2 && sets[1].key === k && sets[1].data === null && !dlg(), { sets, open: !!dlg() });
-        return { sets };
+        await until(() => sets.length > 0 && !field(), 3000);
+        check("a chosen file shows its crop, and Save picture sets it through feedSetPicture with the crop; the field closes", sets.length === 1 && sets[0].key === k && sets[0].data === "png" && !!sets[0].crop && !field(), { sets, open: !!field() });
+        info()?.querySelector<HTMLElement>('.profile-picture-remove[aria-label="Remove feed picture"]')?.click();
+        await until(() => sets.length > 1, 3000);
+        await settle();
+        check("the corner Remove clears it: feedSetPicture with null", sets.length === 2 && sets[1].key === k && sets[1].data === null && !field(), { sets, open: !!field() });
+        return { sets, asked };
       } finally {
-        api.feedSetPicture = realSet; api.picturePreview = realPrev;
-        if (dlg()) btn("Cancel")?.click();
+        api.feedSetPicture = realSet; api.picturePreview = realPrev; HTMLInputElement.prototype.click = realClick;
+        if (field()) btn("Cancel")?.click();
         await closeInfo();
       }
     },
     "info-picture-states": async () => {
-      // a cleared picture is the clear's record, a meta with sha256 null (K29): it reads None; a feed not created yet
-      // (pending_create) can't take a picture, and the editor says so when it opens
+      // a cleared picture is the clear's record, a meta with sha256 null (K29): the initials, and no Remove; a feed not
+      // created yet (pending_create) can't take a picture, and pressing the picture says so and asks for no file
       const k = key("shop-app");
-      const realFeeds = api.feeds;
+      const realFeeds = api.feeds, realClick = HTMLInputElement.prototype.click;
+      let asked = 0;
+      HTMLInputElement.prototype.click = function (this: HTMLInputElement) { if (this.type === "file") { asked++; return; } realClick.call(this); };
       let shape: (r: Awaited<ReturnType<typeof api.feeds>>[number]) => Awaited<ReturnType<typeof api.feeds>>[number] = (r) => r;
       api.feeds = async () => (await realFeeds()).map((r) => (r.key === k ? shape(r) : r));
       const refeed = async () => { deliver?.({ type: "feeds" }); await settle(); };
-      const pic = () => document.querySelector<HTMLElement>(".feed-info .feed-picture");
-      const dlg = () => document.querySelector<HTMLElement>(".tpic-body");
+      const picBtn = () => document.querySelector<HTMLElement>('.feed-info .profile-picture-button[aria-label="Change feed picture"]');
+      const field = () => document.querySelector<HTMLElement>(".feed-info .feed-pic-edit .field");
       try {
         await openInfo();
         shape = (r) => ({ ...r, picture: { revision: "3-shop-app", sha256: null, width: 0, height: 0, bytes: 0 } });
         await refeed();
-        await until(() => !pic()?.querySelector("img"), 2000);
-        check("a cleared picture (its record, sha256 null) reads None with the initials", !pic()?.querySelector("img") && !!pic()?.textContent?.includes("None"), pic()?.textContent);
+        await until(() => !picBtn()?.querySelector("img"), 2000);
+        const cleared = { img: !!picBtn()?.querySelector("img"), button: !!picBtn(), remove: !!document.querySelector(".feed-info .profile-picture-remove") };
+        check("a cleared picture (its record, sha256 null) shows the initials on the picture button, with no Remove", cleared.button && !cleared.img && !cleared.remove, cleared);
         shape = (r) => ({ ...r, pending_create: true });
         await refeed();
-        [...(pic()?.querySelectorAll<HTMLElement>("button") ?? [])].find((b) => b.textContent === "Change")?.click();
-        await until(() => !!dlg(), 2000);
-        const alert = dlg()?.querySelector<HTMLElement>('[role="alert"]')?.textContent ?? null;
-        check("a feed not created yet: the editor says 'Send the first post to create this feed, then change it.' when it opens", alert === "Send the first post to create this feed, then change it.", alert);
+        picBtn()?.click();
+        await until(() => !!field()?.querySelector('[role="alert"]'), 2000);
+        const alert = field()?.querySelector<HTMLElement>('[role="alert"]')?.textContent ?? null;
+        check("a feed not created yet: pressing the picture says 'Send the first post to create this feed, then change it.' and asks for no file", alert === "Send the first post to create this feed, then change it." && asked === 0, { alert, asked });
         return { alert };
       } finally {
-        if (dlg()) [...(dlg()?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((b) => b.textContent?.trim() === "Cancel")?.click();
+        if (field()) [...(field()?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((b) => b.textContent?.trim() === "Cancel")?.click();
+        HTMLInputElement.prototype.click = realClick;
         api.feeds = realFeeds; await refeed();
+        await closeInfo();
+      }
+    },
+    "info-name": async () => {
+      // the name as the profile's: the Display name field (up to 48 characters) and a Save that is on once it changed;
+      // through feedSetName, an empty name clears it (null). The "Changed by" line stays under it
+      const k = key("shop-app");
+      const calls: [string, string | null][] = [];
+      const realName = api.feedSetName;
+      api.feedSetName = (async (kk: string, v: string | null) => { calls.push([kk, v]); }) as typeof api.feedSetName;
+      const input = () => document.querySelector<HTMLInputElement>('.feed-info .feed-name .field input[aria-label="Display name"]');
+      const save = () => [...(document.querySelectorAll<HTMLButtonElement>(".feed-info .feed-name button"))].find((b) => b.textContent?.trim() === "Save") ?? null;
+      try {
+        await openInfo();
+        await until(() => !!input(), 2000);
+        const rest = { label: document.querySelector(".feed-info .feed-name .field > label")?.textContent ?? null, value: input()?.value ?? null, max: input()?.maxLength ?? null,
+          saveOff: save()?.disabled ?? null, primary: !!save()?.classList.contains("primary"), changed: !!document.querySelector(".feed-info .feed-name .help")?.textContent?.startsWith("Changed by ") };
+        check("the name is the profile's Display name field (48 characters), its Save off until it changes, and the 'Changed by' line stays",
+          rest.label === "Display name" && rest.value === "Shop app" && rest.max === 48 && rest.saveOff === true && rest.primary && rest.changed, rest);
+        const el = input();
+        if (el) setValue(el, "Shop app two");
+        await settle();
+        const on = save()?.disabled === false;
+        save()?.click(); await settle();
+        const el2 = input();
+        if (el2) setValue(el2, "  ");
+        await settle();
+        save()?.click(); await settle();
+        check("Save sets the name through feedSetName, and an empty name clears it (null)", on && JSON.stringify(calls) === JSON.stringify([[k, "Shop app two"], [k, null]]), { on, calls });
+        return { calls };
+      } finally {
+        api.feedSetName = realName;
         await closeInfo();
       }
     },
@@ -657,10 +700,10 @@ async function run() {
       const acts = [...(document.querySelectorAll<HTMLElement>(".feed-info .feed-acts button"))].map((b) => b.textContent);
       check("create: its info panel offers Copy link and Copy mention, and no Remove from list", JSON.stringify(acts) === JSON.stringify(["Copy link", "Copy mention"]), acts);
       const info = document.querySelector<HTMLElement>(".feed-info")?.textContent ?? null;
-      [...(document.querySelector(".feed-info .feed-picture")?.querySelectorAll<HTMLElement>("button") ?? [])].find((x) => x.textContent === "Change")?.click();
-      await until(() => !!document.querySelector(".tpic-body"), 2000);
-      const alert = document.querySelector<HTMLElement>('.tpic-body [role="alert"]')?.textContent ?? null;
-      [...(document.querySelector(".tpic-body")?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((x) => x.textContent?.trim() === "Cancel")?.click();
+      document.querySelector<HTMLElement>('.feed-info .profile-picture-button[aria-label="Change feed picture"]')?.click();
+      await until(() => !!document.querySelector('.feed-info .feed-pic-edit [role="alert"]'), 2000);
+      const alert = document.querySelector<HTMLElement>('.feed-info .feed-pic-edit [role="alert"]')?.textContent ?? null;
+      [...(document.querySelectorAll<HTMLButtonElement>(".feed-info .feed-pic-edit button"))].find((x) => x.textContent?.trim() === "Cancel")?.click();
       await settle();
       check("create: its info panel opens with the name, and the picture's Change says 'Send the first post to create this feed, then change it.'", !!info?.includes("feed test") && alert === "Send the first post to create this feed, then change it.", { alert, info: info?.slice(0, 200) });
       await closeInfo();
@@ -691,10 +734,10 @@ async function run() {
       const k = await createFeed("info kept");
       await sleep(300);
       const info = document.querySelector<HTMLElement>(".feed-info")?.textContent ?? null;
-      [...(document.querySelector(".feed-info .feed-picture")?.querySelectorAll<HTMLElement>("button") ?? [])].find((x) => x.textContent === "Change")?.click();
-      await until(() => !!document.querySelector(".tpic-body"), 2000);
-      const alert = document.querySelector<HTMLElement>('.tpic-body [role="alert"]')?.textContent ?? null;
-      [...(document.querySelector(".tpic-body")?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((x) => x.textContent?.trim() === "Cancel")?.click();
+      document.querySelector<HTMLElement>('.feed-info .profile-picture-button[aria-label="Change feed picture"]')?.click();
+      await until(() => !!document.querySelector('.feed-info .feed-pic-edit [role="alert"]'), 2000);
+      const alert = document.querySelector<HTMLElement>('.feed-info .feed-pic-edit [role="alert"]')?.textContent ?? null;
+      [...(document.querySelectorAll<HTMLButtonElement>(".feed-info .feed-pic-edit button"))].find((x) => x.textContent?.trim() === "Cancel")?.click();
       await settle();
       const state = { feed: view()?.dataset.feed ?? null, info: info?.slice(0, 120) ?? null, alert };
       check("create: desktop: the info panel open on a listed feed stays open on the feed you create, with its name and the pending sentence",
