@@ -380,7 +380,7 @@ async fn k66_a_post_the_room_brought_is_marked_by_id_when_shown_and_the_row_show
     assert_eq!(marks.len(), 1, "{marks:?}");
     assert_eq!((marks[0]["ids"].clone(), marks[0]["inspected"].as_bool()), (json!(["p18"]), Some(true)));
     let (_, sort_at, last) = row(&e);
-    assert_eq!((sort_at.as_deref(), last.as_deref()), (Some("2026-12-19T09:30:00Z"), Some("p18")), "the row shows that post and takes that time");
+    assert_eq!((sort_at.as_deref(), last.as_deref()), (Some("2026-12-19T09:18:00Z"), Some("p18")), "the row shows that post and takes its time");
     assert!(!e.feed_timeline(&key("build")).unwrap().posts.iter().find(|p| p.id == "p18").unwrap().unread);
     e.shutdown();
 }
@@ -645,4 +645,38 @@ async fn k66_after_a_hint_the_feed_isnt_named_for_2_s_by_any_request() {
         }
     }
     e.shutdown();
+}
+
+/// User 2026-12-19 14:23:38Z (ticket hubchat-opening-an-unsubscribed-feed-moves-it-to): a feed row's sort time
+/// follows its newest post's time as the app knows it, for every state; the visit an open records, and a name or
+/// picture refresh, move nothing. An inspected feed's row moves when it is shown a newer post (its last seen post).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn row_order_an_open_moves_a_feed_row_only_for_a_post_it_hadnt_seen() {
+    for mode in ["off", "subscribe"] {
+        let hub = scripted_hub(World::default()).await;
+        let (e, _cap) = room_engine(&hub, mode);
+        let p17 = Some("2026-12-19T09:17:00Z".to_owned());
+        assert_eq!(row(&e).1, p17, "{mode}: the row takes its newest post's time, not the last visit (09:00)");
+
+        // an open with nothing new: the hub records the visit at a later time
+        let m: crate::hub_feeds::FeedMarked =
+            serde_json::from_value(json!({ "read_rev": "2", "last_inspected_at": "2026-12-19T14:00:00Z", "last_seen_post": "p17" })).unwrap();
+        e.store.heard_visit(HUB_ID, "build", &m).unwrap();
+        let f: crate::hub_feeds::HubFeed = serde_json::from_value(json!({ "id": "build", "name": "Build news", "name_at": "2026-12-19T14:00:01Z",
+            "picture_at": "2026-12-19T14:00:02Z",
+            "state": { "mode": mode, "listed": true, "rev": "2", "read_rev": "2", "last_inspected_at": "2026-12-19T14:00:00Z", "last_seen_post": "p17" } }))
+        .unwrap();
+        e.store.hear_feed(&hub.url, HUB_ID, &f).unwrap();
+        assert_eq!(row(&e).1, p17, "{mode}: the visit and a name or picture refresh don't move the row");
+
+        // an open that brings another sender's post, shown
+        let page: crate::hub_feeds::FeedReadPage =
+            serde_json::from_value(json!({ "posts": [hub_post(17, "dev.11abcd"), hub_post(18, "dev.11abcd")], "before_cursor": null, "more": 0 })).unwrap();
+        e.store.put_newest_page(HUB_ID, "build", &page, &e.me().address()).unwrap();
+        let m: crate::hub_feeds::FeedMarked =
+            serde_json::from_value(json!({ "read_rev": "3", "last_inspected_at": "2026-12-19T14:05:00Z", "last_seen_post": "p18" })).unwrap();
+        e.store.heard_visit(HUB_ID, "build", &m).unwrap();
+        assert_eq!(row(&e).1.as_deref(), Some("2026-12-19T09:18:00Z"), "{mode}: the row goes where its new post's time puts it");
+        e.shutdown();
+    }
 }

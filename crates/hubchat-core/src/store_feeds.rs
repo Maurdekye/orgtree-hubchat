@@ -2183,7 +2183,7 @@ mod tests {
     }
 
     #[test]
-    fn a_subscribed_row_sorts_by_its_newest_post_and_an_inspected_one_by_your_last_visit() {
+    fn a_subscribed_row_sorts_by_its_newest_post_and_an_inspected_one_by_the_last_post_you_saw() {
         let s = store();
         s.hear_feed(HUB, ID, &feed("build", "subscribe", true)).unwrap();
         let mut notes = feed("notes", "off", true);
@@ -2194,9 +2194,9 @@ mod tests {
         let rows = s.feeds(ME).unwrap();
         let build = rows.iter().find(|f| f.slug == "build").unwrap();
         assert_eq!((build.sort_at.as_deref(), build.last.as_ref().map(|l| l.post_id.as_str())), (Some("2026-12-17T10:09:00.000Z"), Some("p9")));
-        // the inspected row stays as you left it: the post you last saw, and when you were there
+        // the inspected row stays as you left it: the post you last saw, and its time (user 2026-12-19: not the visit)
         let notes = rows.iter().find(|f| f.slug == "notes").unwrap();
-        assert_eq!((notes.sort_at.as_deref(), notes.last.as_ref().map(|l| l.post_id.as_str())), (Some("2026-12-17T09:00:00.000Z"), Some("p1")));
+        assert_eq!((notes.sort_at.as_deref(), notes.last.as_ref().map(|l| l.post_id.as_str())), (Some("2026-12-17T10:01:00.000Z"), Some("p1")));
     }
 
     #[test]

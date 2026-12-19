@@ -1678,7 +1678,7 @@ async fn k63_a_first_post_taken_with_no_window_open_is_the_rows_last_with_a_time
     let b = &seen[4].1;
     assert_eq!((b["ids"].clone(), b["inspected"].as_bool()), (json!(["p9"]), Some(true)), "the post's id with the visit");
     assert!(b["op"].as_str().is_some_and(valid_op), "a stored retry key (A1)");
-    assert_eq!(k63_row(&e), (mine, Some("2026-12-17T11:20:00Z".to_owned())), "the hub's visit replaces the receipt's time");
+    assert_eq!(k63_row(&e), (mine, Some("2026-12-17T11:10:00.000Z".to_owned())), "the row takes its post's time, not the hub's visit (user 2026-12-19)");
     assert!(store.owed_feed_marks(HUB_ID, "build", 100).unwrap().is_empty(), "nothing owed after the answer");
     e.shutdown();
 }
@@ -1690,7 +1690,7 @@ async fn k63_an_own_post_in_an_inspected_feed_is_the_rows_last_and_is_marked_wit
     let (e, store, client, hub, url) = k63_world("off", vec![Answer::Json(200, receipt(false)), Answer::Json(200, k63_marked())]).await;
     e.feed_send(post("c1", "Ready")).await.unwrap();
     e.send_feed_post("c1", (url, client, 0)).await.unwrap();
-    assert_eq!(k63_row(&e), (Some(("p9".to_owned(), true)), Some("2026-12-17T11:20:00Z".to_owned())), "its post, and the hub's visit");
+    assert_eq!(k63_row(&e), (Some(("p9".to_owned(), true)), Some("2026-12-17T11:10:00.000Z".to_owned())), "its post, and its time");
     let seen = heard(hub, 2).await;
     let lines: Vec<String> = seen.iter().map(|x| path_of(&x.0)).collect();
     assert_eq!(lines, ["POST /api/feeds/send", "POST /api/feeds/mark_read"]);
@@ -1715,7 +1715,7 @@ async fn k63_an_own_posts_mark_the_hub_didnt_take_stays_owed_and_goes_on_the_nex
     assert_eq!(lines, ["POST /api/feeds/send", "POST /api/feeds/mark_read", "POST /api/feeds/mark_read"]);
     assert_eq!(seen[2].1["ids"], json!(["p9"]));
     assert!(store.owed_feed_marks(HUB_ID, "build", 100).unwrap().is_empty(), "taken on the connect");
-    assert_eq!(k63_row(&e).1.as_deref(), Some("2026-12-17T11:20:00Z"));
+    assert_eq!(k63_row(&e).1.as_deref(), Some("2026-12-17T11:10:00.000Z"), "its post's time");
     e.shutdown();
 }
 
@@ -1843,6 +1843,6 @@ async fn k63_a_first_posts_mark_waits_while_its_list_is_owed_and_goes_after_it_o
     assert_eq!((seen[5].1["ids"].clone(), seen[5].1["inspected"].as_bool()), (json!(["p9"]), Some(true)));
     assert!(store.owed_lists(HUB_ID).unwrap().is_empty(), "the list was taken");
     assert!(store.owed_feed_marks(HUB_ID, "build", 100).unwrap().is_empty(), "the mark was taken");
-    assert_eq!(k63_row(&e).1.as_deref(), Some("2026-12-17T11:20:00Z"), "the hub's visit");
+    assert_eq!(k63_row(&e).1.as_deref(), Some("2026-12-17T11:10:00.000Z"), "its post's time, not the hub's visit");
     e.shutdown();
 }
