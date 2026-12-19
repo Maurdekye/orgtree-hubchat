@@ -184,8 +184,8 @@ export function mockFeeds(ctx: MockFeedsContext) {
       picture: pictureMeta(f), picture_by: f.pictureBy ?? (f.picture ? MAYA : null), picture_at: f.pictureAt ? iso(f.pictureAt) : f.picture ? iso(t0 - 3 * 864e5) : null,
       state: f.subscribed ? "subscribed" : "inspecting", listed: f.listed,
       unread: f.subscribed ? visible.filter((p) => unreadOf(f, p)).length : 0,
-      // subscribed: the newest post, else the last visit (as the core)
-      sort_at: f.subscribed && newest ? iso(newest.at) : (f.inspectedAt ? iso(f.inspectedAt) : null),
+      // the row's post's time (subscribed: the newest; inspecting: the last one shown), else the last visit (as the core)
+      sort_at: last ? iso(last.at) : (f.inspectedAt ? iso(f.inspectedAt) : null),
       last: last ? { post_id: last.id, from: last.from, preview: preview(last), files: last.files.length, at: iso(last.at), removed: last.removed, outgoing: isMine(last.from) } : null,
       empty: f.posts.length === 0,
       mention: feedMention(MOCK_FEEDS_HUB_ID, f.slug, myHubIds()), link: feedLink(MOCK_FEEDS_HUB_ID, f.slug),
@@ -515,6 +515,11 @@ export function mockFeeds(ctx: MockFeedsContext) {
       const w = win(key);
       let changed = false;
       for (const p of f.posts) if (ids.includes(p.id) && unreadOf(f, p)) { f.read.add(p.seq); w.wasUnread.add(p.seq); changed = true; }
+      // an inspected feed's visit keeps the newest post it was shown (the hub's last_seen_post), which its row shows
+      if (!f.subscribed) {
+        const top = Math.max(f.lastSeen ?? 0, ...f.posts.filter((p) => ids.includes(p.id)).map((p) => p.seq));
+        if (top !== (f.lastSeen ?? 0)) { f.lastSeen = top; changed = true; }
+      }
       f.inspectedAt = now();
       if (changed) { emit({ type: "feed", key }); emit({ type: "feeds" }); }
     },

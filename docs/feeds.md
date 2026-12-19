@@ -231,7 +231,9 @@ from its "Rules for changes" line. New feed entries go here, in the same form, n
   feed tokens listens for its events): pointed ends at
   120 degrees, the outline with NO fill when it can't open (K23). The cases are the feeds team's shared
   fixture, `tools/feed-mention-fixture.json`, pinned byte for byte by Orgtree and the hubtool too: change it
-  only through the feeds lead. List: `chatList` takes `feeds` and sorts them by the core's `Feed.sort_at`;
+  only through the feeds lead. List: `chatList` takes `feeds` and sorts them by the core's `Feed.sort_at`, the time of the row's post
+  (subscribed: the newest cached; inspecting: the last one shown), the last visit only while none is cached:
+  an open, a visit or a name or picture refresh moves no row (user 2026-12-19 14:23:38Z; tools/feeds-row-order.test.ts);
   an inspected feed's row never carries a count. K60: an open `pending_create` feed's row is the window's (`useFeedRow`), added by `withPendingFeed`
   only when `feeds` lacks its key, first (no `sort_at`); its menu (`feedMenuShape`, Android too) is Open and Copy mention. [decided: user via feeds design rev 14 5.1/5.2/5.4/5.5,
   clarifications K18, K23, K24, K34, K36; verified: tools/feed-shape.test.ts, feed-mentions.test.ts,

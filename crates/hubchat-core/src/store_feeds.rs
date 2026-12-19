@@ -1910,14 +1910,14 @@ fn feed_rows(c: &rusqlite::Connection, filter: &str, args: &[&str], me: &str) ->
                 })
             })
             .optional()?;
-        // subscribed: the newest cached post, else the last visit (a feed with no post yet keeps its place);
+        // the row's post's time, as a chat's (user 2026-12-19 14:23:38Z: an open moves a row only for posts you
+        // hadn't seen): subscribed, the newest cached post; inspecting, the last one you were shown. The visit is
+        // only the fallback while no such post is cached (a feed with no post yet keeps its place);
         // K60: a feed that isn't created yet sorts by the queue time of its newest waiting post, null with none
         let sort_at = if pending_create {
             c.query_row("SELECT MAX(created_at) FROM feed_outbox WHERE hub_id=? AND slug=?", params![hub_id, slug], |r| r.get::<_, Option<String>>(0))?
-        } else if subscribed {
-            last.as_ref().map(|l| l.at.clone()).or(inspected_at)
         } else {
-            inspected_at
+            last.as_ref().map(|l| l.at.clone()).or(inspected_at)
         };
         out.push(Feed {
             key: feed_key(&hub_id, &slug),

@@ -26,8 +26,9 @@ export function feedMenuShape(f: Pick<Feed, "pending_create">, withOpen: boolean
 export const FEED_POST_REMOVED = "Post removed";
 
 /** A feed row's words: its display name or `#slug`; the last post as "sender: text" (your own "You"); muted when there
- *  is no text to show (a removed post, no post yet); and its time: a subscribed feed's newest post, an inspected
- *  feed's last visit (the row stays as you left it, with the last post you saw and the time you last read it). */
+ *  is no text to show (a removed post, no post yet); and its time, the core's `sort_at`: the time of the row's post (a
+ *  subscribed feed's newest, an inspected feed's last one you saw: the row stays as you left it), the last visit only
+ *  while no post is known (user 2026-12-19: opening a feed moves its row only for posts you hadn't seen). */
 /** `quiet` (5b, K56 point 2): a subscribed feed in "Only mentions and replies" mode with no unread reference: its
  *  number stays, grey and not bold; the normal badge while `unread_references` is above 0. */
 export function feedRowView(f: Feed, name: (address: string) => string): { name: string; sender: string | null; text: string; muted: boolean; time: string | null; state: FeedState; quiet: boolean } {

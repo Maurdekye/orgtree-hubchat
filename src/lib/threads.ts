@@ -306,8 +306,9 @@ export function chatList(i: ListInput): ChatList {
     });
   }
   // Feeds (Mail hub feeds, design 5.1): a row each, among the contacts, by the feed's sort time, which the core keeps
-  // (B1's `Feed.sort_at`): a subscribed feed's newest post, like a chat; an inspected feed's last visit, so new posts
-  // never move it and it takes its place by the time you open it and read. No unread count, so no dot, unless
+  // (B1's `Feed.sort_at`): the time of its row's post, like a chat (a subscribed feed's newest; an inspected feed's
+  // last one you were shown, so new posts move it only once you have seen them, and an open with nothing new moves
+  // nothing: user 2026-12-19 14:23:38Z); the last visit only while no post is known. No unread count, so no dot, unless
   // subscribed. The same name on two feed rows (one slug on two hubs) makes each name its hub.
   const feeds = i.feeds ?? [];
   const label = (f: Feed) => (f.name || "#" + f.slug).toLowerCase();
