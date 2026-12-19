@@ -79,6 +79,8 @@ struct World {
     view_sync_fail: u16,
     /// The hint a parked sync answers for a named feed that moved ("" is dirty).
     hint: &'static str,
+    /// The view fetch moves nothing: no changes, the cursor it was given (a hub that breaks V3).
+    stuck: bool,
     /// At most this many changes a view page (0: all, `more: false`).
     page_size: usize,
     /// Answer a parked sync now (once).
@@ -232,6 +234,8 @@ async fn scripted_hub(world: World) -> Hub {
                         tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
                         let a = if fail != 0 {
                             (fail, json!({ "code": "busy", "detail": "busy" }))
+                        } else if w.lock().unwrap().stuck {
+                            (200, json!({ "changes": [], "cursor": body["cursor"].clone(), "more": false, "reset": false, "truncated": false }))
                         } else {
                             let g = w.lock().unwrap();
                             let from: u64 = body["cursor"].as_str().unwrap_or("").trim_start_matches('M').parse().unwrap_or(0);
@@ -513,5 +517,26 @@ async fn k66_more_than_four_view_pages_is_a_hole() {
     hub.w.lock().unwrap().kick = true;
     hub.until("the next request", |h| h.syncs().len() > n).await;
     assert!(hub.syncs()[n..].iter().all(|(_, b)| b.get("feeds_view").is_none()), "not named after the hole");
+    e.shutdown();
+}
+
+/// V5.4 (addendum revision 3): a view fetch that moves nothing (it ends with
+/// `more: false` at the cursor it started from) counts as a failed fetch: the
+/// feed is named again after 2 s, then 4 s, not every 2 s.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn k66_a_view_fetch_that_moves_nothing_backs_off_as_a_failure() {
+    let hub = scripted_hub(World { view: true, stuck: true, ..Default::default() }).await;
+    let (e, _cap) = room_engine(&hub, "off");
+    e.feed_viewing(Some(&key("build"))).unwrap();
+    start(&e, &hub);
+    hub.until("named at M17", |h| h.named().iter().any(|(_, c)| c == "M17")).await;
+    let from = hub.ms();
+    hub.change(json!({ "type": "post", "post": hub_post(18, "dev.11abcd") }));
+    tokio::time::sleep(std::time::Duration::from_millis(7_500)).await;
+    let named: Vec<u64> = hub.named().iter().map(|(t, _)| *t).filter(|t| *t >= from).collect();
+    let fetches = hub.w.lock().unwrap().fetches.clone();
+    assert!(named.len() >= 2 && named.len() <= 3, "named {named:?}, fetched {fetches:?}");
+    assert!(named[1] - named[0] >= 3_900, "named again 4 s after the second empty fetch, not 2 s: {named:?} {fetches:?}");
+    assert!(fetches.len() <= 3, "{fetches:?}");
     e.shutdown();
 }
