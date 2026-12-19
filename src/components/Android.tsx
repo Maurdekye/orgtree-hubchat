@@ -531,7 +531,7 @@ export function Android() {
     case "newchat": screen = <NewChatScreen back={back} open={openChat} dir={() => go({ s: "directory" })} />; break;
     // back to the chat either way: sent, or given up
     case "forward": screen = <ForwardTo ids={top.ids} from={top.p} onClose={back} onDone={(first) => forwarded({ ...first, open: true })} />; break;
-    case "directory": return <Shell dir={dir} k="directory"><Directory onOpen={openChat} onBack={back} /></Shell>;
+    case "directory": return <Shell dir={dir} k="directory"><Directory onOpen={openChat} onOpenFeed={openChat} onBack={back} /></Shell>;
     case "settings": return <Shell dir={dir} k="settings"><SettingsList onOpen={(tab) => go({ s: "set", tab })} onBack={back} /></Shell>;
     case "set": screen = (
       <>

@@ -1,7 +1,7 @@
 // New chat: the To: field takes @net:slug, slug or a bare id and resolves it
 // live against the directory. Starting a chat only opens it; nothing is sent
 // until you write.
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { api, type Contact, type FeedHit, type FeedSearch, type Resolved } from "../api";
 import { FEED_NAME_MAX, FEED_NAME_TOO_LONG, feedCreateView, newChatFeeds } from "../lib/feedList";
 import { feedOpenFailText } from "../lib/feedRefs";
@@ -56,16 +56,25 @@ function useFeedSearch(q: string): FeedSearch | null {
   return qq && r?.q === qq ? r.found : null;
 }
 
-/** A feed found: its hexagon (with its badge when it is in your list), its name or #slug, then its #slug and hub. */
-function FeedHitRow({ h, hub, quiet, onOpen }: { h: FeedHit; hub: string; quiet?: boolean; onOpen: () => void }) {
+/** A feed found: its hexagon (with its badge when it is in your list), its name or #slug, then its #slug and hub. The
+ *  Directory lists feeds with this same row, the hub as its chip there (`hubChip`), as a contact's row shows it. */
+export function FeedHitRow({ h, hub, quiet, onOpen, hubChip }: { h: FeedHit; hub: string; quiet?: boolean; onOpen: () => void; hubChip?: ReactNode }) {
   const platform = usePlatform();
   const src = useFeedPicture(h.key, h.picture);
   return (
     <div className="nc-row nc-feed" role="button" tabIndex={0} onClick={onOpen} onKeyDown={pressKeys(onOpen)}>
       <FeedAvatar name={h.name} slug={h.slug} size={platform === "android" ? 52 : 40} src={src} state={h.listed ? h.state : null} quiet={quiet} />
-      <div className="t"><div className="t1">{h.name || "#" + h.slug}</div><div className="t2">#{h.slug} · {hub}</div></div>
+      <div className="t"><div className="t1">{h.name || "#" + h.slug}</div><div className="t2">{hubChip ? <>#{h.slug} {hubChip}</> : <>#{h.slug} · {hub}</>}</div></div>
     </div>
   );
+}
+
+/** Open a feed found (New chat, the Directory): inspected, as opening a feed does everywhere; what went wrong as a toast. */
+export function openFeedHit(h: FeedHit, hubName: (url: string) => string, onOpenFeed?: (key: string) => void): void {
+  void api.openFeed(h.hub, h.slug).then((res) => {
+    if (res.result === "opened") onOpenFeed?.(res.feed.key);
+    else toast(res.result === "missing" ? "#" + h.slug + " isn't on " + hubName(h.hub) + " any more." : feedOpenFailText(res));
+  }, (e) => toast(errText(e)));
 }
 
 /** The create step (design 5.2, mockup 6): the name with the slug it gets under it, the Hub (a dropdown of the hubs you
@@ -156,10 +165,7 @@ function FeedResults({ q, onOpenFeed }: { q: string; onOpenFeed?: (key: string) 
   const [creating, setCreating] = useState<string | null>(null);
   const view = newChatFeeds(q, found?.hits ?? [], hubs);
   const hubName = (url: string) => hubs.find((h) => h.url === url)?.name ?? url;
-  const open = (h: FeedHit) => void api.openFeed(h.hub, h.slug).then((res) => {
-    if (res.result === "opened") onOpenFeed?.(res.feed.key);
-    else toast(res.result === "missing" ? "#" + h.slug + " isn't on " + hubName(h.hub) + " any more." : feedOpenFailText(res));
-  }, (e) => toast(errText(e)));
+  const open = (h: FeedHit) => openFeedHit(h, hubName, onOpenFeed);
   if (!found && !view.create) return null;
   const c = view.create;
   return (

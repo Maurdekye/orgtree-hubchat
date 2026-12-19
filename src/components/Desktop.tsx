@@ -355,7 +355,7 @@ export function Desktop() {
         {chat && info?.k === "msg" && info.peer === chat ? <InfoPanel id={info.id} peer={info.peer} onClose={() => setInfo(null)} onShowReply={(id) => setFileJump({ peer: info.peer, id })} /> : null}
       </div>
       {ov?.k === "newchat" ? <NewChatModal initial={ov.q} onOpen={open} onOpenFeed={openFeed} onInfo={contactInfo} onClose={() => setOv(null)} onDirectory={() => setOv({ k: "directory" })} /> : null}
-      {ov?.k === "directory" ? <Directory onOpen={open} onInfo={contactInfo} onClose={() => setOv(null)} /> : null}
+      {ov?.k === "directory" ? <Directory onOpen={open} onOpenFeed={openFeed} onInfo={contactInfo} onClose={() => setOv(null)} /> : null}
       {ov?.k === "forward" ? <ForwardTo ids={ov.ids} from={ov.from} onClose={() => setOv(null)} onDone={(first) => { ov.done(); setOv(null); open(first.peer); setFileJump({ ...first, open: true }); }} /> : null}
       {ov?.k === "link" ? <LinkDeviceModal initial={ov.tab} input={ov.input} onClose={() => setOv(null)} onRecovery={() => settings("recovery")} /> : null}
       {ov?.k === "settings" ? <SettingsModal tab={ov.tab} setTab={(t) => setOv({ k: "settings", tab: t })} onClose={() => setOv(null)} onOpenChat={open} /> : null}

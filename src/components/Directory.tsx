@@ -2,16 +2,35 @@
 // busy, then Do not disturb (Mail hub 2.3.0), then seen in the last 7 days,
 // then the rest. Filters:
 // the hub's address kinds (people, orgs, chats) and, with several hubs, the hub.
-import { useState } from "react";
-import type { Contact, HubStatus } from "../api";
+// Feeds (the user's request 2026-12-19 14:15:55Z): a Feeds chip after the kinds lists the feeds on your hubs instead
+// of contacts, and All ends with them: each hub's list (`findFeeds`, the search New chat and `#` use; with nothing
+// typed it browses) asked once per visit and once per typed pause, never per row. A hub without feeds adds nothing.
+import { useEffect, useState } from "react";
+import { api, type Contact, type FeedSearch, type HubStatus } from "../api";
 import { Icon } from "../lib/icons";
 import { displayName, kindBase, kindOf, lastAround, presence, type KindBase } from "../lib/peers";
 import { useSnap } from "../lib/store";
 import { HubHelpLink } from "./HubHelp";
 import { chatMenu } from "./ChatList";
+import { FeedHitRow, openFeedHit } from "./NewChat";
 import { Addr, KindGlyph, Modal, ModalHead, PeerAvatar, pressKeys, usePlatform, useSeenTick } from "./ui";
 
-type KindF = "all" | KindBase;
+type KindF = "all" | KindBase | "feeds";
+
+/** The feeds on your hubs matching `q` (`findFeeds`; "" browses each hub's first page), asked when `on` and a moment
+ *  after typing stops, as New chat asks. The same `q` isn't asked twice while the Directory is open. */
+function useDirectoryFeeds(q: string, on: boolean): FeedSearch | null {
+  const [r, setR] = useState<{ q: string; found: FeedSearch } | null>(null);
+  const qq = q.trim().replace(/^#/, "").toLowerCase();
+  const have = r?.q === qq;
+  useEffect(() => {
+    if (!on || have) return;
+    let live = true;
+    const t = setTimeout(() => { api.findFeeds(qq).then((found) => { if (live) setR({ q: qq, found }); }, () => {}); }, qq ? 180 : 0);
+    return () => { live = false; clearTimeout(t); };
+  }, [qq, on, have]);
+  return on && have ? r!.found : null;
+}
 
 /** What a device waiting to be linked says about itself (src-tauri/src/link.rs). */
 const LINK_WAITING = "Waiting to be linked to a Hubchat identity";
@@ -50,7 +69,7 @@ export function ContactRow({ c, hubs, onOpen, onInfo, pick }: { c: Contact; hubs
   );
 }
 
-export function Directory({ onOpen, onClose, onBack, onInfo }: { onOpen: (address: string) => void; onClose?: () => void; onBack?: () => void; onInfo?: (address: string) => void }) {
+export function Directory({ onOpen, onOpenFeed, onClose, onBack, onInfo }: { onOpen: (address: string) => void; onOpenFeed?: (key: string) => void; onClose?: () => void; onBack?: () => void; onInfo?: (address: string) => void }) {
   const snap = useSnap();
   const platform = usePlatform();
   const hubs = snap.state?.hubs || [];
@@ -63,7 +82,10 @@ export function Directory({ onOpen, onClose, onBack, onInfo }: { onOpen: (addres
   const hasSystem = all.some((c) => kindBase(c) === "system") || kf === "system";
   const hasCustom = all.some((c) => kindBase(c) === "custom") || kf === "custom";
   const qq = q.trim().toLowerCase();
+  const found = useDirectoryFeeds(q, kf === "all" || kf === "feeds");
+  const feeds = (found?.hits ?? []).filter((h) => hub === "all" || h.hub === hub);
   const shown = all.filter((c) => {
+    if (kf === "feeds") return false;
     if (kf !== "all" && kindBase(c) !== kf) return false;
     if (hub !== "all" && !c.hubs.includes(hub)) return false;
     if (qq && !(displayName(c, c.address).toLowerCase().includes(qq) || c.address.includes(qq) || c.blurb.toLowerCase().includes(qq))) return false;
@@ -83,12 +105,18 @@ export function Directory({ onOpen, onClose, onBack, onInfo }: { onOpen: (addres
 
   const row = (c: Contact) => <ContactRow key={c.address} c={c} hubs={hubs} onOpen={onOpen} onInfo={onInfo} />;
   const sec = (title: string, l: Contact[]) => (l.length ? <><div className="nc-sec">{title} · {l.length}</div>{l.map(row)}</> : null);
+  const hubName = (url: string) => hubs.find((h) => h.url === url)?.name ?? url;
+  const feedChip = (url: string) => { const h = hubs.find((x) => x.url === url); return <span className={"chip hubchip" + (!h || h.state === "connected" ? "" : " stale")}>{hubName(url)}</span>; };
+  const feedSec = feeds.length ? (
+    <><div className="nc-sec">Feeds · {feeds.length}</div>
+      {feeds.map((h) => <FeedHitRow key={h.key} h={h} hub={hubName(h.hub)} hubChip={feedChip(h.hub)} quiet={snap.feeds.find((x) => x.key === h.key)?.references_only === true} onOpen={() => openFeedHit(h, hubName, onOpenFeed)} />)}</>
+  ) : null;
 
   const fchip = (k: KindF, label: string) => <button key={k} className={"fchip" + (kf === k ? " on" : "")} onClick={() => setKf(k)}>{label}</button>;
   const hchip = (u: string, label: string) => <button key={u} className={"fchip hubf" + (hub === u ? " on" : "")} onClick={() => setHub(u)}>{label}</button>;
   const filters = (
     <>
-      {fchip("all", "All")}{fchip("person", "People")}{fchip("org", "Orgs")}{fchip("agent", "Agents")}{hasSystem ? fchip("system", "Systems") : null}{hasCustom ? fchip("custom", "Other") : null}
+      {fchip("all", "All")}{fchip("person", "People")}{fchip("org", "Orgs")}{fchip("agent", "Agents")}{hasSystem ? fchip("system", "Systems") : null}{hasCustom ? fchip("custom", "Other") : null}{fchip("feeds", "Feeds")}
       {hubs.length > 1 ? <><span className="fsep" />{platform === "desktop" ? <span className="flabel">Hubs</span> : null}{hchip("all", platform === "android" ? "All hubs" : "All")}{hubs.map((h) => hchip(h.url, h.name))}</> : null}
     </>
   );
@@ -102,12 +130,16 @@ export function Directory({ onOpen, onClose, onBack, onInfo }: { onOpen: (addres
         </div>
       ))}
       {sec("Online now", online)}{sec("Busy now", busy)}{sec("Do not disturb", dnd)}{sec("Seen in the last 7 days", recent)}{sec("Not seen in over 7 days", quiet)}
-      {hubs.length && !shown.length ? (
+      {feedSec}
+      {hubs.length && kf === "feeds" && found && !feeds.length ? (
+        <div className={platform === "android" ? "empty" : "list-empty"}>{qq || hub !== "all" ? <><b>No feeds match</b>Try another filter.</> : <><b>No feeds on your hubs yet</b>Create one in New chat.</>}</div>
+      ) : null}
+      {hubs.length && kf !== "feeds" && !shown.length && !feeds.length ? (
         <div className={platform === "android" ? "empty" : "list-empty"}>{qq || kf !== "all" || hub !== "all" ? <><b>No one matches</b>Try another filter, or type a full address in New chat.</> : <><b>No one else is on your hubs yet</b>Share your address so people and agents can reach you.</>}</div>
       ) : null}
     </>
   );
-  const sub = all.length + " on your " + (hubs.length > 1 ? hubs.length + " hubs" : "hub") + " · " + onlineCount + " online";
+  const sub = kf === "feeds" ? (found ? feeds.length : "…") + " feeds on your hubs" : all.length + " on your " + (hubs.length > 1 ? hubs.length + " hubs" : "hub") + " · " + onlineCount + " online";
   const search = <input autoFocus={platform === "desktop"} value={q} onChange={(e) => setQ(e.target.value)} placeholder={platform === "android" ? "Search everyone" : "Search everyone by name, address or about"} autoComplete="off" autoCapitalize="off" spellCheck={false} />;
 
   if (platform === "android") {
