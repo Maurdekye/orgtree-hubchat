@@ -5,9 +5,16 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 const read = p => readFileSync(new URL('../' + p, import.meta.url), 'utf8');
 const native = 'src-tauri/gen/android/app/src/main/';
+// One command's own text, from its declaration (sync or async) to the function's closing brace (the first
+// `}` at column 0), so that a neighbouring command can neither satisfy a check nor hide a missing one.
+const command = name => {
+  const parts = read('src-tauri/src/commands.rs').split(new RegExp('\\bfn ' + name + '\\b'));
+  assert.equal(parts.length, 2, name + ' is declared once in commands.rs');
+  return parts[1].split('\n}\n')[0];
+};
 test('download command selects Android bridge before desktop opener', () => {
-  const fn = read('src-tauri/src/commands.rs').split('pub fn hc_open_attachment')[1].split('/// The recovery')[0];
-  assert.match(fn, /#\[cfg\(target_os = "android"\)\][\s\S]*crate::android::open_download\(&path, &a.name\)/);
+  const fn = command('hc_open_attachment');
+  assert.match(fn, /#\[cfg\(target_os = "android"\)\][\s\S]*crate::android::open_download\(&path, &name\)/);
   assert.match(fn, /#\[cfg\(not\(target_os = "android"\)\)\]/);
 });
 test('JNI bridge reaches the Android file opener and propagates errors', () => {
