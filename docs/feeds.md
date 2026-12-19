@@ -11,8 +11,9 @@ Moved verbatim from AGENTS.md on 2026-12-19 to keep it under the 60,000-byte int
 from its "Rules for changes" line. New feed entries go here, in the same form, not into AGENTS.md.
 
 - 2026-12-19: A feed that isn't in your list shows its picture (K68; lib/feedPictureAsk.ts, `useFeedPicture` and
-  `useOnScreen` in lib/pictures.ts). In the Directory's Feeds rows, New chat's found feeds (both `FeedHitRow`) and a
-  mention chip of a feed the list doesn't hold, the window asks `feedPicture(key, picture_at)` with the hub's
+  `useOnScreen` in lib/pictures.ts). In the four places that draw one: the Directory's Feeds rows, New chat's found feeds (both
+  `FeedHitRow`), the composer's mention list (a found row, `FeedMentionAvatar`) and a mention chip of a feed the list
+  doesn't hold, the window asks `feedPicture(key, picture_at)` with the hub's
   `picture_at` (`FeedHit`/`FeedRef`) only once the row or chip is on screen: any pixel of it inside the window after
   every scrolling container above it clips it, no margin, for 250 ms without a break (`ON_SCREEN_MS`; an
   IntersectionObserver on the row or the chip's anchor), latched per mount, so a list flung past and a chip far up

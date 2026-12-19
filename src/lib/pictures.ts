@@ -123,7 +123,7 @@ export function seedFeedPicture(owner: string | null | undefined, key: string, r
 /** A feed picture's src (Mail hub 2.11.0 feeds; feeds-data-model.md), like useThreadPicture: `api.feedPicture`
  *  underneath, cached per identity and feed, and asked again when a hub with feeds comes or goes.
  *  - A feed of the list (its picture metadata): cached by revision and digest, asked again when they change.
- *  - A feed that isn't in your list (K68: the Directory's Feeds rows, New chat's found feeds, a chip): pass `unlisted`
+ *  - A feed that isn't in your list (K68: the Directory's Feeds rows, New chat's found feeds, the composer's mention list, a chip): pass `unlisted`
  *    with the hub's `picture_at` and whether its row or chip is on screen (`useOnScreen`). It is asked for only while
  *    on screen, by `feedPicture(key, picture_at)`, cached by `picture_at` (the same one is never asked twice, a later
  *    one once); `picture_at` null asks nothing. A request that failed isn't repeated while this avatar stays mounted. */

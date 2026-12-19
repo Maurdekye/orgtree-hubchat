@@ -4,7 +4,7 @@ import type { PictureMeta } from "../api";
 /** What a feed's avatar asks `feedPicture` for, or null for nothing.
  *  - A feed with picture metadata (a feed of the list, K29): by its revision and digest, as before; whether it is on
  *    screen doesn't matter (the row's owed fetch already has it).
- *  - A feed without metadata (not in your list: the Directory, New chat's found feeds, a chip) whose `picture_at` is
+ *  - A feed without metadata (not in your list: the Directory, New chat's found feeds, the mention list, a chip) whose `picture_at` is
  *    set: by that time, and only while its row or chip is on screen. `picture_at` null: never asked.
  *  `ask`: whether to ask now (off screen: only a picture already held shows). `cacheKey` is the window's cache key: identity, feed and revision + digest, or identity, feed and `picture_at`. */
 export function feedPictureAsk(
