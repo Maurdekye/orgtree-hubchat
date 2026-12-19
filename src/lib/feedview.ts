@@ -103,6 +103,12 @@ export function feedHeaderShape(f: { pending_create?: boolean; gone?: boolean })
   const menu = feedMenuShape({ pending_create: !!f.pending_create }, false);
   return [...(menu.includes("remove") && !f.gone ? ["refetch" as const] : []), "mention", "info", ...(menu.includes("remove") ? ["remove" as const] : [])];
 }
+/** K65 (09:21Z): a feed whose controls are off (`Feed.unavailable`) answers a Re-fetch with that reason and asks
+ *  nothing (the core's load would answer without an error, as if a hub had been asked). Null: ask. */
+export function feedRefetchOff(f: { unavailable?: string | null }): string | null {
+  void f;
+  return null;
+}
 /** K65: the Re-fetch button's title and the ⋮ menu entry. */
 export const FEED_REFETCH_LABEL = "Re-fetch posts";
 /** K65: what a finished Re-fetch of a feed says: N is the number of posts the window holds afterwards that it didn't

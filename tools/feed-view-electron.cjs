@@ -10,7 +10,7 @@ const sessionOf=pid=>{try{return Number(execFileSync('powershell',['-NoProfile',
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const STEPS=['subscribed-header','posts','info-panel','info-subscribers','info-picture','info-picture-states','feed-menu','feed-link','open-from-list','open-from-newchat','open-from-chip','feed-open-reading','inspecting-header','divider','scroll-to-divider','jump','jump-to-the-end','show-skipped','left-the-list','taken-post-reads','discard-failed-post','typing-renders','create-pending','create-info-stays','pending-discard','header-buttons','header-pending','since-in-front','reopen-on-hub','stale','viewing','restart-restore'];
 const SHOTS=new Set(['subscribed-header','inspecting-header','divider','jump']);
-const COUNT={desktop:84,android:82};
+const COUNT={desktop:85,android:83};
 app.whenReady().then(async()=>{
  const s=session.defaultSession;
  s.setPermissionRequestHandler((_w,_p,cb)=>cb(false));s.setPermissionCheckHandler(()=>false);

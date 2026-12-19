@@ -6,7 +6,7 @@ import type { FeedPost } from "../src/api";
 import {
   feedRows, topAction, fillAction, upJump, feedTitle, feedStatusLine, feedPlaceholder, feedFilesNote,
   dividerText, sinceText, SKIPPED_TEXT, NEAR_TOP, type FeedRow, FEED_QUIET_LINE, subscribedMenu, subscribedPick,
-  FEED_SUBSCRIBE_PENDING, feedSubscribeWhy, feedReopenOnHub, feedOpenOnStale, feedHeaderShape, FEED_REFETCH_LABEL, feedRefetchText,
+  FEED_SUBSCRIBE_PENDING, feedSubscribeWhy, feedReopenOnHub, feedOpenOnStale, feedHeaderShape, FEED_REFETCH_LABEL, feedRefetchText, feedRefetchOff,
 } from "../src/lib/feedview.ts";
 
 const KEY = "#96f6f426-1c2b-4d5e-9f00-7a1b2c3d4e5f/shop-app";
@@ -260,4 +260,10 @@ test("K65: what a finished Re-fetch says", () => {
   assert.equal(feedRefetchText(0), "No missing posts found.");
   assert.equal(feedRefetchText(1), "Found 1 new post.");
   assert.equal(feedRefetchText(4), "Found 4 new posts.");
+});
+
+test("K65 (09:21Z): a feed whose controls are off answers a Re-fetch with that reason; otherwise it asks", () => {
+  assert.equal(feedRefetchOff({ unavailable: "office doesn't have feeds turned on." }), "office doesn't have feeds turned on.");
+  assert.equal(feedRefetchOff({ unavailable: null }), null);
+  assert.equal(feedRefetchOff({}), null);
 });

@@ -260,7 +260,7 @@ async function run() {
       await until(() => !!document.querySelector('.sheet[aria-label="Feed menu"]'), 3000);
       const sheet = document.querySelector<HTMLElement>('.sheet[aria-label="Feed menu"]');
       const items = [...(sheet?.querySelectorAll<HTMLElement>(".mi") ?? [])].map((b) => b.textContent);
-      check("Android: the app bar's menu is the feed's: Feed info, Re-fetch posts (K65), Copy mention, Remove from list", JSON.stringify(items) === JSON.stringify(["Feed info", "Re-fetch posts", "Copy mention", "Remove from list"]), items);
+      check("Android: the app bar's menu is the feed's: Feed info, Copy mention, Re-fetch posts (K65, the chat menu's order), Remove from list", JSON.stringify(items) === JSON.stringify(["Feed info", "Copy mention", "Re-fetch posts", "Remove from list"]), items);
       document.querySelector<HTMLElement>(".sheet-scrim")?.click();
       await settle();
       return { items };
@@ -774,6 +774,19 @@ async function run() {
         const none = await heard("No missing posts found.");
         out.none = { none, opens: [...opens], said: saidNow() };
         check("K65: a Re-fetch that finds nothing new says 'No missing posts found.'", none && opens.length === 1, out.none);
+
+        // a feed whose controls are off (`Feed.unavailable`): the press says that reason and asks nothing (K65, 09:21Z)
+        const OFF = "office doesn't have feeds turned on.";
+        api.feeds = async () => (await realFeeds()).map((r) => (r.key === k ? { ...r, unavailable: OFF } : r));
+        deliver?.({ type: "feeds" }); await settle();
+        hear(); opens.length = 0;
+        await press("Re-fetch posts", "Re-fetch posts");
+        const offSaid = await heard(OFF);
+        await sleep(200);
+        out.off = { offSaid, opens: [...opens], said: saidNow() };
+        check("K65: on a feed whose controls are off, Re-fetch says that reason and asks nothing",
+          offSaid && opens.length === 0 && !saidNow().some((t) => t.startsWith("Re-fetching") || t.startsWith("No missing") || t.startsWith("Found")), out.off);
+        api.feeds = realFeeds; deliver?.({ type: "feeds" }); await settle();
         api.feedTimeline = realTl; api.feedOpen = realOpen;
 
         // Copy mention: the feed's @feed:<hub>/<slug> with "Mention copied"
