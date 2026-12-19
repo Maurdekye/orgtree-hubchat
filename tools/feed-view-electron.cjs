@@ -8,9 +8,11 @@ app.commandLine.appendSwitch('mute-audio');app.disableHardwareAcceleration();app
 app.on('window-all-closed',()=>{});
 const sessionOf=pid=>{try{return Number(execFileSync('powershell',['-NoProfile','-NonInteractive','-Command',`(Get-Process -Id ${pid}).SessionId`],{encoding:'utf8',windowsHide:true}).trim());}catch{return null;}};
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-const STEPS=['subscribed-header','posts','info-panel','info-subscribers','info-picture','info-picture-states','feed-menu','feed-link','open-from-list','open-from-newchat','open-from-chip','feed-open-reading','inspecting-header','divider','scroll-to-divider','jump','jump-to-the-end','show-skipped','left-the-list','taken-post-reads','discard-failed-post','typing-renders','create-pending','create-info-stays','pending-discard','header-buttons','header-pending','since-in-front','reopen-on-hub','stale','viewing','restart-restore'];
+const STEPS=['subscribed-header','posts','info-panel','info-subscribers','info-look','info-picture','info-picture-states','feed-menu','feed-link','open-from-list','open-from-newchat','open-from-chip','feed-open-reading','inspecting-header','divider','scroll-to-divider','jump','jump-to-the-end','show-skipped','left-the-list','taken-post-reads','discard-failed-post','typing-renders','create-pending','info-look-pending','create-info-stays','pending-discard','header-buttons','header-pending','since-in-front','reopen-on-hub','stale','viewing','restart-restore'];
 const SHOTS=new Set(['subscribed-header','inspecting-header','divider','jump']);
-const COUNT={desktop:85,android:83};
+const COUNT={desktop:88,android:87};
+// the whole Feed info, at the 352 px panel on desktop and 360 px wide on Android; closed again after the capture
+const INFO_SHOTS=new Set(['info-look','info-look-pending']);
 app.whenReady().then(async()=>{
  const s=session.defaultSession;
  s.setPermissionRequestHandler((_w,_p,cb)=>cb(false));s.setPermissionCheckHandler(()=>false);
@@ -25,8 +27,16 @@ app.whenReady().then(async()=>{
    await js(`(async()=>{const d=performance.now()+25000;while(!window.feedFixture){if(window.feedFixtureError)throw Error(window.feedFixtureError);if(performance.now()>d)throw Error('No fixture');await new Promise(r=>setTimeout(r,20));}})()`);
    const r={platform,actions:[]};
    for(const step of STEPS){
+    const look=INFO_SHOTS.has(step);
+    if(look){win.setSize(platform==='desktop'?1000:360,1800);await sleep(300);}
     let state;try{state=await js(`window.feedFixture.step(${JSON.stringify(step)})`);}catch(e){state={error:String(e)};}
     r.actions.push({step,state});
+    if(look){win.webContents.invalidate();await sleep(400);
+     const rect=platform==='desktop'?await js(`(()=>{const b=document.querySelector('.feed-info')?.getBoundingClientRect();return b?{x:Math.round(b.left),y:Math.round(b.top),width:Math.round(b.width),height:Math.round(b.height)}:null})()`):null;
+     const img=rect?await win.webContents.capturePage(rect):await win.webContents.capturePage();
+     fs.writeFileSync(path.join(out,`${red?'before':'after'}-${platform}-${step}.png`),img.toPNG());
+     try{await js('window.feedFixture.step("close-info")');}catch{}
+     win.setSize(platform==='desktop'?1000:390,720);await sleep(300);}
     if(SHOTS.has(step)){win.webContents.invalidate();await sleep(400);
      fs.writeFileSync(path.join(out,`${red?'before':'after'}-${platform}-${step}.png`),(await win.webContents.capturePage()).toPNG());}
    }

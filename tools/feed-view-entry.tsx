@@ -83,6 +83,42 @@ async function run() {
     if (platform !== "android") return;
     for (let i = 0; i < 4 && !document.querySelector(".fab"); i++) { document.querySelector<HTMLElement>('.appbar [aria-label="Back"]')?.click(); await settle(); }
   };
+  const badColour = () => {
+    const t = document.createElement("span"); t.style.color = "var(--bad)"; document.body.appendChild(t);
+    const c = getComputedStyle(t).color; t.remove(); return c;
+  };
+  const lookInfo = async (listed: boolean) => {
+    await openInfo();
+    if (listed) await until(() => !!document.querySelector(".feed-info .feed-subs .nc-row"), 3000);
+    await settle();
+    const tag = listed ? "info look" : "info look, a feed not created yet";
+    const btns = [...document.querySelectorAll<HTMLElement>(".feed-info .feed-acts button")];
+    const rects = btns.map((b) => { const r = b.getBoundingClientRect(); return { t: b.textContent, l: Math.round(r.left), r: Math.round(r.right), top: Math.round(r.top), b: Math.round(r.bottom) }; });
+    const remove = btns.find((b) => b.textContent === "Remove from list");
+    const bad = badColour(), removeColour = remove ? getComputedStyle(remove).color : null;
+    const width = window.innerWidth;
+    const out = { width, rects, bad, removeColour, labels: rects.map((r) => r.t) };
+    const wanted = listed ? ["Copy link", "Copy mention", "Remove from list"] : ["Copy link", "Copy mention"];
+    if (platform === "android") {
+      const quick = btns.length > 0 && btns.every((b) => !!b.parentElement?.classList.contains("quick"));
+      const apart = rects.every((x, i) => i === 0 || x.l >= rects[i - 1].r + 1) && rects.every((x) => x.l >= 0 && x.r <= width) && rects.every((x) => x.top === rects[0].top);
+      check(tag + ": Android: the actions are the contact info screen's quick buttons, in one row, apart and inside the screen", quick && apart && JSON.stringify(out.labels) === JSON.stringify(wanted), out);
+      if (listed) {
+        const parts = { hero: !!document.querySelector(".feed-info .hero"), secH: document.querySelectorAll(".feed-info .sec-h").length, li: document.querySelectorAll(".feed-info .li").length, desktopParts: document.querySelectorAll(".feed-info .info-sec, .feed-info .info-hero, .feed-info .addrbox").length };
+        check(tag + ": Android: the screen is built from the contact info screen's parts (hero, section headers, list rows), none of the desktop panel's", parts.hero && parts.secH >= 5 && parts.li >= 3 && parts.desktopParts === 0, parts);
+        check(tag + ": Android: Remove from list is marked as the destructive one (the --bad colour)", !!remove && removeColour === bad, out);
+      }
+    } else {
+      const rows = rects.every((x, i) => i === 0 || x.top >= rects[i - 1].b + 1) && rects.every((x) => x.l === rects[0].l);
+      check(tag + ": desktop: one action per row, left edges equal, no two touching", rects.length === wanted.length && rows && JSON.stringify(out.labels) === JSON.stringify(wanted), out);
+      if (listed) {
+        const sec = remove?.closest(".info-sec");
+        const alone = !!sec && sec.querySelectorAll("button").length === 1 && !sec.nextElementSibling;
+        check(tag + ": desktop: Remove from list sits alone in the last section in the danger colour, as Block does", alone && removeColour === bad && !!remove?.classList.contains("danger"), { ...out, alone });
+      }
+    }
+    return out;
+  };
   const closeInfo = async () => {
     const info = document.querySelector<HTMLElement>(".feed-info");
     if (info) (platform === "android" ? document.querySelector<HTMLElement>('.appbar [aria-label="Back"]') : info.querySelector<HTMLElement>('[aria-label="Close"]'))?.click();
@@ -155,6 +191,13 @@ async function run() {
       await settle();
       return { h, rows };
     },
+    // the info's actions laid out as the contact info's (the user 2026-12-19 "these buttons are styled poorly"; ruling of
+    // the coordinator: the contact info panel's style). Desktop: one per row, left edges equal, none touching, Remove from
+    // list alone in the danger colour. Android: the contact info screen's parts, the quick row for the actions. The
+    // runner sizes the window (the 352 px panel; Android 360 px wide), captures the whole info, then closes it
+    "info-look": async () => lookInfo(true),
+    "info-look-pending": async () => { await createFeed("look pending"); return lookInfo(false); },
+    "close-info": async () => { await closeInfo(); return { info: !!document.querySelector(".feed-info") }; },
     "info-subscribers": async () => {
       // the contract: the subscribers are read when the panel opens and when your own state on the feed changes, not on
       // every post, reaction or removal while it is open (one hub call each)
