@@ -596,7 +596,9 @@ export function mockFeeds(ctx: MockFeedsContext) {
         await wait(200);
         const meta = pictureMeta(f);
         const record = meta ? { ...meta, data: png("OH") } : null;
-        unlistedKept.set(key, { record, at: pictureAtOf(f) ?? pictureAt });
+        // kept at the later of the hub's time and the one asked with (as the core), so it isn't asked again
+        const hubAt = pictureAtOf(f);
+        unlistedKept.set(key, { record, at: hubAt && hubAt > pictureAt ? hubAt : pictureAt });
         return clone(record);
       }
       const meta = f && pictureMeta(f);
