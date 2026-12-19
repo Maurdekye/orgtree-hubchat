@@ -9,8 +9,8 @@ app.on('window-all-closed',()=>{});
 const sessionOf=pid=>{try{return Number(execFileSync('powershell',['-NoProfile','-NonInteractive','-Command',`(Get-Process -Id ${pid}).SessionId`],{encoding:'utf8',windowsHide:true}).trim());}catch{return null;}};
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const views=[
- {platform:'desktop',width:760,script:[['step','layout'],['shot','desktop-760'],['step','hover'],['shot','desktop-760-hover'],['step','unhover']]},
- {platform:'android',width:360,script:[['step','layout'],['shot','android-360'],['step','tap'],['shot','android-360-sheet'],['step','untap']]},
+ {platform:'desktop',width:760,script:[['step','layout'],['shot','desktop-760'],['step','hover'],['shot','desktop-760-hover'],['step','unhover'],['step','bottom'],['shot','desktop-760-bottom'],['step','unbottom']]},
+ {platform:'android',width:360,script:[['step','layout'],['shot','android-360'],['step','tap'],['shot','android-360-sheet'],['step','untap'],['step','back']]},
  {platform:'android',width:320,script:[['step','layout'],['shot','android-320']]},
 ];
 app.whenReady().then(async()=>{

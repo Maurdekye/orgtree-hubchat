@@ -69,12 +69,23 @@ async function run() {
       check(`${w}: ${c.username || c.org_name}: the name stays on one line`, nm.getBoundingClientRect().height <= lh * 1.5, { height: nm.getBoundingClientRect().height, lh }, c === LONG || c === FOUR);
       // the lead 2026-12-19 m39aa3d93096f: in the 352 px Feed info panel the fixed chips column left the name about 50 px
       const rs = getComputedStyle(r), tw = r.querySelector<HTMLElement>(".t")!.getBoundingClientRect().width, rw = r.clientWidth - parseFloat(rs.paddingLeft) - parseFloat(rs.paddingRight);
-      check(`${w}: ${c.username || c.org_name}: the name's column keeps at least 40% of the row`, tw >= rw * 0.4 - 0.5, { tw, rw }, w === "info" && c !== ONE);
+      check(`${w}: ${c.username || c.org_name}: the name's column keeps at least a quarter of the row`, tw >= rw * 0.25 - 0.5, { tw, rw }, w === "info" && c !== ONE);
     }
     const four = rowOf(w, FOUR);
     check(`${w}: a contact on 4 hubs shows its first chip and +3`, JSON.stringify(chipsOf(four)) === JSON.stringify(["maurdekye-net"]) && moreOf(four)?.textContent === "+3", { chips: chipsOf(four), more: moreOf(four)?.textContent }, true);
     check(`${w}: up to 2 hubs show every chip, no +N`, JSON.stringify(chipsOf(rowOf(w, TWO))) === JSON.stringify(["maurdekye-net", "primordial-hub"]) && !moreOf(rowOf(w, TWO)) && chipsOf(rowOf(w, ONE)).length === 1, { two: chipsOf(rowOf(w, TWO)), one: chipsOf(rowOf(w, ONE)) });
     const first = four.querySelector<HTMLElement>(".via .hubchip:not(.more)"), plus = moreOf(four);
+    // round 2 (the lead 2026-12-19 m74478cccbc6a): a folded row's first chip shows at least six characters of its hub
+    // name (or all of a shorter one); the name's column gives way and the name ends in an ellipsis
+    for (const c of [FOUR, LONG]) {
+      const hn = rowOf(w, c).querySelector<HTMLElement>(".via .hubchip:not(.more) .hn");
+      const cv = document.createElement("canvas").getContext("2d")!;
+      if (hn) cv.font = getComputedStyle(hn).font;
+      const need = hn ? Math.min(cv.measureText(hn.textContent!.slice(0, 6)).width, hn.scrollWidth) : Infinity;
+      check(`${w}: ${c.username || c.org_name}: the folded first chip shows at least 6 characters`, !!hn && hn.clientWidth >= need - 0.5, { shown: hn?.clientWidth, need }, w === "info");
+    }
+    const lnm = nameOf(rowOf(w, LONG))!;
+    check(`${w}: a long name ends in an ellipsis`, lnm.scrollWidth > lnm.clientWidth && getComputedStyle(lnm).textOverflow === "ellipsis", { sw: lnm.scrollWidth, cw: lnm.clientWidth });
     check(`${w}: +3 sits on its first chip's line`, !!first && !!plus && Math.abs(first.getBoundingClientRect().top - plus.getBoundingClientRect().top) < 3, { first: box(first)?.toJSON(), plus: box(plus)?.toJSON() }, true);
     const glyph = four.querySelector<HTMLElement>(".t1 .crow-kind"), t = four.querySelector<HTMLElement>(".t");
     check(`${w}: the kind glyph stays visible beside a cut name`, !!glyph && glyph.getBoundingClientRect().width > 0 && glyph.getBoundingClientRect().right <= t!.getBoundingClientRect().right + 0.5, { glyph: box(glyph)?.toJSON(), t: box(t)?.toJSON() });
@@ -111,6 +122,34 @@ async function run() {
       check("desktop: a click or Enter on +3 doesn't open the chat", opened.length === before && !!m, { opened }, true);
       m?.blur(); m?.dispatchEvent(new MouseEvent("mouseout", { bubbles: true, relatedTarget: document.body }));
       await sleep(100);
+      return null;
+    },
+    // desktop: for a row at the window's bottom the list opens upward and stays inside the window
+    bottom: async () => {
+      const aside = where("info"), four = rowOf("info", FOUR);
+      aside.style.marginTop = Math.max(0, innerHeight - four.getBoundingClientRect().bottom - 4) + "px";
+      await sleep(150);
+      const m = moreOf(four);
+      m?.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: document.body }));
+      await sleep(200);
+      const pop = document.querySelector<HTMLElement>(".hubs-pop")?.getBoundingClientRect();
+      check("desktop: for a row at the window's bottom the list lies inside the window", !!pop && pop.top >= 0 && pop.bottom <= innerHeight + 0.5 && pop.left >= 0 && pop.right <= innerWidth + 0.5, { pop: pop?.toJSON(), innerHeight, row: four.getBoundingClientRect().toJSON() }, true);
+      return pop?.toJSON() ?? null;
+    },
+    unbottom: async () => {
+      moreOf(rowOf("info", FOUR))?.dispatchEvent(new MouseEvent("mouseout", { bubbles: true, relatedTarget: document.body }));
+      where("info").style.marginTop = "";
+      await sleep(100);
+      return null;
+    },
+    // Android: Back closes the sheet and stays on the screen
+    back: async () => {
+      const m = moreOf(rowOf("phone", FOUR)), href = location.href;
+      m?.click(); await sleep(250);
+      const was = !!document.querySelector(".hubs-sheet");
+      history.back(); await sleep(400);
+      check("android: Back closes the sheet and stays on the screen", was && !document.querySelector(".hubs-sheet") && location.href === href && !!document.querySelector('[data-where="phone"]'), { was, open: !!document.querySelector(".hubs-sheet"), href: location.href }, true);
+      document.querySelector<HTMLElement>(".sheet-scrim")?.click(); await sleep(200);
       return null;
     },
     // Android: a tap on +N opens the list in a sheet; it opens nothing and toggles no Forward to pick
