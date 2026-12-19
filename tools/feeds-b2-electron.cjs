@@ -10,7 +10,7 @@ app.commandLine.appendSwitch('mute-audio');app.disableHardwareAcceleration();app
 app.on('window-all-closed',()=>{});
 const sessionOf=pid=>{try{return Number(execFileSync('powershell',['-NoProfile','-NonInteractive','-Command',`(Get-Process -Id ${pid}).SessionId`],{encoding:'utf8',windowsHide:true}).trim());}catch{return null;}};
 // [platform, view, extra query]
-const all=[['desktop','dir-pic',''],['android','dir-pic',''],['desktop','dir-pic-long','long=1'],['desktop','dir-pic-fail','fail=1'],['desktop','newchat-pic','q=Design'],['android','newchat-pic','q=Design'],['desktop','chip-unlisted',''],['android','chip-unlisted',''],['desktop','dir-feeds',''],['android','dir-feeds',''],['desktop','dir-nofeeds','onehub=1'],['desktop','dir-twin','twin=1'],['desktop','dir-unanswered','unanswered=1'],['desktop','dir-all',''],['desktop','chip',''],['desktop','chip-picture',''],['android','chip-picture',''],['desktop','chip-menu',''],['desktop','chip-pending','hold=1'],['desktop','chip-focus',''],['desktop','previews',''],['android','chip-tap',''],
+const all=[['desktop','dir-pic',''],['android','dir-pic',''],['desktop','dir-pic-long','long=1'],['desktop','dir-pic-fail','fail=1'],['desktop','newchat-pic','q=Design'],['android','newchat-pic','q=Design'],['desktop','chip-unlisted',''],['android','chip-unlisted',''],['desktop','composer-pic',''],['android','composer-pic',''],['desktop','dir-feeds',''],['android','dir-feeds',''],['desktop','dir-nofeeds','onehub=1'],['desktop','dir-twin','twin=1'],['desktop','dir-unanswered','unanswered=1'],['desktop','dir-all',''],['desktop','chip',''],['desktop','chip-picture',''],['android','chip-picture',''],['desktop','chip-menu',''],['desktop','chip-pending','hold=1'],['desktop','chip-focus',''],['desktop','previews',''],['android','chip-tap',''],
  ['desktop','list',''],['desktop','list-remove',''],['desktop','rows',''],['desktop','rail',''],['android','list',''],
  ['desktop','newchat',''],['desktop','newchat-taken','q=design'],['desktop','newchat-one','onehub=1'],['android','newchat',''],
  ['desktop','newchat-step',''],['desktop','newchat-step-one','onehub=1'],['android','newchat-step',''],['desktop','newchat-found','q=design'],['android','newchat-found','q=design'],
@@ -21,14 +21,23 @@ const DIRRED=["a Feeds chip follows the kinds, after Systems","Feeds lists the f
 // K68 (a feed that isn't in your list shows its picture): before it, such a feed never asks and shows its initials
 const K68RED={
   'desktop/dir-pic':["the Directory: a feed that isn't in your list shows its picture","asked once each, by the hub's picture_at","rows mounted again ask nothing more for pictures already shown"],
-  'desktop/dir-pic-long':["a long list asks only for the rows on screen","more as the list scrolls, and not the rows scrolled past unseen"],
+  'desktop/dir-pic-long':["a long list asks only for the rows on screen","more as the list scrolls, only for the rows on screen"],
   'desktop/dir-pic-fail':["a request that fails leaves the initials","it isn't repeated while the row stays mounted","it is tried again when the row is mounted anew"],
   'desktop/newchat-pic':["New chat: a found feed that isn't in your list shows its picture","asked once, by its picture_at"],
   'desktop/chip-unlisted':["a chip of a feed that isn't in your list shows its picture","a chip far up the timeline asks nothing","scrolled to, it asks once and shows its picture"],
 };
 K68RED['android/dir-pic']=K68RED['desktop/dir-pic'];K68RED['android/newchat-pic']=K68RED['desktop/newchat-pic'];K68RED['android/chip-unlisted']=K68RED['desktop/chip-unlisted'];
+// K68 round 2 (the lead, 18:17Z): the composer's mention list, the fourth surface. Predicted at cefd17c
+const K68MRED={
+  'desktop/composer-pic':["the mention list: a found feed that isn't in your list shows its picture","the mention list: asked once, by its picture_at","the mention list: typing on asks nothing more"],
+};
+K68MRED['android/composer-pic']=K68MRED['desktop/composer-pic'];
 const expectedRed={
  k68:K68RED,
+ k68m:K68MRED,
+ // the dwell, shown red with ON_SCREEN_MS = 0 on a commit that is on no branch (the rows seen in the middle ask, so
+ // the later asks aren't only the bottom's either)
+ dwell:{'desktop/dir-pic-long':["a row on screen for a moment (two frames) asks nothing","more as the list scrolls, only for the rows on screen"]},
  // the lead's round 2 on the Directory (mae773b875807): the header's total, narrowing at once, hub ids, a hub that
  // didn't answer. Predicted at 074b9b3
  dir2:{
@@ -230,7 +239,7 @@ const expectedRed={
   ],
  },
 };
-const shots={'desktop/dir-pic':'desktop-dir-pic','android/dir-pic':'android-dir-pic','desktop/dir-pic-long':'desktop-dir-pic-long','desktop/newchat-pic':'desktop-newchat-pic','android/newchat-pic':'android-newchat-pic','desktop/chip-unlisted':'desktop-chip-unlisted','android/chip-unlisted':'android-chip-unlisted','desktop/dir-feeds':'desktop-dir-feeds','android/dir-feeds':'android-dir-feeds','desktop/dir-all':'desktop-dir-all','desktop/chip':'desktop-chip','desktop/chip-picture':'desktop-chip-picture','android/chip-picture':'android-chip-picture','desktop/chip-focus':'desktop-chip-focus','desktop/previews':'desktop-previews','desktop/newchat-step':'desktop-newchat-step','desktop/newchat-step-one':'desktop-newchat-step-one','android/newchat-step':'android-newchat-step','desktop/newchat-found':'desktop-newchat-found','android/newchat-found':'android-newchat-found','desktop/chip-menu':'desktop-chip-menu','android/chip-tap':'android-chip-tap','desktop/list':'desktop-list','desktop/list-remove':'desktop-list-remove','desktop/rail':'desktop-rail','android/list':'android-list','desktop/newchat-one':'desktop-newchat-taken','android/newchat':'android-newchat','desktop/composer':'desktop-composer','android/composer':'android-composer'};
+const shots={'desktop/dir-pic':'desktop-dir-pic','android/dir-pic':'android-dir-pic','desktop/dir-pic-long':'desktop-dir-pic-long','desktop/newchat-pic':'desktop-newchat-pic','android/newchat-pic':'android-newchat-pic','desktop/chip-unlisted':'desktop-chip-unlisted','android/chip-unlisted':'android-chip-unlisted','desktop/composer-pic':'desktop-composer-pic','android/composer-pic':'android-composer-pic','desktop/dir-feeds':'desktop-dir-feeds','android/dir-feeds':'android-dir-feeds','desktop/dir-all':'desktop-dir-all','desktop/chip':'desktop-chip','desktop/chip-picture':'desktop-chip-picture','android/chip-picture':'android-chip-picture','desktop/chip-focus':'desktop-chip-focus','desktop/previews':'desktop-previews','desktop/newchat-step':'desktop-newchat-step','desktop/newchat-step-one':'desktop-newchat-step-one','android/newchat-step':'android-newchat-step','desktop/newchat-found':'desktop-newchat-found','android/newchat-found':'android-newchat-found','desktop/chip-menu':'desktop-chip-menu','android/chip-tap':'android-chip-tap','desktop/list':'desktop-list','desktop/list-remove':'desktop-list-remove','desktop/rail':'desktop-rail','android/list':'android-list','desktop/newchat-one':'desktop-newchat-taken','android/newchat':'android-newchat','desktop/composer':'desktop-composer','android/composer':'android-composer'};
 app.whenReady().then(async()=>{
  session.defaultSession.setPermissionRequestHandler((_w,_p,cb)=>cb(false));session.defaultSession.setPermissionCheckHandler(()=>false);
  session.defaultSession.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*']},(_,cb)=>cb({cancel:true}));

@@ -1,7 +1,7 @@
 // Mounted App, synthetic API only: Feeds B2 (Hubchat 1.9.0, Mail hub feeds; design rev 14 sections 5.1, 5.2, 5.4,
 // 5.5). No native calls, files or network; the feed calls are answered here, deterministically.
 // ?platform=desktop|android
-// ?view= desktop: dir-pic | dir-pic-long | dir-pic-fail | newchat-pic | chip-unlisted | dir-feeds | dir-nofeeds | dir-twin | dir-unanswered | dir-all | chip | chip-picture | chip-menu | chip-pending | chip-focus | previews | list | list-remove | rows | rail | newchat | newchat-taken | newchat-one | newchat-step | newchat-step-one | newchat-found | composer | pending ;
+// ?view= desktop: dir-pic | dir-pic-long | dir-pic-fail | newchat-pic | chip-unlisted | composer-pic | dir-feeds | dir-nofeeds | dir-twin | dir-unanswered | dir-all | chip | chip-picture | chip-menu | chip-pending | chip-focus | previews | list | list-remove | rows | rail | newchat | newchat-taken | newchat-one | newchat-step | newchat-step-one | newchat-found | composer | pending ;
 //   android: dir-pic | newchat-pic | chip-unlisted | dir-feeds | chip-tap | chip-picture | list | newchat | newchat-step | newchat-found | composer | pending
 import { createRoot } from "react-dom/client";
 import { ChatRows } from "../src/components/ChatList";
@@ -122,7 +122,9 @@ async function run() {
       }
       const all = [
         { key: DESIGN_FEED.key, hub: A, hub_id: HA, slug: "design", name: "Design", picture: null, listed: true, state: "subscribed", mention: DESIGN_FEED.mention },
-        { key: "#" + HA + "/design-review", hub: A, hub_id: HA, slug: "design-review", name: "Design review", picture: null, picture_at: view === "newchat-pic" ? T(5) : null, listed: false, state: "inspecting", mention: "@feed:96f6f426/design-review" },
+        { key: "#" + HA + "/design-review", hub: A, hub_id: HA, slug: "design-review", name: "Design review", picture: null, picture_at: view === "newchat-pic" || view === "composer-pic" ? T(5) : null, listed: false, state: "inspecting", mention: "@feed:96f6f426/design-review" },
+        // composer-pic: a found feed without a picture (picture_at null)
+        ...(view === "composer-pic" ? [{ key: "#" + HA + "/design-zines", hub: A, hub_id: HA, slug: "design-zines", name: "Design zines", picture: null, picture_at: null, listed: false, state: "inspecting", mention: "@feed:96f6f426/design-zines" }] : []),
       ];
       const qq = q.toLowerCase();
       return { hits: all.filter((h) => h.slug.startsWith(qq) || (h.name ?? "").toLowerCase().startsWith(qq)), unavailable: [] };
@@ -154,7 +156,7 @@ async function run() {
   await settled(2);
   const click = async (e: Element | null | undefined) => { (e as HTMLElement | null | undefined)?.click(); await settled(2); };
   const row = (name: string) => [...document.querySelectorAll(".crow")].find((e) => e.querySelector(".crow-name")?.textContent === name);
-  if (view.startsWith("chip") || view === "composer" || view === "previews") { await click(row("Pat")); await settled(4); } else await settled(4);
+  if (view.startsWith("chip") || view.startsWith("composer") || view === "previews") { await click(row("Pat")); await settled(4); } else await settled(4);
 
   const chip = (token: string, dir = "in") => document.querySelector<HTMLElement>(`.msg.${dir} .mtext a.fref[data-oref="${token}"]`);
   const shown = (a: HTMLElement | null) => { const n = a?.querySelector(".fname"); return n ? getComputedStyle(n, "::before").content : null; };
@@ -208,9 +210,14 @@ async function run() {
     const visible = () => { const s = scroller!.getBoundingClientRect(); return feedRows().filter((r) => { const b = r.getBoundingClientRect(); return b.bottom > Math.max(s.top, 0) && b.top < Math.min(s.bottom, innerHeight); }).map(slugOf); };
     const first = askedSlugs(), seen = visible();
     check("a long list asks only for the rows on screen", !!scroller && first.length > 0 && first.every((s) => seen.includes(s)) && !first.includes("feed-40"), { first, seen, rows: rows.length, scroller: !!scroller });
+    // the dwell (ON_SCREEN_MS): stop with feed-20 on screen for two animation frames, then go on to the bottom
+    const frame = () => new Promise<void>((r) => requestAnimationFrame(() => r()));
+    feedRows().find((r) => slugOf(r) === "feed-20")?.scrollIntoView({ block: "center" });
+    await frame(); const middle = visible(); await frame();
     scroller!.scrollTop = scroller!.scrollHeight; await settled(6);
     const later = askedSlugs(), bottom = visible();
-    check("more as the list scrolls, and not the rows scrolled past unseen", later.length > first.length && later.includes("feed-40") && later.slice(first.length).every((s) => bottom.includes(s)) && !later.includes("feed-20"), { later, bottom });
+    check("a row on screen for a moment (two frames) asks nothing", middle.includes("feed-20") && !bottom.includes("feed-20") && !later.includes("feed-20"), { middle, bottom, later });
+    check("more as the list scrolls, only for the rows on screen", later.length > first.length && later.includes("feed-40") && later.slice(first.length).every((s) => bottom.includes(s)), { later, bottom });
     scroller!.scrollTop = 0; await settled(4);
     check("never twice for the same picture_at", askedSlugs().length === new Set(askedSlugs()).size && askedSlugs().length === later.length, pics);
   } else if (view === "dir-pic-fail") {
@@ -536,6 +543,31 @@ async function run() {
     await settled(3);
     check("Open it, when the feed doesn't open after all, says why", calls.includes("openFeed:" + A + "/taken-name") && !calls.some((c) => c.startsWith("onOpenFeed:")) && JSON.stringify(toasts()) === JSON.stringify([UNAVAILABLE]), { calls, toasts: toasts() });
     // left open for the capture
+  }
+  if (view === "composer-pic") {
+    // K68, the fourth surface: the composer's mention list (the lead's round 2, 18:17Z)
+    const box = document.querySelector<HTMLTextAreaElement>(".composer textarea");
+    const type = async (text: string) => {
+      if (!box) return;
+      box.focus();
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, text);
+      box.setSelectionRange(text.length, text.length);
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+      box.dispatchEvent(new Event("select", { bubbles: true }));
+      box.dispatchEvent(new KeyboardEvent("keyup", { key: "End", bubbles: true }));
+      await settled(5);
+    };
+    const item = (k: string) => document.querySelector<HTMLElement>(`.mention-list .mention-item[data-mention-feed="${k}"]`);
+    const REVIEW = "#" + HA + "/design-review", ZINES = "#" + HA + "/design-zines";
+    await type("@feed:des"); await until(() => imgOf(item(REVIEW)));
+    check("the mention list: a found feed that isn't in your list shows its picture", imgOf(item(REVIEW))?.src.endsWith(unlistedPng), { pics, html: item(REVIEW)?.outerHTML });
+    check("the mention list: asked once, by its picture_at", JSON.stringify(pics.filter((p) => p.includes("@"))) === JSON.stringify(["pic:design-review@" + T(5)]), pics);
+    check("the mention list: a found feed whose picture_at is null asks nothing and shows its initials", !!item(ZINES) && !pics.some((p) => p.startsWith("pic:design-zines")) && !imgOf(item(ZINES)) && (item(ZINES)?.querySelector(".av")?.textContent ?? "") !== "", { pics, html: item(ZINES)?.outerHTML });
+    check("the mention list: a feed of your own is drawn as before (by its metadata, no time)", imgOf(item(DESIGN_FEED.key))?.src.endsWith(picPng) && !pics.some((p) => p.startsWith("pic:design@")), { pics, html: item(DESIGN_FEED.key)?.outerHTML });
+    const n = pics.length;
+    await type("@feed:desi"); await settled(6);
+    check("the mention list: typing on asks nothing more", pics.length === n && imgOf(item(REVIEW))?.src.endsWith(unlistedPng), pics);
+    window.feedsB2Zoom = ".mention-list .mention-item.feed";
   }
   if (view === "composer") {
     const box = document.querySelector<HTMLTextAreaElement>(".composer textarea");
