@@ -129,6 +129,19 @@ async function run() {
     if (!document.querySelector('aside.info[aria-label="Contact info"]')) document.querySelector<HTMLElement>('.conv-head [aria-label="Contact info"]')?.click();
     await until(() => !!document.querySelector('aside.info[aria-label="Contact info"]'), 3000);
   };
+  // nothing of the name's row runs over the buttons (its chips, say): the right edge every part of `.who` shows, clipped
+  // by any box that clips it, stays left of the header's first button
+  const hitsOwn = (h: HTMLElement | null | undefined) => {
+    const who = h?.querySelector<HTMLElement>(":scope > .who"), first = h?.querySelector<HTMLElement>(":scope > button");
+    if (!who || !first) return false;
+    const edge = first.getBoundingClientRect().left;
+    return [...who.querySelectorAll<HTMLElement>("*")].every((el) => {
+      if (getComputedStyle(el).visibility === "hidden") return true;
+      let right = el.getBoundingClientRect().right;
+      for (let a: HTMLElement | null = el.parentElement; a && a !== h; a = a.parentElement) if (getComputedStyle(a).overflowX !== "visible") right = Math.min(right, a.getBoundingClientRect().right);
+      return right <= edge + 0.5;
+    });
+  };
   const headNow = () => {
     const h = document.querySelector<HTMLElement>("section.conv .conv-head"), panel = document.querySelector<HTMLElement>("aside.info");
     const hb = h?.getBoundingClientRect(), pb = panel?.getBoundingClientRect();
@@ -138,7 +151,7 @@ async function run() {
       width: window.innerWidth, buttons: btns.length,
       avatar: shown(h?.querySelector(":scope > .conv-av")), label: shown(h?.querySelector(":scope > .head-lbl .head-lbl-t")),
       inside: !!hb && btns.length > 0 && btns.every((b) => b.left >= hb.left - 0.5 && b.right <= hb.right + 0.5),
-      apart: !!hb && !!pb && hb.right <= pb.left + 0.5,
+      apart: !!hb && !!pb && hb.right <= pb.left + 0.5, hits: hitsOwn(h),
     };
   };
   const headerFits = async (slug: string, what: string) => {
@@ -153,6 +166,8 @@ async function run() {
     const inside = !!head && btns.length >= 5 && btns.every((b) => b.l >= head.l && b.r <= head.r);
     const apart = !!head && !!panel && head.r <= panel.l;
     check("header at 960 px with the info panel open, " + what + ": every button lies inside the header and the header doesn't meet the panel", out.width === 960 && inside && apart, out);
+    const hits = hitsOwn(h);
+    check("header at 960 px, " + what + ": nothing of the name's row runs over the buttons", hits, out);
     const label = what === "subscribed" ? "Subscribed" : "Subscribe";
     check("header at 960 px, " + what + ": a Subscribe button that shows only its icon keeps its label in its title and aria-label", out.subLabel === label && out.subTitle === label, out);
     return out;
@@ -988,6 +1003,7 @@ async function run() {
       await openChat(MAYA_DM); await settle();
       const out = headNow();
       check("chat header at 900 px with Contact info open: every button lies inside the header and the header doesn't meet the panel", out.width === 900 && out.inside && out.apart && out.buttons >= 3, out);
+      check("chat header at 900 px: nothing of the name's row runs over the buttons", out.hits, out);
       return out;
     },
     "chat-header-default": async () => {

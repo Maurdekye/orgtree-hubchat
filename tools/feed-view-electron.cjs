@@ -10,7 +10,7 @@ const sessionOf=pid=>{try{return Number(execFileSync('powershell',['-NoProfile',
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const STEPS=['subscribed-header','posts','info-panel','info-subscribers','info-look','info-picture','info-picture-states','info-name','feed-menu','feed-link','open-from-list','open-from-newchat','open-from-chip','feed-open-reading','inspecting-header','divider','scroll-to-divider','jump','jump-to-the-end','show-skipped','left-the-list','taken-post-reads','discard-failed-post','typing-renders','create-pending','info-look-pending','create-info-stays','pending-discard','header-buttons','header-pending','header-narrow-sub','header-narrow-inspect','header-default','chat-header-narrow','chat-header-default','sweep-feed','sweep-chat','since-in-front','reopen-on-hub','stale','viewing','restart-restore'];
 const SHOTS=new Set(['subscribed-header','inspecting-header','divider','jump']);
-const COUNT={desktop:97,android:89};
+const COUNT={desktop:100,android:89};
 // the whole Feed info, at the 352 px panel on desktop and 360 px wide on Android; closed again after the capture
 const INFO_SHOTS=new Set(['info-look','info-look-pending']);
 // the feed header with the info panel open: at 960 px (subscribed, inspecting) and at the app's default 1180 px; desktop
@@ -38,7 +38,7 @@ app.whenReady().then(async()=>{
      try{await js(`window.feedFixture.step(${JSON.stringify(SWEEPS[step])})`);}catch(e){r.sweeps[step]={error:String(e)};continue;}
      const marks=[];let prev=null;
      for(let w=1400;w>=760;w-=10){win.setSize(w,720);await sleep(120);
-      const h=await js('window.feedFixture.head()');const k=[h.avatar,h.label,h.inside&&h.apart].join();
+      const h=await js('window.feedFixture.head()');const k=[h.avatar,h.label,h.inside&&h.apart&&h.hits].join();
       if(prev===null||k!==prev){marks.push({width:w,...h});win.webContents.invalidate();await sleep(300);
        fs.writeFileSync(path.join(out,`${red?'before':'after'}-${platform}-${step}-${w}.png`),(await win.webContents.capturePage()).toPNG());}
       prev=k;}
