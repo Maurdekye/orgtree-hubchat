@@ -326,6 +326,8 @@ export function mockFeeds(ctx: MockFeedsContext) {
       files: o.files.map((x) => ({ id: x.id ?? "", local_id: x.local_id, name: x.name, bytes: x.bytes, mime: x.mime ?? mimeOf(x.name), source: x.source, state: "uploaded" })),
       reactions: [], removed: false });
     f.read.add(seq); win(o.key).loaded.add(seq);
+    // K63: in a feed you only inspect, your own post counts as seen (as the core: its receipt, then the hub's mark)
+    if (!f.subscribed) { f.lastSeen = Math.max(f.lastSeen ?? 0, seq); f.inspectedAt = Math.max(f.inspectedAt ?? 0, now()); }
     outbox.splice(outbox.indexOf(o), 1);
     changed(o.key, true);
   };
