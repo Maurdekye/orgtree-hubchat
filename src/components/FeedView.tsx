@@ -443,7 +443,7 @@ export function FeedView({ feedKey: key, reading, onBack, onLeave, onOpenAddr, o
         <span className={"conv-av" + (fit >= 1 ? " head-off" : "")} onClick={onFeedInfo} title="Feed info">{avatar}</span>
         <div className="who" onClick={onFeedInfo} title="Feed info">
           <div className="n1"><span className="name">{title}</span>{f?.name ? <span className="slug">#{f.slug}</span> : null}<span className="chip k-feed">Feed</span></div>
-          <div className="n2" ref={line}><span className="ptext">{status}</span>{hubLabel ? <><span className={"sep" + gone(parts.hub)} /><span className="chip hubchip" title={"Posts go through hub " + hubLabel}>via {hubLabel}</span></> : null}</div>
+          <div className="n2" ref={line}><span className="ptext no-dot">{status}</span>{hubLabel ? <><span className={"sep" + gone(parts.hub)} /><span className="chip hubchip" title={"Posts go through hub " + hubLabel}>via {hubLabel}</span></> : null}</div>
         </div>
         {subBtn}
         {/* K65: the chat header's row after Subscribe, with its class, icons and order; which buttons follows the menu's
