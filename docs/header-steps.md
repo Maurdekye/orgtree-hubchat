@@ -18,11 +18,12 @@ Rules for changing the desktop conversation header (`.conv-head`): the chat/DM a
   [decided: user 2026-12-19 14:38:07Z m10a85214f92f "Fix both the same way"; lead's option 1; verified:
   headfit.ts, useHeadFit.ts; tests: tools/head-fit.test.ts, feed-view-entry.tsx header-narrow-*, header-default,
   chat-header-*]
-- 2026-12-19: In the name row the name comes first. The row (`.n1`) wraps inside one line's height (23 px) with
+- 2026-12-19: In the name row the name comes first. The row (`.n1`) wraps inside one line's height (given below) with
   `overflow: hidden`: a flex line breaks before anything shrinks, so a chip or the feed's slug that doesn't fit drops out
   of sight whole, the last in the row first, and the name ends in an ellipsis only when it stands alone. The status
   line (`.n2`) gives way in whole parts in both headers (`src/lib/useLineParts.ts`, moved out of `Conversation.tsx`):
-  the hub chip goes whole with its dot (`.n2-off`), then the chat header's address; a dot never ends the line.
+  a part goes whole with its dot (`.n2-off`): first the chat header's address, once it has shortened to 40 px
+  (`ADDR_MIN`), then the hub chip; a dot never ends the line.
   Measured with the panel open: the feed at 1120 px shows "Shop app" whole and drops #shop-app, the Feed chip and the
   hub chip; at 1070 px (step 2) it shows "Shop app" whole beside Subscribed's icon; the chat at 990 px shows
   "Maya Lin" whole and drops the Person chip. In a thread header the thread's name comes before
@@ -30,7 +31,9 @@ Rules for changing the desktop conversation header (`.conv-head`): the chat/DM a
   and about six characters with the ellipsis) and leaves whole, then the name's ellipsis. The kind chip (and the
   thread's status with it) is off by measure (`useKindPart` in `src/lib/useLineParts.ts`, `.n1-off`, still measured)
   when the name at its full width, the kind chip and the thread chip's floor don't fit the row; the rest gives way
-  by the row's wrap. A DM's and a feed's rows keep their order. The row is as high as its line while nothing wraps
+  by the row's wrap. So the thread chip never leaves while the kind chip is in, but it may shorten beside it,
+  and it is whole again once the kind chip is off (accepted at the lead's review of round 4). A DM's and a
+  feed's rows keep their order. The row is as high as its line while nothing wraps
   (`max-height: 33px`, so the header is pixel for pixel as before) and at most 25 px of line with 4 px around it
   inside the clip, so the chip's hover background and its focus ring (2 px at 2 px) show whole. Measured with
   Contact info open, "auth-fix-review": all whole at 1280 px; the chip shortened from 1270 px; the kind chip off from
