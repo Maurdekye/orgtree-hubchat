@@ -1752,3 +1752,51 @@ async fn k63_a_refused_own_post_marks_nothing() {
     assert_eq!(k63_row(&e), (None, Some("2026-12-17T09:00:00Z".to_owned())), "the row as it was");
     e.shutdown();
 }
+
+/// K63, review addition 1 (lead m952e3ef40ee7): in a feed that exists and is
+/// only inspected, the window hears of the taken post before the own post's
+/// mark is answered (a mark may take up to 30 s): when the `mark_read`
+/// request reaches the hub, the capture already holds a `Feed` event for the
+/// key after the receipt's `Feeds`.
+#[tokio::test]
+async fn k63_the_window_hears_of_a_taken_post_before_its_mark_is_answered() {
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    let me = Identity::generate("alice").unwrap();
+    store.set_meta("identity.address", &me.address()).unwrap();
+    let cap = Arc::new(Capture(Mutex::new(Vec::new()), tempfile::tempdir().unwrap()));
+    let e = Engine::new(store.clone(), me, Profile::default(), cap.clone());
+    let (mark_in, mark_go) = (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Notify::new()));
+    let (base, hub) = fake_hub(vec![
+        Answer::Json(200, receipt(false)),
+        Answer::Gated(mark_in.clone(), mark_go.clone(), Box::new(Answer::Json(200, k63_marked()))),
+    ])
+    .await;
+    let client = attach(&e, base);
+    let url = client.address().to_string();
+    let f: HubFeed = serde_json::from_value(json!({ "id": "build", "name": "Build updates",
+        "state": { "mode": "off", "listed": true, "rev": "1", "read_rev": "0", "last_inspected_at": "2026-12-17T09:00:00Z", "last_seen_post": null } }))
+    .unwrap();
+    store.hear_feed(&url, HUB_ID, &f).unwrap();
+    e.feed_send(post("c1", "Ready")).await.unwrap();
+    cap.0.lock().unwrap().clear();
+    let watch = async {
+        tokio::time::timeout(std::time::Duration::from_secs(2), mark_in.notified()).await.expect("the own post's mark goes");
+        {
+            let evs = cap.0.lock().unwrap();
+            let feeds_at = evs.iter().rposition(|ev| matches!(ev, Event::Feeds)).expect("the receipt's Feeds event");
+            assert!(
+                evs[feeds_at..].iter().any(|ev| matches!(ev, Event::Feed { key: k, .. } if *k == key())),
+                "the window heard of the taken post before the mark's answer: {:?}",
+                evs.iter().map(|ev| format!("{ev:?}").chars().take(40).collect::<String>()).collect::<Vec<_>>()
+            );
+        }
+        mark_go.notify_one();
+    };
+    let (sent, ()) = tokio::join!(e.send_feed_post("c1", (url, client, 0)), watch);
+    sent.unwrap();
+    let seen = heard(hub, 2).await;
+    let lines: Vec<String> = seen.iter().map(|x| path_of(&x.0)).collect();
+    assert_eq!(lines, ["POST /api/feeds/send", "POST /api/feeds/mark_read"]);
+    assert!(store.owed_feed_marks(HUB_ID, "build", 100).unwrap().is_empty());
+    e.shutdown();
+}
