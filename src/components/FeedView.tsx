@@ -435,7 +435,7 @@ export function FeedView({ feedKey: key, reading, onBack, onLeave, onOpenAddr, o
         {subBtn}
         {/* K65: the chat header's row after Subscribe, with its class, icons and order; which buttons follows the menu's
             one rule (feedHeaderShape). Copy mention and Remove from list are the list menu's own entries */}
-        {!f ? null : feedHeaderShape(f).map((b) => b === "refetch" ? <button key={b} className="icon-btn" onClick={() => void refetchFeed(key, hubLabel)} title={FEED_REFETCH_LABEL} aria-label={FEED_REFETCH_LABEL}><Icon name="history" /></button>
+        {!f ? null : feedHeaderShape(f).map((b) => b === "refetch" ? <button key={b} className="icon-btn" onClick={() => void refetchFeed(key, hubLabel, f)} title={FEED_REFETCH_LABEL} aria-label={FEED_REFETCH_LABEL}><Icon name="history" /></button>
           : b === "mention" ? <button key={b} className="icon-btn" onClick={() => feedCopyMentionEntry(f).run()} title="Copy mention" aria-label="Copy mention"><Icon name="copy" /></button>
           : b === "remove" ? <button key={b} className="icon-btn" onClick={() => feedRemoveEntry(f).run()} title="Remove from list" aria-label="Remove from list"><Icon name="close" /></button>
           : <button key={b} className={"icon-btn" + (infoOn ? " on" : "")} onClick={onFeedInfo} title="Feed info (Ctrl+I)" aria-label="Feed info" aria-pressed={!!infoOn}><Icon name="info" /></button>)}

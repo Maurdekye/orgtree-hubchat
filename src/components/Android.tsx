@@ -153,15 +153,18 @@ function MsgInfoScreen({ id, peer, back, onShowReply }: { id: string; peer: stri
   );
 }
 
-/** An open feed's ⋮ menu (Feeds B3): Feed info, Re-fetch posts (K65: only here, where the feed's window is open), then
- *  the header entries of the list's feed menu (Copy mention, Remove from list), on the chat menu's sheet. */
+/** An open feed's ⋮ menu (Feeds B3): Feed info, then the header entries of the list's feed menu (Copy mention, Remove
+ *  from list) with Re-fetch posts between them (K65: only here, where the feed's window is open; the order of Android's
+ *  chat menu, 09:21Z), on the chat menu's sheet. */
 export function FeedMenu({ feedKey, onInfo, onClose }: { feedKey: string; onInfo: () => void; onClose: () => void }) {
   const f = useFeedRow(feedKey);
   const hubs = useSnap().state?.hubs || [];
   // the list's feed menu without Open (one rule, feedMenuShape): a feed not created yet has no Remove from list (K60);
   // Re-fetch as the desktop header has it (feedHeaderShape: not for a feed not created yet, nor one that is gone)
-  const refetch: MenuItem[] = f && feedHeaderShape(f).includes("refetch") ? [{ label: FEED_REFETCH_LABEL, icon: "history", run: () => void refetchFeed(f.key, hubName(hubs, f.hub)) }] : [];
-  const acts = !f ? [] : [...refetch, ...feedMenuEntries(f).filter((e): e is MenuItem => e !== "sep")];
+  const refetch: MenuItem[] = f && feedHeaderShape(f).includes("refetch") ? [{ label: FEED_REFETCH_LABEL, icon: "history", run: () => void refetchFeed(f.key, hubName(hubs, f.hub), f) }] : [];
+  // Re-fetch goes where the list's menu has its separator, before Remove from list (a feed with Re-fetch exists, so
+  // its menu has one)
+  const acts = !f ? [] : feedMenuEntries(f).flatMap((e): MenuItem[] => (e === "sep" ? refetch : [e]));
   return (
     <>
       <div className="sheet-scrim" onClick={onClose} />
