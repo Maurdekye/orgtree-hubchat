@@ -121,6 +121,8 @@ async function run() {
   };
   // the open conversation's header beside its info panel: whether its parts show, and whether it fits
   const MAYA_DM = "maya.e71f2b";
+  // the thread header's widths with Contact info open (measured by the runner's sweep-thread)
+  const W_THREAD_FITS = 1300, W_THREAD_SHORT = 1260, W_THREAD_GONE = 1200;
   const openChat = async (peer: string) => {
     sessionStorage.setItem("hubchat.refresh-state", JSON.stringify({ [JSON.stringify(["desktop", me, undefined])]: { chat: peer, filter: "all", q: "" } }));
     root.unmount(); root = createRoot(document.getElementById("root")!); root.render(<App />);
@@ -151,7 +153,7 @@ async function run() {
       width: window.innerWidth, buttons: btns.length,
       avatar: shown(h?.querySelector(":scope > .conv-av")), label: shown(h?.querySelector(":scope > .head-lbl .head-lbl-t")),
       inside: !!hb && btns.length > 0 && btns.every((b) => b.left >= hb.left - 0.5 && b.right <= hb.right + 0.5),
-      apart: !!hb && !!pb && hb.right <= pb.left + 0.5, hits: hitsOwn(h),
+      apart: !!hb && !!pb && hb.right <= pb.left + 0.5, hits: hitsOwn(h), row: rowNow().row,
     };
   };
   // a header's name row and status line (the lead's round 2): the name keeps its room, the chips and the slug give way
@@ -175,19 +177,67 @@ async function run() {
     const nameFull = !!name && name.scrollWidth <= name.clientWidth + 0.5;
     const alone = a.filter((p) => p.state === "in").length === 1;
     const lastIn = b.filter((p) => p.state === "in").at(-1);
+    // a thread header's chip (`.tname`) and its status (`.crow-tstat`)
+    const tc = n1?.querySelector<HTMLElement>(":scope > .tname"), tEll = tc?.querySelector<HTMLElement>(".ell");
+    const tPart = tc ? a[[...n1!.children].filter((el) => getComputedStyle(el).visibility !== "hidden").indexOf(tc)] : undefined;
+    const tchip = tc ? { state: tPart?.state ?? "hidden", w: Math.round(tc.getBoundingClientRect().width), h: +tc.getBoundingClientRect().height.toFixed(1), full: !!tEll && tEll.scrollWidth <= tEll.clientWidth + 0.5, text: tEll?.textContent ?? "" } : null;
+    const tstat = a.find((p) => p.cls.split(" ").includes("crow-tstat"))?.state ?? null;
     return {
+      tchip, tstat, row: tchip ? tchip.state + (tchip.full ? "-full" : "-short") + "/" + (tstat ?? "-") : "",
       width: window.innerWidth, name: name?.textContent ?? null, nameW: name?.clientWidth ?? 0, nameFull, n1: a, n2: b,
       nameFirst: !!name && a[0]?.cls.split(" ").includes("name") && a[0].state === "in" && (nameFull || alone),
       whole: [...a, ...b].every((p) => p.state !== "partly") && !(lastIn && lastIn.cls.split(" ").includes("sep")),
     };
   };
-  const headRow = async (what: "feed" | "chat", w: number) => {
+  let sweepNow = "";
+  const reopened: Record<string, { width: number; before: boolean[]; after: boolean[]; panel: boolean }[]> = {};
+  const headRow = async (what: "feed" | "chat" | "thread", w: number, want?: "fits" | "short" | "gone") => {
     if (platform === "android") return { skipped: "android" };
-    if (what === "feed") { await open("shop-app"); await openInfo(); } else await openChat(MAYA_DM);
+    if (what === "feed") { await open("shop-app"); await openInfo(); } else if (what === "thread") await openThread(); else await openChat(MAYA_DM);
     await settle();
     const out = rowNow();
+    const t = out.tchip;
+    if (want === "fits") check("thread header at " + w + " px: the whole row fits, the thread chip whole and inside its row (its hover background too)", out.width === w && !!t && t.state === "in" && t.full && out.tstat !== "out" && out.tstat !== "partly", out);
+    if (want === "short") check("thread header at " + w + " px: the thread chip has shortened (its own ellipsis) before it goes, no narrower than its mark and about six characters; the status has gone first", out.width === w && !!t && t.state === "in" && !t.full && t.w >= THREAD_CHIP_MIN - 0.5 && out.tstat !== "in", out);
+    if (want === "gone") check("thread header at " + w + " px: the thread chip has left whole, after the status and before the kind chip", out.width === w && !!t && t.state === "out" && out.tstat !== "in" && out.n1.filter((p) => p.state === "in").length >= 2, out);
     check(what + " header at " + w + " px with the info panel open: the name comes first (whole, or alone in its row and ending in an ellipsis)", out.width === w && out.nameFirst, out);
     check(what + " header at " + w + " px: no chip, slug or dot is partly inside its row, and no dot ends the status line", out.width === w && out.whole, out);
+    return out;
+  };
+  // a thread of Maya's (the mock makes it on the office hub), with a name long enough to shorten
+  const THREAD = "auth-fix-review";
+  // the thread chip's floor: its mark (20 px), the gap, about six characters and the ellipsis, its padding
+  const THREAD_CHIP_MIN = 80;
+  const openThread = async () => {
+    try { await api.createThread(MAYA_DM, THREAD); } catch { /* made by an earlier step */ }
+    await openChat(MAYA_DM + "/" + THREAD);
+  };
+  // the thread chip focused by the keyboard: its focus ring shows whole (no box that clips it cuts it)
+  const threadFocus = async (w: number) => {
+    if (platform === "android") return { skipped: "android" };
+    await openThread(); await settle();
+    document.querySelector<HTMLElement>("section.conv .conv-head .n1 > .tname-btn")?.focus();
+    await settle();
+    return { width: window.innerWidth };
+  };
+  // after the runner forced :focus-visible on the chip over CDP (an offscreen window's keys don't count as the keyboard)
+  const threadFocusCheck = async (w: number) => {
+    if (platform === "android") return { skipped: "android" };
+    await settle();
+    const chip = document.querySelector<HTMLElement>("section.conv .conv-head .n1 > .tname-btn");
+    const cs = chip ? getComputedStyle(chip) : null;
+    const ring = cs && cs.outlineStyle !== "none" ? (parseFloat(cs.outlineWidth) || 0) + (parseFloat(cs.outlineOffset) || 0) : 0;
+    const b = chip?.getBoundingClientRect();
+    const box = b ? { l: b.left - Math.max(ring, 0), r: b.right + Math.max(ring, 0), t: b.top - Math.max(ring, 0), bt: b.bottom + Math.max(ring, 0) } : null;
+    const cuts: string[] = [];
+    if (chip && box) for (let a: HTMLElement | null = chip.parentElement; a && !a.classList.contains("conv-head"); a = a.parentElement) {
+      const st = getComputedStyle(a);
+      if (st.overflowX === "visible" && st.overflowY === "visible") continue;
+      const r = a.getBoundingClientRect();
+      if (box.l < r.left - 0.5 || box.r > r.right + 0.5 || box.t < r.top - 0.5 || box.bt > r.bottom + 0.5) cuts.push(a.className);
+    }
+    const out = { width: window.innerWidth, focused: !!chip && document.activeElement === chip, focusVisible: !!chip?.matches(":focus-visible"), ring, cuts };
+    check("thread header at " + w + " px: the thread chip with keyboard focus (:focus-visible, forced over CDP) shows its focus ring whole", out.width === w && out.focused && ring > 0 && cuts.length === 0, out);
     return out;
   };
   const headerFits = async (slug: string, what: string) => {
@@ -292,8 +342,27 @@ async function run() {
       return { info: !!document.querySelector("aside.info, .feed-info") };
     },
     // the width sweep (the runner's sweep-feed / sweep-chat): a subscribed feed with Feed info, a DM with Contact info
-    "prep-feed": async () => { await open("shop-app"); await openInfo(); await settle(); return headNow(); },
-    "prep-chat": async () => { await openChat(MAYA_DM); await settle(); return headNow(); },
+    "prep-feed": async () => { sweepNow = "feed"; await open("shop-app"); await openInfo(); await settle(); return headNow(); },
+    "prep-chat": async () => { sweepNow = "chat"; await openChat(MAYA_DM); await settle(); return headNow(); },
+    "prep-thread": async () => { sweepNow = "thread"; await openThread(); await settle(); return headNow(); },
+    // at each width of a sweep: close the info panel and open it again; the step must be the one the narrowing gave
+    "reopen-info": async () => {
+      const before = headNow();
+      const btn = () => document.querySelector<HTMLElement>("section.conv .conv-head > button[aria-pressed]");
+      const frames = async () => { for (let i = 0; i < 4; i++) await frame(); };
+      btn()?.click(); await frames(); btn()?.click(); await frames();
+      const after = headNow();
+      (reopened[sweepNow] ??= []).push({ width: before.width, before: [before.avatar, before.label], after: [after.avatar, after.label], panel: after.apart });
+      return after;
+    },
+    "sweep-reopen-verdict": async () => {
+      if (platform === "android") return { skipped: "android" };
+      for (const k of ["feed", "chat", "thread"]) {
+        const log = reopened[k] ?? [], off = log.filter((x) => x.before.join() !== x.after.join() || !x.panel);
+        check(k + " header sweep: at every width, closing and opening the info panel again gives the step the narrowing gave", log.length >= 60 && off.length === 0, { widths: log.length, off });
+      }
+      return reopened;
+    },
     "info-subscribers": async () => {
       // the contract: the subscribers are read when the panel opens and when your own state on the feed changes, not on
       // every post, reaction or removal while it is open (one hub call each)
@@ -1029,6 +1098,11 @@ async function run() {
       const shown = (el: Element | null | undefined) => !!el && getComputedStyle(el).visibility !== "hidden" && getComputedStyle(el).position !== "absolute" && (el as HTMLElement).offsetWidth > 0;
       const out = { width: window.innerWidth, label: label?.textContent ?? null, labelShown: shown(label), avatar: shown(h?.querySelector(".conv-av")) };
       check("header at the default 1180 px with the info panel open: nothing gives way (the avatar and Subscribed's label show)", out.width === 1180 && out.label === "Subscribed" && out.labelShown && out.avatar, out);
+      // a feed has no presence: its status text starts at the name's left edge, with no empty dot slot (round 2, B)
+      const nl = h?.querySelector(".n1 > .name")?.getBoundingClientRect().left ?? NaN, pt = h?.querySelector(".n2 > .ptext");
+      const tl = pt ? (() => { const rg = document.createRange(); rg.selectNodeContents(pt); return rg.getBoundingClientRect().left; })() : NaN;
+      const slot = pt ? getComputedStyle(pt, "::before").content : null;
+      check("feed header: the status text starts at the name's left edge (no empty presence slot)", Math.abs(tl - nl) <= 0.5 && (slot === "none" || slot === "normal"), { nameLeft: nl, textLeft: tl, slot });
       return out;
     },
     // the chat/DM header takes the same steps (the user 2026-12-19 "Fix both the same way"); it has no labelled button,
@@ -1053,8 +1127,23 @@ async function run() {
     // "#shop-app" without its name and "Subscribed •"; at 1070 its Feed chip was cut to "Fe" and the hub chip to "v";
     // the chat at 990 px showed one letter of the name beside a whole Person chip
     "head-row-feed-1120": async () => headRow("feed", 1120),
-    "head-row-feed-1070": async () => headRow("feed", 1070),
+    "head-row-feed-1070": async () => {
+      const out = await headRow("feed", 1070);
+      if (platform === "android") return out;
+      // opened fresh (the feed, then its panel) the header takes the step the width gives, as when the window narrows
+      // to it: 1070 px is step 2 (the avatar hidden, Subscribed its icon alone) with the name whole
+      const h = headNow(), r = rowNow();
+      check("feed header at 1070 px, the panel opened fresh: the step the width gives (avatar hidden, Subscribed only its icon) and the name whole", h.width === 1070 && !h.avatar && !h.label && r.nameFull, { ...h, nameW: r.nameW, nameFull: r.nameFull });
+      return out;
+    },
     "head-row-chat-990": async () => headRow("chat", 990),
+    // a thread header (the lead's round 2, points 1 and 2): the chip shortens before it goes, the status first; the chip
+    // (24.3 px: 14 px at 1.45 and its padding) and its focus ring are not cut by the row
+    "head-row-thread-fits": async () => headRow("thread", W_THREAD_FITS, "fits"),
+    "head-row-thread-short": async () => headRow("thread", W_THREAD_SHORT, "short"),
+    "head-row-thread-gone": async () => headRow("thread", W_THREAD_GONE, "gone"),
+    "head-row-thread-focus": async () => threadFocus(W_THREAD_FITS),
+    "head-row-thread-focus-check": async () => threadFocusCheck(W_THREAD_FITS),
     "header-pending": async () => {
       // K65: a feed that isn't created yet has Copy mention and info only (nothing to fetch or to remove); on Android its
       // ⋮ menu has Feed info and Copy mention

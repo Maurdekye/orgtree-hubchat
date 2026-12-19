@@ -8,16 +8,16 @@ app.commandLine.appendSwitch('mute-audio');app.disableHardwareAcceleration();app
 app.on('window-all-closed',()=>{});
 const sessionOf=pid=>{try{return Number(execFileSync('powershell',['-NoProfile','-NonInteractive','-Command',`(Get-Process -Id ${pid}).SessionId`],{encoding:'utf8',windowsHide:true}).trim());}catch{return null;}};
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-const STEPS=['subscribed-header','posts','info-panel','info-subscribers','info-look','info-picture','info-picture-states','info-name','feed-menu','feed-link','open-from-list','open-from-newchat','open-from-chip','feed-open-reading','inspecting-header','divider','scroll-to-divider','jump','jump-to-the-end','show-skipped','left-the-list','taken-post-reads','discard-failed-post','typing-renders','create-pending','info-look-pending','create-info-stays','pending-discard','header-buttons','header-pending','header-narrow-sub','header-narrow-inspect','header-default','chat-header-narrow','chat-header-default','head-row-feed-1120','head-row-feed-1070','head-row-chat-990','sweep-feed','sweep-chat','since-in-front','reopen-on-hub','stale','viewing','restart-restore'];
+const STEPS=['subscribed-header','posts','info-panel','info-subscribers','info-look','info-picture','info-picture-states','info-name','feed-menu','feed-link','open-from-list','open-from-newchat','open-from-chip','feed-open-reading','inspecting-header','divider','scroll-to-divider','jump','jump-to-the-end','show-skipped','left-the-list','taken-post-reads','discard-failed-post','typing-renders','create-pending','info-look-pending','create-info-stays','pending-discard','header-buttons','header-pending','header-narrow-sub','header-narrow-inspect','header-default','chat-header-narrow','chat-header-default','head-row-feed-1120','head-row-feed-1070','head-row-chat-990','head-row-thread-fits','head-row-thread-short','head-row-thread-gone','head-row-thread-focus','sweep-feed','sweep-chat','sweep-thread','sweep-reopen-verdict','since-in-front','reopen-on-hub','stale','viewing','restart-restore'];
 const SHOTS=new Set(['subscribed-header','inspecting-header','divider','jump']);
-const COUNT={desktop:106,android:89};
+const COUNT={desktop:121,android:89};
 // the whole Feed info, at the 352 px panel on desktop and 360 px wide on Android; closed again after the capture
 const INFO_SHOTS=new Set(['info-look','info-look-pending']);
 // the feed header with the info panel open: at 960 px (subscribed, inspecting) and at the app's default 1180 px; desktop
-const HEAD_SHOTS={'header-narrow-sub':[960,720],'header-narrow-inspect':[960,720],'header-default':[1180,760],'chat-header-narrow':[900,720],'chat-header-default':[1180,760],'head-row-feed-1120':[1120,720],'head-row-feed-1070':[1070,720],'head-row-chat-990':[990,720]};
+const HEAD_SHOTS={'header-narrow-sub':[960,720],'header-narrow-inspect':[960,720],'header-default':[1180,760],'chat-header-narrow':[900,720],'chat-header-default':[1180,760],'head-row-feed-1120':[1120,720],'head-row-feed-1070':[1070,720],'head-row-chat-990':[990,720],'head-row-thread-fits':[1300,720],'head-row-thread-short':[1260,720],'head-row-thread-gone':[1200,720],'head-row-thread-focus':[1300,720]};
 // the width sweep, desktop: the header beside its panel from 1400 px down to the window's minimum 760, 10 px a step;
 // a capture where a step begins (avatar hidden, label hidden) and at the first width that no longer fits
-const SWEEPS={'sweep-feed':'prep-feed','sweep-chat':'prep-chat'};
+const SWEEPS={'sweep-feed':'prep-feed','sweep-chat':'prep-chat','sweep-thread':'prep-thread'};
 app.whenReady().then(async()=>{
  const s=session.defaultSession;
  s.setPermissionRequestHandler((_w,_p,cb)=>cb(false));s.setPermissionCheckHandler(()=>false);
@@ -38,16 +38,28 @@ app.whenReady().then(async()=>{
      try{await js(`window.feedFixture.step(${JSON.stringify(SWEEPS[step])})`);}catch(e){r.sweeps[step]={error:String(e)};continue;}
      const marks=[];let prev=null;
      for(let w=1400;w>=760;w-=10){win.setSize(w,720);await sleep(120);
-      const h=await js('window.feedFixture.head()');const k=[h.avatar,h.label,h.inside&&h.apart&&h.hits].join();
+      const h=await js('window.feedFixture.head()');const k=[h.avatar,h.label,h.inside&&h.apart&&h.hits,h.row].join();
       if(prev===null||k!==prev){marks.push({width:w,...h});win.webContents.invalidate();await sleep(300);
        fs.writeFileSync(path.join(out,`${red?'before':'after'}-${platform}-${step}-${w}.png`),(await win.webContents.capturePage()).toPNG());}
-      prev=k;}
+      prev=k;
+      try{await js('window.feedFixture.step("reopen-info")');}catch{}}
      r.sweeps[step]=marks;
      try{await js('window.feedFixture.step("close-info")');}catch{}
      win.setSize(1000,720);await sleep(300);continue;}
     const look=INFO_SHOTS.has(step)||(platform==='desktop'&&!!HEAD_SHOTS[step]);
     if(look){const z=HEAD_SHOTS[step]??[platform==='desktop'?1000:360,1800];win.setSize(z[0],z[1]);await sleep(300);}
     let state;try{state=await js(`window.feedFixture.step(${JSON.stringify(step)})`);}catch(e){state={error:String(e)};}
+    // the thread chip with keyboard focus: an offscreen window's key presses don't make Chromium's focus the keyboard's,
+    // so the chip (focused by the step) gets :focus-visible forced over CDP, to this window only; then the check and
+    // the capture
+    if(step==='head-row-thread-focus'&&platform==='desktop'){const dbg=win.webContents.debugger;let forced=null;
+     try{dbg.attach('1.3');const {root}=await dbg.sendCommand('DOM.getDocument',{depth:-1});
+      const {nodeId}=await dbg.sendCommand('DOM.querySelector',{nodeId:root.nodeId,selector:'section.conv .conv-head .n1 > .tname-btn'});
+      await dbg.sendCommand('CSS.enable');await dbg.sendCommand('CSS.forcePseudoState',{nodeId,forcedPseudoClasses:['focus','focus-visible']});forced=nodeId>0;}catch(e){forced=String(e);}
+     try{state={focus:state,forced,check:await js('window.feedFixture.step("head-row-thread-focus-check")')};}catch(e){state={error:String(e)};}
+     win.webContents.invalidate();await sleep(400);
+     fs.writeFileSync(path.join(out,`${red?'before':'after'}-${platform}-${step}-focused.png`),(await win.webContents.capturePage()).toPNG());
+     try{dbg.detach();}catch{}}
     r.actions.push({step,state});
     if(look){win.webContents.invalidate();await sleep(400);
      const rect=platform==='desktop'&&!HEAD_SHOTS[step]?await js(`(()=>{const b=document.querySelector('.feed-info')?.getBoundingClientRect();return b?{x:Math.round(b.left),y:Math.round(b.top),width:Math.round(b.width),height:Math.round(b.height)}:null})()`):null;
