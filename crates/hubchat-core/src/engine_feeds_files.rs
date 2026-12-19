@@ -75,7 +75,7 @@ impl Engine {
         if queued {
             self.host.file_work_changed();
             self.queue_changed.notify_one();
-            self.host.event(Event::Feed { key: key.to_owned(), full: false });
+            self.host.event(Event::Feed { key: key.to_owned(), full: false, stale: false });
         }
         Ok(())
     }
@@ -137,7 +137,7 @@ impl Engine {
         let key = feed_key(&job.hub_id, &job.slug);
         let cancel = CancelFlag::default();
         self.transfers.lock().unwrap().insert(job.local_id.clone(), cancel.clone());
-        self.host.event(Event::Feed { key: key.clone(), full: false });
+        self.host.event(Event::Feed { key: key.clone(), full: false, stale: false });
         let partial = std::path::PathBuf::from(&job.partial);
         if let Some(dir) = partial.parent() {
             let _ = crate::rt::fs::create_dir_all(dir).await;
@@ -199,7 +199,7 @@ impl Engine {
         if let Some(why) = retry_later {
             self.store().feed_download_later(&job.local_id, attempt, unix_ms() as i64, &why)?;
         }
-        self.host.event(Event::Feed { key, full: false });
+        self.host.event(Event::Feed { key, full: false, stale: false });
         Ok(())
     }
 
@@ -231,7 +231,7 @@ impl Engine {
         if matches!(self.store().feed_download_worker_failed(local_id), Ok(true)) {
             if let Some(j) = job {
                 let _ = self.feed_failure_noted(&j.hub_id, &j.slug, &j.post_id, "Transfer worker stopped unexpectedly; retry", true);
-                self.host.event(Event::Feed { key: feed_key(&j.hub_id, &j.slug), full: false });
+                self.host.event(Event::Feed { key: feed_key(&j.hub_id, &j.slug), full: false, stale: false });
             }
         }
     }
@@ -383,7 +383,7 @@ impl Engine {
             Err(e) => {
                 if let Error::Hub { status: 410, .. } = &e {
                     self.store().feed_file_expired(&f.local_id)?;
-                    self.host.event(Event::Feed { key: key.to_owned(), full: false });
+                    self.host.event(Event::Feed { key: key.to_owned(), full: false, stale: false });
                 }
                 Err(e)
             }

@@ -879,7 +879,7 @@ export type HcEvent =
   | { type: "feeds" }
   /** A feed's posts or numbers changed (delivery, a load, a removal, reactions): re-read `feedTimeline(key)`. `full`:
    *  rows may have changed anywhere (a reset or rebuild), not only at the edges. */
-  | { type: "feed"; key: string; full?: boolean }
+  | { type: "feed"; key: string; full?: boolean; stale?: boolean }
   /** New posts in a subscribed feed that may notify (the shell decides by the notification settings, DND and what is on
    *  screen). `from`: the newest post's sender. `count` > 1: one summary ("12 new in #shop-app"). `catch_up`: what came
    *  while Hubchat was off (at most one per feed). Never for own posts, reactions, removals, names, pictures, mentions or

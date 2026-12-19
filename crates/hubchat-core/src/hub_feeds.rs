@@ -218,6 +218,26 @@ pub struct FeedNewsChange {
     pub kind: String,
 }
 
+/// One entry of a sync answer's `feeds_view` (K66 V2): `dirty` (fetch with
+/// `delivery` in view mode), `gone`, `missing` or `scope`. A type this build
+/// doesn't know is kept as it came and acted on by nobody.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct FeedViewHint {
+    pub feed_id: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+}
+
+/// `delivery` in view mode's answer (K66 V3): a live page, or the reason
+/// there is none (409 is the cursor's `scope`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum ViewAnswer {
+    Page(FeedDeliveryPage),
+    Missing,
+    Gone,
+    Scope,
+}
+
 /// The feed news on a sync answer (A6).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct FeedNews {
@@ -544,6 +564,26 @@ impl crate::HubClient {
             410 => Ok(DeliveryAnswer::Gone),
             409 => Ok(DeliveryAnswer::Stale),
             _ if a.ok() => a.json().map(DeliveryAnswer::Page),
+            _ => Err(a.error()),
+        }
+    }
+
+    /// `POST /api/feeds/delivery` in view mode (K66 V3): the changes after
+    /// `cursor` (the held change position, never empty) for an account that
+    /// may read the feed, subscribed or not; no `rev`. It marks nothing and
+    /// writes nothing, so it takes no retry key. A page that doesn't parse is
+    /// an error for the whole answer, as in delivery.
+    pub async fn feed_view_delivery(&self, me: &crate::Identity, hub_id: &str, feed_id: &str, cursor: &str, limit: Option<u32>) -> crate::Result<ViewAnswer> {
+        let mut body = serde_json::json!({ "feed_id": feed_id, "view": true, "cursor": cursor });
+        if let Some(l) = limit {
+            body["limit"] = l.into();
+        }
+        let a = self.feed_request(me, hub_id, "/api/feeds/delivery", &[], Some(body), None).await?;
+        match a.status {
+            404 => Ok(ViewAnswer::Missing),
+            410 => Ok(ViewAnswer::Gone),
+            409 => Ok(ViewAnswer::Scope),
+            _ if a.ok() => a.json().map(ViewAnswer::Page),
             _ => Err(a.error()),
         }
     }

@@ -160,7 +160,7 @@ impl Engine {
     /// (`put_feed_state`), a row forgotten (`feed_remove_from_list`).
     fn subscription_ended(&self, hub_id: &str, slug: &str, was: bool) {
         if was && !self.subscribed_here(hub_id, slug) {
-            self.host.event(crate::engine::Event::Feed { key: crate::store::feed_key(hub_id, slug), full: false });
+            self.host.event(crate::engine::Event::Feed { key: crate::store::feed_key(hub_id, slug), full: false, stale: false });
         }
     }
 
@@ -546,9 +546,15 @@ impl Engine {
         let me = self.clone();
         let (key2, hub_id, slug) = (key.to_owned(), hub_id.to_owned(), slug.to_owned());
         crate::rt::spawn(async move {
+            // K66 V5.2: never together with a view fetch of the feed
+            let lock = me.view_lock(&key2);
+            let held = lock.lock().await;
             let error = me.feed_refresh(&hub_id, &slug).await.err().map(|e| e.to_string());
+            drop(held);
             me.feed_loads.lock().unwrap().insert(key2.clone(), FeedLoad { loading: false, error });
-            me.host.event(crate::engine::Event::Feed { key: key2, full: false });
+            me.host.event(crate::engine::Event::Feed { key: key2, full: false, stale: false });
+            // the position this load kept: the room names the feed from it (V5.3)
+            me.wake_room();
         });
         self.feed_timeline(key)
     }
@@ -586,7 +592,7 @@ impl Engine {
             let mut edge = w.edge_known;
             if !edge && still_subscribed(&head, held.as_deref()) && self.subscription_edge(&client, hub_id, slug).await? {
                 edge = true;
-                self.host.event(crate::engine::Event::Feed { key: key.clone(), full: false });
+                self.host.event(crate::engine::Event::Feed { key: key.clone(), full: false, stale: false });
             }
             if w.top.is_none() && edge {
                 self.feed_load_older(&key).await?;
@@ -594,7 +600,7 @@ impl Engine {
         } else if w.read_changes.is_none() || w.read_changes != head.changes {
             let max = self.store().hub_feeds(&url)?.2;
             let (full, _) = self.read_newest(&client, hub_id, slug, head.changes.as_deref(), max).await?;
-            self.host.event(crate::engine::Event::Feed { key: key.clone(), full });
+            self.host.event(crate::engine::Event::Feed { key: key.clone(), full, stale: false });
         }
         // the visit: a fresh key each time, so a retry never moves the row twice (K35)
         let at = crate::engine::now();
@@ -643,7 +649,7 @@ impl Engine {
             ReadAnswer::ScopeChanged => {
                 self.store().feed_op_done(&op)?;
                 self.store().feed_scope_changed(hub_id, slug)?;
-                self.host.event(crate::engine::Event::Feed { key: crate::store::feed_key(hub_id, slug), full: true });
+                self.host.event(crate::engine::Event::Feed { key: crate::store::feed_key(hub_id, slug), full: true, stale: false });
                 Err(Error::Refused(SCOPE_WORDS.into()))
             }
         }
@@ -752,7 +758,7 @@ impl Engine {
     pub async fn feed_shown(&self, key: &str, ids: &[String]) -> Result<()> {
         let (hub_id, slug, w) = self.feed_parts(key)?;
         if self.store().feed_shown(hub_id, slug, ids, &self.me().address())? > 0 {
-            self.host.event(crate::engine::Event::Feed { key: key.into(), full: false });
+            self.host.event(crate::engine::Event::Feed { key: key.into(), full: false, stale: false });
             self.host.event(crate::engine::Event::Feeds);
         }
         if w.pending_create {
@@ -801,7 +807,7 @@ impl Engine {
     pub fn feed_trim(&self, key: &str, keep: usize) -> Result<()> {
         let (hub_id, slug, _) = self.feed_parts(key)?;
         if self.store().feed_trim(hub_id, slug, keep)? {
-            self.host.event(crate::engine::Event::Feed { key: key.into(), full: false });
+            self.host.event(crate::engine::Event::Feed { key: key.into(), full: false, stale: false });
         }
         Ok(())
     }
@@ -818,7 +824,7 @@ impl Engine {
         let (hub_id, slug, w) = self.feed_parts(key)?;
         let back = self.store().feed_older_cached(hub_id, slug, PAGE)?;
         if back > 0 {
-            self.host.event(crate::engine::Event::Feed { key: key.into(), full: false });
+            self.host.event(crate::engine::Event::Feed { key: key.into(), full: false, stale: false });
             return Ok(FeedLoaded { added: back, were_unread: 0, land: None });
         }
         if w.pending_create || (w.edge_known && w.edge_cursor.is_none()) {
@@ -830,7 +836,7 @@ impl Engine {
         if !w.edge_known {
             if !w.subscribed {
                 let (full, put) = self.read_newest(&client, hub_id, slug, None, max).await?;
-                self.host.event(crate::engine::Event::Feed { key: key.into(), full });
+                self.host.event(crate::engine::Event::Feed { key: key.into(), full, stale: false });
                 return Ok(FeedLoaded { added: put.added, were_unread: put.were_unread, land: None });
             }
             if !self.edge_first(&url, &client, hub_id, slug, &w.rev).await? {
@@ -838,14 +844,14 @@ impl Engine {
             }
             cursor = self.store().feed_window(hub_id, slug, &me.address())?.and_then(|w| w.edge_cursor);
             if cursor.is_none() {
-                self.host.event(crate::engine::Event::Feed { key: key.into(), full: false });
+                self.host.event(crate::engine::Event::Feed { key: key.into(), full: false, stale: false });
                 return Ok(FeedLoaded::default());
             }
         }
         let (page, op) = self.read_page(&client, hub_id, slug, cursor.as_deref(), None, "older").await?;
         let put = self.store().put_older_page(hub_id, slug, &page, &me.address())?;
         self.store().feed_op_done(&op)?;
-        self.host.event(crate::engine::Event::Feed { key: key.into(), full: false });
+        self.host.event(crate::engine::Event::Feed { key: key.into(), full: false, stale: false });
         Ok(FeedLoaded { added: put.added, were_unread: put.were_unread, land: None })
     }
 
@@ -895,7 +901,7 @@ impl Engine {
         let me = self.me().address();
         let cap = if jump { JUMP } else { PAGE };
         if let Some((added, land)) = self.store().feed_restore_unread(hub_id, slug, &me, cap)? {
-            self.host.event(crate::engine::Event::Feed { key: key.into(), full: false });
+            self.host.event(crate::engine::Event::Feed { key: key.into(), full: false, stale: false });
             return Ok(FeedLoaded { added, were_unread: 0, land: jump.then_some(land) });
         }
         if w.pending_create || w.edge_cursor.is_none() || w.unread_behind == 0 {
@@ -922,7 +928,7 @@ impl Engine {
         if jump {
             did.land = block_top(&mut loaded).0;
         }
-        self.host.event(crate::engine::Event::Feed { key: key.into(), full: false });
+        self.host.event(crate::engine::Event::Feed { key: key.into(), full: false, stale: false });
         Ok(did)
     }
 
@@ -951,7 +957,7 @@ impl Engine {
                 None => break,
             }
         }
-        self.host.event(crate::engine::Event::Feed { key: key.into(), full: false });
+        self.host.event(crate::engine::Event::Feed { key: key.into(), full: false, stale: false });
         Ok(did)
     }
 
@@ -970,7 +976,7 @@ impl Engine {
             Some((_, true)) => return Ok(FeedLoaded { land: Some(id.into()), ..Default::default() }),
             Some((seq, false)) => {
                 let added = self.store().feed_lower_floor(hub_id, slug, seq)?;
-                self.host.event(crate::engine::Event::Feed { key: key.into(), full: false });
+                self.host.event(crate::engine::Event::Feed { key: key.into(), full: false, stale: false });
                 return Ok(FeedLoaded { added, were_unread: 0, land: Some(id.into()) });
             }
             None => {}
@@ -1019,7 +1025,7 @@ impl Engine {
         if here(self)? {
             did.land = Some(id.into());
         }
-        self.host.event(crate::engine::Event::Feed { key: key.into(), full: false });
+        self.host.event(crate::engine::Event::Feed { key: key.into(), full: false, stale: false });
         Ok(did)
     }
 
@@ -1080,7 +1086,7 @@ impl Engine {
                 Resolved::Missing => return Err(Error::Refused(MISSING_WORDS.into())),
             }
             self.host.event(crate::engine::Event::Feeds);
-            self.host.event(crate::engine::Event::Feed { key: key.into(), full: newest.restarted });
+            self.host.event(crate::engine::Event::Feed { key: key.into(), full: newest.restarted, stale: false });
         }
         let behind = self.store().feed_window(hub_id, slug, &me.address())?.is_some_and(|w| w.unread_behind > 0);
         if behind {
@@ -1303,7 +1309,7 @@ impl Engine {
         let end = self.put_feed_state(&client, hub_id, slug, "unsubscribe", true, None, None, w.rev).await?;
         self.state_end(hub_id, slug, end)?;
         self.host.event(crate::engine::Event::Feeds);
-        self.host.event(crate::engine::Event::Feed { key: key.into(), full: false });
+        self.host.event(crate::engine::Event::Feed { key: key.into(), full: false, stale: false });
         Ok(())
     }
 
@@ -1337,7 +1343,7 @@ impl Engine {
         }
         self.state_end(hub_id, slug, end)?;
         self.host.event(crate::engine::Event::Feeds);
-        self.host.event(crate::engine::Event::Feed { key: key.into(), full: false });
+        self.host.event(crate::engine::Event::Feed { key: key.into(), full: false, stale: false });
         Ok(())
     }
 
@@ -1572,7 +1578,7 @@ const GONE_WORDS: &str = "This feed was removed by the hub's operator.";
 /// K61: Subscribe on a feed that isn't created yet (the view's button says the same).
 const SUBSCRIBE_FIRST_POST: &str = "Send the first post to create this feed, then subscribe.";
 /// A feed this device has a row for that its hub doesn't have (404).
-const MISSING_WORDS: &str = "This feed isn't on its hub.";
+pub(crate) const MISSING_WORDS: &str = "This feed isn't on its hub.";
 /// A read cursor whose scope changed (409, A3): the next load starts from the newest page.
 const SCOPE_WORDS: &str = "What you can see in this feed changed. Try again.";
 

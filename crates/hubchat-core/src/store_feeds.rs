@@ -1545,6 +1545,61 @@ impl Store {
         })
     }
 
+    /// One page of `delivery` in view mode (K66 V3, V5.7) for an inspected
+    /// feed whose window is on screen, applied as a delivery page in one
+    /// transaction with the kept change position (K45 `read_changes`), which
+    /// moves to the page's cursor: posts with their `read` flag (unread unless
+    /// our own; nothing is marked), removals, reactions; a changed name or
+    /// picture says so. Nothing alerts and the row's place, last post and
+    /// time stay (K54). `None`: kept nothing, because the feed is subscribed
+    /// or gone now, or its kept position is no longer `from` (an opening's
+    /// load moved it, or a hole forgot it).
+    pub fn hear_view_page(&self, hub_id: &str, slug: &str, from: &str, page: &FeedDeliveryPage, me: &str) -> Result<Option<DeliveryPut>> {
+        self.with(|c| {
+            let tx = c.transaction()?;
+            let held: Option<Option<String>> = tx
+                .query_row("SELECT read_changes FROM feeds WHERE hub_id=?1 AND slug=?2 AND mode<>'subscribe' AND gone=0", [hub_id, slug], |r| r.get(0))
+                .optional()?;
+            if held.flatten().as_deref() != Some(from) || page.reset {
+                return Ok(None);
+            }
+            let mut did = DeliveryPut::default();
+            for change in &page.changes {
+                match change {
+                    FeedChange::Post { post } if post.feed_id == slug => {
+                        put_posts_in(&tx, hub_id, slug, std::slice::from_ref(post), Came::Delivery, me)?;
+                        did.changed = true;
+                    }
+                    FeedChange::Removed { post } if post.feed_id == slug => {
+                        if tx.execute(
+                            "UPDATE feed_posts SET removed=1, body='', body_bytes=NULL, full_body=NULL, reply_to=NULL, reactions='[]', read=1 WHERE hub_id=?1 AND slug=?2 AND id=?3 AND removed=0",
+                            [hub_id, slug, post.id.as_str()],
+                        )? > 0
+                        {
+                            tx.execute("DELETE FROM feed_files WHERE hub_id=?1 AND slug=?2 AND post_id=?3", [hub_id, slug, post.id.as_str()])?;
+                            did.changed = true;
+                        }
+                    }
+                    FeedChange::Reactions { post_id, reactions: Some(r) } => {
+                        let text = serde_json::to_string(r).unwrap_or_else(|_| "[]".into());
+                        did.changed |= tx.execute("UPDATE feed_posts SET reactions=?4 WHERE hub_id=?1 AND slug=?2 AND id=?3 AND removed=0", params![hub_id, slug, post_id, text])? > 0;
+                    }
+                    FeedChange::Name { .. } | FeedChange::Picture { at: None, .. } => did.meta = true,
+                    FeedChange::Picture { at: Some(at), .. } => {
+                        did.pictured |= tx.execute(
+                            "UPDATE feeds SET picture_at=?3 WHERE hub_id=?1 AND slug=?2 AND (picture_at IS NULL OR picture_at < ?3)",
+                            params![hub_id, slug, at],
+                        )? > 0;
+                    }
+                    _ => {}
+                }
+            }
+            tx.execute("UPDATE feeds SET read_changes=?3 WHERE hub_id=?1 AND slug=?2", params![hub_id, slug, page.cursor])?;
+            tx.commit()?;
+            Ok(Some(did))
+        })
+    }
+
     /// The read marks' revision this device last took from `read_state` (P7).
     pub fn feed_read_rev(&self, hub_id: &str, slug: &str) -> Result<Option<String>> {
         self.with(|c| c.query_row("SELECT read_rev FROM feeds WHERE hub_id=?1 AND slug=?2", [hub_id, slug], |r| r.get(0)).optional())

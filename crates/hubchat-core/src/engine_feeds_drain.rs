@@ -88,7 +88,7 @@ impl Engine {
             }
         }
         if changed || full || meta {
-            self.host.event(Event::Feed { key: key.clone(), full });
+            self.host.event(Event::Feed { key: key.clone(), full, stale: false });
             self.host.event(Event::Feeds);
         }
         if pictured {
@@ -115,7 +115,7 @@ impl Engine {
                 catch_up,
             });
             if !subscribed() {
-                self.host.event(Event::Feed { key, full: false });
+                self.host.event(Event::Feed { key, full: false, stale: false });
             }
         }
         Ok(())
@@ -292,7 +292,7 @@ impl Engine {
                             Some(n) => after = Some(n),
                             None => {
                                 if self.store().put_read_state(hub_id, slug, &p.read_rev.to_string(), p.read_through, &runs)? {
-                                    self.host.event(Event::Feed { key: crate::store::feed_key(hub_id, slug), full: false });
+                                    self.host.event(Event::Feed { key: crate::store::feed_key(hub_id, slug), full: false, stale: false });
                                     self.host.event(Event::Feeds);
                                 }
                                 return Ok(());

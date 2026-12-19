@@ -228,6 +228,11 @@ pub enum Event {
         key: String,
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         full: bool,
+        /// The viewing room met a hole (K66 V5.3): the copy isn't current and
+        /// the feed isn't followed; a window being read asks `feedOpen` now,
+        /// otherwise at its next return. At most once per feed in 10 s.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        stale: bool,
     },
     /// New posts in a subscribed feed that may notify (the shell decides by
     /// the notification settings, DND and what is on screen). `count` > 1:
@@ -459,9 +464,11 @@ pub struct Engine {
     /// The feed keys whose picture this device is fetching for itself now
     /// (engine_feeds_write `fetch_owed_feed_pictures`; memory only).
     feed_pictures_fetching: Mutex<std::collections::HashSet<String>>,
-    /// The feed whose window is on screen, as the view last said
-    /// (`feedViewing`, K66 V7; engine_feeds_view; memory only).
-    feed_viewing: Mutex<Option<String>>,
+    /// The viewing room (K66; engine_feeds_view; memory only): the feed on
+    /// screen, each followed feed's fetch and back-off, the hubs that
+    /// refused `feeds_view`; and what wakes the parked syncs when it changes.
+    feed_room: Mutex<engine_feeds_view::Room>,
+    room_wake: tokio::sync::watch::Sender<u64>,
     /// This engine, for background work started where only `&self` is at
     /// hand (the sync loop's feed news and connect).
     this: std::sync::Weak<Engine>,
@@ -499,7 +506,8 @@ impl Engine {
         Arc::new_cyclic(|this| Self {
             this: this.clone(),
             feed_pictures_fetching: Mutex::new(std::collections::HashSet::new()),
-            feed_viewing: Mutex::new(None),
+            feed_room: Mutex::new(Default::default()),
+            room_wake: tokio::sync::watch::channel(0).0,
             store,
             me,
             profile: Mutex::new(profile),
@@ -1959,6 +1967,10 @@ impl Engine {
         let mut feeds_cursor = if feeds_wanted { Some(self.store.meta(&crate::store::feeds_news_key(url))?.unwrap_or_default()) } else { None };
         let mut feeds_more = false;
         let mut feeds_caught_up = false;
+        // the viewing room (engine_feeds_view, K66): what wakes this sync when
+        // the feed on screen changes, and this connection's last early request
+        let mut room = self.room_watch();
+        let mut early_at: Option<u64> = None;
         while !stop.is_cancelled() {
             self.send_queued_deletes(client, url, features, unix_ms())
                 .await?;
@@ -1988,6 +2000,9 @@ impl Engine {
                 .next_thread_move_at(url)?
                 .map(|at| Duration::from_millis((at - (unix_ms() as i64)).max(50) as u64));
             let first_page = cursor.is_none();
+            // the feed on screen, when this connection follows it (V5.1)
+            room.borrow_and_update();
+            let view = self.feeds_view_for(url, features);
             self.mark_for(url, stop, |s| s.waiting_since_ms = Some(unix_ms()));
             let asked = unix_ms();
             let sync = client
@@ -2008,11 +2023,14 @@ impl Engine {
                     thread_cursor.as_deref(),
                     reaction_cursor.as_deref(),
                     feeds_cursor.as_deref(),
+                    view.as_ref(),
                 );
             let r = tokio::select! {
                 r = sync => r,
                 // asked again once the hub is told
                 _ = &mut status_wake => continue,
+                // asked again early to name a feed it doesn't (V5.5)
+                _ = self.view_restart(url, features, view.as_ref(), &mut room, &mut early_at) => continue,
                 _ = async {
                     match next_move_wait {
                         Some(d) => crate::rt::time::sleep(d).await,
@@ -2027,6 +2045,11 @@ impl Engine {
                 Err(e) if e.status() == Some(401) && !registered_again => {
                     client.register(&self.me, profile).await?;
                     registered_again = true;
+                    continue;
+                }
+                // V5.6: a hub that refuses `feeds_view` is asked without it
+                Err(e) if e.status() == Some(422) && view.is_some() => {
+                    self.room_refused(url);
                     continue;
                 }
                 Err(e) if e.status() == Some(422) && cursor.is_some() => {
@@ -2071,6 +2094,10 @@ impl Engine {
                 self.store.set_meta(&crate::store::feeds_news_key(url), &news.cursor)?;
                 feeds_more = news.more;
                 feeds_cursor = Some(news.cursor.clone());
+            }
+            // the room's hints (engine_feeds_view, V2)
+            if let Some(hints) = &r.feeds_view {
+                self.hear_view_hints(url, hints);
             }
             if feeds_wanted && !feeds_caught_up {
                 feeds_caught_up = true;

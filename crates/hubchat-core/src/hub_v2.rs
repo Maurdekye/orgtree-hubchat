@@ -294,6 +294,10 @@ pub struct SyncResult {
     /// the sync asked for it (`feeds`).
     #[serde(default)]
     pub feeds: Option<crate::hub_feeds::FeedNews>,
+    /// The named feeds that have something to say (Mail hub 2.11.0, feature
+    /// `feed_view`, K66 V2): only when the sync named feeds in `feeds_view`.
+    #[serde(default)]
+    pub feeds_view: Option<Vec<crate::hub_feeds::FeedViewHint>>,
     /// Which threads the other side is active in right now (Mail hub 2.8.0,
     /// feature `client_kinds`): with the presence sets (`online`), for a sync
     /// that asked for thread news.
@@ -409,13 +413,15 @@ impl HubClient {
         typing: Option<serde_json::Value>,
         threads: Option<&str>,
     ) -> Result<SyncResult> {
-        self.sync_with_reactions(me, device_id, device_name, cursor, start_now, wait_secs, typing, threads, None, None).await
+        self.sync_with_reactions(me, device_id, device_name, cursor, start_now, wait_secs, typing, threads, None, None, None).await
     }
 
     /// `sync_with`, also asking for reaction news (hubs with `reactions`):
     /// `reactions` is the last answer's reaction cursor, "" from the start;
     /// and feed news (hubs with `feeds`, A6): `feeds` is the last answer's
     /// feed news cursor, "" for a snapshot of this account's feed state.
+    /// `feeds_view` (hubs with `feed_view`, K66 V2): the feeds whose window
+    /// is on screen, by id, with the change cursor held for each.
     #[allow(clippy::too_many_arguments)]
     pub async fn sync_with_reactions(
         &self,
@@ -429,6 +435,7 @@ impl HubClient {
         threads: Option<&str>,
         reactions: Option<&str>,
         feeds: Option<&str>,
+        feeds_view: Option<&std::collections::BTreeMap<String, String>>,
     ) -> Result<SyncResult> {
         self.session_work(async {
         let wait = wait_secs.min(crate::hub::POLL_WAIT_SECS);
@@ -456,6 +463,9 @@ impl HubClient {
         }
         if let Some(f) = feeds {
             body["feeds"] = f.into();
+        }
+        if let Some(v) = feeds_view.filter(|v| !v.is_empty()) {
+            body["feeds_view"] = serde_json::json!(v);
         }
         // the stream when the hub lists it, the long poll otherwise
         self.carrier.sync(self, me, body, wait).await

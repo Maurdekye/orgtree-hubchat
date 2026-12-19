@@ -198,7 +198,7 @@ impl Engine {
         if !files.is_empty() || post.body.len() > FEED_BODY_INLINE_MAX {
             self.host.file_work_changed();
         }
-        self.host.event(Event::Feed { key: post.key.clone(), full: false });
+        self.host.event(Event::Feed { key: post.key.clone(), full: false, stale: false });
         if out.create_if_missing {
             // K60: a post waiting in a feed that isn't created yet puts it in the list (Store::feeds); tell it at once
             self.host.event(Event::Feeds);
@@ -214,7 +214,7 @@ impl Engine {
             return Err(Error::Invalid("only a failed post of yours can be retried".into()));
         }
         self.host.file_work_changed();
-        self.host.event(Event::Feed { key: key.to_owned(), full: false });
+        self.host.event(Event::Feed { key: key.to_owned(), full: false, stale: false });
         self.queue_changed.notify_one();
         Ok(())
     }
@@ -236,7 +236,7 @@ impl Engine {
             return Err(Error::Invalid("this transfer can no longer be cancelled".into()));
         }
         self.host.file_work_changed();
-        self.host.event(Event::Feed { key: key.to_owned(), full: false });
+        self.host.event(Event::Feed { key: key.to_owned(), full: false, stale: false });
         Ok(())
     }
 
@@ -301,7 +301,7 @@ impl Engine {
             return Ok(());
         }
         let key = feed_key(&out.hub_id, &out.slug);
-        self.host.event(Event::Feed { key: key.clone(), full: false });
+        self.host.event(Event::Feed { key: key.clone(), full: false, stale: false });
         let settled = self.send_feed_post_on(&out, &key, &route).await;
         match settled {
             Ok(Settled::Done) => {}
@@ -312,7 +312,7 @@ impl Engine {
                 self.store().feed_post_failed(id, &e.to_string())?;
             }
         }
-        self.host.event(Event::Feed { key, full: false });
+        self.host.event(Event::Feed { key, full: false, stale: false });
         Ok(())
     }
 
@@ -362,7 +362,7 @@ impl Engine {
             }
             let cancel = CancelFlag::default();
             self.transfers.lock().unwrap().insert(f.local_id.clone(), cancel.clone());
-            self.host.event(Event::Feed { key: key.to_owned(), full: false });
+            self.host.event(Event::Feed { key: key.to_owned(), full: false, stale: false });
             let host = self.host.clone();
             let (lid, mid, feed) = (f.local_id.clone(), id.to_owned(), key.to_owned());
             let progress: crate::hub::Progress = Arc::new(move |done, total| {
@@ -404,7 +404,7 @@ impl Engine {
                     return Ok(Settled::Done);
                 }
             }
-            self.host.event(Event::Feed { key: key.to_owned(), full: false });
+            self.host.event(Event::Feed { key: key.to_owned(), full: false, stale: false });
         }
         // a long text goes up as a file of its own (P1)
         let body_part = match self.store().feed_body_part(id)? {
@@ -461,7 +461,7 @@ impl Engine {
                 if mark {
                     // the window hears of the taken post now, not after the
                     // mark's round trip (a first post keeps Feeds, then Feed)
-                    self.host.event(Event::Feed { key: key.to_owned(), full: false });
+                    self.host.event(Event::Feed { key: key.to_owned(), full: false, stale: false });
                     self.mark_own_post(&out.hub_id, &out.slug).await;
                 }
                 Ok(Settled::Done)
@@ -526,7 +526,7 @@ impl Engine {
             return Err(Error::Refused(format!("This hub {NEEDS_FEEDS}.")));
         }
         if self.store().queue_feed_reaction(hub_id, slug, id, &emoji, op, &self.me().address())? {
-            self.host.event(Event::Feed { key: key.to_owned(), full: false });
+            self.host.event(Event::Feed { key: key.to_owned(), full: false, stale: false });
             self.queue_changed.notify_one();
         }
         Ok(())
@@ -541,7 +541,7 @@ impl Engine {
         let (hub_id, slug) = feed_of(key).ok_or_else(|| Error::Invalid("not a feed key".into()))?;
         let maybe_there = self.store().discard_feed_outbox_post(hub_id, slug, id, OPERATION_WORDS)?;
         self.host.file_work_changed();
-        self.host.event(Event::Feed { key: key.to_owned(), full: false });
+        self.host.event(Event::Feed { key: key.to_owned(), full: false, stale: false });
         self.host.event(Event::Feeds);
         Ok(maybe_there.then_some(MAY_BE_ON_HUB))
     }
@@ -574,7 +574,7 @@ impl Engine {
                 }
             }
         }
-        self.host.event(Event::Feed { key: key.to_owned(), full: false });
+        self.host.event(Event::Feed { key: key.to_owned(), full: false, stale: false });
         self.host.event(Event::Feeds);
         match refused {
             Some(words) => Err(Error::Refused(words)),
@@ -605,7 +605,7 @@ impl Engine {
         }
         self.store().feed_op_done(&o.op)?;
         self.store().remove_feed_post(&o.hub_id, &o.slug, post_id)?;
-        self.host.event(Event::Feed { key: feed_key(&o.hub_id, &o.slug), full: false });
+        self.host.event(Event::Feed { key: feed_key(&o.hub_id, &o.slug), full: false, stale: false });
         self.host.event(Event::Feeds);
         Ok(RemovalTry::Settled)
     }
@@ -635,7 +635,7 @@ impl Engine {
             Ok(named) => {
                 self.store().feed_named(hub_id, slug, &op, &named)?;
                 self.host.event(Event::Feeds);
-                self.host.event(Event::Feed { key: key.to_owned(), full: false });
+                self.host.event(Event::Feed { key: key.to_owned(), full: false, stale: false });
                 Ok(())
             }
             Err(FeedFail::Later(e)) => Err(Error::Refused(format!("The hub didn't answer ({}). Try again.", e))),
@@ -685,7 +685,7 @@ impl Engine {
                 // kept here, so feedPicture serves it without asking the hub
                 self.store().keep_feed_picture(&self.me().address(), hub_id, slug, &record, ch.by.as_deref(), &ch.at)?;
                 self.host.event(Event::Feeds);
-                self.host.event(Event::Feed { key: key.to_owned(), full: false });
+                self.host.event(Event::Feed { key: key.to_owned(), full: false, stale: false });
                 Ok(record)
             }
             Err(FeedFail::Later(e)) => Err(Error::Refused(format!("The hub didn't answer ({}). Try again.", e))),
@@ -746,7 +746,7 @@ impl Engine {
                 let at = p.at.unwrap_or_default();
                 if self.store().keep_feed_picture(&owner, hub_id, slug, &record, p.by.as_deref(), &at)? {
                     self.host.event(Event::Feeds);
-                    self.host.event(Event::Feed { key: key.to_owned(), full: false });
+                    self.host.event(Event::Feed { key: key.to_owned(), full: false, stale: false });
                 }
                 Ok(shown(record))
             }
@@ -871,11 +871,11 @@ impl Engine {
                 Err(FeedFail::Refused(_)) => self.store().feed_reaction_done(&r, None)?,
                 Err(FeedFail::Later(e)) => {
                     self.store().feed_reaction_later(&r, unix_ms() as i64, &e.to_string())?;
-                    self.host.event(Event::Feed { key, full: false });
+                    self.host.event(Event::Feed { key, full: false, stale: false });
                     return Ok(());
                 }
             }
-            self.host.event(Event::Feed { key, full: false });
+            self.host.event(Event::Feed { key, full: false, stale: false });
         }
         for o in self.store().feed_ops_due(hub_id, "remove", unix_ms() as i64)? {
             match self.try_feed_removal(&o, &client).await? {
