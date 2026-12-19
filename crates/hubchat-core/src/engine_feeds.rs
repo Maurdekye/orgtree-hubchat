@@ -1028,9 +1028,13 @@ impl Engine {
     /// start (A4), and, with unread posts behind, the divider's load once: the
     /// newest unread block comes in behind its dashed line. If that second
     /// step fails the subscription stands and the divider is there to tap.
-    /// `land` is null: the reader's place stays.
+    /// `land` is null: the reader's place stays. A feed that isn't created
+    /// yet answers at once and asks the hub nothing (K61).
     pub async fn feed_subscribe(&self, key: &str) -> Result<FeedLoaded> {
         let (hub_id, slug, w) = self.feed_parts(key)?;
+        if w.pending_create {
+            return Err(Error::Invalid(SUBSCRIBE_FIRST_POST.into()));
+        }
         let (url, client, max) = self.feed_client_max(hub_id, slug)?;
         let me = self.me();
         let mut did = FeedLoaded::default();
@@ -1563,6 +1567,8 @@ const SUBSCRIBE_FIRST_WORDS: &str = "Subscribe to this feed first.";
 /// 5b (data model rev 7): the hub took no choice because the account went off meanwhile.
 const NOT_SUBSCRIBED_WORDS: &str = "You're not subscribed to this feed any more.";
 const GONE_WORDS: &str = "This feed was removed by the hub's operator.";
+/// K61: Subscribe on a feed that isn't created yet (the view's button says the same).
+const SUBSCRIBE_FIRST_POST: &str = "Send the first post to create this feed, then subscribe.";
 /// A feed this device has a row for that its hub doesn't have (404).
 const MISSING_WORDS: &str = "This feed isn't on its hub.";
 /// A read cursor whose scope changed (409, A3): the next load starts from the newest page.

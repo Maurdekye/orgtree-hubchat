@@ -501,6 +501,8 @@ export function mockFeeds(ctx: MockFeedsContext) {
       if (changed) { emit({ type: "feed", key }); emit({ type: "feeds" }); }
     },
     feedSubscribe: async (key) => {
+      // K61: as the core, at once and without the hub
+      if (pendingCreate.has(key)) throw "Send the first post to create this feed, then subscribe.";
       const f = need(key);
       f.subscribed = true; f.listed = true;
       // the newest unread page, quietly
