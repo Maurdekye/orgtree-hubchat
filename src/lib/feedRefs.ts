@@ -157,8 +157,9 @@ export function feedMentionToken(text: string, caret: number): { start: number; 
   return h ? { start: h.start, end, query: h.query.toLowerCase(), by: "hash" } : null;
 }
 
-/** A feed in the composer's list. */
-export interface FeedMentionRow { key: string; hub: string; slug: string; name: string | null; mention: string; picture: unknown; state: "inspecting" | "subscribed"; own: boolean }
+/** A feed in the composer's list. `picture_at`: a found feed's (not your own) hub picture time, by which its picture
+ *  is asked (K68). */
+export interface FeedMentionRow { key: string; hub: string; slug: string; name: string | null; mention: string; picture: unknown; picture_at?: string | null; state: "inspecting" | "subscribed"; own: boolean }
 
 /** The feed list (design 5.5): your own feeds first (in their list order), then the other feeds on your hubs (B1's
  *  `findFeeds`, in its order; null before it answered), each once. Typing narrows by the words of the slug or the
@@ -175,7 +176,7 @@ export function rankFeedMentions<O extends Omit<FeedMentionRow, "own">, F extend
     for (const f of list) {
       if (seen.has(f.key) || !fits(f)) continue;
       seen.add(f.key);
-      out.push({ key: f.key, hub: f.hub, slug: f.slug, name: f.name, mention: f.mention, picture: f.picture, state: f.state, own: mine });
+      out.push({ key: f.key, hub: f.hub, slug: f.slug, name: f.name, mention: f.mention, picture: f.picture, picture_at: mine ? null : f.picture_at ?? null, state: f.state, own: mine });
     }
   }
   return out;
