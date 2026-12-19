@@ -154,7 +154,8 @@ async function run() {
       await closeInfo(); await backToList();
       (document.querySelector('[aria-label="Directory"]') as HTMLElement | null)?.click();
       await until(() => document.querySelectorAll(".nc-sec").length > 0, 3000); await settle();
-      const secs = [...document.querySelectorAll(".nc-sec")].map((e) => e.textContent);
+      // the contact sections only: the Feeds section (the Directory's Feeds filter) comes with the browse's answer, a moment later
+      const secs = [...document.querySelectorAll(".nc-sec")].map((e) => e.textContent).filter((t) => !(t ?? "").startsWith("Feeds"));
       check("the Directory: Online now, then Busy now, then the people seen lately", JSON.stringify(secs) === JSON.stringify(["Online now · 2", "Busy now · 2", "Seen in the last 7 days · 1"]), secs);
       const rows = [...document.querySelectorAll<HTMLElement>(".dir-row")].map((r) => ({ name: r.querySelector(".t1")?.textContent?.trim() ?? "", dot: state(dotOf(r)), word: r.querySelector(".r span")?.textContent ?? "" }));
       const busyRows = rows.filter((r) => /^(Acme Labs|Pat)/.test(r.name));
