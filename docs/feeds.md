@@ -10,6 +10,18 @@ own guide, [feeds-write-path.md](feeds-write-path.md).
 Moved verbatim from AGENTS.md on 2026-12-19 to keep it under the 60,000-byte integration cap; AGENTS.md points here
 from its "Rules for changes" line. New feed entries go here, in the same form, not into AGENTS.md.
 
+- 2026-12-19: K66, the viewing room in the view (V7, V5.3). FeedView tells the core which feed's window is on screen:
+  `feedViewing(key)` while it is mounted and the document is visible, focused or not (`useDocumentVisible` in
+  lib/visibility.ts: weaker than reading, which stays the rule for `feedOpen` and marks), and `null` when the
+  document is hidden, the window closes, another feed takes its place (the old FeedView unmounts first) or the page
+  goes (`pagehide`). The calls go through `tellFeedViewing`, one app-wide chain: each is sent when the one before has
+  answered, so a shell that runs two async commands side by side can't land the old window's `null` after the new
+  key. The core's hole signal, `stale` on the feed's own event (`onFeedChange(key, (full, stale) => …)`), asks
+  `feedOpen` once at once while the window is read (`feedOpenOnStale`); otherwise the next return to reading asks
+  (K35). The core keeps the one-signal-per-10-s limit and resumes following on its own. [decided: the user
+  2026-12-19 08:37:32Z via K66, feed-view-addendum.md V5.3 and V7; lead 09:44Z (calls in order); `stale` agreed
+  with the core seat; verified: tools/feed-view.test.ts, proof-feed-view viewing and stale (events delivered as the
+  core sends them)]
 - 2026-12-19: K66, the viewing room in the core (`engine_feeds_view.rs`). While an inspected feed's window is on
   screen (`feedViewing(key | null)`, the view's call; memory only), the hub's `sync` names it in `feeds_view` with the
   change position kept at the last newest read (K45 `read_changes`), on the connection its calls go through
