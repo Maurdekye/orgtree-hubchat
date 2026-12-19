@@ -67,22 +67,41 @@ async function run() {
       const lh = parseFloat(getComputedStyle(nm).lineHeight) || parseFloat(getComputedStyle(nm).fontSize) * 1.3;
       check(`${w}: ${c.username || c.org_name}: the name and the chips don't meet`, !meet(box(nm), box(via)), { name: box(nm)?.toJSON(), via: box(via)?.toJSON() });
       check(`${w}: ${c.username || c.org_name}: the name stays on one line`, nm.getBoundingClientRect().height <= lh * 1.5, { height: nm.getBoundingClientRect().height, lh }, c === LONG || c === FOUR);
-      // the lead 2026-12-19 m39aa3d93096f: in the 352 px Feed info panel the fixed chips column left the name about 50 px
-      const rs = getComputedStyle(r), tw = r.querySelector<HTMLElement>(".t")!.getBoundingClientRect().width, rw = r.clientWidth - parseFloat(rs.paddingLeft) - parseFloat(rs.paddingRight);
-      check(`${w}: ${c.username || c.org_name}: the name's column keeps at least a quarter of the row`, tw >= rw * 0.25 - 0.5, { tw, rw }, w === "info" && c !== ONE);
     }
     const four = rowOf(w, FOUR);
     check(`${w}: a contact on 4 hubs shows its first chip and +3`, JSON.stringify(chipsOf(four)) === JSON.stringify(["maurdekye-net"]) && moreOf(four)?.textContent === "+3", { chips: chipsOf(four), more: moreOf(four)?.textContent }, true);
     check(`${w}: up to 2 hubs show every chip, no +N`, JSON.stringify(chipsOf(rowOf(w, TWO))) === JSON.stringify(["maurdekye-net", "primordial-hub"]) && !moreOf(rowOf(w, TWO)) && chipsOf(rowOf(w, ONE)).length === 1, { two: chipsOf(rowOf(w, TWO)), one: chipsOf(rowOf(w, ONE)) });
     const first = four.querySelector<HTMLElement>(".via .hubchip:not(.more)"), plus = moreOf(four);
-    // round 2 (the lead 2026-12-19 m74478cccbc6a): a folded row's first chip shows at least six characters of its hub
-    // name (or all of a shorter one); the name's column gives way and the name ends in an ellipsis
-    for (const c of [FOUR, LONG]) {
-      const hn = rowOf(w, c).querySelector<HTMLElement>(".via .hubchip:not(.more) .hn");
+    // rounds 2 and 3 (the lead 2026-12-19 m74478cccbc6a, m7727edd20a7f): names come first. The name takes the room its
+    // text needs, the chips what is left; a short row shrinks the chips first, down to six characters of each hub name
+    // and the ellipsis (a shorter name in full, "+N" in full); only then does the name end in an ellipsis.
+    if (w !== "phone") {
       const cv = document.createElement("canvas").getContext("2d")!;
-      if (hn) cv.font = getComputedStyle(hn).font;
-      const need = hn ? Math.min(cv.measureText(hn.textContent!.slice(0, 6)).width, hn.scrollWidth) : Infinity;
-      check(`${w}: ${c.username || c.org_name}: the folded first chip shows at least 6 characters`, !!hn && hn.clientWidth >= need - 0.5, { shown: hn?.clientWidth, need }, w === "info");
+      const chipText = (ch: HTMLElement) => { const st = getComputedStyle(ch); cv.font = st.font; return { shown: ch.clientWidth - parseFloat(st.paddingLeft) - parseFloat(st.paddingRight), full: cv.measureText(ch.textContent!).width, min: Math.min(cv.measureText([...ch.textContent!].slice(0, 6).join("") + "…").width, cv.measureText(ch.textContent!).width) }; };
+      // in full = every clipping part is as wide as its own text: an off-flow clone gives the natural width to the
+      // sub-pixel (scrollWidth and clientWidth round, and a 0.03 px shortfall already draws the ellipsis)
+      const natural = (x: HTMLElement) => { const k = x.cloneNode(true) as HTMLElement; k.style.cssText = "position:absolute;visibility:hidden;width:auto;min-width:0;max-width:none;flex:none"; x.parentElement!.appendChild(k); const n = k.getBoundingClientRect().width; k.remove(); return n; };
+      const inFull = (e: HTMLElement) => [e, ...e.querySelectorAll<HTMLElement>("*")].every((x) => getComputedStyle(x).overflowX === "visible" || natural(x) <= x.getBoundingClientRect().width + 0.02);
+      const chips = (c: Contact) => [...rowOf(w, c).querySelectorAll<HTMLElement>(".via .hubchip:not(.more)")];
+      const label = (c: Contact) => `${w}: ${c.username || c.org_name}`;
+      const fullRow = (c: Contact) => { const nm = nameOf(rowOf(w, c))!; check(`${label(c)}: the name and its chips in full`, inFull(nm) && chips(c).every(inFull), { name: [nm.scrollWidth, nm.clientWidth], chips: chips(c).map(chipText) }); };
+      if (w === "info") {
+        fullRow(ONE);
+        const pnm = nameOf(rowOf(w, TWO))!;
+        check(`${label(TWO)}: the name in full`, inFull(pnm), { sw: pnm.scrollWidth, cw: pnm.clientWidth }, true);
+        check(`${label(TWO)}: each chip shows at least six characters`, chips(TWO).length === 2 && chips(TWO).every((ch) => { const t = chipText(ch); return t.shown >= t.min - 0.5; }), chips(TWO).map(chipText));
+        for (const c of [FOUR, LONG]) {
+          const r = rowOf(w, c), nm = nameOf(r)!, t = chipText(chips(c)[0]), plus = moreOf(r)!;
+          const tb = r.querySelector<HTMLElement>(".t")!.getBoundingClientRect(), vb = r.querySelector<HTMLElement>(".via")!.getBoundingClientRect();
+          // at its minimum: six characters and the ellipsis, within half a character (the rest's track is 1.5ch, the
+          // room Chromium needs to draw the ellipsis at all)
+          check(`${label(c)}: the folded first chip stands at its minimum, "+3" in full`, t.shown >= t.min - 0.5 && t.shown - t.min <= t.full / [...chips(c)[0].textContent!].length * 0.6 && inFull(plus), { ...t, plus: [plus.scrollWidth, plus.clientWidth] }, true);
+          check(`${label(c)}: the name ends in an ellipsis and takes the rest of the row`, nm.scrollWidth > nm.clientWidth && getComputedStyle(nm).textOverflow === "ellipsis" && vb.left - tb.right <= 13, { name: [nm.scrollWidth, nm.clientWidth], gap: vb.left - tb.right });
+        }
+      } else {
+        fullRow(ONE); fullRow(TWO);
+      }
+      for (const c of ROWS) check(`${label(c)}: every chip shows at least six characters`, chips(c).every((ch) => { const t = chipText(ch); return t.shown >= t.min - 0.5; }), chips(c).map(chipText));
     }
     const lnm = nameOf(rowOf(w, LONG))!;
     check(`${w}: a long name ends in an ellipsis`, lnm.scrollWidth > lnm.clientWidth && getComputedStyle(lnm).textOverflow === "ellipsis", { sw: lnm.scrollWidth, cw: lnm.clientWidth });
