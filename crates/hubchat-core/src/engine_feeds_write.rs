@@ -451,13 +451,16 @@ impl Engine {
         .await?;
         match answer {
             Ok(sent) => {
-                self.store().feed_post_sent(out, &sent, &self.me().address())?;
+                let mark = self.store().feed_post_sent(out, &sent, &self.me().address())?;
                 // also when the hub answers `created: false` (another device,
                 // or an earlier try, created it): the feed goes in the list
                 if out.create_if_missing {
                     self.feed_listed_after_create(&out.hub_id, &out.slug).await;
                 }
                 self.host.event(Event::Feeds);
+                if mark {
+                    self.mark_own_post(&out.hub_id, &out.slug).await;
+                }
                 Ok(Settled::Done)
             }
             Err(FeedFail::Later(_)) => Ok(Settled::Later),
@@ -487,6 +490,22 @@ impl Engine {
         self.list_created_feed(hub_id, slug).await;
         if let Err(e) = self.open_feed(hub_id, slug, false, None).await {
             crate::diag::failure("feed resolve after its first post", &e);
+        }
+    }
+
+    /// K63: the hub took an own post in a feed this account only inspects;
+    /// the receipt owed its mark with the visit (`feed_post_sent`). It goes
+    /// now, after the feed's `list` (a first post): while that is still owed
+    /// the mark waits too, and both go on the next connect, the list first
+    /// (`feeds_on_connect`). A mark the hub didn't take stays owed. The post
+    /// is settled already, so a failure is only logged.
+    async fn mark_own_post(&self, hub_id: &str, slug: &str) {
+        let listing = self.store().owed_lists(hub_id).map(|l| l.iter().any(|(s, _)| s == slug)).unwrap_or(true);
+        if listing {
+            return;
+        }
+        if let Err(e) = self.send_feed_marks(hub_id, slug).await {
+            crate::diag::failure(&format!("marking an own post in {} (owed for the next connect)", crate::diag::tag("feed", &crate::store::feed_key(hub_id, slug))), &e);
         }
     }
 }

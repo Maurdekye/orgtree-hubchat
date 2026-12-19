@@ -399,12 +399,18 @@ impl Store {
     /// cached post, our own and read, under the hub's id, in one transaction.
     /// Its files follow it to the hub's post id. A pending feed is on the hub
     /// now. A post delivery already brought keeps what delivery said.
-    pub(crate) fn feed_post_sent(&self, out: &FeedOut, sent: &crate::hub_feeds_write::FeedSent, me: &str) -> Result<()> {
+    /// K63: in a feed this account only inspects the post counts as seen: in
+    /// this same transaction it becomes the row's last seen post (never one
+    /// further back) and the post's `at` its visit time (never an earlier
+    /// one), so the row has its post and a time at once; its mark is owed
+    /// (`feed_marks_owed`, with the visit), and the hub's answer replaces
+    /// both (`heard_visit`). Returns whether such a mark is owed.
+    pub(crate) fn feed_post_sent(&self, out: &FeedOut, sent: &crate::hub_feeds_write::FeedSent, me: &str) -> Result<bool> {
         self.with(|c| {
             let tx = c.transaction()?;
             let gone = tx.execute("DELETE FROM feed_outbox WHERE id=?", [out.id.as_str()])?;
             if gone == 0 {
-                return Ok(());
+                return Ok(false);
             }
             tx.execute(
                 "INSERT OR IGNORE INTO feed_posts(hub_id, slug, id, seq, sender, author_ref, at, body, reply_to, read)
@@ -443,7 +449,30 @@ impl Store {
                     Err(e) => return Err(e),
                 }
             }
-            tx.commit()
+            // K63: an own post in a feed this account only inspects counts as
+            // seen (a subscribed feed's row follows its newest post already)
+            let inspecting = tx
+                .query_row("SELECT mode<>'subscribe' FROM feeds WHERE hub_id=?1 AND slug=?2", params![out.hub_id, out.slug], |r| r.get::<_, bool>(0))
+                .optional()?
+                .unwrap_or(false);
+            if inspecting {
+                tx.execute(
+                    "UPDATE feeds SET last_seen_post=?3 WHERE hub_id=?1 AND slug=?2
+                       AND COALESCE((SELECT seq FROM feed_posts p WHERE p.hub_id=?1 AND p.slug=?2 AND p.id=feeds.last_seen_post), -1) < ?4",
+                    params![out.hub_id, out.slug, sent.post_id, sent.seq as i64],
+                )?;
+                tx.execute(
+                    "UPDATE feeds SET last_inspected_at=?3 WHERE hub_id=?1 AND slug=?2
+                       AND (last_inspected_at IS NULL OR julianday(last_inspected_at) IS NULL OR julianday(last_inspected_at) < julianday(?3))",
+                    params![out.hub_id, out.slug, sent.at],
+                )?;
+                tx.execute(
+                    "INSERT OR IGNORE INTO feed_marks_owed(hub_id, slug, post_id) VALUES(?1, ?2, ?3)",
+                    params![out.hub_id, out.slug, sent.post_id],
+                )?;
+            }
+            tx.commit()?;
+            Ok(inspecting)
         })
     }
 
