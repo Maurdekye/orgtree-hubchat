@@ -1,8 +1,8 @@
 // Mounted App, synthetic API only: Feeds B2 (Hubchat 1.9.0, Mail hub feeds; design rev 14 sections 5.1, 5.2, 5.4,
 // 5.5). No native calls, files or network; the feed calls are answered here, deterministically.
 // ?platform=desktop|android
-// ?view= desktop: chip | chip-menu | chip-pending | chip-focus | previews | list | list-remove | rows | rail | newchat | newchat-taken | newchat-one | newchat-step | newchat-step-one | newchat-found | composer | pending ;
-//   android: chip-tap | list | newchat | newchat-step | newchat-found | composer | pending
+// ?view= desktop: chip | chip-picture | chip-menu | chip-pending | chip-focus | previews | list | list-remove | rows | rail | newchat | newchat-taken | newchat-one | newchat-step | newchat-step-one | newchat-found | composer | pending ;
+//   android: chip-tap | chip-picture | list | newchat | newchat-step | newchat-found | composer | pending
 import { createRoot } from "react-dom/client";
 import { ChatRows } from "../src/components/ChatList";
 import { CtxMenu } from "../src/components/CtxMenu";
@@ -24,7 +24,7 @@ const settled = async (n = 4) => { for (let i = 0; i < n; i++) await settle(); }
 const A = "wss://studio.invalid", B = "wss://lab.invalid";
 const HA = "96f6f426-1c2b-4a5d-9e8f-0123456789ab", HB = "3e7a9b10-55aa-4c1d-8b2e-fedcba987654";
 const ME = "scratch.abcdef", PAT = "pat.1a2b3c", BOB = "bob.222222";
-const SHOP = "@feed:96f6f426/shop-app", NOTES = "@feed:96f6f426/release-notes", MISSING = "@feed:96f6f426/no-such-feed", AMBIG = "@feed:96f6f4261/build", BARE = "@feed:design-review";
+const DESIGN = "@feed:96f6f426/design", SHOP = "@feed:96f6f426/shop-app", NOTES = "@feed:96f6f426/release-notes", MISSING = "@feed:96f6f426/no-such-feed", AMBIG = "@feed:96f6f4261/build", BARE = "@feed:design-review";
 const UNAVAILABLE = "That feed's hub isn't connected on this device.";
 const INCOMING = `Tracked in ${SHOP}, notes in ${NOTES}. Not here: ${MISSING} and ${AMBIG}. Bare: ${BARE}. Text: #release-notes and issue#12. Code: \`${SHOP}\`.`;
 
@@ -46,10 +46,12 @@ async function run() {
   const message = (peer: string, i: number, body: string, outgoing: boolean): Message => ({ id: peer + "-" + i, peer, outgoing, hub: A, body, kind: null, reply_to: null,
     created_at: new Date(1700000000000 + i * 60000).toISOString(), sent_at: null, received_at: null, state: outgoing ? "delivered" : "received", fetched_at: null, delivered_at: null, read_at: null, error: null, attachments: [] } as Message);
   const chat = (peer: string): Message[] => peer === PAT ? [message(PAT, 0, INCOMING, false), message(PAT, 1, "Lunch at noon?", false),
-    { ...message(PAT, 2, `Agreed, ${NOTES} first.`, true), reply_to: PAT + "-0" }, message(PAT, 3, `See ${SHOP}.`, true)] : [];
+    { ...message(PAT, 2, `Agreed, ${NOTES} first.`, true), reply_to: PAT + "-0" }, message(PAT, 3, `See ${SHOP}.`, true),
+    ...(view === "chip-picture" ? [message(PAT, 4, `Pictures: ${DESIGN}, ${SHOP} and ${BARE}.`, false)] : [])] : [];
   const refAnswer = (mention: string): FeedRef => {
     const found = (slug: string, name: string | null): FeedRef => ({ mention, status: "found", key: "#" + HA + "/" + slug, hub: A, name, picture: null, reason: null });
     if (mention === SHOP) return found("shop-app", "Shop app");
+    if (mention === DESIGN) return found("design", "Old design");
     if (mention === NOTES) return found("release-notes", null);
     if (mention === BARE) return found("design-review", "Design review");
     if (mention === AMBIG) return { mention, status: "ambiguous", key: null, hub: null, name: null, picture: null, reason: null };
@@ -62,7 +64,7 @@ async function run() {
   const SHOP_FEED = feed("shop-app", { name: "Shop app", state: "subscribed", unread: 3, sort_at: T(30), last: { post_id: "p3", from: BOB, preview: "Receipts **done**", files: 0, at: T(30), removed: false, outgoing: false } });
   const DESIGN_FEED = feed("design", { name: "Design", state: "subscribed", unread: 0, sort_at: T(20), picture: PIC as Feed["picture"], last: { post_id: "p2", from: ME, preview: "", files: 2, at: T(20), removed: false, outgoing: true } });
   const NOTES_FEED = feed("release-notes", { state: "inspecting", unread: 0, sort_at: T(-30), last: { post_id: "p1", from: "docs.x.123456", preview: "4.13.0 notes are up", files: 0, at: T(-31), removed: false, outgoing: false } });
-  const FEEDS = params.get("nofeeds") === "1" ? [] : [SHOP_FEED, DESIGN_FEED, NOTES_FEED];
+  let FEEDS = params.get("nofeeds") === "1" ? [] : [SHOP_FEED, DESIGN_FEED, NOTES_FEED];
   const picPng = (() => { const c = document.createElement("canvas"); c.width = c.height = 64; const g = c.getContext("2d")!; g.fillStyle = "#3a7bd5"; g.fillRect(0, 0, 64, 64); g.fillStyle = "#f6d365"; g.fillRect(0, 32, 64, 32); return c.toDataURL("image/png").slice(22); })();
   const held: (() => void)[] = [];
   const release = () => { for (const f of held.splice(0)) f(); };
@@ -163,6 +165,27 @@ async function run() {
     check("clicking a chip that can't open opens nothing", !calls.some((c) => c.startsWith("openFeed:")) && !toasts().length, { calls, toasts: toasts() });
     await click(shop);
     check("clicking a chip opens the feed inspected, never subscribed", calls.includes("openFeed:" + A + "/shop-app") && !calls.includes("subscribe"), calls);
+  } else if (view === "chip-picture") {
+    // the user's alpha.5 report (2026-12-19): a feed's chip showed its initials and its old name, though the feed had a
+    // picture. The core kept its first answer for the chip ("Old design", no picture); the list holds the feed as it is.
+    const pic = chip(DESIGN);
+    pic?.scrollIntoView({ block: "center" });
+    await settled(3);
+    const img = pic?.querySelector<HTMLImageElement>(".fav img");
+    check("a mention of a feed with a picture draws the picture in its hexagon", !!img && img.src.endsWith(picPng) && !pic?.querySelector(".fav")?.hasAttribute("data-initials"), pic?.outerHTML);
+    check("the chip shows the name the list holds, not an earlier answer", shown(pic) === '"Design"', shown(pic));
+    const asked = calls.filter((c) => c.startsWith("feedRefs:")).length;
+    FEEDS = FEEDS.map((f) => (f.key === DESIGN_FEED.key ? { ...f, name: "Design lab" } : f));
+    const { refreshFeeds } = await import("../src/lib/store");
+    await refreshFeeds();
+    await settled(3);
+    check("after the feed is renamed, the chip already on screen shows the new name", shown(chip(DESIGN)) === '"Design lab"' && letters(chip(DESIGN)) !== '"DL"' && !!chip(DESIGN)?.querySelector(".fav img"), { shown: shown(chip(DESIGN)), html: chip(DESIGN)?.outerHTML });
+    check("the rename asks the core and the hub nothing more", calls.filter((c) => c.startsWith("feedRefs:")).length === asked, calls);
+    const shop = chip(SHOP);
+    check("a feed without a picture shows its initials", !!shop && !shop.querySelector(".fav img") && letters(shop) === '"SA"', shop?.outerHTML);
+    const bare = chip(BARE);
+    check("a feed the app doesn't hold keeps the core's answer", shown(bare) === '"Design review"' && !bare?.querySelector(".fav img"), bare?.outerHTML);
+    (pic ?? chip(DESIGN))?.closest(".msg")?.scrollIntoView({ block: "center" });
   } else if (platform === "desktop" && view === "chip-menu") {
     await rightClick(chip(SHOP));
     const on = menuItems(); await closeMenu();

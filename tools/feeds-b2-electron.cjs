@@ -10,7 +10,7 @@ app.commandLine.appendSwitch('mute-audio');app.disableHardwareAcceleration();app
 app.on('window-all-closed',()=>{});
 const sessionOf=pid=>{try{return Number(execFileSync('powershell',['-NoProfile','-NonInteractive','-Command',`(Get-Process -Id ${pid}).SessionId`],{encoding:'utf8',windowsHide:true}).trim());}catch{return null;}};
 // [platform, view, extra query]
-const all=[['desktop','chip',''],['desktop','chip-menu',''],['desktop','chip-pending','hold=1'],['desktop','chip-focus',''],['desktop','previews',''],['android','chip-tap',''],
+const all=[['desktop','chip',''],['desktop','chip-picture',''],['android','chip-picture',''],['desktop','chip-menu',''],['desktop','chip-pending','hold=1'],['desktop','chip-focus',''],['desktop','previews',''],['android','chip-tap',''],
  ['desktop','list',''],['desktop','list-remove',''],['desktop','rows',''],['desktop','rail',''],['android','list',''],
  ['desktop','newchat',''],['desktop','newchat-taken','q=design'],['desktop','newchat-one','onehub=1'],['android','newchat',''],
  ['desktop','newchat-step',''],['desktop','newchat-step-one','onehub=1'],['android','newchat-step',''],['desktop','newchat-found','q=design'],['android','newchat-found','q=design'],
@@ -18,6 +18,20 @@ const all=[['desktop','chip',''],['desktop','chip-menu',''],['desktop','chip-pen
 const views=only.length?all.filter(([p,v])=>only.includes(p+'/'+v)):all;
 // What the source before each piece fails, view by view (and nothing else).
 const expectedRed={
+ // the user's alpha.5 report (2026-12-19): the chip draws what the core answered first (no picture, the old name),
+ // not the feed the list holds. Predicted at c591a7d
+ pic:{
+  'desktop/chip-picture':[
+   "a mention of a feed with a picture draws the picture in its hexagon",
+   "after the feed is renamed, the chip already on screen shows the new name",
+   "the chip shows the name the list holds, not an earlier answer",
+  ],
+  'android/chip-picture':[
+   "a mention of a feed with a picture draws the picture in its hexagon",
+   "after the feed is renamed, the chip already on screen shows the new name",
+   "the chip shows the name the list holds, not an earlier answer",
+  ],
+ },
  // K60 before its fix (the list adds no pending row, and its menu offers Remove from list): predicted; the mock's
  // list of a feed whose first post waits is the core seat's (2b95b72) and already holds, as does Android's missing row
  k60:{
@@ -189,7 +203,7 @@ const expectedRed={
   ],
  },
 };
-const shots={'desktop/chip':'desktop-chip','desktop/chip-focus':'desktop-chip-focus','desktop/previews':'desktop-previews','desktop/newchat-step':'desktop-newchat-step','desktop/newchat-step-one':'desktop-newchat-step-one','android/newchat-step':'android-newchat-step','desktop/newchat-found':'desktop-newchat-found','android/newchat-found':'android-newchat-found','desktop/chip-menu':'desktop-chip-menu','android/chip-tap':'android-chip-tap','desktop/list':'desktop-list','desktop/list-remove':'desktop-list-remove','desktop/rail':'desktop-rail','android/list':'android-list','desktop/newchat-one':'desktop-newchat-taken','android/newchat':'android-newchat','desktop/composer':'desktop-composer','android/composer':'android-composer'};
+const shots={'desktop/chip':'desktop-chip','desktop/chip-picture':'desktop-chip-picture','android/chip-picture':'android-chip-picture','desktop/chip-focus':'desktop-chip-focus','desktop/previews':'desktop-previews','desktop/newchat-step':'desktop-newchat-step','desktop/newchat-step-one':'desktop-newchat-step-one','android/newchat-step':'android-newchat-step','desktop/newchat-found':'desktop-newchat-found','android/newchat-found':'android-newchat-found','desktop/chip-menu':'desktop-chip-menu','android/chip-tap':'android-chip-tap','desktop/list':'desktop-list','desktop/list-remove':'desktop-list-remove','desktop/rail':'desktop-rail','android/list':'android-list','desktop/newchat-one':'desktop-newchat-taken','android/newchat':'android-newchat','desktop/composer':'desktop-composer','android/composer':'android-composer'};
 app.whenReady().then(async()=>{
  session.defaultSession.setPermissionRequestHandler((_w,_p,cb)=>cb(false));session.defaultSession.setPermissionCheckHandler(()=>false);
  session.defaultSession.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*']},(_,cb)=>cb({cancel:true}));
@@ -218,9 +232,9 @@ app.whenReady().then(async()=>{
     if(!red&&shots[key]){
      win.webContents.invalidate();await new Promise(r=>setTimeout(r,250));
      fs.writeFileSync(path.join(out,shots[key]+'-'+theme+'.png'),(await win.webContents.capturePage()).toPNG());
-     if(platform==='desktop'&&(view==='chip'||view==='chip-focus')){
+     if((platform==='desktop'&&(view==='chip'||view==='chip-focus'))||view==='chip-picture'){
       win.webContents.setZoomFactor(2);await new Promise(r=>setTimeout(r,400));win.webContents.invalidate();await new Promise(r=>setTimeout(r,250));
-      const b=await win.webContents.executeJavaScript(`(()=>{const e=document.querySelector('.msg.in .bubble');if(!e)return null;e.scrollIntoView({block:'center'});const r=e.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height,zoom:devicePixelRatio}})()`);
+      const b=await win.webContents.executeJavaScript(`(()=>{const e=document.querySelector('a.fref[data-oref="@feed:96f6f426/design"]')?.closest('.bubble')||document.querySelector('.msg.in .bubble');if(!e)return null;e.scrollIntoView({block:'center'});const r=e.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height,zoom:devicePixelRatio}})()`);
       await new Promise(r=>setTimeout(r,250));
       if(b){const s=b.zoom||2,pad=8,x=Math.max(0,Math.floor((b.x-pad)*s)),y=Math.max(0,Math.floor((b.y-pad)*s));
        const img=await win.webContents.capturePage();const size=img.getSize();
