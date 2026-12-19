@@ -25,6 +25,18 @@ from its "Rules for changes" line. New feed entries go here, in the same form, n
   [decided: user 2026-12-19 14:15:55Z (request) with the coordinator's rulings; lead mae773b875807 (round 2);
   verified: tools/directory-feeds.test.ts, tools/feeds-b2-entry.tsx dir-* views, engine_feeds
   the_directory_asks_each_hub_once_per_visit_and_once_per_search]
+- 2026-12-19: The Feed info is laid out and edited with existing parts (UX symmetry). Desktop: the actions follow the
+  contact info panel's (Copy link and Copy mention as ghost buttons, one per row; Remove from list alone in a last
+  section, `btn danger`, as Block). The picture and the name are edited as your own profile's: the hero holds the
+  profile's picture button (its pencil, a corner Remove) and `PictureEditor` opens under it; the Display name field
+  (48 characters) has its Save. `PictureEditor` takes `store`, `help`, `noun` and `off` for this (left out: the
+  profile's own behaviour, unchanged); `off` is what a feed can't take now (not created yet, removed, unavailable),
+  said when the picture is pressed, with no file asked. Android: the Feed info screen is built from the contact info
+  screen's parts (hero, the quick row for the three actions with Remove from list in `--bad`, `sec-h`, `li`), with the
+  same editing; none of the desktop panel's classes. [decided: user 2026-12-19 14:00:57Z me355d013edd8 "these
+  buttons are styled poorly", 14:19:23Z mb7950aefde4f "pic and name change should work the same way as ... your own
+  profile"; coordinator mbf2cbc25fa98; verified: FeedInfo.tsx, PictureEditor.tsx; tests: feed-view-entry.tsx
+  info-look*, info-picture*, info-name]
 - 2026-12-19: K66, the viewing room in the view (V7, V5.3). FeedView tells the core which feed's window is on screen:
   `feedViewing(key)` while it is mounted and the document is visible, focused or not (`useDocumentVisible` in
   lib/visibility.ts: weaker than reading, which stays the rule for `feedOpen` and marks), and `null` when the
