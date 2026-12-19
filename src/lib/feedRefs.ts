@@ -114,10 +114,6 @@ export function feedChipHtml(t: FeedToken): string {
   return '<a class="oref fref" data-oref="' + esc + '">' + esc + "</a>";
 }
 
-/** What a feed chip shows (design 5.5). Null until the core answered: the mention stays as written, as a contact
- *  mention does before any directory arrived. `text`: the display name, else `#slug`; `initialsOf`: what the small
- *  hexagon's letters come from (the name, else the slug); `title`: the hover, on one line as every chip's: `#slug · via <hub> · Open feed`, or
- *  for a feed that can't open the reason; `open`: a click opens it (inspected, never subscribed). */
 /** A found chip's answer with the feed as the list holds it: its current name and picture (the user's alpha.5 report,
  *  2026-12-19: the core keeps its first answer for the window's life, so a chip showed a feed's initials and old name
  *  after its picture and name changed). The list follows renames and pictures live for a subscribed feed and on the next
@@ -128,6 +124,10 @@ export function heldFeedRef<R extends FeedRefView & { picture: unknown }>(ref: R
   return { ...ref, name: held.name, picture: held.picture };
 }
 
+/** What a feed chip shows (design 5.5). Null until the core answered: the mention stays as written, as a contact
+ *  mention does before any directory arrived. `text`: the display name, else `#slug`; `initialsOf`: what the small
+ *  hexagon's letters come from (the name, else the slug); `title`: the hover, on one line as every chip's: `#slug · via <hub> · Open feed`, or
+ *  for a feed that can't open the reason; `open`: a click opens it (inspected, never subscribed). */
 export function feedChipView(t: FeedToken, ref: FeedRefView | undefined, hubName: (url: string | null) => string):
   { open: boolean; text: string; initialsOf: string; title: string; key: string | null; hub: string | null; slug: string } | null {
   if (!ref) return null;
