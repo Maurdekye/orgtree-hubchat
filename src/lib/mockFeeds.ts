@@ -5,7 +5,10 @@
 //   #release-notes             inspecting, read 2 days ago (the row stays as it was left)
 //   #build "Build updates"     subscribed, 400 posts; unread blocks of 8, 8 and 260 behind read stretches (the
 //                              divider, unread_skips, a jump continuing past 256, "Earlier posts you've read · Show")
-//   #design-review             on the hub, not in the list (New chat, `#`); any other valid slug is missing
+//   #design-review             on the hub, not in the list (New chat, `#`), no picture; any other valid slug is missing
+//   #ops-handbook "Ops handbook" on the hub, not in the list, with a picture (K68: its hits and chips carry only
+//                              `picture_at`; feedPicture(key, picture_at) asks once and keeps it; `pictureRequests`
+//                              counts what reached the "hub", per feed and picture_at; window.__hcFeedPictures reads it)
 // URL parameters: ?feeds=0 (office has no feeds), ?feedgone=build (the operator removed #build), ?feedlive=1 (a post
 // in #shop-app every 40 s), ?feedfailed=1 (an own post of #shop-app that failed: Retry sends it, Delete drops it).
 // The write calls answer as the core does (B4b; engine_feeds_write.rs): a post shows at once as queued at the end of
@@ -134,10 +137,19 @@ export function mockFeeds(ctx: MockFeedsContext) {
     const posts = [mk(s, 1, MAYA, 3000, "Weekly design review: Thursdays 15:00."), mk(s, 2, ORG, 2000, "Agenda for this week is in the doc.")];
     add({ slug: s, name: "Design review", name_by: MAYA, name_at: t0 - 5 * 864e5, picture: false, subscribed: false, listed: false, gone: false, posts, read: new Set(), inspectedAt: null, lastSeen: null });
   }
+  {
+    const s = "ops-handbook";
+    const posts = [mk(s, 1, ORG, 5000, "How we run the on-call rota."), mk(s, 2, MAYA, 4000, "Runbooks moved to the wiki.")];
+    add({ slug: s, name: "Ops handbook", name_by: ORG, name_at: t0 - 6 * 864e5, picture: true, pictureAt: t0 - 4 * 864e5, pictureBy: ORG,
+      subscribed: false, listed: false, gone: false, posts, read: new Set(), inspectedAt: null, lastSeen: null });
+  }
   const pendingCreate = new Map<string, string>(); // key -> hub
   const pendingName = new Map<string, string>(); // key -> the create step's Name (rev 4), kept like the draft
   const windows = new Map<string, Win>();
   const pictures = new Map<string, PictureRecord | null>();
+  /** K68: what feedPicture asked the "hub" for a feed with no row, per `${key} ${picture_at}`, and what it kept. */
+  const pictureRequests = new Map<string, number>();
+  const unlistedKept = new Map<string, { record: PictureRecord | null; at: string }>();
   const outbox: OutPost[] = [];
   const wait = ctx.wait ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   if (on && params.get("feedfailed") === "1") {
@@ -162,6 +174,8 @@ export function mockFeeds(ctx: MockFeedsContext) {
   const isMine = (from: string) => from === (me() ?? ME);
   const unreadOf = (f: MockFeed, p: HubPost) => !p.removed && !isMine(p.from) && !f.read.has(p.seq);
   const win = (key: string): Win => { let w = windows.get(key); if (!w) windows.set(key, (w = { loaded: new Set(), skipped: new Set(), wasUnread: new Set() })); return w; };
+  /** When the feed's picture last changed, as the hub says it (K68: what a found feed and a chip carry). */
+  const pictureAtOf = (f: MockFeed) => f.pictureAt ? iso(f.pictureAt) : f.picture ? iso(t0 - 3 * 864e5) : null;
   const pictureMeta = (f: MockFeed) => !f.picture ? null : f.pictureRev
     ? { revision: f.pictureRev + "-" + f.slug, sha256: "mock-" + f.slug + "-" + f.pictureRev, width: 64, height: 64, bytes: 1024 }
     : { revision: "1-" + f.slug, sha256: "mock-" + f.slug, width: 64, height: 64, bytes: 1024 };
@@ -181,7 +195,7 @@ export function mockFeeds(ctx: MockFeedsContext) {
     const last = f.subscribed ? newest : seen;
     return {
       key: keyOf(f.slug), hub: office, hub_id: MOCK_FEEDS_HUB_ID, slug: f.slug, name: f.name, name_by: f.name_by, name_at: f.name_at ? iso(f.name_at) : null,
-      picture: pictureMeta(f), picture_by: f.pictureBy ?? (f.picture ? MAYA : null), picture_at: f.pictureAt ? iso(f.pictureAt) : f.picture ? iso(t0 - 3 * 864e5) : null,
+      picture: pictureMeta(f), picture_by: f.pictureBy ?? (f.picture ? MAYA : null), picture_at: pictureAtOf(f),
       state: f.subscribed ? "subscribed" : "inspecting", listed: f.listed,
       unread: f.subscribed ? visible.filter((p) => unreadOf(f, p)).length : 0,
       // the row's post's time (subscribed: the newest; inspecting: the last one shown), else the last visit (as the core)
@@ -403,7 +417,7 @@ export function mockFeeds(ctx: MockFeedsContext) {
       const qq = q.trim().replace(/^#/, "").toLowerCase();
       const hits = [...feeds.values()].filter((f) => !f.gone && (f.slug.startsWith(qq) || (f.name ?? "").toLowerCase().startsWith(qq)))
         .sort((a, b) => Number(b.listed) - Number(a.listed) || a.slug.localeCompare(b.slug))
-        .map((f) => { const r = feedRow(f); return { key: r.key, hub: r.hub, hub_id: r.hub_id, slug: r.slug, name: r.name, picture: r.picture, listed: f.listed, state: r.state, mention: r.mention }; });
+        .map((f) => { const r = feedRow(f); return { key: r.key, hub: r.hub, hub_id: r.hub_id, slug: r.slug, name: r.name, picture: f.listed ? r.picture : null, picture_at: pictureAtOf(f), listed: f.listed, state: r.state, mention: r.mention }; });
       return { hits, unavailable: [] };
     },
     resolveFeed: async (hubOrId, slug): Promise<FeedOpened> => {
@@ -437,7 +451,7 @@ export function mockFeeds(ctx: MockFeedsContext) {
     },
     feedRefs: async (refs) => refs.map(({ mention, via }): FeedRef => {
       const m = /^@feed:(?:([0-9a-f]{8,32})\/)?([a-z0-9]+(?:-[a-z0-9]+)*)$/.exec(mention);
-      const none = (status: FeedRef["status"], reason: string): FeedRef => ({ mention, status, key: null, hub: null, name: null, picture: null, reason });
+      const none = (status: FeedRef["status"], reason: string): FeedRef => ({ mention, status, key: null, hub: null, name: null, picture: null, picture_at: null, reason });
       if (!m) return none("missing", "That isn't a feed mention.");
       const [, hubPart, slug] = m;
       const hubs = ctx.hubs().filter((h) => h.hub_id && (hubPart ? h.hub_id.replace(/-/g, "").startsWith(hubPart) : (via ? h.url === via : true)));
@@ -448,8 +462,8 @@ export function mockFeeds(ctx: MockFeedsContext) {
       if (why || !on) return none("unreachable", why ?? "This hub has no feeds.");
       const f = feeds.get(slug);
       if (!f) return none("missing", `There is no #${slug} on ${hubs[0].name}.`);
-      if (f.gone) return { mention, status: "gone", key: keyOf(slug), hub: office, name: f.name, picture: null, reason: "This feed was removed by the hub's operator." };
-      return { mention, status: "found", key: keyOf(slug), hub: office, name: f.name, picture: pictureMeta(f), reason: null };
+      if (f.gone) return { mention, status: "gone", key: keyOf(slug), hub: office, name: f.name, picture: null, picture_at: null, reason: "This feed was removed by the hub's operator." };
+      return { mention, status: "found", key: keyOf(slug), hub: office, name: f.name, picture: f.listed ? pictureMeta(f) : null, picture_at: pictureAtOf(f), reason: null };
     }),
     feedTimeline: async (key) => timeline(key),
     feedOpen: async (key) => {
@@ -570,8 +584,21 @@ export function mockFeeds(ctx: MockFeedsContext) {
       const w = win(key);
       return { posts: f.posts.filter((p) => p.files.length && !p.removed).reverse().map((p) => postOf(f, w, p)), next: null };
     },
-    feedPicture: async (key) => {
+    feedPicture: async (key, pictureAt) => {
       const slug = slugOf(key), f = slug ? feeds.get(slug) : undefined;
+      // K68: a feed with no row here, asked with its picture_at: what is kept serves when it isn't older; else the
+      // "hub" is asked once and its answer (a clear too) kept
+      if (f && !f.listed && pictureAt != null) {
+        const kept = unlistedKept.get(key);
+        if (kept && kept.at >= pictureAt) return clone(kept.record);
+        const n = key + " " + pictureAt;
+        pictureRequests.set(n, (pictureRequests.get(n) ?? 0) + 1);
+        await wait(200);
+        const meta = pictureMeta(f);
+        const record = meta ? { ...meta, data: png("OH") } : null;
+        unlistedKept.set(key, { record, at: pictureAtOf(f) ?? pictureAt });
+        return clone(record);
+      }
       const meta = f && pictureMeta(f);
       if (!meta) return null;
       if (!pictures.has(key)) pictures.set(key, { ...meta, data: png("SA") });
@@ -713,5 +740,5 @@ export function mockFeeds(ctx: MockFeedsContext) {
     },
     feedMediaUrl: () => null,
   };
-  return { api, on, status: officeStatus };
+  return { api, on, status: officeStatus, pictureRequests };
 }

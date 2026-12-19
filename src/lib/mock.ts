@@ -694,6 +694,13 @@ const mockThreads: Thread[] = [];
 
 /** Feeds on the office hub (./mockFeeds). */
 const feedMock = mockFeeds({ params, emit, me: () => st.me?.address ?? null, hubs: () => st.hubs, office: OFFICE, now, toast });
+// window.__hcFeedPictures, for the K68 proofs: how often feedPicture asked the "hub" for a feed not in the list
+// (`count(key, pictureAt)`; `total()`), and `reset()`.
+(window as unknown as { __hcFeedPictures: unknown }).__hcFeedPictures = {
+  count: (key: string, pictureAt: string) => feedMock.pictureRequests.get(key + " " + pictureAt) ?? 0,
+  total: () => [...feedMock.pictureRequests.values()].reduce((a, b) => a + b, 0),
+  reset: () => feedMock.pictureRequests.clear(),
+};
 
 export const mockApi: Api = {
   ...feedMock.api,

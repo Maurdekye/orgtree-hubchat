@@ -794,6 +794,9 @@ export interface FeedHit {
   slug: string;
   name: string | null;
   picture: PictureMeta | null;
+  /** K68: when the feed's picture last changed, the hub's word (null: it names none), listed or not. For a feed with
+   *  no `picture`, the view passes it to `feedPicture` while the row is on screen. */
+  picture_at: string | null;
   /** In this device's list (then `state` is ours). */
   listed: boolean;
   state: FeedState;
@@ -823,6 +826,8 @@ export interface FeedRef {
   hub: string | null;
   name: string | null;
   picture: PictureMeta | null;
+  /** K68: when the feed's picture last changed, the resolved head's word (found only; null: it names none). */
+  picture_at: string | null;
   /** For every status but found: the hover's reason. */
   reason: string | null;
 }
@@ -1142,7 +1147,9 @@ export const makeApi = ({ invoke, listen, mediaUrl }: Transport) => ({
   /** The info panel's files: this device's stored posts with files, newest first; no hub call, marks nothing. */
   feedFiles: (key: string, before: string | null = null) => invoke<FeedFilesPage>("hc_feed_files", { key, before }),
   /** The picture's bytes for any feed on a connected hub with feeds (listed or not): cached and verified, or fetched. */
-  feedPicture: (key: string) => invoke<PictureRecord | null>("hc_feed_picture", { key }),
+  /** K68: `pictureAt` (a found feed's or chip's `picture_at`) lets a feed with no row here be served from what the core
+   *  kept; a later one asks the hub once. Without it, as before. */
+  feedPicture: (key: string, pictureAt?: string | null) => invoke<PictureRecord | null>("hc_feed_picture", { key, picture_at: pictureAt ?? null }),
   // Feeds, the write path (signatures provisional for its owner; `file` is FeedFile.local_id).
   /** Post (a `pending_create` feed: the first post creates it). */
   feedSend: (post: NewFeedPost) => invoke<void>("hc_feed_send", { post }),

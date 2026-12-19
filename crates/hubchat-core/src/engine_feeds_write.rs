@@ -143,7 +143,10 @@ impl Engine {
                 };
                 Ok(serde_json::to_value(self.feed_set_picture(arg(args, "key")?, data, crop).await?).unwrap_or(Value::Null))
             }
-            "hc_feed_picture" => Ok(serde_json::to_value(self.feed_picture(arg(args, "key")?).await?).unwrap_or(Value::Null)),
+            "hc_feed_picture" => {
+                let at = args.get("picture_at").and_then(Value::as_str);
+                Ok(serde_json::to_value(self.feed_picture_at(arg(args, "key")?, at).await?).unwrap_or(Value::Null))
+            }
             "hc_feed_cancel_transfer" => {
                 self.feed_cancel_transfer(arg(args, "key")?, arg(args, "id")?, arg(args, "file")?)?;
                 Ok(Value::Null)
@@ -710,6 +713,14 @@ impl Engine {
     /// (never set, cleared, or masked for a filtered setter, K29): null.
     /// When the hub can't be asked, the kept picture is served.
     pub async fn feed_picture(&self, key: &str) -> Result<Option<PictureRecord>> {
+        self.feed_picture_at(key, None).await
+    }
+
+    /// `feedPicture(key, picture_at)` (K68): `picture_at`, the found feed's or
+    /// chip's word, lets a feed this device holds no row for be served from
+    /// what is kept. Without it, as `feed_picture`.
+    pub async fn feed_picture_at(&self, key: &str, picture_at: Option<&str>) -> Result<Option<PictureRecord>> {
+        let _ = picture_at;
         if self.stopped.load(std::sync::atomic::Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }

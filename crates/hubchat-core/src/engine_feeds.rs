@@ -1154,6 +1154,7 @@ impl Engine {
                     hub: Some(url),
                     name: head.feed.name.clone(),
                     picture: row.and_then(|r| r.picture),
+                    picture_at: head.feed.picture_at.clone(),
                     reason: None,
                 }),
                 Ok(Resolved::Gone) => found.push(FeedRef {
@@ -1163,6 +1164,7 @@ impl Engine {
                     hub: Some(url),
                     name: row.and_then(|r| r.name),
                     picture: None,
+                    picture_at: None,
                     reason: Some(GONE_WORDS.into()),
                 }),
                 Ok(Resolved::Missing) => {
@@ -1243,6 +1245,7 @@ impl Engine {
                 let hit = FeedHit {
                     mention: row.map(|r| r.mention.clone()).unwrap_or_else(|| crate::store::feed_mention(&hub_id, &f.id, &ids)),
                     picture: row.and_then(|r| r.picture.clone()),
+                    picture_at: f.picture_at.clone(),
                     hub: url.clone(),
                     hub_id: hub_id.clone(),
                     slug: f.id,
@@ -1446,6 +1449,10 @@ pub struct FeedRef {
     pub hub: Option<String>,
     pub name: Option<String>,
     pub picture: Option<crate::pictures::PictureMeta>,
+    /// K68: when the feed's picture last changed, the resolved head's word
+    /// (null when the hub names none; for a found feed only). `picture` stays
+    /// the list's row's.
+    pub picture_at: Option<String>,
     pub reason: Option<String>,
 }
 
@@ -1497,6 +1504,9 @@ pub struct FeedHit {
     pub slug: String,
     pub name: Option<String>,
     pub picture: Option<crate::pictures::PictureMeta>,
+    /// K68: when the feed's picture last changed, the hub's list answer's
+    /// word (null when it names none), listed or not.
+    pub picture_at: Option<String>,
     pub listed: bool,
     pub state: String,
     pub mention: String,
