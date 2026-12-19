@@ -19,7 +19,7 @@ import { onHubChange, useFeedRow, useFeedTimeline, useSnap } from "../lib/store"
 import { useFollowBottom } from "../lib/usefollowbottom";
 import { nextReactionOp } from "../lib/reactions";
 import { recordRecentEmoji } from "../lib/emojiPicker";
-import { feedReopenOnHub, feedRows, feedStatusLine, feedSubscribeWhy, feedTitle, dividerText, fillAction, sinceText, SKIPPED_TEXT, subscribedMenu, subscribedPick, topAction, upJump } from "../lib/feedview";
+import { countsSince, feedReopenOnHub, feedRows, feedStatusLine, feedSubscribeWhy, feedTitle, dividerText, fillAction, sinceText, SKIPPED_TEXT, subscribedMenu, subscribedPick, topAction, upJump } from "../lib/feedview";
 import { postsById } from "../lib/feedpost";
 import { useFeedPicture } from "../lib/pictures";
 import { postsOnScreen } from "../lib/attops";
@@ -118,7 +118,10 @@ export function FeedView({ feedKey: key, reading, onBack, onLeave, onOpenAddr, o
   // each post's message; one that didn't change keeps its object across re-reads, so its row doesn't re-render
   const lastMsgs = useRef<Map<string, Message> | undefined>(undefined);
   const msgs = useMemo(() => (lastMsgs.current = postsById(posts, hubUrl, lastMsgs.current)), [posts, hubUrl]);
-  const rows = useMemo(() => feedRows({ posts, unread_behind: unreadBehind }), [posts, unreadBehind]);
+  // K64: the posts that arrived in front of the reader (read, following the end) in this window: the since line doesn't
+  // count them (FeedView is keyed on the feed, so they live as long as its window)
+  const [inFront, setInFront] = useState<ReadonlySet<string>>(() => new Set());
+  const rows = useMemo(() => feedRows({ posts, unread_behind: unreadBehind }, inFront), [posts, unreadBehind, inFront]);
 
   // ------------------------------------------------------------ the timeline and the follow-bottom module
   const tlEl = useRef<HTMLDivElement | null>(null);
@@ -127,6 +130,8 @@ export function FeedView({ feedKey: key, reading, onBack, onLeave, onOpenAddr, o
   const feedScroller = feed.scroller;
   const setTl = useCallback((el: HTMLDivElement | null) => { tlEl.current = el; feedScroller(el); }, [feedScroller]);
   const { changed: feedChanged, open: feedPlace, reveal: feedReveal } = feed;
+  const followingNow = useRef(feed.following);
+  followingNow.current = feed.following;
   useTimelineFit(tlEl, platform, feedChanged);
 
   // a jump the reader asked for (the up jump, a quote): the post it lands on, once its row is there
@@ -147,7 +152,7 @@ export function FeedView({ feedKey: key, reading, onBack, onLeave, onOpenAddr, o
       // opens on the "N unread since you last looked" line, else at the newest (a chat's "new messages" line)
       placed.current = true;
       known.current = new Set(posts.map((p) => p.id));
-      const first = posts.find((p) => p.was_unread || p.unread);
+      const first = posts.find((p) => countsSince(p, inFront));
       feedPlace(first ? { mark: "m-" + first.id, offset: 120 } : {});
       return;
     }
@@ -158,6 +163,8 @@ export function FeedView({ feedKey: key, reading, onBack, onLeave, onOpenAddr, o
     for (let i = posts.length - 1; i >= 0 && !known.current.has(posts[i].id); i--) { fresh++; if (!posts[i].outgoing) arrived.push(posts[i].id); }
     if (fresh === posts.length) arrived.length = 0;
     known.current = new Set(posts.map((p) => p.id));
+    // K64: came in while the reader reads at the end, so it is on screen as it comes: the since line doesn't count it
+    if (arrived.length && readingNow.current && followingNow.current) setInFront((s) => new Set([...s, ...arrived]));
     feedChanged({ arrived });
     if (land.current && reveal(land.current)) land.current = null;
   }, [tl, posts, rows, feedChanged, feedPlace, reveal]);

@@ -25,6 +25,9 @@ export type FeedRow =
   | { k: "post"; post: FeedPost; first: boolean };
 
 const wasUnread = (p: FeedPost) => p.was_unread || p.unread;
+/** K64: what "N unread since you last looked" counts: a post unread when the reader came to it, not removed, and not
+ *  one that arrived in front of the reader (`inFront`). The window opens on the first such post. */
+export const countsSince = (p: FeedPost, inFront: ReadonlySet<string>): boolean => !p.removed && !inFront.has(p.id) && wasUnread(p);
 
 /** The timeline's rows, oldest first. A run is one sender's posts (the same address AND owner, own posts apart), less than
  *  FEED_GROUP_GAP apart. Your own posts compare the address only: one queued, or taken before the hub's copy came, has no
@@ -34,11 +37,11 @@ const wasUnread = (p: FeedPost) => p.was_unread || p.unread;
 const NO_IDS: ReadonlySet<string> = new Set();
 /** K64: `inFront` holds the posts that arrived in front of the reader this window (FeedView keeps them). */
 export function feedRows(tl: { posts: readonly FeedPost[]; unread_behind: number }, inFront: ReadonlySet<string> = NO_IDS): FeedRow[] {
-  void inFront;
   const out: FeedRow[] = [];
   if (tl.unread_behind > 0) out.push({ k: "divider", n: tl.unread_behind });
-  const since = tl.posts.filter(wasUnread).length;
-  const sinceAt = tl.posts.findIndex(wasUnread);
+  const counts = (p: FeedPost) => countsSince(p, inFront);
+  const since = tl.posts.filter(counts).length;
+  const sinceAt = tl.posts.findIndex(counts);
   const showSince = since > 0 && !(tl.unread_behind > 0 && sinceAt === 0);
   let day = 0;
   let prev: FeedPost | null = null;
