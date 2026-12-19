@@ -16,7 +16,7 @@ import { MOCK_FEEDS_HUB_ID } from "../src/lib/mockFeeds";
 type Check = { name: string; ok: boolean; detail?: unknown };
 declare global {
   interface Window {
-    feedFixture?: { checks: Check[]; platform: string; step: (name: string) => Promise<unknown> };
+    feedFixture?: { checks: Check[]; platform: string; head: () => unknown; step: (name: string) => Promise<unknown> };
     feedFixtureError?: string;
   }
 }
@@ -119,6 +119,44 @@ async function run() {
     }
     return out;
   };
+  // the open conversation's header beside its info panel: whether its parts show, and whether it fits
+  const MAYA_DM = "maya.e71f2b";
+  const openChat = async (peer: string) => {
+    sessionStorage.setItem("hubchat.refresh-state", JSON.stringify({ [JSON.stringify(["desktop", me, undefined])]: { chat: peer, filter: "all", q: "" } }));
+    root.unmount(); root = createRoot(document.getElementById("root")!); root.render(<App />);
+    await until(() => !!document.querySelector("section.conv:not(.feed-view) .conv-head"), 4000);
+    await settle();
+    if (!document.querySelector('aside.info[aria-label="Contact info"]')) document.querySelector<HTMLElement>('.conv-head [aria-label="Contact info"]')?.click();
+    await until(() => !!document.querySelector('aside.info[aria-label="Contact info"]'), 3000);
+  };
+  const headNow = () => {
+    const h = document.querySelector<HTMLElement>("section.conv .conv-head"), panel = document.querySelector<HTMLElement>("aside.info");
+    const hb = h?.getBoundingClientRect(), pb = panel?.getBoundingClientRect();
+    const btns = [...(h?.querySelectorAll<HTMLElement>(":scope > button") ?? [])].map((b) => b.getBoundingClientRect());
+    const shown = (el: Element | null | undefined) => !!el && getComputedStyle(el).visibility !== "hidden" && getComputedStyle(el).position !== "absolute" && (el as HTMLElement).offsetWidth > 0;
+    return {
+      width: window.innerWidth, buttons: btns.length,
+      avatar: shown(h?.querySelector(":scope > .conv-av")), label: shown(h?.querySelector(":scope > .head-lbl .head-lbl-t")),
+      inside: !!hb && btns.length > 0 && btns.every((b) => b.left >= hb.left - 0.5 && b.right <= hb.right + 0.5),
+      apart: !!hb && !!pb && hb.right <= pb.left + 0.5,
+    };
+  };
+  const headerFits = async (slug: string, what: string) => {
+    if (platform === "android") return { skipped: "android" };
+    await open(slug); await openInfo(); await settle();
+    const r = (el: Element | null | undefined) => { const b = el?.getBoundingClientRect(); return b ? { l: Math.round(b.left), r: Math.round(b.right), t: Math.round(b.top), b: Math.round(b.bottom) } : null; };
+    const h = view()?.querySelector<HTMLElement>(".conv-head");
+    const head = r(h), panel = r(document.querySelector(".feed-info"));
+    const btns = [...(h?.querySelectorAll<HTMLElement>(":scope > button") ?? [])].map((b) => ({ name: b.getAttribute("aria-label") ?? b.textContent, ...r(b)! }));
+    const sub = h?.querySelector<HTMLElement>(".feed-sub");
+    const out = { width: window.innerWidth, head, panel, btns, subLabel: sub?.getAttribute("aria-label") ?? null, subTitle: sub?.title ?? null };
+    const inside = !!head && btns.length >= 5 && btns.every((b) => b.l >= head.l && b.r <= head.r);
+    const apart = !!head && !!panel && head.r <= panel.l;
+    check("header at 960 px with the info panel open, " + what + ": every button lies inside the header and the header doesn't meet the panel", out.width === 960 && inside && apart, out);
+    const label = what === "subscribed" ? "Subscribed" : "Subscribe";
+    check("header at 960 px, " + what + ": a Subscribe button that shows only its icon keeps its label in its title and aria-label", out.subLabel === label && out.subTitle === label, out);
+    return out;
+  };
   const closeInfo = async () => {
     const info = document.querySelector<HTMLElement>(".feed-info");
     if (info) (platform === "android" ? document.querySelector<HTMLElement>('.appbar [aria-label="Back"]') : info.querySelector<HTMLElement>('[aria-label="Close"]'))?.click();
@@ -197,7 +235,14 @@ async function run() {
     // runner sizes the window (the 352 px panel; Android 360 px wide), captures the whole info, then closes it
     "info-look": async () => lookInfo(true),
     "info-look-pending": async () => { await createFeed("look pending"); return lookInfo(false); },
-    "close-info": async () => { await closeInfo(); return { info: !!document.querySelector(".feed-info") }; },
+    "close-info": async () => {
+      if (document.querySelector(".feed-info")) await closeInfo();
+      else { document.querySelector<HTMLElement>('aside.info [aria-label="Close"]')?.click(); await settle(); }
+      return { info: !!document.querySelector("aside.info, .feed-info") };
+    },
+    // the width sweep (the runner's sweep-feed / sweep-chat): a subscribed feed with Feed info, a DM with Contact info
+    "prep-feed": async () => { await open("shop-app"); await openInfo(); await settle(); return headNow(); },
+    "prep-chat": async () => { await openChat(MAYA_DM); await settle(); return headNow(); },
     "info-subscribers": async () => {
       // the contract: the subscribers are read when the panel opens and when your own state on the feed changes, not on
       // every post, reaction or removal while it is open (one hub call each)
@@ -919,6 +964,39 @@ async function run() {
         deliver?.({ type: "feeds" }); await settle();
       }
     },
+    // the feed header fits its column with the info panel open, at 960 px: the name and status line truncate, then the
+    // avatar hides, then Subscribe / Subscribed shows only its icon (label in its title and aria-label); the four icon
+    // buttons never give way (ruling of the lead, option 1). The runner sizes the window, captures it and closes the info
+    "header-narrow-sub": async () => headerFits("shop-app", "subscribed"),
+    "header-narrow-inspect": async () => headerFits("release-notes", "inspecting"),
+    "header-default": async () => {
+      if (platform === "android") return { skipped: "android" };
+      await open("shop-app"); await openInfo(); await settle();
+      const h = view()?.querySelector<HTMLElement>(".conv-head");
+      const sub = h?.querySelector<HTMLElement>(".feed-sub");
+      const label = sub?.querySelector<HTMLElement>(".feed-sub-label");
+      const shown = (el: Element | null | undefined) => !!el && getComputedStyle(el).visibility !== "hidden" && getComputedStyle(el).position !== "absolute" && (el as HTMLElement).offsetWidth > 0;
+      const out = { width: window.innerWidth, label: label?.textContent ?? null, labelShown: shown(label), avatar: shown(h?.querySelector(".conv-av")) };
+      check("header at the default 1180 px with the info panel open: nothing gives way (the avatar and Subscribed's label show)", out.width === 1180 && out.label === "Subscribed" && out.labelShown && out.avatar, out);
+      return out;
+    },
+    // the chat/DM header takes the same steps (the user 2026-12-19 "Fix both the same way"); it has no labelled button,
+    // so it stops after the avatar. 900 px with Contact info open overflows without them (measured: today it stops
+    // fitting below 940 px)
+    "chat-header-narrow": async () => {
+      if (platform === "android") return { skipped: "android" };
+      await openChat(MAYA_DM); await settle();
+      const out = headNow();
+      check("chat header at 900 px with Contact info open: every button lies inside the header and the header doesn't meet the panel", out.width === 900 && out.inside && out.apart && out.buttons >= 3, out);
+      return out;
+    },
+    "chat-header-default": async () => {
+      if (platform === "android") return { skipped: "android" };
+      await openChat(MAYA_DM); await settle();
+      const out = headNow();
+      check("chat header at the default 1180 px with Contact info open: nothing gives way (the avatar shows)", out.width === 1180 && out.avatar && out.inside && out.apart, out);
+      return out;
+    },
     "header-pending": async () => {
       // K65: a feed that isn't created yet has Copy mention and info only (nothing to fetch or to remove); on Android its
       // ⋮ menu has Feed info and Copy mention
@@ -1147,6 +1225,6 @@ async function run() {
       return { back, none };
     },
   };
-  window.feedFixture = { checks, platform, step: async (name) => { const f = steps[name]; if (!f) throw Error("no step " + name); return f(); } };
+  window.feedFixture = { checks, platform, head: () => headNow(), step: async (name) => { const f = steps[name]; if (!f) throw Error("no step " + name); return f(); } };
 }
 run().catch((e) => { window.feedFixtureError = String(e?.stack || e); });
