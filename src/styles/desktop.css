@@ -90,9 +90,10 @@
 /* The name row keeps the name first: it wraps inside one line's height (the name's 15.5px at 1.45, a chip's 22px), so a
    chip or the slug that doesn't fit drops out of sight whole, the last in the row first, and the name ends in an
    ellipsis only when it stands alone (a flex line breaks before anything shrinks; the lead's round 2, 2026-12-19) */
-.conv-head .n1 { display: flex; flex-wrap: wrap; align-content: flex-start; align-items: center; gap: 8px; min-width: 0; height: 33px; padding: 4px; margin: -4px; overflow: hidden; }
-/* Its line is 25 px (a thread chip is 24.3: 14 px at 1.45 and its padding) and the 4 px around it leave a focus ring
-   (2 px at 2 px) whole; the wrapped line starts at 37 px, out of sight. A thread chip shortens first, down to its mark
+.conv-head .n1 { display: flex; flex-wrap: wrap; align-content: flex-start; align-items: center; gap: 8px; min-width: 0; max-height: 33px; padding: 4px; margin: -4px; overflow: hidden; }
+/* Its line is at most 25 px (a thread chip is 24.3: 14 px at 1.45 and its padding; while nothing wraps the row is
+   as high as its line, as before) and the 4 px around it leave a focus ring
+   (2 px at 2 px) whole; the wrapped line starts at 34.5 px or lower, out of sight. A thread chip shortens first, down to its mark
    and about six characters with the ellipsis (its basis), then leaves whole: a line breaks on the basis and the chip
    grows into what is left (the lead's round 2) */
 .conv-head .n1 > .tname { flex: 1 1 calc(20px + 5px + 7ch + 10px); max-width: max-content; }
