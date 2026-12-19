@@ -10,17 +10,31 @@ own guide, [feeds-write-path.md](feeds-write-path.md).
 Moved verbatim from AGENTS.md on 2026-12-19 to keep it under the 60,000-byte integration cap; AGENTS.md points here
 from its "Rules for changes" line. New feed entries go here, in the same form, not into AGENTS.md.
 
+- 2026-12-19: A feed that isn't in your list shows its picture (K68; lib/feedPictureAsk.ts, `useFeedPicture` and
+  `useOnScreen` in lib/pictures.ts). In the Directory's Feeds rows, New chat's found feeds (both `FeedHitRow`) and a
+  mention chip of a feed the list doesn't hold, the window asks `feedPicture(key, picture_at)` with the hub's
+  `picture_at` (`FeedHit`/`FeedRef`) only once the row or chip is on screen: any pixel of it inside the window after
+  every scrolling container above it clips it, no margin, for 250 ms without a break (`ON_SCREEN_MS`; an
+  IntersectionObserver on the row or the chip's anchor), latched per mount, so a list flung past and a chip far up
+  the timeline (passed over while the chat settles at its newest message) ask nothing. Cached per identity, feed and `picture_at` (the same
+  one is never asked twice, a later one once; a picture already held shows at once, on screen or not); `picture_at`
+  null asks nothing. Initials while loading, without a
+  picture and after a failure; a failed ask isn't repeated while that avatar stays mounted (a hub coming or going
+  included) and is tried again when it is mounted anew. A feed of the list is drawn as before (its metadata's
+  revision and digest; K29). The core keeps, paces and caps these requests (the K68 entry of the core).
+  [decided: coordinator 2026-12-19 14:50:57Z m9a1e0fcc7433; K68; verified: tools/feed-picture-ask.test.ts,
+  tools/feeds-b2-entry.tsx views dir-pic, dir-pic-long, dir-pic-fail, newchat-pic, chip-unlisted]
 - 2026-12-19: The Directory's Feeds filter (Directory.tsx, lib/directoryFeeds.ts). A Feeds chip after the kinds lists
   the feeds on your hubs instead of contacts; All ends with a "Feeds" section. It asks only `findFeeds`: once per
   visit with nothing typed (each hub's `list` without `q`, its first page of 50, `SEARCH_PAGE`), then once per typed
-  pause (180 ms) for a text not asked yet; never per row, no resolve, no picture fetch. Typing narrows what the visit
+  pause (180 ms) for a text not asked yet; never per row and no resolve (pictures: the K68 entry above). Typing narrows what the visit
   has at once by any part of the name or slug; the hub's search (a prefix, K12) adds by key what lies past a first
   page. The hub chip filters by hub id (a hub counts once however many saved addresses reach it). The header under
   Feeds is the browse's total, whatever is typed or chosen ("1 feed on your hub", "5 feeds on your hubs"). A hub
   without the `feeds` feature adds nothing and says nothing; a connected hub with it that didn't answer gets New
   chat's line (name: reason), and "No feeds on your hubs yet" shows only when none is in that state. Rows are New
-  chat's `FeedHitRow` with the hub as a chip and open through `openFeedHit` (inspected). Pictures show only for feeds
-  in your list (the hub's list carries `picture_at`, no revision or hash), and the hub's list reports no subscriber
+  chat's `FeedHitRow` with the hub as a chip and open through `openFeedHit` (inspected). A feed not in your list shows
+  its picture by `picture_at` (the K68 entry above), and the hub's list reports no subscriber
   count or last post time, so a row shows neither. Feeds past a hub's first page appear only through a search.
   [decided: user 2026-12-19 14:15:55Z (request) with the coordinator's rulings; lead mae773b875807 (round 2);
   verified: tools/directory-feeds.test.ts, tools/feeds-b2-entry.tsx dir-* views, engine_feeds
