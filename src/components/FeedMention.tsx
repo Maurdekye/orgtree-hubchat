@@ -17,7 +17,7 @@ import { api, type FeedRef } from "../api";
 import { feedChipView, feedOpenFailText, feedToastText, heldFeedRef, parseFeedToken } from "../lib/feedRefs";
 import { initials } from "../lib/format";
 import type { MenuEntry } from "../lib/ctxmenu";
-import { useFeedPicture } from "../lib/pictures";
+import { useFeedPicture, useOnScreen } from "../lib/pictures";
 import { useFeeds, useSnap } from "../lib/store";
 import { errText } from "../lib/native";
 import { copyMentionEntry } from "./ChatList";
@@ -47,10 +47,14 @@ function FeedChip({ anchor, token, answer: core }: { anchor: HTMLElement; token:
   const hubs = useSnap().state?.hubs;
   // a feed of the list: its name and picture as the list holds them now (the row's and the header's source)
   const feeds = useFeeds();
-  const answer = heldFeedRef(core, core?.key ? feeds.find((f) => f.key === core.key) : undefined);
+  const held = core?.key ? feeds.find((f) => f.key === core.key) : undefined;
+  const answer = heldFeedRef(core, held);
   const t = parseFeedToken(token);
   const view = t ? feedChipView(t, answer, (url) => hubs?.find((h) => h.url === url)?.name || url || "") : null;
-  const src = useFeedPicture(view?.open ? view.key : null, view?.open ? answer?.picture ?? null : null);
+  // a feed that isn't in your list: its picture by the hub's picture_at, asked once the chip is on screen (K68)
+  const onScreen = useOnScreen(view?.open && !held ? anchor : null);
+  const src = useFeedPicture(view?.open ? view.key : null, view?.open ? answer?.picture ?? null : null,
+    view?.open && !held ? { at: answer?.picture_at, onScreen } : undefined);
   const [failed, setFailed] = useState<string | null>(null);
   useLayoutEffect(() => {
     anchor.classList.toggle("on", !!view?.open);

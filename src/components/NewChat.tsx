@@ -5,7 +5,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { api, type Contact, type FeedHit, type FeedSearch, type Resolved } from "../api";
 import { FEED_NAME_MAX, FEED_NAME_TOO_LONG, feedCreateView, newChatFeeds } from "../lib/feedList";
 import { feedOpenFailText } from "../lib/feedRefs";
-import { useFeedPicture } from "../lib/pictures";
+import { useFeedPicture, useOnScreen } from "../lib/pictures";
 import { errText } from "../lib/native";
 import { toast } from "../lib/toast";
 import { Icon } from "../lib/icons";
@@ -60,9 +60,12 @@ function useFeedSearch(q: string): FeedSearch | null {
  *  Directory lists feeds with this same row, the hub as its chip there (`hubChip`), as a contact's row shows it. */
 export function FeedHitRow({ h, hub, quiet, onOpen, hubChip }: { h: FeedHit; hub: string; quiet?: boolean; onOpen: () => void; hubChip?: ReactNode }) {
   const platform = usePlatform();
-  const src = useFeedPicture(h.key, h.picture);
+  // a feed that isn't in your list: its picture by the hub's picture_at, asked once the row is on screen (K68)
+  const [row, setRow] = useState<HTMLDivElement | null>(null);
+  const onScreen = useOnScreen(h.listed ? null : row);
+  const src = useFeedPicture(h.key, h.picture, h.listed ? undefined : { at: h.picture_at, onScreen });
   return (
-    <div className="nc-row nc-feed" role="button" tabIndex={0} onClick={onOpen} onKeyDown={pressKeys(onOpen)}>
+    <div ref={setRow} className="nc-row nc-feed" role="button" tabIndex={0} onClick={onOpen} onKeyDown={pressKeys(onOpen)}>
       <FeedAvatar name={h.name} slug={h.slug} size={platform === "android" ? 52 : 40} src={src} state={h.listed ? h.state : null} quiet={quiet} />
       <div className="t"><div className="t1">{h.name || "#" + h.slug}</div><div className="t2">{hubChip ? <>#{h.slug} {hubChip}</> : <>#{h.slug} · {hub}</>}</div></div>
     </div>
