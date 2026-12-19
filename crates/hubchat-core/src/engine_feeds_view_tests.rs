@@ -91,6 +91,12 @@ struct World {
     seen: Vec<(u64, String, Value)>,
     /// Every view fetch: (start ms, end ms).
     fetches: Vec<(u64, u64)>,
+    /// When each sync answer that carried hints went (ms).
+    hints_at: Vec<u64>,
+    /// How long `resolve` (an opening's load) takes (ms).
+    resolve_delay_ms: u64,
+    /// When each `resolve` answered (ms).
+    resolved_at: Vec<u64>,
 }
 
 impl World {
@@ -213,6 +219,7 @@ async fn scripted_hub(world: World) -> Hub {
                                     if let Some(c) = &named {
                                         if *c != format!("M{}", g.pos()) {
                                             let kind = if g.hint.is_empty() { "dirty" } else { g.hint };
+                                            g.hints_at.push(ms());
                                             break sync_answer(Some(json!([{ "feed_id": "build", "type": kind }])));
                                         }
                                     }
@@ -254,6 +261,23 @@ async fn scripted_hub(world: World) -> Hub {
                         };
                         w.lock().unwrap().fetches.push((start, ms()));
                         a
+                    }
+                    "/api/feeds/resolve" => {
+                        let delay = w.lock().unwrap().resolve_delay_ms;
+                        tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                        let mut g = w.lock().unwrap();
+                        let pos = g.pos();
+                        g.resolved_at.push(ms());
+                        (200, json!({ "feed": { "id": "build", "name": "Build updates", "name_at": "2026-12-17T11:00:00Z", "name_by": "dev.11abcd", "picture_at": null,
+                            "state": { "mode": "off", "listed": true, "rev": "1", "read_rev": "0", "last_inspected_at": "2026-12-19T09:00:00Z", "last_seen_post": "p17" } },
+                            "head": pos.to_string(), "changes": format!("M{pos}"), "now": "2026-12-19T09:20:00Z" }))
+                    }
+                    "/api/feeds/read" => {
+                        let g = w.lock().unwrap();
+                        let mut posts = vec![hub_post(17, "dev.11abcd")];
+                        posts.extend(g.log.iter().filter(|c| c["type"] == "post").map(|c| c["post"].clone()));
+                        posts.reverse();
+                        (200, json!({ "posts": posts, "more": 0, "more_unread": 0, "before_cursor": null }))
                     }
                     "/api/feeds/mark_read" => (200, json!({ "feed_id": "build", "read_rev": "3", "last_inspected_at": "2026-12-19T09:30:00Z", "last_seen_post": body["ids"][0].clone(), "duplicate": false })),
                     _ => (404, json!({ "detail": "not found" })),
@@ -561,7 +585,59 @@ async fn k66_a_view_page_filtered_empty_with_a_later_cursor_is_a_success() {
     hub.change(json!({ "type": "post", "post": hub_post(18, "blocked.123abc") }));
     let t = hub.ms();
     hub.until("named again at M18", |h| h.named().iter().any(|(_, c)| c == "M18")).await;
-    assert!(hub.ms() - t < 1_500, "no back-off: {:?}", hub.named());
+    assert!(hub.ms() - t < 3_000, "no back-off (only the 2 s after a hint, V5.5 rev 4): {:?}", hub.named());
     assert!(!e.feed_timeline(&key("build")).unwrap().posts.iter().any(|p| p.id == "p18"));
+    e.shutdown();
+}
+
+/// V5.2 (addendum revision 4): the feed changed since the last visit and the
+/// window opens. While the opening's load runs (its `resolve` held 1.5 s) the
+/// feed is not named; after it, it is named from the position the load kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn k66_a_reopened_feed_isnt_named_while_its_opening_load_runs() {
+    let hub = scripted_hub(World { view: true, resolve_delay_ms: 1_500, ..Default::default() }).await;
+    let (e, _cap) = room_engine(&hub, "off");
+    hub.change(json!({ "type": "post", "post": hub_post(18, "dev.11abcd") }));
+    start(&e, &hub);
+    hub.until("a sync parked", |h| h.syncs().len() >= 2).await;
+    // the window opens: the view calls feedOpen, then feedViewing
+    e.feed_open(&key("build")).unwrap();
+    e.feed_viewing(Some(&key("build"))).unwrap();
+    hub.until("named after the load", |h| h.named().iter().any(|(_, c)| c == "M18")).await;
+    let loaded = *hub.w.lock().unwrap().resolved_at.first().expect("the load resolved");
+    let named = hub.named();
+    assert!(named.iter().all(|(t, c)| c == "M18" && *t >= loaded), "not named while the load ran, then from its position: {named:?} (load resolved at {loaded})");
+    assert!(hub.syncs().len() <= 6, "no spin: {} syncs", hub.syncs().len());
+    e.shutdown();
+}
+
+/// V5.5 (addendum revision 4): after a hint the feed isn't named for 2 s by
+/// any request. A feed that changes all the time, on a connection the hub
+/// also answers for other reasons five times a second.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn k66_after_a_hint_the_feed_isnt_named_for_2_s_by_any_request() {
+    let hub = scripted_hub(World { view: true, ..Default::default() }).await;
+    let (e, _cap) = room_engine(&hub, "off");
+    e.feed_viewing(Some(&key("build"))).unwrap();
+    start(&e, &hub);
+    hub.until("named at M17", |h| h.named().iter().any(|(_, c)| c == "M17")).await;
+    let from = hub.ms();
+    let mut seq = 18;
+    while hub.ms() < from + 6_000 {
+        hub.change(json!({ "type": "post", "post": hub_post(seq, "dev.11abcd") }));
+        seq += 1;
+        for _ in 0..2 {
+            hub.w.lock().unwrap().kick = true;
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    }
+    let hints = hub.w.lock().unwrap().hints_at.clone();
+    let named: Vec<u64> = hub.named().iter().map(|(t, _)| *t).filter(|t| *t >= from).collect();
+    assert!(hints.len() >= 2, "it was followed: {hints:?}");
+    for t in &named {
+        if let Some(h) = hints.iter().rev().find(|h| *h < t) {
+            assert!(t - h >= 1_900, "named {} ms after a hint: named {named:?}, hints {hints:?}", t - h);
+        }
+    }
     e.shutdown();
 }
