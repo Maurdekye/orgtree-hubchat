@@ -3,6 +3,10 @@
 // under itself while the reader's place stays, the up jump landing on each unread block's oldest post, and the dashed
 // line over skipped read posts. Synthetic data only: no hub, network or real clipboard. ?platform=desktop|android
 import { createRoot, type Root } from "react-dom/client";
+import { flushSync } from "react-dom";
+import { Icon } from "../src/lib/icons";
+import { useToasts } from "../src/lib/toast";
+import { useEffect } from "react";
 import App from "../src/App";
 import { api } from "../src/api";
 import { mockApi } from "../src/lib/mock";
@@ -256,7 +260,7 @@ async function run() {
       await until(() => !!document.querySelector('.sheet[aria-label="Feed menu"]'), 3000);
       const sheet = document.querySelector<HTMLElement>('.sheet[aria-label="Feed menu"]');
       const items = [...(sheet?.querySelectorAll<HTMLElement>(".mi") ?? [])].map((b) => b.textContent);
-      check("Android: the app bar's menu is the feed's: Feed info, Copy mention, Remove from list", JSON.stringify(items) === JSON.stringify(["Feed info", "Copy mention", "Remove from list"]), items);
+      check("Android: the app bar's menu is the feed's: Feed info, Re-fetch posts (K65), Copy mention, Remove from list", JSON.stringify(items) === JSON.stringify(["Feed info", "Re-fetch posts", "Copy mention", "Remove from list"]), items);
       document.querySelector<HTMLElement>(".sheet-scrim")?.click();
       await settle();
       return { items };
@@ -675,6 +679,163 @@ async function run() {
         check("pending: the first post discarded (the list holds it no more), the window stays open on its pending row, with the box", discarded.feed === k && discarded.name === "held back" && discarded.slug === "#held-back" && discarded.box, discarded);
         return { queued, discarded };
       } finally { api.feeds = realFeeds; }
+    },
+    "header-buttons": async () => {
+      // K65 (the user 2026-12-19 08:38:13Z): after Subscribe the desktop header has the chat header's row, `history`
+      // "Re-fetch posts", `copy` "Copy mention", `info`, `close` "Remove from list", with its class and icons; Android's
+      // ⋮ menu of the open feed has Re-fetch posts. Copy mention and Remove from list are the list menu's entries. The
+      // clipboard is a stand-in here (never the real one); loads, failures and removals are shaped on the mock's answers.
+      const k = key("shop-app"), k2 = key("release-notes");
+      await open("shop-app");
+      const desktop = platform !== "android";
+      // every toast by its id, from the toast store itself (a toast stays 2.6 s and Android's one .snack changes its
+      // text): `hear()` starts a new action, and `said` holds only the toasts shown since
+      const toastsById = new Map<number, string>();
+      const Tap = () => { const l = useToasts(); useEffect(() => { for (const t of l) toastsById.set(t.id, t.text); }, [l]); return null; };
+      const tapEl = document.createElement("div"); document.body.append(tapEl);
+      const tapRoot = createRoot(tapEl); flushSync(() => tapRoot.render(<Tap />));
+      let from = 0;
+      const hear = () => { from = Math.max(0, ...toastsById.keys()) + 1; };
+      const saidNow = () => [...toastsById].filter(([id]) => id >= from).map(([, t]) => t);
+      const heard = (s: string) => until(() => saidNow().some((t) => t.includes(s)), 3000);
+      const wrote: string[] = [];
+      const clip = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (t: string) => { wrote.push(t); } } });
+      const realExec = document.execCommand;
+      document.execCommand = () => false;
+      const realTl = api.feedTimeline, realOpen = api.feedOpen, realRemove = api.feedRemoveFromList, realFeeds = api.feeds;
+      const sheet = () => document.querySelector<HTMLElement>('.sheet[aria-label="Feed menu"]');
+      const btn = (title: string) => view()?.querySelector<HTMLButtonElement>(`.conv-head .icon-btn[title="${title}"]`) ?? null;
+      // one action, wherever it is: the header's button on desktop, the ⋮ menu's entry on Android
+      const press = async (desk: string, menu: string) => {
+        if (desktop) { btn(desk)?.click(); await sleep(50); return; }
+        document.querySelector<HTMLElement>('.appbar [aria-label="More"]')?.click();
+        await until(() => !!sheet(), 3000);
+        [...(sheet()?.querySelectorAll<HTMLElement>(".mi") ?? [])].find((b) => b.textContent === menu)?.click();
+        await sleep(50);
+        if (sheet()) { document.querySelector<HTMLElement>(".sheet-scrim")?.click(); }
+      };
+      const iconD = (n: "history" | "copy" | "info" | "close") => {
+        const d = document.createElement("div"); document.body.append(d);
+        const r = createRoot(d); flushSync(() => r.render(<Icon name={n} />));
+        const v = d.querySelector("path")?.getAttribute("d") ?? null; r.unmount(); d.remove(); return v;
+      };
+      const out: Record<string, unknown> = {};
+      try {
+        if (desktop) {
+          const sub = view()?.querySelector<HTMLElement>(".feed-sub");
+          const row = [...(view()?.querySelectorAll<HTMLButtonElement>(".conv-head .icon-btn") ?? [])];
+          const icons: Record<string, "history" | "copy" | "info" | "close"> = { "Re-fetch posts": "history", "Copy mention": "copy", "Feed info (Ctrl+I)": "info", "Remove from list": "close" };
+          out.row = row.map((b) => ({ title: b.title, cls: b.className, after: !!sub && !!(sub.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING),
+            d: !!icons[b.title] && b.querySelector("path")?.getAttribute("d") === iconD(icons[b.title]) }));
+          const rows = out.row as { title: string; cls: string; after: boolean; d: boolean }[];
+          check("K65: desktop: after Subscribe the header has Re-fetch posts, Copy mention, Feed info, Remove from list, in that order, with the chat header's class and icons",
+            JSON.stringify(rows.map((r) => r.title)) === JSON.stringify(["Re-fetch posts", "Copy mention", "Feed info (Ctrl+I)", "Remove from list"]) && rows.every((r) => r.after && r.d && /^icon-btn( on)?$/.test(r.cls)), out.row);
+        } else {
+          const bar = [...(view()?.querySelectorAll<HTMLElement>(".appbar .icon-btn") ?? [])].map((b) => b.getAttribute("aria-label"));
+          out.bar = bar;
+          check("K65: Android: the app bar stays Back, Subscribe and ⋮ (the row's buttons are the desktop header's)", JSON.stringify(bar) === JSON.stringify(["Back", "More"]), bar);
+        }
+
+        // Re-fetch: it waits for the load to end and counts the posts the window holds that it didn't hold before; a
+        // second press while it runs only says so. The newest post is held back until feedOpen; the load runs until told
+        const newest = (await realTl(k)).posts.slice(-1)[0]?.id ?? "";
+        let hide = true, running = false, fail: string | null = null;
+        const opens: string[] = [];
+        api.feedTimeline = async (kk: string) => {
+          const t = await realTl(kk);
+          if (kk !== k) return t;
+          return { ...t, posts: hide ? t.posts.filter((p) => p.id !== newest) : t.posts, loading: running || t.loading, error: running ? null : fail ?? t.error };
+        };
+        api.feedOpen = async (kk: string) => { opens.push(kk); hide = false; await realOpen(kk); return api.feedTimeline(kk); };
+        hear(); running = true;
+        await press("Re-fetch posts", "Re-fetch posts");
+        const began = await heard("Re-fetching posts from office");
+        await press("Re-fetch posts", "Re-fetch posts");
+        const again = await heard("Already re-fetching this feed's posts…");
+        await sleep(200);
+        const early = saidNow().some((t) => t.startsWith("Found") || t.startsWith("No missing"));
+        running = false; deliver?.({ type: "feed", key: k });
+        const found = await heard("Found 1 new post.");
+        out.found = { began, again, early, found, opens: [...opens], said: saidNow() };
+        check("K65: Re-fetch posts: 'Re-fetching posts from <hub>…', a second press says it runs, one load, and after it ends 'Found 1 new post.'",
+          began && again && !early && found && opens.length === 1 && opens[0] === k, out.found);
+
+        hear(); opens.length = 0; running = true; fail = "Couldn't reach office.";
+        await press("Re-fetch posts", "Re-fetch posts");
+        await heard("Re-fetching posts from office");
+        running = false; deliver?.({ type: "feed", key: k });
+        const failed = await heard("Couldn't reach office.");
+        out.failed = { failed, said: saidNow() };
+        check("K65: a Re-fetch whose load failed says the failure's own words", failed && !saidNow().some((t) => t.startsWith("Found") || t.startsWith("No missing")), out.failed);
+
+        fail = null; hear(); opens.length = 0;
+        await press("Re-fetch posts", "Re-fetch posts");
+        const none = await heard("No missing posts found.");
+        out.none = { none, opens: [...opens], said: saidNow() };
+        check("K65: a Re-fetch that finds nothing new says 'No missing posts found.'", none && opens.length === 1, out.none);
+        api.feedTimeline = realTl; api.feedOpen = realOpen;
+
+        // Copy mention: the feed's @feed:<hub>/<slug> with "Mention copied"
+        const mention = (await realFeeds()).find((r) => r.key === k)?.mention ?? "";
+        hear();
+        await press("Copy mention", "Copy mention");
+        const copied = await heard("Mention copied");
+        out.copy = { mention, wrote: [...wrote], copied };
+        check("K65: Copy mention copies the feed's mention with 'Mention copied'", copied && !!mention.startsWith("@feed:") && JSON.stringify(wrote) === JSON.stringify([mention]), out.copy);
+
+        if (desktop) {
+          btn("Feed info (Ctrl+I)")?.click();
+          const info = await until(() => !!document.querySelector(".feed-info"), 3000);
+          check("K65: desktop: the info button opens the feed's info as before", info, { info });
+          await closeInfo();
+        }
+
+        // Remove from list: a subscribed feed asks first (Cancel keeps it); an inspected one leaves the list and its window closes
+        const removes: string[] = [];
+        api.feedRemoveFromList = async (kk: string) => {
+          removes.push(kk);
+          api.feeds = async () => (await realFeeds()).filter((r) => r.key !== kk);
+          deliver?.({ type: "feeds" });
+        };
+        await press("Remove from list", "Remove from list");
+        const asked = await until(() => !!document.querySelector(".modal, [role=dialog]") && (document.querySelector(".modal, [role=dialog]")?.textContent ?? "").includes("Remove Shop app from your list?"), 3000);
+        [...document.querySelectorAll<HTMLButtonElement>(".modal button, [role=dialog] button")].find((b) => b.textContent?.trim() === "Cancel")?.click();
+        await settle();
+        out.asked = { asked, removes: [...removes], feed: view()?.dataset.feed ?? null };
+        check("K65: Remove from list on a subscribed feed asks first; Cancel keeps it and its window", asked && removes.length === 0 && view()?.dataset.feed === k, out.asked);
+        await open("release-notes");
+        await press("Remove from list", "Remove from list");
+        const left = await until(() => view()?.dataset.feed !== k2, 3000);
+        await settle();
+        const gone = { left, removes: [...removes], dialog: !!document.querySelector(".modal, [role=dialog]"), feed: view()?.dataset.feed ?? null };
+        out.left = gone;
+        check("K65: Remove from list on an inspected feed removes it at once (no question) and its window closes", left && JSON.stringify(removes) === JSON.stringify([k2]) && !gone.dialog, gone);
+        return out;
+      } finally {
+        tapRoot.unmount(); tapEl.remove();
+        api.feedTimeline = realTl; api.feedOpen = realOpen; api.feedRemoveFromList = realRemove; api.feeds = realFeeds;
+        if (clip) Object.defineProperty(navigator, "clipboard", clip); else delete (navigator as unknown as { clipboard?: unknown }).clipboard;
+        document.execCommand = realExec;
+        deliver?.({ type: "feeds" }); await settle();
+      }
+    },
+    "header-pending": async () => {
+      // K65: a feed that isn't created yet has Copy mention and info only (nothing to fetch or to remove); on Android its
+      // ⋮ menu has Feed info and Copy mention
+      const k = await createFeed("header probe");
+      let got: unknown;
+      if (platform !== "android") {
+        got = [...(view()?.querySelectorAll<HTMLButtonElement>(".conv-head .icon-btn") ?? [])].map((b) => b.title);
+        check("K65: desktop: a feed that isn't created yet has Copy mention and Feed info only", view()?.dataset.feed === k && JSON.stringify(got) === JSON.stringify(["Copy mention", "Feed info (Ctrl+I)"]), got);
+      } else {
+        document.querySelector<HTMLElement>('.appbar [aria-label="More"]')?.click();
+        await until(() => !!document.querySelector('.sheet[aria-label="Feed menu"]'), 3000);
+        got = [...(document.querySelector('.sheet[aria-label="Feed menu"]')?.querySelectorAll<HTMLElement>(".mi") ?? [])].map((b) => b.textContent);
+        document.querySelector<HTMLElement>(".sheet-scrim")?.click(); await settle();
+        check("K65: Android: the ⋮ menu of a feed that isn't created yet has Feed info and Copy mention only", view()?.dataset.feed === k && JSON.stringify(got) === JSON.stringify(["Feed info", "Copy mention"]), got);
+      }
+      return got;
     },
     "since-in-front": async () => {
       // K64: a post that arrives in front of the reader (the window read, following its end) isn't counted by "N unread

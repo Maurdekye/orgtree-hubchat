@@ -5,6 +5,7 @@
 // ⚠ PURE: tools/feed-view.test.ts runs this file in Node, so its imports name their files with the extension.
 import type { FeedPost, FeedState } from "../api";
 import { dayStart } from "./format.ts";
+import { feedMenuShape } from "./feedList.ts";
 
 /** A run of posts from one sender: as a chat's run (Conversation's GROUP_GAP). */
 export const FEED_GROUP_GAP = 5 * 60000;
@@ -93,6 +94,24 @@ export const feedStatusLine = (s: FeedState, referencesOnly = false): string =>
 /** One entry of the Subscribed button's menu (5b, K56 point 3). `icon` names a lib/icons icon: the current mode
  *  carries the check; `title` is a disabled entry's reason. */
 export interface SubscribedEntry { choice: "all" | "references" | "unsubscribe"; label: string; icon: "check" | "bell" | "at" | "close"; current: boolean; disabled: boolean; title: string | undefined }
+/** K65: the desktop feed header's buttons after Subscribe, in the chat header's order: `history` "Re-fetch posts",
+ *  `copy` "Copy mention", `info`, `close` "Remove from list". The feed's menu's one rule (`feedMenuShape`, K60) decides
+ *  Copy mention and Remove from list; Re-fetch is there for a feed that exists on its hub: not one that isn't created
+ *  yet (nothing to fetch), nor one that is gone. Android's ⋮ menu of the open feed takes the same Re-fetch rule. */
+export type FeedHeaderButton = "refetch" | "mention" | "info" | "remove";
+export function feedHeaderShape(f: { pending_create?: boolean; gone?: boolean }): FeedHeaderButton[] {
+  void f; void feedMenuShape;
+  return ["info"];
+}
+/** K65: the Re-fetch button's title and the ⋮ menu entry. */
+export const FEED_REFETCH_LABEL = "Re-fetch posts";
+/** K65: what a finished Re-fetch of a feed says: N is the number of posts the window holds afterwards that it didn't
+ *  hold before. */
+export function feedRefetchText(n: number): string {
+  void n;
+  return "";
+}
+
 /** The Subscribed button's menu: All posts, Only mentions and replies, a separator, Unsubscribe (K56 point 3). On a
  *  hub without `feed_references` (`references_unavailable`, data model rev 7) both choices are disabled with its
  *  reason and nothing is emulated; Unsubscribe always works. Absent fields (a Feed from before rev 7) are false. */

@@ -6,7 +6,7 @@ import type { FeedPost } from "../src/api";
 import {
   feedRows, topAction, fillAction, upJump, feedTitle, feedStatusLine, feedPlaceholder, feedFilesNote,
   dividerText, sinceText, SKIPPED_TEXT, NEAR_TOP, type FeedRow, FEED_QUIET_LINE, subscribedMenu, subscribedPick,
-  FEED_SUBSCRIBE_PENDING, feedSubscribeWhy, feedReopenOnHub, feedOpenOnStale,
+  FEED_SUBSCRIBE_PENDING, feedSubscribeWhy, feedReopenOnHub, feedOpenOnStale, feedHeaderShape, FEED_REFETCH_LABEL, feedRefetchText,
 } from "../src/lib/feedview.ts";
 
 const KEY = "#96f6f426-1c2b-4d5e-9f00-7a1b2c3d4e5f/shop-app";
@@ -244,4 +244,20 @@ test("K66: a stale feed event asks feedOpen when the window is being read, and o
   assert.equal(feedOpenOnStale({ reading: true, stale: true }), true);
   assert.equal(feedOpenOnStale({ reading: false, stale: true }), false, "the next return to reading asks (K35)");
   assert.equal(feedOpenOnStale({ reading: true, stale: false }), false, "an ordinary feed event asks nothing");
+});
+
+// ---- K65: the feed header has the chat header's buttons (the user, 2026-12-19 08:38:13Z)
+
+test("K65: the header's buttons after Subscribe, in the chat header's order; the menu's one rule decides which", () => {
+  assert.deepEqual(feedHeaderShape({ pending_create: false, gone: false }), ["refetch", "mention", "info", "remove"], "a feed that exists");
+  assert.deepEqual(feedHeaderShape({}), ["refetch", "mention", "info", "remove"]);
+  assert.deepEqual(feedHeaderShape({ pending_create: true, gone: false }), ["mention", "info"], "not created yet: nothing to fetch or to remove (K60)");
+  assert.deepEqual(feedHeaderShape({ pending_create: false, gone: true }), ["mention", "info", "remove"], "a feed that is gone has no Re-fetch");
+  assert.equal(FEED_REFETCH_LABEL, "Re-fetch posts");
+});
+
+test("K65: what a finished Re-fetch says", () => {
+  assert.equal(feedRefetchText(0), "No missing posts found.");
+  assert.equal(feedRefetchText(1), "Found 1 new post.");
+  assert.equal(feedRefetchText(4), "Found 4 new posts.");
 });
