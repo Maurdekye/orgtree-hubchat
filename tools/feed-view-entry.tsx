@@ -758,6 +758,57 @@ async function run() {
       } finally { api.feedTimeline = realTl; api.feedOpen = realOpen; back(); failing = false; deliver?.({ type: "feed", key: k }); await settle(); }
       return out;
     },
+    "viewing": async () => {
+      // K66 V7: the view tells the core which feed's window is on screen (open, and the document visible, focused or
+      // not), or null: when the window opens, another feed takes its place, the window closes, and the document
+      // becomes hidden or visible; also when the page goes (the app closes)
+      const k = key("release-notes"), k2 = key("shop-app");
+      const realViewing = api.feedViewing, realFeeds = api.feeds;
+      const calls: (string | null)[] = [];
+      api.feedViewing = async (kk: string | null) => { calls.push(kk); };
+      const hasFocus = document.hasFocus.bind(document);
+      const hide = () => { Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" }); document.dispatchEvent(new Event("visibilitychange")); };
+      const show = () => { delete (document as unknown as { visibilityState?: string }).visibilityState; document.dispatchEvent(new Event("visibilitychange")); };
+      const last = () => calls[calls.length - 1];
+      const out: Record<string, unknown> = {};
+      try {
+        // from another feed's window, so that this one really opens (the step before may have left it open)
+        await open("shop-app"); calls.length = 0;
+        await open("release-notes");
+        out.open = [...calls];
+        check("K66: an open feed's window on screen tells the core its key", last() === k, out.open);
+        if (platform !== "android") {
+          calls.length = 0; document.hasFocus = () => false; window.dispatchEvent(new Event("blur")); await settle();
+          out.blur = [...calls];
+          document.hasFocus = hasFocus; window.dispatchEvent(new Event("focus")); await settle();
+        }
+        calls.length = 0; hide(); await settle();
+        out.hidden = [...calls];
+        show(); await settle();
+        out.shown = [...calls];
+        check("K66: the document hidden tells the core null, visible again the key; on desktop focus alone changes nothing",
+          JSON.stringify(out.hidden) === JSON.stringify([null]) && JSON.stringify(out.shown) === JSON.stringify([null, k]) && (platform === "android" || (out.blur as unknown[]).length === 0), out);
+        calls.length = 0;
+        await open("shop-app");
+        out.replaced = [...calls];
+        check("K66: another feed taking the window's place tells the core the new key last", last() === k2 && calls.lastIndexOf(k) === -1, out.replaced);
+        calls.length = 0; window.dispatchEvent(new Event("pagehide")); await settle();
+        out.pagehide = [...calls];
+        check("K66: the page going (the app closing) tells the core null", JSON.stringify(out.pagehide) === JSON.stringify([null]), out.pagehide);
+        // the window closes: the feed leaves the list (as Remove from list does), and its window is left
+        calls.length = 0;
+        api.feeds = async () => (await realFeeds()).filter((r) => r.key !== k2);
+        deliver?.({ type: "feeds" });
+        await until(() => view()?.dataset.feed !== k2, 3000); await settle();
+        out.closed = [...calls];
+        // null first; Android then goes back to the window before (release-notes), which is on screen again
+        check("K66: the feed's window closing tells the core null", calls[0] === null && !calls.includes(k2) && (platform === "android" ? last() === k : last() === null), out.closed);
+        return out;
+      } finally {
+        api.feedViewing = realViewing; api.feeds = realFeeds; document.hasFocus = hasFocus; show();
+        deliver?.({ type: "feeds" }); await settle();
+      }
+    },
     "restart-restore": async () => {
       // K62: Hubchat starts again (the App mounted anew with no refresh state; the mock keeps its data as the core
       // does): the feed that was open comes back while the list holds it; a feed not created yet, with no post, doesn't.
