@@ -16,7 +16,7 @@ import {
   useSketchEntry, type Bg, type Pt, type SketchDoc, type SketchRequest, type Stroke, type Tool,
 } from "../lib/sketch";
 import { useBackCloses } from "./HubHelp";
-import { clampView, HOME, pinchView, resetPageZoom, type View } from "./pinchmath";
+import { clampView, HOME, pinchView, resetPageZoom, wheelZoom, type View } from "./pinchmath";
 import { Modal, ModalHead, usePlatform } from "./ui";
 import "../styles/sketch.css";
 
@@ -423,6 +423,21 @@ export function Sketch({ req, onClose }: { req: SketchRequest; onClose: () => vo
     setView(next);
   };
   const pinchEnd = () => { pinchRef.current = null; };
+  // The wheel over the image under Pan/Crop (desktop; user 2026-12-19 m3bf69896f016): zooms the same view as the
+  // pinch, about the pointer, and keeps the page and the chat still; with any other tool it is left alone. Read
+  // through a ref so the one listener below always sees this render's state.
+  const wheelRef = useRef<(e: WheelEvent) => void>(() => {});
+  wheelRef.current = (e: WheelEvent) => {
+    if (!canPinch() || !(e.target instanceof Element) || !e.target.closest(".sk-sheet") || e.target.closest(".sk-inline")) return;
+    if (e.cancelable) e.preventDefault();
+    const sz = fitRef.current;
+    // a drag in progress (a pan, a crop edge) keeps its own scale; the wheel waits for it
+    if (!sz || sz.w <= 0 || sz.h <= 0 || gesture.current || pinchRef.current) return;
+    const c = sheetCentre();
+    const next = wheelZoom(clampView(viewRef.current, sz), e, { x: e.clientX - c.x, y: e.clientY - c.y }, sz);
+    viewRef.current = next;
+    setView(next);
+  };
 
   const input = useRef<SketchInput<Target> | null>(null);
   input.current ??= new SketchInput<Target>({ start: () => false, move: () => {}, end: () => {} });
@@ -485,6 +500,15 @@ export function Sketch({ req, onClose }: { req: SketchRequest; onClose: () => vo
       el.removeEventListener("touchstart", start, o); el.removeEventListener("touchmove", moved, o);
       el.removeEventListener("touchend", ended, o); el.removeEventListener("touchcancel", ended, o);
     };
+  }, [hasPage]);
+  // not passive: a passive listener's preventDefault is ignored and the page under the editor would scroll
+  useEffect(() => {
+    const el = pageRef.current;
+    if (!el) return;
+    const wheel = (e: WheelEvent) => wheelRef.current(e);
+    const o: AddEventListenerOptions = { passive: false };
+    el.addEventListener("wheel", wheel, o);
+    return () => el.removeEventListener("wheel", wheel, o);
   }, [hasPage]);
 
   const make = async (p: Page, signal?: AbortSignal): Promise<{ png: File; scaled: boolean; doc: SketchDoc }> => {

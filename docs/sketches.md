@@ -41,7 +41,11 @@ hubchat-take-in-itamar-s-sketch-sketch-on-it-fea; approved "keep Attach").
   moves all content, the picture included. On touch devices (user 2026-12-15 mbf02c0bbdd14), a two-finger pinch under
   Pan/Crop zooms the sketch view around the pinch midpoint (and two-finger drag pans it), reusing `pinchmath.ts`
   (`1×..6×`, clamped to the sheet bounds) and `resetPageZoom` so the WebView/page never zooms; switching to another tool
-  keeps the zoomed view for detail work.
+  keeps the zoomed view for detail work. On desktop (user 2026-12-19 m3bf69896f016), the mouse wheel over the image under
+  Pan/Crop zooms the same view about the pointer: wheel up zooms in, down out, a trackpad pinch (ctrl+wheel) in finer
+  steps, with the image viewer's step (`wheelZoom` -> `wheelView`) and the same `1×..6×`. Its listener on `.sk-page` is
+  not passive, so the page and the chat under the editor don't scroll; with any other tool, over the margin or in the
+  text field the wheel is left alone, and during a pan or crop drag it is taken but zooms nothing.
 - **Attach** puts the PNG in the message box (and, for a picture from a message, a reply to it; never text);
   the user sends as with any attachment. The sheet closes only once the box took it. Attach is guarded by a
   synchronous re-entry ref, commits any active in-place pin/text edit synchronously before export, releases each
@@ -95,8 +99,8 @@ hubchat-take-in-itamar-s-sketch-sketch-on-it-fea; approved "keep Attach").
 - `node --test tools/sketch-input.test.ts`: which input makes a gesture, from each engine's exact sequences
   (WebKitGTK touch, Chromium touch, Pan/Crop two-finger pinch, pen, mouse; CI: build-linux). Nothing here runs WebKitGTK itself.
 - `node --test tools/sketch-crop-pinch.test.mjs`: mounted headless tests of Pan/Crop two-finger pinch-zoom around
-  midpoint, two-finger pan, zoom limits (`1×..6×`), preserved 1-finger crop/pan, unchanged Pen tool, and page/WebView
-  zoom protection.
+  midpoint, two-finger pan, zoom limits (`1×..6×`), preserved 1-finger crop/pan, unchanged Pen tool, page/WebView
+  zoom protection, and the desktop wheel under Pan/Crop (about the cursor, not passive, untouched under Pen).
 - `node --test tools/mobile-sketch-attach.test.mjs`: headless real-module lifecycle tests for mobile/desktop Sketch
   Attach (bounded `savePasted` and `toBlob` timeouts, late-completion isolation, rapid double-tap guard, per-request
   `SketchHost` isolation, Android `openSketch` `popstate` double-tap/fallback, Android vs desktop composer focus, and

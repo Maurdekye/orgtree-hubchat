@@ -48,6 +48,18 @@ export function wheelView(v: View, deltaY: number, at: Pt, img: Size): View {
   return clampView({ scale, x: at.x - (at.x - v.x) * ratio, y: at.y - (at.y - v.y) * ratio }, img)
 }
 
+/** The parts of a WheelEvent that `wheelZoom` reads. */
+export type Wheel = { deltaY: number; deltaMode: number; ctrlKey?: boolean }
+
+/** The sketch's Pan/Crop wheel (user 2026-12-19 m3bf69896f016): the mouse wheel, or a trackpad pinch
+ *  (ctrl+wheel, whose finer deltas give finer steps), zooms about the pointer with the image viewer's
+ *  step. A wheel counted in lines (deltaMode 1) or pages (2) is turned into pixels first, three lines
+ *  being one notch (100 px). */
+export function wheelZoom(v: View, w: Wheel, at: Pt, img: Size): View {
+  const px = w.deltaY * (w.deltaMode === 1 ? 100 / 3 : w.deltaMode === 2 ? 300 : 1)
+  return wheelView(v, px, at, img)
+}
+
 /** The slice of `document` that `resetPageZoom` uses (so a test can fake it). */
 export interface ZoomDoc {
   querySelector(sel: string): { getAttribute(n: string): string | null; setAttribute(n: string, v: string): void } | null
