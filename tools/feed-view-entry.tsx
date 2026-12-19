@@ -676,6 +676,45 @@ async function run() {
         return { queued, discarded };
       } finally { api.feeds = realFeeds; }
     },
+    "since-in-front": async () => {
+      // K64: a post that arrives in front of the reader (the window read, following its end) isn't counted by "N unread
+      // since you last looked", nor is a removed post. The mock has no unread left by now, so the timeline is shaped:
+      // its newest post was unread when the reader came; then another sender's post arrives at the end, is withdrawn,
+      // and the first is removed. The arrival itself goes through the view's own path (a `feed` event, a re-read).
+      const k = key("shop-app");
+      await open("shop-app");
+      const realTl = api.feedTimeline;
+      let front: "none" | "in" | "withdrawn" = "none", firstRemoved = false, firstId = "";
+      api.feedTimeline = async (kk: string) => {
+        const tl = await realTl(kk);
+        if (kk !== k || !tl.posts.length) return tl;
+        const last = tl.posts[tl.posts.length - 1];
+        firstId = last.id;
+        const posts = [...tl.posts.slice(0, -1), { ...last, was_unread: true, removed: firstRemoved || last.removed }];
+        if (front !== "none") posts.push({ ...last, id: "front-1", seq: String(Number(last.seq) + 1), from: "maya.2b4d6f", author_ref: "front-ref",
+          at: new Date().toISOString(), body: "A post that arrives while you read", unread: true, was_unread: true, removed: front === "withdrawn" });
+        return { ...tl, posts };
+      };
+      const since = () => view()?.querySelector<HTMLElement>(".feed-since")?.textContent ?? null;
+      const out: Record<string, unknown> = {};
+      try {
+        deliver?.({ type: "feed", key: k }); await settle();
+        const t = tl(); if (t) { t.scrollTop = t.scrollHeight; t.dispatchEvent(new Event("scroll")); }
+        await settle();
+        out.before = since();
+        front = "in"; deliver?.({ type: "feed", key: k }); await settle();
+        out.arrived = { since: since(), shown: !!document.getElementById("m-front-1") };
+        front = "withdrawn"; deliver?.({ type: "feed", key: k }); await settle();
+        out.withdrawn = since();
+        check("K64: a post that arrives in front of the reader isn't counted: the line keeps '1 unread since you last looked', also after it is withdrawn",
+          out.before === "1 unread since you last looked" && (out.arrived as { since: string | null; shown: boolean }).since === "1 unread since you last looked"
+          && (out.arrived as { shown: boolean }).shown && out.withdrawn === "1 unread since you last looked", out);
+        firstRemoved = true; deliver?.({ type: "feed", key: k }); await settle();
+        out.removed = { since: since(), first: firstId };
+        check("K64: a removed post isn't counted: with none left there is no line", (out.removed as { since: string | null }).since === null, out);
+      } finally { api.feedTimeline = realTl; deliver?.({ type: "feed", key: k }); await settle(); }
+      return out;
+    },
     "reopen-on-hub": async () => {
       // K62 (added 08:13Z): a read window whose last load failed asks feedOpen again when its hub's state changes. The
       // mock's loads never fail, so the failure is shaped here: the timeline answers the core's reason while `failing`

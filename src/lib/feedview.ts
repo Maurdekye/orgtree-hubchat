@@ -31,7 +31,10 @@ const wasUnread = (p: FeedPost) => p.was_unread || p.unread;
  *  owner yet (author_ref empty). Any row between two posts (a day, the line, the dashed line) starts a new run. The "since" line is
  *  left out while the divider would stand right above the same post (lead ruling A on mae83a950a7a1): the divider marks
  *  the place. */
-export function feedRows(tl: { posts: readonly FeedPost[]; unread_behind: number }): FeedRow[] {
+const NO_IDS: ReadonlySet<string> = new Set();
+/** K64: `inFront` holds the posts that arrived in front of the reader this window (FeedView keeps them). */
+export function feedRows(tl: { posts: readonly FeedPost[]; unread_behind: number }, inFront: ReadonlySet<string> = NO_IDS): FeedRow[] {
+  void inFront;
   const out: FeedRow[] = [];
   if (tl.unread_behind > 0) out.push({ k: "divider", n: tl.unread_behind });
   const since = tl.posts.filter(wasUnread).length;

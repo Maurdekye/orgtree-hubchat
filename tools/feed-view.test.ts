@@ -209,3 +209,32 @@ test("K62: a read window whose last load failed asks feedOpen again on its hub's
   assert.equal(feedReopenOnHub({ reading: true, error: undefined, hub, url: hub }), false);
   assert.equal(feedReopenOnHub({ reading: false, error: err, hub, url: hub }), false, "a window nobody reads asks nothing (K35)");
 });
+
+// ---- K64: what "N unread since you last looked" counts (lead, 2026-12-19 08:13Z)
+
+const sinceOf = (rows: FeedRow[]) => { const r = rows.find((x) => x.k === "since"); return r?.k === "since" ? r.n : 0; };
+
+test("K64: a post that arrived in front of the reader isn't counted, and no line stands above it", () => {
+  const a = post({ at: at(14, 0), was_unread: true }), b = post({ at: at(14, 5), unread: true, was_unread: true, from: "shlomi.222bbb" });
+  const rows = feedRows({ unread_behind: 0, posts: [a, b] }, new Set([b.id]));
+  assert.equal(sinceOf(rows), 1, "the line keeps its number");
+  assert.deepEqual(kinds(rows), ["day", "since", "P", "P"], "it stands above the post that was unread when the reader came");
+  const only = post({ at: at(14, 9), unread: true, was_unread: true });
+  const none = feedRows({ unread_behind: 0, posts: [post({ at: at(14, 8) }), only] }, new Set([only.id]));
+  assert.equal(none.some((r) => r.k === "since"), false, "a post that came in front of the reader alone: no line");
+});
+
+test("K64: a removed post isn't counted; the line moves to the next one, and with none left there is none", () => {
+  const gone = post({ at: at(15, 0), was_unread: true, removed: true }), next = post({ at: at(15, 1), was_unread: true });
+  const rows = feedRows({ unread_behind: 0, posts: [post({ at: at(14, 59) }), gone, next] });
+  assert.equal(sinceOf(rows), 1);
+  assert.deepEqual(kinds(rows), ["day", "P", "p", "since", "P"]);
+  const all = feedRows({ unread_behind: 0, posts: [post({ at: at(15, 2), unread: true, removed: true })] });
+  assert.equal(all.some((r) => r.k === "since"), false);
+});
+
+test("K64: everything else counts as before (unread at the opening, arrived while not read or below the visible part)", () => {
+  const a = post({ at: at(16, 0), was_unread: true }), b = post({ at: at(16, 1), unread: true }), c = post({ at: at(16, 2), unread: true });
+  assert.equal(sinceOf(feedRows({ unread_behind: 0, posts: [a, b, c] })), 3);
+  assert.equal(sinceOf(feedRows({ unread_behind: 0, posts: [a, b, c] }, new Set())), 3);
+});
