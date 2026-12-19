@@ -32,23 +32,27 @@ export function useLineParts(line: RefObject<HTMLDivElement | null>, key: string
 /** A thread header's name row: the kind chip gives way before the thread chip (the lead's round 4, 2026-12-19). It is
  *  off when the name at its full width, the kind chip and the thread chip's floor (its flex-basis: its mark and about
  *  six characters with the ellipsis) don't fit the row together; the thread's status goes with it. The rest gives way
- *  by the row's wrap (desktop.css). A part that is off stays measurable (`.n1-off`), and nothing measured depends on
- *  what shows, so the answer follows the width alone. A row without a thread chip keeps its kind chip. */
+ *  by the row's wrap (desktop.css). The thread chip itself is off when the name and its floor don't fit: it would leave
+ *  by the wrap there, but a button on the hidden line still takes the focus, and the focus scrolls the row; off, it is
+ *  hidden and can't (the lead's follow-up to round 4, 2026-12-19). A part that is off stays measurable (`.n1-off`),
+ *  and nothing measured depends on what shows, so the answer follows the width alone. A row without a thread chip
+ *  keeps its kind chip. */
 export const gone1 = (on: boolean) => (on ? "" : " n1-off");
 export function useKindPart(row: RefObject<HTMLDivElement | null>, key: string) {
-  const [on, setOn] = useState(true);
+  const [on, setOn] = useState({ kind: true, thread: true });
   useLayoutEffect(() => {
     const el = row.current; if (!el) return;
     const fit = () => {
       const t = el.querySelector<HTMLElement>(":scope > .tname"), k = el.querySelector<HTMLElement>(":scope > .chip"), n = el.querySelector<HTMLElement>(":scope > .name");
-      let next = true;
-      if (t && k && n) {
+      let kind = true, thread = true;
+      if (t && n) {
         const cs = getComputedStyle(el), gap = parseFloat(cs.columnGap) || 0;
         const room = el.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
         const floor = Math.min(parseFloat(getComputedStyle(t).flexBasis) || 90, t.scrollWidth);
-        next = n.scrollWidth + gap + k.offsetWidth + gap + floor <= room + 0.5;
+        thread = n.scrollWidth + gap + floor <= room + 0.5;
+        if (k) kind = n.scrollWidth + gap + k.offsetWidth + gap + floor <= room + 0.5;
       }
-      setOn((p) => (p === next ? p : next));
+      setOn((p) => (p.kind === kind && p.thread === thread ? p : { kind, thread }));
     };
     fit();
     if (!window.ResizeObserver) return;

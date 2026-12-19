@@ -546,7 +546,7 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onOpenFeed, onL
   // in a thread header the kind chip (and the thread's status with it) gives way before the thread chip (the lead's
   // round 4: the thread's name says which conversation is open)
   const row = useRef<HTMLDivElement>(null);
-  const kindOn = useKindPart(row, peer + "|" + (threadName || "") + "|" + name + "|" + (c ? kind : ""));
+  const { kind: kindOn, thread: threadOn } = useKindPart(row, peer + "|" + (threadName || "") + "|" + name + "|" + (c ? kind : ""));
   // the header's steps when its row is short (lib/headfit.ts, as the feed header's; the user 2026-12-19 "Fix both the
   // same way"): the name and status line truncate, then the avatar hides; it has no labelled button, so it stops there
   const headEl = useRef<HTMLDivElement>(null);
@@ -786,7 +786,7 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onOpenFeed, onL
     threadInfo ? (
       <button
         type="button"
-        className={"tname tname-btn" + (picOff ? " off" : "")}
+        className={"tname tname-btn" + (picOff ? " off" : "") + gone1(threadOn)}
         title={picOff ? "Thread " + shownThread(threadName) + " · " + picOff : "Thread " + shownThread(threadName) + " · Edit thread picture"}
         aria-label={"Thread " + shownThread(threadName) + (picOff ? "" : ", edit thread picture")}
         onClick={(e) => {
@@ -799,7 +799,7 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onOpenFeed, onL
         <span className="ell">{shownThread(threadName)}</span>
       </button>
     ) : (
-      <span className="tname" title={"Thread " + shownThread(threadName)}><Icon name="thread" /><span className="ell">{shownThread(threadName)}</span></span>
+      <span className={"tname" + gone1(threadOn)} title={"Thread " + shownThread(threadName)}><Icon name="thread" /><span className="ell">{shownThread(threadName)}</span></span>
     )
   ) : null;
 
