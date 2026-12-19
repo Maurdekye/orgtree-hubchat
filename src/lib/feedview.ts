@@ -114,11 +114,13 @@ export function subscribedPick(e: SubscribedEntry): { set: boolean } | "unsubscr
   if (e.current || e.disabled) return null;
   return { set: e.choice === "references" };
 }
-/** K62 (added 08:13Z): a window whose last load failed (`FeedTimeline.error`) asks again (`feedOpen`) when its hub's
- *  state changes: a `hub` event for its hub (`url`), or `attached` (`url` null). Only while the window is read, and
- *  only while the error stands; one call per event. A window nobody reads asks nothing (K35). */
-export function feedReopenOnHub(o: { reading: boolean; error: string | null | undefined; hub: string; url: string | null }): boolean {
-  return o.reading && !!o.error && (o.url === null || o.url === o.hub);
+/** K62 (added 08:13Z): a window whose last load failed (`FeedTimeline.error`) asks again (`feedOpen`) on every `hub`
+ *  event, whichever hub's, and on `attached`. Only while the window is read, and only while the error stands; one call
+ *  per event. A window nobody reads asks nothing (K35). Any hub's event, not only the URL the row names: a hub saved
+ *  under two addresses loads through whichever one connects (the core's `feed_route`), while `Feed.hub` names the first
+ *  that reported it (`row_reach`). With no route the core answers on the device, without the network. */
+export function feedReopenOnHub(o: { reading: boolean; error: string | null | undefined }): boolean {
+  return o.reading && !!o.error;
 }
 /** K61: Subscribe is off until the feed's first post; the core answers `feedSubscribe` with the same sentence. */
 export const FEED_SUBSCRIBE_PENDING = "Send the first post to create this feed, then subscribe.";

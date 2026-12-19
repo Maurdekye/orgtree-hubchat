@@ -181,10 +181,10 @@ function feedChanged(key: string, full = false) { feedSubs.get(key)?.forEach((f)
  *  not the list it brings changed. */
 const feedRowSubs = new Set<() => void>();
 function feedRowsChanged() { feedRowSubs.forEach((f) => f()); }
-/** A hub's state changed (`hub`, with its URL) or every hub's is read again (`attached`, null): an open feed window
- *  whose last load failed asks again (K62, added 08:13Z; FeedView). */
-const hubSubs = new Set<(url: string | null) => void>();
-export function onHubChange(f: (url: string | null) => void): () => void {
+/** A hub's state changed (`hub`) or every hub's is read again (`attached`): an open feed window whose last load failed
+ *  asks again (K62, added 08:13Z; FeedView). */
+const hubSubs = new Set<() => void>();
+export function onHubChange(f: () => void): () => void {
   hubSubs.add(f);
   return () => { hubSubs.delete(f); };
 }
@@ -720,9 +720,9 @@ function onEvent(e: HcEvent) {
     case "incoming": typingEnded(e.peer); schedule("chats"); chatChanged(e.peer); break;
     case "file_lifecycle": schedule("state"); schedule("transfers"); break;
     // a hub that connects brings its threads, one that goes takes them: the list follows either
-    case "hub": schedule("state"); schedule("transfers"); schedule("threads"); schedule("feeds"); feedRowsChanged(); hubSubs.forEach((f) => f(e.url)); break;
+    case "hub": schedule("state"); schedule("transfers"); schedule("threads"); schedule("feeds"); feedRowsChanged(); hubSubs.forEach((f) => f()); break;
     case "directory": schedule("dir"); schedule("state"); break;
-    case "attached": schedule("state"); schedule("chats"); schedule("dir"); schedule("transfers"); schedule("threads"); schedule("feeds"); feedSubs.forEach((_, k) => feedChanged(k, true)); feedRowsChanged(); hubSubs.forEach((f) => f(null)); break;
+    case "attached": schedule("state"); schedule("chats"); schedule("dir"); schedule("transfers"); schedule("threads"); schedule("feeds"); feedSubs.forEach((_, k) => feedChanged(k, true)); feedRowsChanged(); hubSubs.forEach((f) => f()); break;
     case "typing": noteTyping(e.peer); break;
     case "status": schedule("state"); break;
     case "profile": schedule("state"); break;

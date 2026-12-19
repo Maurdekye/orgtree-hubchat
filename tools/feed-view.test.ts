@@ -199,15 +199,14 @@ test("K61: the Subscribe button's reason, word for word: the hub's, then gone, t
 
 // ---- K62, added 08:13Z: a window whose load failed asks again when its hub connects
 
-test("K62: a read window whose last load failed asks feedOpen again on its hub's event, and only then", () => {
-  const hub = "https://office.example:8443";
+test("K62: a read window whose last load failed asks feedOpen again on any hub's event, and only then", () => {
   const err = "That feed's hub isn't connected on this device.";
-  assert.equal(feedReopenOnHub({ reading: true, error: err, hub, url: hub }), true, "its hub's event");
-  assert.equal(feedReopenOnHub({ reading: true, error: err, hub, url: null }), true, "attached: every hub's state is read again");
-  assert.equal(feedReopenOnHub({ reading: true, error: err, hub, url: "https://home.example" }), false, "another hub's event");
-  assert.equal(feedReopenOnHub({ reading: true, error: null, hub, url: hub }), false, "no error, no call");
-  assert.equal(feedReopenOnHub({ reading: true, error: undefined, hub, url: hub }), false);
-  assert.equal(feedReopenOnHub({ reading: false, error: err, hub, url: hub }), false, "a window nobody reads asks nothing (K35)");
+  // any hub's `hub` event and `attached` alike: the URL isn't compared, since a hub saved under two addresses loads
+  // through whichever one connects (feed_route), and that need not be the one the row names (row_reach)
+  assert.equal(feedReopenOnHub({ reading: true, error: err }), true, "any hub's event, also one for another URL than Feed.hub");
+  assert.equal(feedReopenOnHub({ reading: true, error: null }), false, "no error, no call");
+  assert.equal(feedReopenOnHub({ reading: true, error: undefined }), false);
+  assert.equal(feedReopenOnHub({ reading: false, error: err }), false, "a window nobody reads asks nothing (K35)");
 });
 
 // ---- K64: what "N unread since you last looked" counts (lead, 2026-12-19 08:13Z)

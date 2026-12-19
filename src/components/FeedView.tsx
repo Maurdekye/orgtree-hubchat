@@ -95,13 +95,11 @@ export function FeedView({ feedKey: key, reading, onBack, onLeave, onOpenAddr, o
   const readingNow = useRef(reading);
   readingNow.current = reading;
   // K62 (added 08:13Z): a read window whose last load failed (its hub wasn't connected yet, as at a start before the
-  // bundled hub runs) asks feedOpen again when its hub's state changes; once per event, only while the error stands
+  // bundled hub runs) asks feedOpen again on any hub's event; once per event, only while the error stands
   const tlError = useRef<string | null>(null);
   tlError.current = tl && tl.key === key ? tl.error : null;
-  const hubNow = useRef(hubUrl);
-  hubNow.current = hubUrl;
-  useEffect(() => onHubChange((url) => {
-    if (feedReopenOnHub({ reading: readingNow.current, error: tlError.current, hub: hubNow.current, url })) void api.feedOpen(key).catch((e) => toast(errText(e)));
+  useEffect(() => onHubChange(() => {
+    if (feedReopenOnHub({ reading: readingNow.current, error: tlError.current })) void api.feedOpen(key).catch((e) => toast(errText(e)));
   }), [key]);
   const subscribedNow = useRef(false);
   subscribedNow.current = f?.state === "subscribed";

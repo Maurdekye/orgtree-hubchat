@@ -716,7 +716,7 @@ async function run() {
       return out;
     },
     "reopen-on-hub": async () => {
-      // K62 (added 08:13Z): a read window whose last load failed asks feedOpen again when its hub's state changes. The
+      // K62 (added 08:13Z): a read window whose last load failed asks feedOpen again on any hub's event. The
       // mock's loads never fail, so the failure is shaped here: the timeline answers the core's reason while `failing`
       const k = key("release-notes");
       await open("release-notes");
@@ -747,8 +747,8 @@ async function run() {
         out.own = await ev({ type: "hub", url: hub });
         out.other = await ev({ type: "hub", url: "https://elsewhere.example" });
         out.attached = await ev({ type: "attached" });
-        check("K62: a read window whose load failed asks feedOpen again, once, on its hub's event and on attached; not on another hub's",
-          JSON.stringify(out.own) === JSON.stringify([k]) && (out.other as string[]).length === 0 && JSON.stringify(out.attached) === JSON.stringify([k]), out);
+        check("K62: a read window whose load failed asks feedOpen again, once per event: its hub's, another hub's (a second address of it may be the one that connects) and attached",
+          JSON.stringify(out.own) === JSON.stringify([k]) && JSON.stringify(out.other) === JSON.stringify([k]) && JSON.stringify(out.attached) === JSON.stringify([k]), out);
         away(); await settle();
         out.away = await ev({ type: "hub", url: hub });
         back(); await settle();
