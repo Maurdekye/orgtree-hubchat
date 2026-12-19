@@ -1,7 +1,7 @@
 // Mounted App, synthetic API only: Feeds B2 (Hubchat 1.9.0, Mail hub feeds; design rev 14 sections 5.1, 5.2, 5.4,
 // 5.5). No native calls, files or network; the feed calls are answered here, deterministically.
 // ?platform=desktop|android
-// ?view= desktop: dir-feeds | dir-nofeeds | dir-all | chip | chip-picture | chip-menu | chip-pending | chip-focus | previews | list | list-remove | rows | rail | newchat | newchat-taken | newchat-one | newchat-step | newchat-step-one | newchat-found | composer | pending ;
+// ?view= desktop: dir-feeds | dir-nofeeds | dir-twin | dir-unanswered | dir-all | chip | chip-picture | chip-menu | chip-pending | chip-focus | previews | list | list-remove | rows | rail | newchat | newchat-taken | newchat-one | newchat-step | newchat-step-one | newchat-found | composer | pending ;
 //   android: dir-feeds | chip-tap | chip-picture | list | newchat | newchat-step | newchat-found | composer | pending
 import { createRoot } from "react-dom/client";
 import { ChatRows } from "../src/components/ChatList";
@@ -43,7 +43,9 @@ async function run() {
   const contact = (address: string, name: string): Contact => ({ address, kind: "person", org_name: "", username: name, blurb: "", online: true, last_seen: null, hubs: [A], picture: null });
   const directory: Contact[] = [contact(ME, "Scratch"), contact(PAT, "Pat"), contact(BOB, "Bob")];
   const hub = (url: string, name: string, id: string): HubStatus => ({ url, name, state: "connected", error: null, retry_at_ms: null, max_attachment_bytes: 1 << 30, features: ["v2", "feeds"], hub_id: id, max_feed_history: 256 } as HubStatus);
-  const hubs: HubStatus[] = [hub(A, "Studio", HA), params.get("onehub") === "1" ? { ...hub(B, "Lab", HB), features: ["v2"] } : hub(B, "Lab", HB)];
+  const hubs: HubStatus[] = [hub(A, "Studio", HA), params.get("onehub") === "1" ? { ...hub(B, "Lab", HB), features: ["v2"] } : hub(B, "Lab", HB),
+    // twin=1: a second saved address of Studio (the same hub id)
+    ...(params.get("twin") === "1" ? [hub("wss://studio-lan.invalid", "Studio LAN", HA)] : [])];
   const message = (peer: string, i: number, body: string, outgoing: boolean): Message => ({ id: peer + "-" + i, peer, outgoing, hub: A, body, kind: null, reply_to: null,
     created_at: new Date(1700000000000 + i * 60000).toISOString(), sent_at: null, received_at: null, state: outgoing ? "delivered" : "received", fetched_at: null, delivered_at: null, read_at: null, error: null, attachments: [] } as Message);
   const chat = (peer: string): Message[] => peer === PAT ? [message(PAT, 0, INCOMING, false), message(PAT, 1, "Lunch at noon?", false),
@@ -97,11 +99,15 @@ async function run() {
         // the Directory (the user's 14:15:55Z request): Studio has four feeds, Lab one; with onehub=1 Lab has no feeds
         const hit = (hubUrl: string, hubId: string, slug: string, name: string | null, listed: boolean, state = "inspecting") =>
           ({ key: "#" + hubId + "/" + slug, hub: hubUrl, hub_id: hubId, slug, name, picture: slug === "design" ? PIC : null, listed, state, mention: "@feed:" + hubId.slice(0, 8) + "/" + slug });
-        const one = params.get("onehub") === "1";
-        const all = [hit(A, HA, "design", "Design", true, "subscribed"), hit(A, HA, "shop-app", "Shop app", true, "subscribed"), hit(A, HA, "design-review", "Design review", false), hit(A, HA, "zines", null, false),
-          ...(one ? [] : [hit(B, HB, "lab-notes", "Lab notes", false)])];
+        // unanswered=1: Lab has feeds but its answer failed
+        const one = params.get("onehub") === "1", down = params.get("unanswered") === "1";
         const qq = q.trim().replace(/^#/, "").toLowerCase();
-        return { hits: all.filter((h) => h.slug.startsWith(qq) || (h.name ?? "").toLowerCase().startsWith(qq)), unavailable: one ? [{ hub: B, reason: "Lab has no feeds (it needs Mail hub 2.11.0 or later)." }] : [] };
+        const all = [hit(A, HA, "design", "Design", true, "subscribed"), hit(A, HA, "shop-app", "Shop app", true, "subscribed"), hit(A, HA, "design-review", "Design review", false), hit(A, HA, "zines", null, false),
+          ...(one || down ? [] : [hit(B, HB, "lab-notes", "Lab notes", false)]),
+          // past Studio's first page: only a search reaches it
+          ...(qq ? [hit(A, HA, "archive-2019", "Archive 2019", false)] : [])];
+        return { hits: all.filter((h) => h.slug.startsWith(qq) || (h.name ?? "").toLowerCase().startsWith(qq)),
+          unavailable: one ? [{ hub: B, reason: "Lab has no feeds (it needs Mail hub 2.11.0 or later)." }] : down ? [{ hub: B, reason: "Lab didn't answer." }] : [] };
       }
       const all = [
         { key: DESIGN_FEED.key, hub: A, hub_id: HA, slug: "design", name: "Design", picture: null, listed: true, state: "subscribed", mention: DESIGN_FEED.mention },
@@ -175,14 +181,33 @@ async function run() {
     await click(hubChip(platform === "android" ? "All hubs" : "All"));
     await typeSearch("des");
     check("the search matches a feed's name or slug, one search per typed pause", JSON.stringify(feedNames()) === JSON.stringify(["Design", "Design review"]) && JSON.stringify(finds().slice(before)) === JSON.stringify(["find:", "find:des"]), { names: feedNames(), finds: finds() });
+    check("the header keeps the visit's total while typing", /5 feeds on your hubs/.test(subLine()), subLine());
     await click(feedRows()[1]);
     await settled(3);
     check("a click opens the feed, inspected, as elsewhere", calls.includes("openFeed:" + A + "/design-review") && calls.includes("onOpenFeed:#" + HA + "/design-review") && !calls.includes("subscribe"), calls);
+    // the hub matches a prefix only and answers after the pause: the rows narrow before it, by any part of a name
+    const box = document.querySelector<HTMLInputElement>(".dir-tools input, .to-field input")!;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(box, "notes");
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    check("typing narrows at once, by any part of a name", JSON.stringify(feedNames()) === JSON.stringify(["Lab notes"]), feedNames());
+    await typeSearch("arch");
+    check("the hub's search adds feeds past each hub's first page, once", JSON.stringify(feedNames()) === JSON.stringify(["Archive 2019"]), feedNames());
   } else if (view === "dir-nofeeds") {
     await click(kindChips().find((b) => b.textContent === "Feeds"));
     await settled(6);
     const text = document.querySelector(".dir-list, .scr-body")?.textContent ?? "";
     check("a hub without feeds adds nothing and says nothing", JSON.stringify(feedNames()) === JSON.stringify(["Design", "Shop app", "Design review", "#zines"]) && !text.includes("Mail hub 2.11.0"), { names: feedNames(), text });
+  } else if (view === "dir-twin") {
+    await click(kindChips().find((b) => b.textContent === "Feeds"));
+    await settled(6);
+    await click(hubChip("Studio LAN"));
+    check("a hub chip filters by the hub, whichever of its addresses", JSON.stringify(feedNames()) === JSON.stringify(["Design", "Shop app", "Design review", "#zines"]), feedNames());
+  } else if (view === "dir-unanswered") {
+    await click(kindChips().find((b) => b.textContent === "Feeds"));
+    await settled(6);
+    const text = document.querySelector(".dir-list")?.textContent ?? "";
+    check("a hub that didn't answer says so in the Feeds list, as New chat does", text.includes("Lab: Lab didn't answer.") && !text.includes("No feeds on your hubs yet"), text);
   } else if (view === "dir-all") {
     const secs = () => [...document.querySelectorAll(".nc-sec")].map((e) => e.textContent ?? "");
     check("All has a Feeds section after the people", secs().at(-1) === "Feeds · 5" && secs().length > 1 && contactRows() > 0, secs());

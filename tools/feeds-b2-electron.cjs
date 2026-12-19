@@ -10,7 +10,7 @@ app.commandLine.appendSwitch('mute-audio');app.disableHardwareAcceleration();app
 app.on('window-all-closed',()=>{});
 const sessionOf=pid=>{try{return Number(execFileSync('powershell',['-NoProfile','-NonInteractive','-Command',`(Get-Process -Id ${pid}).SessionId`],{encoding:'utf8',windowsHide:true}).trim());}catch{return null;}};
 // [platform, view, extra query]
-const all=[['desktop','dir-feeds',''],['android','dir-feeds',''],['desktop','dir-nofeeds','onehub=1'],['desktop','dir-all',''],['desktop','chip',''],['desktop','chip-picture',''],['android','chip-picture',''],['desktop','chip-menu',''],['desktop','chip-pending','hold=1'],['desktop','chip-focus',''],['desktop','previews',''],['android','chip-tap',''],
+const all=[['desktop','dir-feeds',''],['android','dir-feeds',''],['desktop','dir-nofeeds','onehub=1'],['desktop','dir-twin','twin=1'],['desktop','dir-unanswered','unanswered=1'],['desktop','dir-all',''],['desktop','chip',''],['desktop','chip-picture',''],['android','chip-picture',''],['desktop','chip-menu',''],['desktop','chip-pending','hold=1'],['desktop','chip-focus',''],['desktop','previews',''],['android','chip-tap',''],
  ['desktop','list',''],['desktop','list-remove',''],['desktop','rows',''],['desktop','rail',''],['android','list',''],
  ['desktop','newchat',''],['desktop','newchat-taken','q=design'],['desktop','newchat-one','onehub=1'],['android','newchat',''],
  ['desktop','newchat-step',''],['desktop','newchat-step-one','onehub=1'],['android','newchat-step',''],['desktop','newchat-found','q=design'],['android','newchat-found','q=design'],
@@ -19,6 +19,14 @@ const views=only.length?all.filter(([p,v])=>only.includes(p+'/'+v)):all;
 // What the source before each piece fails, view by view (and nothing else).
 const DIRRED=["a Feeds chip follows the kinds, after Systems","Feeds lists the feeds on your hubs and no contacts","one feed search for the visit, with nothing typed (each hub's list once)","the header counts feeds","a feed's row: its hexagon with its picture, its state badge when in your list, #slug and the hub","the hub filter narrows the feeds, asking nothing more","the search matches a feed's name or slug, one search per typed pause","a click opens the feed, inspected, as elsewhere"];
 const expectedRed={
+ // the lead's round 2 on the Directory (mae773b875807): the header's total, narrowing at once, hub ids, a hub that
+ // didn't answer. Predicted at 074b9b3
+ dir2:{
+  'desktop/dir-feeds':["the header keeps the visit's total while typing","typing narrows at once, by any part of a name"],
+  'android/dir-feeds':["the header keeps the visit's total while typing","typing narrows at once, by any part of a name"],
+  'desktop/dir-twin':["a hub chip filters by the hub, whichever of its addresses"],
+  'desktop/dir-unanswered':["a hub that didn't answer says so in the Feeds list, as New chat does"],
+ },
  // the Directory's Feeds filter (the user's request 2026-12-19 14:15:55Z): before it, there is no Feeds chip and All
  // has no feeds. Predicted at the chip fix
  dir:{
