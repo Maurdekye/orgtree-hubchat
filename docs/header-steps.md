@@ -25,11 +25,16 @@ Rules for changing the desktop conversation header (`.conv-head`): the chat/DM a
   the hub chip goes whole with its dot (`.n2-off`), then the chat header's address; a dot never ends the line.
   Measured with the panel open: the feed at 1120 px shows "Shop app" whole and drops #shop-app, the Feed chip and the
   hub chip; at 1070 px (step 2) it shows "Shop app" whole beside Subscribed's icon; the chat at 990 px shows
-  "Maya Lin" whole and drops the Person chip. A thread header's chip (`.tname`) shortens first, down to its basis
-  (its mark and about six characters with the ellipsis), then leaves whole; the order is the status, the thread chip,
-  the kind chip, then the name's ellipsis. The row's line is 25 px (the thread chip is 24.3 px) with 4 px around it
+  "Maya Lin" whole and drops the Person chip. In a thread header the thread's name comes before
+  the kind: the order is the status, the kind chip, then the thread chip (`.tname`) shortens to its basis (its mark
+  and about six characters with the ellipsis) and leaves whole, then the name's ellipsis. The kind chip (and the
+  thread's status with it) is off by measure (`useKindPart` in `src/lib/useLineParts.ts`, `.n1-off`, still measured)
+  when the name at its full width, the kind chip and the thread chip's floor don't fit the row; the rest gives way
+  by the row's wrap. A DM's and a feed's rows keep their order. The row is as high as its line while nothing wraps
+  (`max-height: 33px`, so the header is pixel for pixel as before) and at most 25 px of line with 4 px around it
   inside the clip, so the chip's hover background and its focus ring (2 px at 2 px) show whole. Measured with
-  Contact info open, "auth-fix-review": whole at 1280 px, shortened from 1270 px, gone at 1240 px. [decided: lead review round 2 m18e4f82edf03; verified: desktop.css, useLineParts.ts; tests:
+  Contact info open, "auth-fix-review": all whole at 1280 px; the chip shortened from 1270 px; the kind chip off from
+  1240 px with the chip whole again; the chip shortened from 1190 px and gone from 1160 px, the name whole. [decided: lead review round 2 m18e4f82edf03; verified: desktop.css, useLineParts.ts; tests:
   feed-view-entry.tsx head-row-feed-1120, head-row-feed-1070, head-row-chat-990]
 - 2026-12-19: A header's step follows from its width, never from the way there: `useHeadFit` reads the avatar and
   the buttons with `.head-measuring` on the header (nothing but the name's column shrinks while it reads), since a
