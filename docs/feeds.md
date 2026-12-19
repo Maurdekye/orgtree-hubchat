@@ -10,6 +10,16 @@ own guide, [feeds-write-path.md](feeds-write-path.md).
 Moved verbatim from AGENTS.md on 2026-12-19 to keep it under the 60,000-byte integration cap; AGENTS.md points here
 from its "Rules for changes" line. New feed entries go here, in the same form, not into AGENTS.md.
 
+- 2026-12-19: K61 and K62 in the view. Subscribe is off while a feed is `pending_create`: the header's button (the only
+  caller of `feedSubscribe`, one `subBtn` on both layouts) is `disabled` with `FEED_SUBSCRIBE_PENDING` ("Send the first
+  post to create this feed, then subscribe.") as its `title`; `feedSubscribeWhy` (lib/feedview.ts) gives the hub's
+  reason, then gone, then that one. It is the button's own rule: `canAct` and the box's `why` stay, so reactions and a
+  pending feed's composer are unchanged. After a restart the feed that was open comes back (`useLastChat`, its decision
+  pure in `lastChatVerdict`, lib/lastchat.ts): the chat's rule on `Snap.feeds`, decided only once `feedsReady` (a
+  chat's restore never waits for it); while it waits, opening anything else ends the restore. A feed not created yet
+  comes back only while the list holds it (a post waits, K60). The restore reads nothing (K35). [decided: user
+  2026-12-19 07:40:09Z via K61, K62; verified: tools/feed-view.test.ts, tools/last-chat.test.ts, proof-feed-view
+  create-pending and restart-restore]
 - 2026-12-18: A feed has a row the list doesn't hold while a window is open on it (K20; the user's alpha.3 bug: creating
   a feed opened a blank view, no name, no composer). A feed confirmed in the create step (`openFeed` with `create`) is
   `pending_create` and stays out of `feeds()` until a post is queued, so the window can't take its row from the list
