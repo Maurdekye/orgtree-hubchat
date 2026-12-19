@@ -13,8 +13,15 @@ import { usePlatform } from "./ui";
 
 const chipTitle = (h: ChipHub) => "Reachable through " + h.name + (h.connected ? "" : " (not connected)");
 
+// The chip's text in two parts: the first six characters never shrink, the rest shrinks to its ellipsis. So a short row
+// cuts a chip to "maurde…" and no further (the lead 2026-12-19 m7727edd20a7f), and a shorter name always shows in full.
 function Chip({ h }: { h: ChipHub }) {
-  return <span className={"chip hubchip" + (h.connected ? "" : " stale")} title={chipTitle(h)}><span className="hn">{h.name}</span></span>;
+  const cs = [...h.name], head = cs.slice(0, 6).join(""), tail = cs.slice(6).join("");
+  return (
+    <span className={"chip hubchip" + (h.connected ? "" : " stale")} title={chipTitle(h)}>
+      <span className={"hn" + (tail ? " split" : "")}><span className="h6">{head}</span>{tail ? <span className="hr">{tail}</span> : null}</span>
+    </span>
+  );
 }
 
 function HubList({ all }: { all: ChipHub[] }) {

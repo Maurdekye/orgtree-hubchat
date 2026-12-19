@@ -28,9 +28,13 @@ draws hub chips on a contact row; a new contact row uses `ContactRow` or `HubChi
 ## Layout
 
 - The name truncates with an ellipsis before the kind glyph and the chips; it never wraps and never meets them.
-- Desktop: the chips take what they need, up to 45% of the row, and a long hub name ends in an ellipsis. The name's
-  column keeps at least a quarter of the row, so a folded row's first chip keeps about six characters in the 352 px
-  Feed info panel (the lead: "m…" reads as broken).
+- Desktop, names first (the lead 2026-12-19 m7727edd20a7f): the name takes the room its text needs (only the name
+  line asks; the address and the about line don't), the chips take what is left. A short row shrinks the chips first,
+  down to their minimum: six characters of each hub name and the ellipsis (a shorter name in full, "+N" in full).
+  Only then does the name end in an ellipsis. Built with flexbox alone: the name's column has a content basis, the
+  chips a shrink factor of 1e6 (at 1000 the name still lost 0.03 px, enough to draw its ellipsis), and each chip's
+  text is two parts, the first six characters and a rest of at least 1.5ch that shrinks to its ellipsis (at 1ch
+  Chromium clips a letter instead of drawing it) (`HubChips.tsx` `Chip`).
 - A folded row keeps "+N" on its chip's line through `.via:has(.more)`. `:has()` needs WebKitGTK 2.42 or later on
   Linux; an older one lets "+N" wrap under its chip, nothing worse.
 - Android: the chips sit under the name, as before; "+N" keeps the chip's height (its tap area reaches past it through

@@ -801,5 +801,9 @@ img.tpic-modal { width: 100%; height: 100%; object-fit: cover; border-radius: in
 .sheet.hubs-sheet .hubs-all { padding: 0 18px 8px; }
 .sheet.hubs-sheet .hubs-all li { font-size: 15px; padding: 12px 6px; }
 .sheet.hubs-sheet .hubs-all li .hs { font-size: 13px; }
-.dir-row .via .chip.hubchip { min-width: 0; max-width: 100%; }
-.dir-row .via .chip.hubchip .hn { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* a hub chip shrinks to six characters and the ellipsis, no further (HubChips.tsx Chip): the rest is a track of at
+   least 1.5ch (at 1ch Chromium has no room to draw the ellipsis and clips a letter instead), so the chip's own minimum
+   is the six characters and the ellipsis, and the row's flexbox respects it */
+.dir-row .via .chip.hubchip { max-width: 100%; }
+.dir-row .via .chip.hubchip .hn.split { display: inline-grid; grid-template-columns: max-content minmax(1.5ch, max-content); }
+.dir-row .via .chip.hubchip .hn .hr { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
