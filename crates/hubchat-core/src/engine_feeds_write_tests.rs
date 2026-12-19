@@ -1589,3 +1589,156 @@ async fn k61_subscribe_on_a_feed_that_isnt_created_yet_answers_at_once_and_asks_
     assert!(e.feed_row_of(&k).unwrap().unwrap().pending_create, "still waiting for its first post");
     e.shutdown();
 }
+
+// ---------------------------------------------------------------- K63: an own post the hub takes counts as seen
+
+/// The hub's answer to the own post's mark (K63): its visit time and position.
+fn k63_marked() -> Value {
+    json!({ "feed_id": "build", "read_rev": "2", "last_inspected_at": "2026-12-17T11:20:00Z", "last_seen_post": "p9", "duplicate": false })
+}
+
+/// An engine with the fake hub attached and "build" heard in `mode`, listed,
+/// last visited at 09:00 with no post seen.
+async fn k63_world(mode: &str, answers: Vec<Answer>) -> (Arc<Engine>, Arc<Store>, HubClient, tokio::task::JoinHandle<Seen>, String) {
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    let me = Identity::generate("alice").unwrap();
+    store.set_meta("identity.address", &me.address()).unwrap();
+    let cap = Arc::new(Capture(Mutex::new(Vec::new()), tempfile::tempdir().unwrap()));
+    let e = Engine::new(store.clone(), me, Profile::default(), cap);
+    let (base, hub) = fake_hub(answers).await;
+    let client = attach(&e, base);
+    let url = client.address().to_string();
+    let f: HubFeed = serde_json::from_value(json!({ "id": "build", "name": "Build updates",
+        "state": { "mode": mode, "listed": true, "rev": "1", "read_rev": "0", "last_inspected_at": "2026-12-17T09:00:00Z", "last_seen_post": null } }))
+    .unwrap();
+    store.hear_feed(&url, HUB_ID, &f).unwrap();
+    (e, store, client, hub, url)
+}
+
+/// The row's last post (id, outgoing) and its sort time.
+fn k63_row(e: &Engine) -> (Option<(String, bool)>, Option<String>) {
+    let row = e.feed_row_of(&key()).unwrap().unwrap();
+    (row.last.map(|l| (l.post_id, l.outgoing)), row.sort_at)
+}
+
+/// K63: a first post taken while no window is open. Right after the receipt
+/// (the hub's `resolve` still to answer) the row shows the post as its last
+/// and takes the receipt's time; the resolve (no visit on the hub yet) keeps
+/// both; the mark goes after the list with the post's id and the visit, and
+/// the hub's answer replaces both.
+#[tokio::test]
+async fn k63_a_first_post_taken_with_no_window_open_is_the_rows_last_with_a_time_and_is_marked_after_the_list() {
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    let me = Identity::generate("alice").unwrap();
+    store.set_meta("identity.address", &me.address()).unwrap();
+    let cap = Arc::new(Capture(Mutex::new(Vec::new()), tempfile::tempdir().unwrap()));
+    let e = Engine::new(store.clone(), me, Profile::default(), cap.clone());
+    let (resolve_in, resolve_go) = (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Notify::new()));
+    let (mark_in, mark_go) = (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Notify::new()));
+    let (base, hub) = fake_hub(vec![
+        Answer::Json(404, json!({ "code": "feed_missing", "detail": "no such feed" })),
+        Answer::Json(200, receipt(true)),
+        Answer::Json(200, json!({ "feed_id": "build", "mode": "off", "listed": true, "rev": "1", "duplicate": false })),
+        Answer::Gated(resolve_in.clone(), resolve_go.clone(), Box::new(Answer::Json(200, resolved(true, "off", "1", "9")))),
+        Answer::Gated(mark_in.clone(), mark_go.clone(), Box::new(Answer::Json(200, k63_marked()))),
+    ])
+    .await;
+    let client = attach(&e, base);
+    let url = client.address().to_string();
+    e.open_feed(&url, "build", true, Some("Build updates")).await.unwrap();
+    e.feed_send(post("c1", "Starting")).await.unwrap();
+    let queued = store.feed_outbox_post("c1").unwrap().unwrap().created_at;
+    assert_eq!(k63_row(&e), (None, Some(queued)), "K60: before the receipt it sorts by its waiting post");
+
+    let mine = Some(("p9".to_owned(), true));
+    let receipt_at = Some("2026-12-17T11:10:00.000Z".to_owned());
+    let watch = async {
+        tokio::time::timeout(std::time::Duration::from_secs(2), resolve_in.notified()).await.expect("the receipt lists, then resolves");
+        assert_eq!(k63_row(&e), (mine.clone(), receipt_at.clone()), "right after the receipt: its post and its time");
+        resolve_go.notify_one();
+        tokio::time::timeout(std::time::Duration::from_secs(2), mark_in.notified()).await.expect("the own post's mark goes after the list");
+        assert_eq!(k63_row(&e), (mine.clone(), receipt_at.clone()), "the resolve (no visit on the hub yet) keeps both");
+        mark_go.notify_one();
+    };
+    let (sent, ()) = tokio::join!(e.send_feed_post("c1", (url.clone(), client, 0)), watch);
+    sent.unwrap();
+    let seen = heard(hub, 5).await;
+    let lines: Vec<String> = seen.iter().map(|x| path_of(&x.0)).collect();
+    assert_eq!(lines, ["GET /api/feeds/resolve", "POST /api/feeds/send", "POST /api/feeds/state", "GET /api/feeds/resolve", "POST /api/feeds/mark_read"]);
+    let b = &seen[4].1;
+    assert_eq!((b["ids"].clone(), b["inspected"].as_bool()), (json!(["p9"]), Some(true)), "the post's id with the visit");
+    assert!(b["op"].as_str().is_some_and(valid_op), "a stored retry key (A1)");
+    assert_eq!(k63_row(&e), (mine, Some("2026-12-17T11:20:00Z".to_owned())), "the hub's visit replaces the receipt's time");
+    assert!(store.owed_feed_marks(HUB_ID, "build", 100).unwrap().is_empty(), "nothing owed after the answer");
+    e.shutdown();
+}
+
+/// K63: an own post in a feed that exists and is only inspected (not a first
+/// post): the receipt makes it the row's last; the mark goes at once.
+#[tokio::test]
+async fn k63_an_own_post_in_an_inspected_feed_is_the_rows_last_and_is_marked_with_the_visit() {
+    let (e, store, client, hub, url) = k63_world("off", vec![Answer::Json(200, receipt(false)), Answer::Json(200, k63_marked())]).await;
+    e.feed_send(post("c1", "Ready")).await.unwrap();
+    e.send_feed_post("c1", (url, client, 0)).await.unwrap();
+    assert_eq!(k63_row(&e), (Some(("p9".to_owned(), true)), Some("2026-12-17T11:20:00Z".to_owned())), "its post, and the hub's visit");
+    let seen = heard(hub, 2).await;
+    let lines: Vec<String> = seen.iter().map(|x| path_of(&x.0)).collect();
+    assert_eq!(lines, ["POST /api/feeds/send", "POST /api/feeds/mark_read"]);
+    assert_eq!((seen[1].1["ids"].clone(), seen[1].1["inspected"].as_bool()), (json!(["p9"]), Some(true)));
+    assert!(store.owed_feed_marks(HUB_ID, "build", 100).unwrap().is_empty());
+    e.shutdown();
+}
+
+/// K63: a mark the hub didn't take stays owed, the row keeps what the receipt
+/// set, and the mark goes on the next connect.
+#[tokio::test]
+async fn k63_an_own_posts_mark_the_hub_didnt_take_stays_owed_and_goes_on_the_next_connect() {
+    let (e, store, client, hub, url) =
+        k63_world("off", vec![Answer::Json(200, receipt(false)), Answer::HangUp, Answer::Json(200, k63_marked())]).await;
+    e.feed_send(post("c1", "Ready")).await.unwrap();
+    e.send_feed_post("c1", (url.clone(), client, 0)).await.unwrap();
+    assert_eq!(store.owed_feed_marks(HUB_ID, "build", 100).unwrap(), ["p9"], "owed after the failed mark");
+    assert_eq!(k63_row(&e), (Some(("p9".to_owned(), true)), Some("2026-12-17T11:10:00.000Z".to_owned())), "the receipt's post and time");
+    e.feeds_on_connect(&url).await;
+    let seen = heard(hub, 3).await;
+    let lines: Vec<String> = seen.iter().map(|x| path_of(&x.0)).collect();
+    assert_eq!(lines, ["POST /api/feeds/send", "POST /api/feeds/mark_read", "POST /api/feeds/mark_read"]);
+    assert_eq!(seen[2].1["ids"], json!(["p9"]));
+    assert!(store.owed_feed_marks(HUB_ID, "build", 100).unwrap().is_empty(), "taken on the connect");
+    assert_eq!(k63_row(&e).1.as_deref(), Some("2026-12-17T11:20:00Z"));
+    e.shutdown();
+}
+
+/// K63 leaves a subscribed feed as it was: its row follows its newest post,
+/// and the receipt owes no mark and sends none.
+#[tokio::test]
+async fn k63_an_own_post_in_a_subscribed_feed_is_not_marked() {
+    let (e, store, client, hub, url) = k63_world("subscribe", vec![Answer::Json(200, receipt(false)), Answer::Json(200, k63_marked())]).await;
+    e.feed_send(post("c1", "Ready")).await.unwrap();
+    e.send_feed_post("c1", (url, client, 0)).await.unwrap();
+    assert!(store.owed_feed_marks(HUB_ID, "build", 100).unwrap().is_empty(), "no mark owed");
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert!(!hub.is_finished(), "only the send reached the hub");
+    hub.abort();
+    assert_eq!(k63_row(&e), (Some(("p9".to_owned(), true)), Some("2026-12-17T11:10:00.000Z".to_owned())), "its newest post, as before");
+    e.shutdown();
+}
+
+/// K63: a post the hub refuses marks nothing and leaves the row as it was.
+#[tokio::test]
+async fn k63_a_refused_own_post_marks_nothing() {
+    let (e, store, client, hub, url) = k63_world(
+        "off",
+        vec![Answer::Json(403, json!({ "code": "feed_forbidden", "detail": "you may not post here" })), Answer::Json(200, k63_marked())],
+    )
+    .await;
+    e.feed_send(post("c1", "Ready")).await.unwrap();
+    e.send_feed_post("c1", (url, client, 0)).await.unwrap();
+    assert_eq!(store.feed_outbox_post("c1").unwrap().unwrap().state, "failed");
+    assert!(store.owed_feed_marks(HUB_ID, "build", 100).unwrap().is_empty(), "no mark owed");
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert!(!hub.is_finished(), "only the send reached the hub");
+    hub.abort();
+    assert_eq!(k63_row(&e), (None, Some("2026-12-17T09:00:00Z".to_owned())), "the row as it was");
+    e.shutdown();
+}

@@ -199,6 +199,31 @@ test("K61: feedSubscribe on a feed that isn't created yet answers the core's sen
   assert.deepEqual(events, [], "no event");
 });
 
+test("K63: a first post the hub takes is the new feed's last, with its time, window open or not", async () => {
+  const t = Date.parse("2026-12-19T08:00:00.000Z");
+  const { api } = world("", { now: () => t });
+  await api.openFeed(OFFICE, "ops-notes", true, "Ops notes");
+  await api.feedSend({ id: "n1", key: OPS, body: "First.", attachments: [] });
+  await settle();
+  const row = (await api.feeds()).find((f) => f.key === OPS);
+  assert.deepEqual([row?.last?.post_id, row?.last?.outgoing, row?.sort_at, row?.state], ["opp1", true, "2026-12-19T08:00:00.000Z", "inspecting"]);
+});
+
+test("K63: an own post in an inspected feed is its last, with its time; a subscribed feed's row is as before", async () => {
+  let t = Date.parse("2026-12-19T08:00:00.000Z");
+  const { api } = world("", { now: () => t });
+  const notes = feedKey(MOCK_FEEDS_HUB_ID, "release-notes");
+  await api.feedSend({ id: "n1", key: notes, body: "Mine.", attachments: [] });
+  await settle();
+  const row = (await api.feeds()).find((f) => f.key === notes);
+  assert.deepEqual([row?.last?.post_id, row?.last?.outgoing, row?.sort_at, row?.state], ["rep10", true, "2026-12-19T08:00:00.000Z", "inspecting"]);
+  t = Date.parse("2026-12-19T08:05:00.000Z");
+  await api.feedSend({ id: "n2", key: SHOP, body: "Mine too.", attachments: [] });
+  await settle();
+  const shop = (await api.feeds()).find((f) => f.key === SHOP);
+  assert.deepEqual([shop?.last?.post_id, shop?.last?.outgoing, shop?.sort_at, shop?.state], ["shp12", true, "2026-12-19T08:05:00.000Z", "subscribed"], "its newest post");
+});
+
 test("?feedfailed=1 shows a failed own post in #shop-app; Retry sends it, Delete drops it; the seeded world has none", async () => {
   {
     const { api } = world();
