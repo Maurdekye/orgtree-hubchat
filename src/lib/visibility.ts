@@ -35,6 +35,15 @@ export function useDocumentVisible(): boolean {
   return v;
 }
 
+/** K66 V7: tell the core which feed's window is on screen (`api.feedViewing`), one call at a time, in the order the
+ *  view made them: each is sent when the one before has answered. One chain for the whole app, since the old window's
+ *  null and the new window's key come from two FeedViews; a shell may run two async commands side by side, and a null
+ *  that landed last would leave the open feed unfollowed. A refused key would be the view's bug: nothing is shown. */
+let viewingChain: Promise<void> = Promise.resolve();
+export function tellFeedViewing(key: string | null): void {
+  viewingChain = viewingChain.then(() => api.feedViewing(key)).catch(() => {});
+}
+
 /** How long without a touch, a key or the mouse before a device on screen
  *  stops counting as in use. */
 const IDLE_MS = 150_000;

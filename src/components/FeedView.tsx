@@ -16,7 +16,7 @@ import { toast } from "../lib/toast";
 import { openMenu } from "../lib/ctxmenu";
 import { displayName, hubName, kindOf } from "../lib/peers";
 import { onHubChange, useFeedRow, useFeedTimeline, useSnap } from "../lib/store";
-import { useDocumentVisible } from "../lib/visibility";
+import { tellFeedViewing, useDocumentVisible } from "../lib/visibility";
 import { useFollowBottom } from "../lib/usefollowbottom";
 import { nextReactionOp } from "../lib/reactions";
 import { recordRecentEmoji } from "../lib/emojiPicker";
@@ -104,12 +104,12 @@ export function FeedView({ feedKey: key, reading, onBack, onLeave, onOpenAddr, o
   }), [key]);
   // K66 V7: the core is told which feed's window is on screen (open, and the document visible, focused or not), and
   // null when the document is hidden, the window closes or another feed takes its place (this one unmounts first), or
-  // the page goes. The core decides what it follows; a refused key would be this view's bug, so nothing is shown
+  // the page goes. The core decides what it follows; the calls go one at a time, in order (tellFeedViewing)
   const onScreen = useDocumentVisible();
   useEffect(() => {
     if (!onScreen) return;
-    void api.feedViewing(key).catch(() => {});
-    const off = () => void api.feedViewing(null).catch(() => {});
+    tellFeedViewing(key);
+    const off = () => tellFeedViewing(null);
     window.addEventListener("pagehide", off);
     return () => { window.removeEventListener("pagehide", off); off(); };
   }, [key, onScreen]);
