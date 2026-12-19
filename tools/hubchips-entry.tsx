@@ -1,0 +1,139 @@
+// Mounted check of a contact's hub chips (@ticket:orgtree/hubchat-collapse-a-contact-s-hub-chips-when-it-i; user
+// 2026-12-19 m093c9b4426d8, m72dfb768c8f2): the real ContactRow (Directory, New chat, Forward to and Feed info's
+// subscribers all use it) with the real styles, in the Directory's list and the 352 px info panel (desktop) or a
+// phone screen (Android), for contacts on 1, 2 and 4 hubs. Driven by tools/hubchips-electron.cjs.
+// ?platform=desktop|android
+import { createRoot } from "react-dom/client";
+import { api, type Contact, type HubStatus } from "../src/api";
+import { mockApi } from "../src/lib/mock";
+import { ContactRow } from "../src/components/Directory";
+import { PlatformCtx } from "../src/components/ui";
+
+type Check = { name: string; ok: boolean; red?: boolean; detail?: unknown };
+declare global {
+  interface Window {
+    hubchipsFixture?: { checks: Check[]; step: (name: string) => Promise<unknown> };
+    hubchipsFixtureError?: string;
+  }
+}
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+const H = ["wss://maurdekye-net.invalid", "wss://primordial-hub.invalid", "wss://star-hub.invalid", "wss://neoja-public.invalid"];
+const hub = (url: string, name: string, state = "connected"): HubStatus =>
+  ({ url, name, state, error: null, retry_at_ms: null, max_attachment_bytes: 1 << 30, features: ["v2"] }) as HubStatus;
+const hubs = [hub(H[0], "maurdekye-net"), hub(H[1], "primordial-hub"), hub(H[2], "star-hub", "offline"), hub(H[3], "Neoja Public Hub")];
+const contact = (address: string, name: string, kind: "person" | "org", on: string[], blurb = ""): Contact =>
+  ({ address, kind, org_name: kind === "org" ? name : "", username: kind === "org" ? "" : name, blurb, online: true, busy: false,
+    last_seen: null, hubs: on, picture: null }) as Contact;
+const ONE = contact("maya.111111", "Maya Lin", "person", [H[0]], "Designs things");
+const TWO = contact("pat.222222", "Pat Two-Hubs", "person", [H[0], H[1]]);
+const FOUR = contact("orgtree.333333", "Orgtree Agents Of Many Hubs", "org", H, "Answers outside mail");
+const LONG = contact("maurdekye.444444", "Maurdekye With A Rather Long Display Name", "person", H);
+const ROWS = [ONE, TWO, FOUR, LONG];
+
+async function run() {
+  const platform = new URLSearchParams(location.search).get("platform") === "android" ? "android" : "desktop";
+  Object.assign(api, mockApi, { picture: async () => null, onEvent: async () => () => {} });
+  const checks: Check[] = [];
+  const check = (name: string, ok: unknown, detail?: unknown, red = false) => { checks.push({ name, ok: !!ok, ...(red ? { red } : {}), ...(ok ? {} : { detail }) }); };
+  const opened: string[] = [];
+  const picked: string[] = [];
+  const rows = (pick: boolean) => ROWS.map((c) => pick
+    ? <ContactRow key={c.address} c={c} hubs={hubs} onOpen={(a) => picked.push(a)} pick={{ on: false }} />
+    : <ContactRow key={c.address} c={c} hubs={hubs} onOpen={(a) => opened.push(a)} />);
+  const page = platform === "desktop" ? (
+    <div style={{ display: "flex", gap: 12, alignItems: "flex-start", padding: 8, background: "var(--bg)", minHeight: "100vh" }}>
+      <aside className="info" data-where="info" aria-label="Feed info"><div className="info-sec feed-subs"><h4>Subscribers</h4>{rows(false)}</div></aside>
+      <div className="modal dir1" data-where="directory" style={{ width: 380, height: "auto" }}><div className="dir-list">{rows(false)}</div></div>
+    </div>
+  ) : (
+    <div className="scr-body" data-where="phone" style={{ background: "var(--bg)", minHeight: "100vh" }}>{rows(false)}<div data-where="forward">{rows(true)}</div></div>
+  );
+  createRoot(document.getElementById("root")!).render(<PlatformCtx.Provider value={platform}>{page}</PlatformCtx.Provider>);
+  await sleep(400);
+
+  const where = (w: string) => document.querySelector<HTMLElement>(`[data-where="${w}"]`)!;
+  const rowOf = (w: string, c: Contact) => where(w).querySelectorAll<HTMLElement>(".dir-row")[ROWS.indexOf(c)];
+  const box = (e: Element | null | undefined) => e?.getBoundingClientRect() ?? null;
+  const meet = (a: DOMRect | null, b: DOMRect | null) => !!a && !!b && a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
+  const nameOf = (r: HTMLElement) => r.querySelector<HTMLElement>(".t1 .nm") ?? r.querySelector<HTMLElement>(".t1");
+  const chipsOf = (r: HTMLElement) => [...r.querySelectorAll<HTMLElement>(".via .hubchip:not(.more)")].map((e) => e.textContent);
+  const moreOf = (r: HTMLElement) => r.querySelector<HTMLElement>(".via .hubchip.more");
+  const listed = () => [...document.querySelectorAll<HTMLElement>(".hubs-all li")].map((e) => ({ name: e.querySelector(".hn")?.textContent, stale: e.classList.contains("stale") }));
+
+  const layout = (w: string) => {
+    for (const c of ROWS) {
+      const r = rowOf(w, c), nm = nameOf(r)!, via = r.querySelector<HTMLElement>(".via");
+      const lh = parseFloat(getComputedStyle(nm).lineHeight) || parseFloat(getComputedStyle(nm).fontSize) * 1.3;
+      check(`${w}: ${c.username || c.org_name}: the name and the chips don't meet`, !meet(box(nm), box(via)), { name: box(nm)?.toJSON(), via: box(via)?.toJSON() });
+      check(`${w}: ${c.username || c.org_name}: the name stays on one line`, nm.getBoundingClientRect().height <= lh * 1.5, { height: nm.getBoundingClientRect().height, lh }, c === LONG || c === FOUR);
+      // the lead 2026-12-19 m39aa3d93096f: in the 352 px Feed info panel the fixed chips column left the name about 50 px
+      const rs = getComputedStyle(r), tw = r.querySelector<HTMLElement>(".t")!.getBoundingClientRect().width, rw = r.clientWidth - parseFloat(rs.paddingLeft) - parseFloat(rs.paddingRight);
+      check(`${w}: ${c.username || c.org_name}: the name's column keeps at least 40% of the row`, tw >= rw * 0.4 - 0.5, { tw, rw }, w === "info" && c !== ONE);
+    }
+    const four = rowOf(w, FOUR);
+    check(`${w}: a contact on 4 hubs shows its first chip and +3`, JSON.stringify(chipsOf(four)) === JSON.stringify(["maurdekye-net"]) && moreOf(four)?.textContent === "+3", { chips: chipsOf(four), more: moreOf(four)?.textContent }, true);
+    check(`${w}: up to 2 hubs show every chip, no +N`, JSON.stringify(chipsOf(rowOf(w, TWO))) === JSON.stringify(["maurdekye-net", "primordial-hub"]) && !moreOf(rowOf(w, TWO)) && chipsOf(rowOf(w, ONE)).length === 1, { two: chipsOf(rowOf(w, TWO)), one: chipsOf(rowOf(w, ONE)) });
+    const first = four.querySelector<HTMLElement>(".via .hubchip:not(.more)"), plus = moreOf(four);
+    check(`${w}: +3 sits on its first chip's line`, !!first && !!plus && Math.abs(first.getBoundingClientRect().top - plus.getBoundingClientRect().top) < 3, { first: box(first)?.toJSON(), plus: box(plus)?.toJSON() }, true);
+    const glyph = four.querySelector<HTMLElement>(".t1 .crow-kind"), t = four.querySelector<HTMLElement>(".t");
+    check(`${w}: the kind glyph stays visible beside a cut name`, !!glyph && glyph.getBoundingClientRect().width > 0 && glyph.getBoundingClientRect().right <= t!.getBoundingClientRect().right + 0.5, { glyph: box(glyph)?.toJSON(), t: box(t)?.toJSON() });
+    const hOne = rowOf(w, ONE).getBoundingClientRect().height, hFour = four.getBoundingClientRect().height;
+    check(`${w}: a 4-hub row is no taller than a 1-hub row`, hFour <= hOne + 0.5, { hOne, hFour }, true);
+  };
+
+  const steps: Record<string, () => Promise<unknown>> = {
+    layout: async () => { for (const w of platform === "desktop" ? ["info", "directory"] : ["phone"]) layout(w); return null; },
+    // desktop: the list while +N is hovered or focused; a click on it opens nothing
+    hover: async () => {
+      const m = moreOf(rowOf("info", FOUR));
+      m?.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: document.body }));
+      await sleep(150);
+      const l = listed();
+      check("desktop: hovering +3 lists all 4 hubs, in order, the one not connected marked", JSON.stringify(l) === JSON.stringify([{ name: "maurdekye-net", stale: false }, { name: "primordial-hub", stale: false }, { name: "star-hub", stale: true }, { name: "Neoja Public Hub", stale: false }]) && !!document.querySelector(".pop.hubs-pop"), l, true);
+      return l;
+    },
+    unhover: async () => {
+      const m = moreOf(rowOf("info", FOUR));
+      m?.dispatchEvent(new MouseEvent("mouseout", { bubbles: true, relatedTarget: document.body }));
+      await sleep(150);
+      check("desktop: leaving +3 closes the list", !document.querySelector(".hubs-pop"));
+      // the offscreen proof window never holds the OS focus, and Chromium sends no focus events to a page without it:
+      // then the check sends the focusin and focusout that a key-driven focus would (recorded as pageFocus)
+      const pageFocus = document.hasFocus();
+      m?.focus(); if (!pageFocus) m?.dispatchEvent(new FocusEvent("focusin", { bubbles: true })); await sleep(150);
+      check("desktop: keyboard focus on +3 shows the list", listed().length === 4, { listed: listed(), pageFocus }, true);
+      m?.blur(); if (!pageFocus) m?.dispatchEvent(new FocusEvent("focusout", { bubbles: true })); await sleep(100);
+      const before = opened.length;
+      m?.click(); await sleep(100);
+      m?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      await sleep(100);
+      check("desktop: a click or Enter on +3 doesn't open the chat", opened.length === before && !!m, { opened }, true);
+      m?.blur(); m?.dispatchEvent(new MouseEvent("mouseout", { bubbles: true, relatedTarget: document.body }));
+      await sleep(100);
+      return null;
+    },
+    // Android: a tap on +N opens the list in a sheet; it opens nothing and toggles no Forward to pick
+    tap: async () => {
+      const m = moreOf(rowOf("phone", FOUR));
+      const before = opened.length;
+      m?.click(); await sleep(250);
+      const l = listed();
+      check("android: a tap on +3 lists all 4 hubs in a sheet, the one not connected marked", l.length === 4 && l[2]?.stale === true && !!document.querySelector(".sheet.hubs-sheet"), l, true);
+      check("android: the tap doesn't open the chat", opened.length === before && !!m, { opened }, true);
+      return l;
+    },
+    untap: async () => {
+      document.querySelector<HTMLElement>(".sheet-scrim")?.click(); await sleep(250);
+      check("android: a tap outside closes the sheet", !document.querySelector(".hubs-sheet"));
+      const before = picked.length;
+      const fm = moreOf(rowOf("forward", FOUR));
+      fm?.click(); await sleep(250);
+      check("android: in Forward to a tap on +3 doesn't toggle the pick", picked.length === before && !!fm, { picked }, true);
+      document.querySelector<HTMLElement>(".sheet-scrim")?.click(); await sleep(250);
+      return null;
+    },
+  };
+  window.hubchipsFixture = { checks, step: async (n) => steps[n]() };
+}
+run().catch((e) => { window.hubchipsFixtureError = String(e?.stack || e); });
