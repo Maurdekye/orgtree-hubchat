@@ -446,3 +446,8 @@
 .react-strip-more .ic { width: 22px; height: 22px; }
 .react-badge { min-height: 30px; padding: 3px 10px; border-radius: 15px; font-size: 13.5px; }
 .react-badge .react-em { font-size: 16px; }
+.nc-row .t1 .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nc-row .t1 .crow-kind { flex: none; }
+/* "+N" keeps the chip's height (the row must not grow); its tap area reaches past it */
+.chip.hubchip.more { position: relative; min-width: 32px; justify-content: center; }
+.chip.hubchip.more::after { content: ""; position: absolute; inset: -10px -6px; }

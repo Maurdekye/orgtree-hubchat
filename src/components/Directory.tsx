@@ -13,6 +13,7 @@ import { dirFeedRows, feedsCountLine, mergeFeedHits, unansweredFeedHubs } from "
 import { Icon } from "../lib/icons";
 import { displayName, kindBase, kindOf, lastAround, presence, type KindBase } from "../lib/peers";
 import { useSnap } from "../lib/store";
+import { HubChips } from "./HubChips";
 import { HubHelpLink } from "./HubHelp";
 import { chatMenu } from "./ChatList";
 import { FeedHitRow, openFeedHit } from "./NewChat";
@@ -63,7 +64,8 @@ export const listed = (dir: Contact[], me: string | undefined) => dir.filter((c)
 export function ContactRow({ c, hubs, onOpen, onInfo, pick }: { c: Contact; hubs: HubStatus[]; onOpen: (address: string) => void; onInfo?: (address: string) => void; pick?: { on: boolean; off?: string } }) {
   const platform = usePlatform();
   const p = presence(c, hubs);
-  const via = c.hubs.map((u) => { const h = hubs.find((x) => x.url === u); return h ? <span key={u} className={"chip hubchip" + (h.state === "connected" ? "" : " stale")} title={"Reachable through " + h.name + (h.state === "connected" ? "" : " (not connected)")}>{h.name}</span> : null; });
+  // past two hubs the first chip and "+N" (HubChips, user 2026-12-19 m093c9b4426d8)
+  const via = <HubChips urls={c.hubs} hubs={hubs} />;
   return (
     <div className={"nc-row dir-row" + (pick ? " pick" + (pick.on ? " on" : "") + (pick.off ? " off" : "") : "")} data-pick={pick ? c.address : undefined}
       onClick={() => { if (!pick?.off) onOpen(c.address); }} role={pick ? "checkbox" : "button"} aria-checked={pick ? pick.on : undefined} aria-disabled={pick?.off ? true : undefined}
@@ -71,7 +73,7 @@ export function ContactRow({ c, hubs, onOpen, onInfo, pick }: { c: Contact; hubs
       onContextMenu={platform === "desktop" && !pick ? (e) => chatMenu(e, c.address, onOpen, onInfo, "Message") : undefined}>
       <PeerAvatar address={c.address} c={c} hubs={hubs} size={platform === "android" ? 44 : 40} />
       <div className="t">
-        <div className="t1">{displayName(c, c.address)} <KindGlyph kind={kindOf(c)} /></div>
+        <div className="t1"><span className="nm">{displayName(c, c.address)}</span> <KindGlyph kind={kindOf(c)} /></div>
         <div className="t2" title={c.address}><Addr a={c.address} /></div>
         {pick?.off ? <div className="t3 pick-why">{pick.off}</div> : c.blurb ? <div className="t3" title={c.blurb}>{c.blurb}</div> : null}
         {platform === "android" ? <div className="via">{via}</div> : null}
