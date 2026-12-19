@@ -6,6 +6,7 @@ import type { FeedPost } from "../src/api";
 import {
   feedRows, topAction, fillAction, upJump, feedTitle, feedStatusLine, feedPlaceholder, feedFilesNote,
   dividerText, sinceText, SKIPPED_TEXT, NEAR_TOP, type FeedRow, FEED_QUIET_LINE, subscribedMenu, subscribedPick,
+  FEED_SUBSCRIBE_PENDING, feedSubscribeWhy,
 } from "../src/lib/feedview.ts";
 
 const KEY = "#96f6f426-1c2b-4d5e-9f00-7a1b2c3d4e5f/shop-app";
@@ -180,4 +181,18 @@ test("5b: picking the other mode sets the flag; the current mode calls nothing; 
   const [all2, refs2] = subscribedMenu({ references_only: true, references_unavailable: null }) as Exclude<ReturnType<typeof subscribedMenu>[number], "sep">[];
   assert.deepEqual(subscribedPick(all2), { set: false });
   assert.equal(subscribedPick(refs2), null, "already only mentions and replies");
+});
+
+// ---- K61: Subscribe is off until the feed's first post (the user 2026-12-19 07:40:09Z)
+
+test("K61: the Subscribe button's reason, word for word: the hub's, then gone, then a feed that isn't created yet", () => {
+  assert.equal(FEED_SUBSCRIBE_PENDING, "Send the first post to create this feed, then subscribe.");
+  const on = { unavailable: null, gone: false, pending_create: false };
+  assert.equal(feedSubscribeWhy(on, "Studio"), null, "a feed that exists: on");
+  assert.equal(feedSubscribeWhy({ ...on, pending_create: true }, "Studio"), FEED_SUBSCRIBE_PENDING);
+  assert.equal(feedSubscribeWhy({ ...on, gone: true }, "Studio"), "This feed was removed from Studio.");
+  assert.equal(feedSubscribeWhy({ ...on, unavailable: "Studio is offline." }, "Studio"), "Studio is offline.");
+  assert.equal(feedSubscribeWhy({ ...on, unavailable: "Studio is offline.", pending_create: true }, "Studio"), "Studio is offline.", "the hub's reason wins");
+  assert.equal(feedSubscribeWhy({ ...on, gone: true, pending_create: true }, "Studio"), "This feed was removed from Studio.", "gone wins over pending");
+  assert.equal(feedSubscribeWhy({}, "Studio"), null, "absent fields mean a feed that exists");
 });

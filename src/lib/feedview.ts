@@ -108,6 +108,14 @@ export function subscribedPick(e: SubscribedEntry): { set: boolean } | "unsubscr
   if (e.current || e.disabled) return null;
   return { set: e.choice === "references" };
 }
+/** K61: Subscribe is off until the feed's first post; the core answers `feedSubscribe` with the same sentence. */
+export const FEED_SUBSCRIBE_PENDING = "Send the first post to create this feed, then subscribe.";
+/** Why the header's Subscribe (and Subscribed) button is off, its `title` and accessible description; null: it is on.
+ *  The hub's reason, then gone, then a feed that isn't created yet (K61). Only the button: reactions and the box keep
+ *  their own rule (a pending feed keeps its composer). */
+export function feedSubscribeWhy(f: { unavailable?: string | null; gone?: boolean; pending_create?: boolean }, hub: string): string | null {
+  return f.unavailable ?? (f.gone ? "This feed was removed from " + hub + "." : null);
+}
 export const feedPlaceholder = (slug: string, hub: string): string => `Message #${slug}. Everyone on ${hub} can read it.`;
 export const feedFilesNote = (hub: string): string => `Everyone on ${hub} can open files you post here.`;
 export const dividerText = (n: number): string => `${n} unread`;

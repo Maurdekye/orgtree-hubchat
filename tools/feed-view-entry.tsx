@@ -577,6 +577,16 @@ async function run() {
       const head = { feed: view()?.dataset.feed ?? null, name: text(".conv-head .name, .appbar .n .ell"), slug: text(".slug"), n2, box: ta?.placeholder ?? null };
       check("create: after Create the window is on the new feed, with its name and #slug in the header", head.feed === k && head.name === "feed test" && head.slug === "#feed-test", head);
       check("create: the pending feed has its status line and the box to send the first post", head.feed === k && !!n2 && !!ta, head);
+      // K61: Subscribe is off until the first post, with the reason as its title (the tooltip and its accessible
+      // description); pressing it calls nothing
+      const sub = () => view()?.querySelector<HTMLButtonElement>(".feed-sub") ?? null;
+      const subOff = { text: sub()?.textContent?.trim() ?? null, disabled: sub()?.disabled ?? null, title: sub()?.title ?? null };
+      check("create: K61: the pending feed's Subscribe is disabled, titled 'Send the first post to create this feed, then subscribe.'",
+        subOff.text === "Subscribe" && subOff.disabled === true && subOff.title === "Send the first post to create this feed, then subscribe.", subOff);
+      const realSub = api.feedSubscribe, subCalls: string[] = [];
+      api.feedSubscribe = (kk: string) => { subCalls.push(kk); return realSub(kk); };
+      try { sub()?.click(); await settle(); } finally { api.feedSubscribe = realSub; }
+      check("create: K61: pressing the disabled Subscribe calls nothing", subCalls.length === 0, subCalls);
       if (platform === "android") {
         // its app bar menu: Feed info and Copy mention; no Remove from list (the core does nothing for it: K20)
         if (view()?.dataset.feed === k) document.querySelector<HTMLElement>('.appbar [aria-label="More"]')?.click();
@@ -620,6 +630,9 @@ async function run() {
       const r = await row();
       const after = { listed: !!r, pending: r?.pending_create ?? null, feed: view()?.dataset.feed ?? null, posted: posted(), box: !!box };
       check("create: the first post from that box creates the feed: listed, not pending, and the window stays on it with the post", after.listed && after.pending === false && after.feed === k && after.posted, after);
+      // K61: the feed exists now; the creator stays inspecting (the user 07:49:56Z), and Subscribe is on
+      const subOn = { text: sub()?.textContent?.trim() ?? null, disabled: sub()?.disabled ?? null, title: sub()?.title ?? null };
+      check("create: K61: after the first post Subscribe is on, with no reason", subOn.text === "Subscribe" && subOn.disabled === false && !subOn.title, subOn);
       return { head, after };
     },
     "create-info-stays": async () => {
