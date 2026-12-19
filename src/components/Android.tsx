@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Message } from "../api";
 import { Icon } from "../lib/icons";
-import { displayName, kindOf } from "../lib/peers";
+import { displayName, hubName, kindOf } from "../lib/peers";
 import { getSnap, refreshThreads, useFeedRow, useSendRoute, useSnap } from "../lib/store";
 import { closeDm, openDm } from "../lib/dm";
 import { useNavigationIntent } from "../lib/navigationIntent";
@@ -25,7 +25,8 @@ import { ChatRows, EmptyChats, feedMenuEntries, useFilteredChats, type ChatFilte
 import { ContactInfo } from "./ContactInfo";
 import { blockEntry } from "./Block";
 import { MARK_READ_LABEL, markChatRead } from "../lib/markread";
-import { REFETCH_LABEL, refetchChat } from "../lib/refetch";
+import { REFETCH_LABEL, refetchChat, refetchFeed } from "../lib/refetch";
+import { FEED_REFETCH_LABEL, feedHeaderShape } from "../lib/feedview";
 import { Conversation } from "./Conversation";
 import { FeedView } from "./FeedView";
 import { FeedInfo } from "./FeedInfo";
@@ -152,19 +153,22 @@ function MsgInfoScreen({ id, peer, back, onShowReply }: { id: string; peer: stri
   );
 }
 
-/** An open feed's ⋮ menu (Feeds B3): Feed info, then the header entries of the list's feed menu (Copy mention,
- *  Remove from list), on the chat menu's sheet. */
+/** An open feed's ⋮ menu (Feeds B3): Feed info, Re-fetch posts (K65: only here, where the feed's window is open), then
+ *  the header entries of the list's feed menu (Copy mention, Remove from list), on the chat menu's sheet. */
 export function FeedMenu({ feedKey, onInfo, onClose }: { feedKey: string; onInfo: () => void; onClose: () => void }) {
   const f = useFeedRow(feedKey);
-  // the list's feed menu without Open (one rule, feedMenuShape): a feed not created yet has no Remove from list (K60)
-  const acts = !f ? [] : feedMenuEntries(f).filter((e): e is MenuItem => e !== "sep");
+  const hubs = useSnap().state?.hubs || [];
+  // the list's feed menu without Open (one rule, feedMenuShape): a feed not created yet has no Remove from list (K60);
+  // Re-fetch as the desktop header has it (feedHeaderShape: not for a feed not created yet, nor one that is gone)
+  const refetch: MenuItem[] = f && feedHeaderShape(f).includes("refetch") ? [{ label: FEED_REFETCH_LABEL, icon: "history", run: () => void refetchFeed(f.key, hubName(hubs, f.hub)) }] : [];
+  const acts = !f ? [] : [...refetch, ...feedMenuEntries(f).filter((e): e is MenuItem => e !== "sep")];
   return (
     <>
       <div className="sheet-scrim" onClick={onClose} />
       <div className="sheet" role="menu" aria-label="Feed menu">
         <div className="grip" />
         <button className="mi" role="menuitem" onClick={onInfo}><Icon name="info" />Feed info</button>
-        {acts.map((a, i) => <button key={a.label} className={"mi" + (i === 1 ? " bad" : "")} role="menuitem" onClick={() => { onClose(); a.run(); }}>{a.icon ? <Icon name={a.icon} /> : null}{a.label}</button>)}
+        {acts.map((a) => <button key={a.label} className={"mi" + (a.label === "Remove from list" ? " bad" : "")} role="menuitem" onClick={() => { onClose(); a.run(); }}>{a.icon ? <Icon name={a.icon} /> : null}{a.label}</button>)}
       </div>
     </>
   );

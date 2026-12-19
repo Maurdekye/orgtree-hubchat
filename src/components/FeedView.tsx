@@ -17,10 +17,11 @@ import { openMenu } from "../lib/ctxmenu";
 import { displayName, hubName, kindOf } from "../lib/peers";
 import { onFeedChange, onHubChange, useFeedRow, useFeedTimeline, useSnap } from "../lib/store";
 import { tellFeedViewing, useDocumentVisible } from "../lib/visibility";
+import { refetchFeed } from "../lib/refetch";
 import { useFollowBottom } from "../lib/usefollowbottom";
 import { nextReactionOp } from "../lib/reactions";
 import { recordRecentEmoji } from "../lib/emojiPicker";
-import { countsSince, feedOpenOnStale, feedReopenOnHub, feedRows, feedStatusLine, feedSubscribeWhy, feedTitle, dividerText, fillAction, sinceText, SKIPPED_TEXT, subscribedMenu, subscribedPick, topAction, upJump } from "../lib/feedview";
+import { countsSince, FEED_REFETCH_LABEL, feedHeaderShape, feedOpenOnStale, feedReopenOnHub, feedRows, feedStatusLine, feedSubscribeWhy, feedTitle, dividerText, fillAction, sinceText, SKIPPED_TEXT, subscribedMenu, subscribedPick, topAction, upJump } from "../lib/feedview";
 import { postsById } from "../lib/feedpost";
 import { useFeedPicture } from "../lib/pictures";
 import { postsOnScreen } from "../lib/attops";
@@ -28,6 +29,7 @@ import { Composer, type ComposerApi } from "./Composer";
 import { MessageView, type FeedBubble } from "./MessageView";
 import { DayRow, JumpButton, useTimelineFit } from "./Timeline";
 import { TRIM_AT, TRIM_KEEP } from "./Conversation";
+import { feedCopyMentionEntry, feedRemoveEntry } from "./ChatList";
 import { FeedAvatar, pressKeys, usePlatform } from "./ui";
 
 const NO_POSTS: FeedPost[] = [];
@@ -431,7 +433,13 @@ export function FeedView({ feedKey: key, reading, onBack, onLeave, onOpenAddr, o
           <div className="n2"><span className="ptext">{status}</span>{hubLabel ? <><span className="sep" /><span className="chip hubchip" title={"Posts go through hub " + hubLabel}>via {hubLabel}</span></> : null}</div>
         </div>
         {subBtn}
-        <button className={"icon-btn" + (infoOn ? " on" : "")} onClick={onFeedInfo} title="Feed info (Ctrl+I)" aria-label="Feed info" aria-pressed={!!infoOn}><Icon name="info" /></button>
+        {/* K65: the chat header's row after Subscribe, with its class, icons and order; which buttons follows the menu's
+            one rule (feedHeaderShape). Copy mention and Remove from list are the list menu's own entries */}
+        {!f ? null : feedHeaderShape(f).map((b) => b === "refetch" ? <button key={b} className="icon-btn" onClick={() => void refetchFeed(key, hubLabel)} title={FEED_REFETCH_LABEL} aria-label={FEED_REFETCH_LABEL}><Icon name="history" /></button>
+          : b === "mention" ? <button key={b} className="icon-btn" onClick={() => feedCopyMentionEntry(f).run()} title="Copy mention" aria-label="Copy mention"><Icon name="copy" /></button>
+          : b === "remove" ? <button key={b} className="icon-btn" onClick={() => feedRemoveEntry(f).run()} title="Remove from list" aria-label="Remove from list"><Icon name="close" /></button>
+          : <button key={b} className={"icon-btn" + (infoOn ? " on" : "")} onClick={onFeedInfo} title="Feed info (Ctrl+I)" aria-label="Feed info" aria-pressed={!!infoOn}><Icon name="info" /></button>)}
+        {f ? null : <button className={"icon-btn" + (infoOn ? " on" : "")} onClick={onFeedInfo} title="Feed info (Ctrl+I)" aria-label="Feed info" aria-pressed={!!infoOn}><Icon name="info" /></button>}
       </div>
       {timeline}
       {box}

@@ -100,16 +100,15 @@ export interface SubscribedEntry { choice: "all" | "references" | "unsubscribe";
  *  yet (nothing to fetch), nor one that is gone. Android's ⋮ menu of the open feed takes the same Re-fetch rule. */
 export type FeedHeaderButton = "refetch" | "mention" | "info" | "remove";
 export function feedHeaderShape(f: { pending_create?: boolean; gone?: boolean }): FeedHeaderButton[] {
-  void f; void feedMenuShape;
-  return ["info"];
+  const menu = feedMenuShape({ pending_create: !!f.pending_create }, false);
+  return [...(menu.includes("remove") && !f.gone ? ["refetch" as const] : []), "mention", "info", ...(menu.includes("remove") ? ["remove" as const] : [])];
 }
 /** K65: the Re-fetch button's title and the ⋮ menu entry. */
 export const FEED_REFETCH_LABEL = "Re-fetch posts";
 /** K65: what a finished Re-fetch of a feed says: N is the number of posts the window holds afterwards that it didn't
  *  hold before. */
 export function feedRefetchText(n: number): string {
-  void n;
-  return "";
+  return n === 0 ? "No missing posts found." : n === 1 ? "Found 1 new post." : `Found ${n} new posts.`;
 }
 
 /** The Subscribed button's menu: All posts, Only mentions and replies, a separator, Unsubscribe (K56 point 3). On a
