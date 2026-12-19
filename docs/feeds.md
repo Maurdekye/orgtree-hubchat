@@ -20,6 +20,15 @@ from its "Rules for changes" line. New feed entries go here, in the same form, n
   comes back only while the list holds it (a post waits, K60). The restore reads nothing (K35). [decided: user
   2026-12-19 07:40:09Z via K61, K62; verified: tools/feed-view.test.ts, tools/last-chat.test.ts, proof-feed-view
   create-pending and restart-restore]
+- 2026-12-19: K62 (added at review) and K64 in the view. A read window whose last load failed (`FeedTimeline.error`,
+  kept by the core until the next `feedOpen`) calls `feedOpen` again on each `hub` event for its hub and on `attached`
+  (`onHubChange` in lib/store.ts, the rule `feedReopenOnHub` in lib/feedview.ts); not read, or no error, nothing is
+  asked (K35). "N unread since you last looked" counts by `countsSince`: unread when the reader came to it, not
+  removed, and not a post that arrived in front of the reader (read and following the end as it came in, which
+  FeedView keeps in `inFront` for the window's life and passes to `feedRows`); the window opens on the first post it
+  counts. The core's `was_unread` and marks are unchanged. [decided: lead 2026-12-19 08:13Z via K62 (added), K64;
+  verified: tools/feed-view.test.ts, proof-feed-view since-in-front and reopen-on-hub (both on a shaped timeline: the
+  mock's loads never fail and it has no unread post left by then)]
 - 2026-12-18: A feed has a row the list doesn't hold while a window is open on it (K20; the user's alpha.3 bug: creating
   a feed opened a blank view, no name, no composer). A feed confirmed in the create step (`openFeed` with `create`) is
   `pending_create` and stays out of `feeds()` until a post is queued, so the window can't take its row from the list
