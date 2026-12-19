@@ -3694,6 +3694,34 @@ mod open_tests {
         e.shutdown();
     }
 
+    /// The Directory's Feeds filter (the user's request 2026-12-19): a visit
+    /// with nothing typed browses each hub's list once (`list` without `q`),
+    /// and one search asks it once more with `q`. Nothing else goes to the
+    /// hub: no resolve or picture per feed, and nothing is listed.
+    #[tokio::test]
+    async fn the_directory_asks_each_hub_once_per_visit_and_once_per_search() {
+        let e = test_engine();
+        let feed = |id: &str, name: Option<&str>| json!({ "id": id, "name": name, "picture_at": "2026-12-19T10:00:00Z", "state": null });
+        let (url, hub) = mock_hub(vec![
+            (200, json!({ "items": [feed("design", Some("Design")), feed("design-review", None), feed("zines", None)], "next": null })),
+            (200, json!({ "items": [feed("design", Some("Design")), feed("design-review", None)], "next": null })),
+        ])
+        .await;
+        attach_hub(&e, &url, true);
+        let visit = e.find_feeds("").await.unwrap();
+        assert_eq!(visit.hits.iter().map(|h| h.slug.as_str()).collect::<Vec<_>>(), ["design", "design-review", "zines"]);
+        assert!(visit.unavailable.is_empty(), "{:?}", visit.unavailable);
+        let search = e.find_feeds("Des").await.unwrap();
+        assert_eq!(search.hits.iter().map(|h| h.slug.as_str()).collect::<Vec<_>>(), ["design", "design-review"]);
+        assert!(search.hits.iter().all(|h| h.picture.is_none() && !h.listed), "no picture without a row, nothing listed");
+        let seen = hub.await.unwrap();
+        assert_eq!(seen.len(), 2, "{:?}", seen.iter().map(|s| s.line.as_str()).collect::<Vec<_>>());
+        assert!(seen[0].line.starts_with("GET /api/feeds") && !seen[0].line.contains("q="), "{}", seen[0].line);
+        assert!(seen[1].line.starts_with("GET /api/feeds?") && seen[1].line.contains("q=des"), "{}", seen[1].line);
+        assert!(e.feeds().unwrap().is_empty(), "browsing lists nothing");
+        e.shutdown();
+    }
+
     // ---- feedRefs (K18, K19, K23; the shared fixture)
 
     /// Every `parse` row of the shared fixture: a feed mention or not one.
