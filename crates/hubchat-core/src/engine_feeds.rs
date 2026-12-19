@@ -35,6 +35,7 @@ pub const FEED_COMMANDS: &[(&str, &str)] = &[
     ("hc_feed_reveal", "feedReveal"),
     ("hc_feed_trim", "feedTrim"),
     ("hc_feed_shown", "feedShown"),
+    ("hc_feed_viewing", "feedViewing"),
     ("hc_feed_subscribe", "feedSubscribe"),
     ("hc_feed_unsubscribe", "feedUnsubscribe"),
     ("hc_feed_set_references_only", "feedSetReferencesOnly"),
@@ -110,6 +111,7 @@ impl Engine {
                     .collect();
                 self.feed_shown(text("key")?, &ids).await.map(|()| Value::Null)
             }
+            "hc_feed_viewing" => self.feed_viewing(_args.get("key").and_then(Value::as_str)).map(|()| Value::Null),
             "hc_feed_unsubscribe" => self.feed_unsubscribe(text("key")?).await.map(|()| Value::Null),
             "hc_feed_set_references_only" => {
                 let on = _args.get("on").and_then(Value::as_bool).ok_or_else(|| Error::Invalid(format!("{cmd}: `on` is missing")))?;

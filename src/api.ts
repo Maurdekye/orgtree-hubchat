@@ -1121,6 +1121,11 @@ export const makeApi = ({ invoke, listen, mediaUrl }: Transport) => ({
   /** These posts are on screen now (as rows come into view while the window is in use): delivered posts are marked read
    *  (mark_read by id, 100 at a time) and the visit is recorded for the list order. The core dedupes. */
   feedShown: (key: string, ids: string[]) => invoke<void>("hc_feed_shown", { key, ids }),
+  /** K66 (feed-view-addendum.md V7): the feed whose window is on screen now (open, and the document visible, focused or
+   *  not), or null for none. Call it when a feed's window opens, another feed takes its place, the window closes, and the
+   *  document becomes hidden or visible. While an inspected feed is on screen the core follows it on the hub (no marks:
+   *  marking stays with feedShown). */
+  feedViewing: (key: string | null) => invoke<void>("hc_feed_viewing", { key }),
   /** Subscribe: the newest unread page comes with it, quietly; returns what was loaded. */
   feedSubscribe: (key: string) => invoke<FeedLoaded>("hc_feed_subscribe", { key }),
   /** Unsubscribe; the feed stays in the list as inspected. */

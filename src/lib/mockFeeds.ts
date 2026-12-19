@@ -363,7 +363,7 @@ export function mockFeeds(ctx: MockFeedsContext) {
   }
 
   const api: Pick<Api, "feeds" | "feedRow" | "findFeeds" | "resolveFeed" | "openFeed" | "feedRefs" | "feedTimeline" | "feedOpen" | "feedLoadOlder" |
-    "feedLoadUnread" | "feedJump" | "feedShowSkipped" | "feedReveal" | "feedTrim" | "feedShown" | "feedSubscribe" | "feedUnsubscribe" | "feedSetReferencesOnly" |
+    "feedLoadUnread" | "feedJump" | "feedShowSkipped" | "feedReveal" | "feedTrim" | "feedShown" | "feedViewing" | "feedSubscribe" | "feedUnsubscribe" | "feedSetReferencesOnly" |
     "feedRemoveFromList" | "feedSubscribers" | "feedFiles" | "feedPicture" | "feedSend" | "feedRetry" | "feedDiscardPost" | "feedRemovePost" | "feedReact" |
     "feedSetName" | "feedSetPicture" | "feedBody" | "feedDownload" | "feedCancelTransfer" | "feedOpenFile" | "feedFilePreview" | "feedMediaUrl"> = {
     // K60: and a feed confirmed in New chat while a post waits in it (as the core's Store::feeds)
@@ -502,6 +502,8 @@ export function mockFeeds(ctx: MockFeedsContext) {
       f.inspectedAt = now();
       if (changed) { emit({ type: "feed", key }); emit({ type: "feeds" }); }
     },
+    // K66 V7: the feed on screen (the live posts of a viewed feed come with step 3)
+    feedViewing: async (key) => { void key; },
     feedSubscribe: async (key) => {
       // K61: as the core, at once and without the hub
       if (pendingCreate.has(key)) throw "Send the first post to create this feed, then subscribe.";

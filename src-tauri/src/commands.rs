@@ -1837,6 +1837,11 @@ pub async fn hc_feed_shown(key: String, ids: Vec<String>) -> R<serde_json::Value
 }
 
 #[tauri::command]
+pub async fn hc_feed_viewing(key: Option<String>) -> R<serde_json::Value> {
+    feed_call("hc_feed_viewing", serde_json::json!({ "key": key })).await
+}
+
+#[tauri::command]
 pub async fn hc_feed_subscribe(key: String) -> R<serde_json::Value> {
     feed_call("hc_feed_subscribe", serde_json::json!({ "key": key })).await
 }

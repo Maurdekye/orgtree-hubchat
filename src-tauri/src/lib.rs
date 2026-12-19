@@ -676,6 +676,7 @@ pub fn run() {
             commands::hc_feed_reveal,
             commands::hc_feed_trim,
             commands::hc_feed_shown,
+            commands::hc_feed_viewing,
             commands::hc_feed_subscribe,
             commands::hc_feed_unsubscribe,
             commands::hc_feed_set_references_only,
