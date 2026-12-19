@@ -362,6 +362,22 @@ export function mockFeeds(ctx: MockFeedsContext) {
     }, 40_000);
   }
 
+  // K66, ?feedview=1: the core's viewing room. A feed you only inspect that comes on screen gets another sender's post
+  // 3 s later, while it is still on screen: unread, only a `feed` event, its row unmoved (no alert, K54). With
+  // ?feedstale=1 it gets the room's hole signal instead (`stale`), which a window being read answers with feedOpen.
+  let viewing: string | null = null;
+  const room = async (key: string) => {
+    await wait(3000);
+    const slug = slugOf(key), f = slug ? feeds.get(slug) : undefined;
+    if (viewing !== key || !f || f.subscribed || f.gone || pendingCreate.has(key)) return;
+    if (params.get("feedstale") === "1") { emit({ type: "feed", key, stale: true }); return; }
+    const seq = Math.max(0, ...f.posts.map((p) => p.seq)) + 1;
+    const p = mk(f.slug, seq, MAYA, 0, `A post that came while you looked (${seq}).`);
+    p.at = now(); f.posts.push(p);
+    if (windows.get(key)?.loaded.size) win(key).loaded.add(seq);
+    emit({ type: "feed", key });
+  };
+
   const api: Pick<Api, "feeds" | "feedRow" | "findFeeds" | "resolveFeed" | "openFeed" | "feedRefs" | "feedTimeline" | "feedOpen" | "feedLoadOlder" |
     "feedLoadUnread" | "feedJump" | "feedShowSkipped" | "feedReveal" | "feedTrim" | "feedShown" | "feedViewing" | "feedSubscribe" | "feedUnsubscribe" | "feedSetReferencesOnly" |
     "feedRemoveFromList" | "feedSubscribers" | "feedFiles" | "feedPicture" | "feedSend" | "feedRetry" | "feedDiscardPost" | "feedRemovePost" | "feedReact" |
@@ -503,7 +519,11 @@ export function mockFeeds(ctx: MockFeedsContext) {
       if (changed) { emit({ type: "feed", key }); emit({ type: "feeds" }); }
     },
     // K66 V7: the feed on screen (the live posts of a viewed feed come with step 3)
-    feedViewing: async (key) => { void key; },
+    feedViewing: async (key) => {
+      const joined = key !== null && key !== viewing;
+      viewing = key;
+      if (joined && on && params.get("feedview") === "1") void room(key);
+    },
     feedSubscribe: async (key) => {
       // K61: as the core, at once and without the hub
       if (pendingCreate.has(key)) throw "Send the first post to create this feed, then subscribe.";
