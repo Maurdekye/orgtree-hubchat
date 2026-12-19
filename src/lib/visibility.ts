@@ -22,6 +22,19 @@ export function useForeground(platform: "desktop" | "android"): boolean {
   return fg;
 }
 
+/** K66 V7: the document is visible (`document.visibilityState`), focused or not. Weaker than reading (useForeground,
+ *  useActive), which stays the rule for marks and feedOpen: it is what "a feed's window on screen" (feedViewing) needs. */
+export function useDocumentVisible(): boolean {
+  const [v, setV] = useState(() => document.visibilityState === "visible");
+  useEffect(() => {
+    const f = () => setV(document.visibilityState === "visible");
+    document.addEventListener("visibilitychange", f);
+    f();
+    return () => document.removeEventListener("visibilitychange", f);
+  }, []);
+  return v;
+}
+
 /** How long without a touch, a key or the mouse before a device on screen
  *  stops counting as in use. */
 const IDLE_MS = 150_000;
