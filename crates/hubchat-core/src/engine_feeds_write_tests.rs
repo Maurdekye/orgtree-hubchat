@@ -2050,4 +2050,42 @@ async fn k68_a_picture_kept_for_a_feed_without_a_row_never_pushes_out_a_listed_f
         .filter(|slug| s.feed_picture_kept(&me, HUB_ID, slug).unwrap().kept.is_none())
         .collect();
     assert!(lost.is_empty(), "listed feeds' pictures pushed out: {lost:?}");
+    // the rowless picture was served but not kept, so the same picture_at asks again
+    assert!(s.feed_picture_kept(&me, HUB_ID, "ops").unwrap().kept.is_none(), "not kept while 80 listed are");
+    e.feed_write_call("hc_feed_picture", &json!({ "key": feed_key(HUB_ID, "ops"), "pictureAt": P1 })).await.unwrap();
+    assert_eq!(hub.pictures_of("ops"), 2, "asked again");
+}
+
+/// K68, the cap's order (`trim_feed_pictures`): rowless pictures go before
+/// listed ones, and the oldest rowless first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn k68_the_cap_drops_rowless_pictures_first_and_the_oldest_of_them() {
+    let (_e, s, _cap, me) = setup();
+    let record = crate::pictures::from_png(crate::pictures::next_revision(None).unwrap(), one_px_png(), 1).unwrap();
+    let listed = |slug: &str| {
+        let f: HubFeed = serde_json::from_value(json!({ "id": slug, "state": { "mode": "off", "listed": true, "rev": "1" } })).unwrap();
+        s.hear_feed(URL, HUB_ID, &f).unwrap();
+        s.keep_feed_picture_for_test(&me, HUB_ID, slug, &record);
+    };
+    let rowless = |slug: &str| s.keep_unlisted_feed_picture(&me, HUB_ID, slug, &record, P1).unwrap();
+    let kept = |slug: &str| s.feed_picture_kept(&me, HUB_ID, slug).unwrap().kept.is_some();
+    // 79 listed and one rowless, then an 80th listed: the rowless one goes, no listed one
+    for i in 0..79 {
+        listed(&format!("l{i}"));
+    }
+    rowless("r0");
+    listed("l79");
+    let lost: Vec<String> = (0..80).map(|i| format!("l{i}")).filter(|slug| !kept(slug)).collect();
+    assert!(lost.is_empty(), "listed pictures dropped before the rowless one: {lost:?}");
+    assert!(!kept("r0"), "the rowless picture goes");
+    // at the cap with two rowless kept (l0 and l1 made room for them), a third
+    // rowless: the older of the two goes, the newer and the new one stay
+    s.drop_feed_picture(&me, HUB_ID, "l0").unwrap();
+    s.drop_feed_picture(&me, HUB_ID, "l1").unwrap();
+    rowless("r1");
+    rowless("r2");
+    rowless("r3");
+    assert_eq!((kept("r1"), kept("r2"), kept("r3")), (false, true, true), "the oldest rowless goes");
+    let lost: Vec<String> = (2..80).map(|i| format!("l{i}")).filter(|slug| !kept(slug)).collect();
+    assert!(lost.is_empty(), "no listed picture dropped: {lost:?}");
 }
