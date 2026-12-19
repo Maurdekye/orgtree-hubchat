@@ -1921,7 +1921,7 @@ checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
 
 [[package]]
 name = "hubchat"
-version = "1.8.1"
+version = "1.9.0"
 dependencies = [
  "arboard",
  "base64 0.22.1",
@@ -1968,7 +1968,7 @@ dependencies = [
 
 [[package]]
 name = "hubchat-core"
-version = "1.8.1"
+version = "1.9.0"
 dependencies = [
  "argon2",
  "base64 0.22.1",
@@ -2007,7 +2007,7 @@ dependencies = [
 
 [[package]]
 name = "hubchat-web"
-version = "1.8.1"
+version = "1.9.0"
 dependencies = [
  "console_error_panic_hook",
  "futures-util",
@@ -2027,7 +2027,7 @@ dependencies = [
 
 [[package]]
 name = "hubchat-web-server"
-version = "1.8.1"
+version = "1.9.0"
 dependencies = [
  "brotli",
  "bytes",
