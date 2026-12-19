@@ -1,8 +1,8 @@
 // Mounted App, synthetic API only: Feeds B2 (Hubchat 1.9.0, Mail hub feeds; design rev 14 sections 5.1, 5.2, 5.4,
 // 5.5). No native calls, files or network; the feed calls are answered here, deterministically.
 // ?platform=desktop|android
-// ?view= desktop: dir-feeds | dir-nofeeds | dir-twin | dir-unanswered | dir-all | chip | chip-picture | chip-menu | chip-pending | chip-focus | previews | list | list-remove | rows | rail | newchat | newchat-taken | newchat-one | newchat-step | newchat-step-one | newchat-found | composer | pending ;
-//   android: dir-feeds | chip-tap | chip-picture | list | newchat | newchat-step | newchat-found | composer | pending
+// ?view= desktop: dir-pic | dir-pic-long | dir-pic-fail | newchat-pic | chip-unlisted | dir-feeds | dir-nofeeds | dir-twin | dir-unanswered | dir-all | chip | chip-picture | chip-menu | chip-pending | chip-focus | previews | list | list-remove | rows | rail | newchat | newchat-taken | newchat-one | newchat-step | newchat-step-one | newchat-found | composer | pending ;
+//   android: dir-pic | newchat-pic | chip-unlisted | dir-feeds | chip-tap | chip-picture | list | newchat | newchat-step | newchat-found | composer | pending
 import { createRoot } from "react-dom/client";
 import { ChatRows } from "../src/components/ChatList";
 import { CtxMenu } from "../src/components/CtxMenu";
@@ -18,14 +18,14 @@ import { FEED_REASONS } from "../src/lib/feedRefs";
 import { feedKey } from "../src/lib/feedkey";
 import { MOCK_FEEDS_HUB_ID } from "../src/lib/mockFeeds";
 
-declare global { interface Window { feedsB2Result?: { platform: string; view: string; checks: { name: string; ok: boolean; detail?: unknown }[]; calls: string[] }; feedsB2Error?: string; feedsB2WantForce?: boolean } }
+declare global { interface Window { feedsB2Zoom?: string; feedsB2Result?: { platform: string; view: string; checks: { name: string; ok: boolean; detail?: unknown }[]; calls: string[] }; feedsB2Error?: string; feedsB2WantForce?: boolean } }
 const settle = () => new Promise<void>((r) => setTimeout(r, 70));
 const settled = async (n = 4) => { for (let i = 0; i < n; i++) await settle(); };
 
 const A = "wss://studio.invalid", B = "wss://lab.invalid";
 const HA = "96f6f426-1c2b-4a5d-9e8f-0123456789ab", HB = "3e7a9b10-55aa-4c1d-8b2e-fedcba987654";
 const ME = "scratch.abcdef", PAT = "pat.1a2b3c", BOB = "bob.222222";
-const DESIGN = "@feed:96f6f426/design", SHOP = "@feed:96f6f426/shop-app", NOTES = "@feed:96f6f426/release-notes", MISSING = "@feed:96f6f426/no-such-feed", AMBIG = "@feed:96f6f4261/build", BARE = "@feed:design-review";
+const LATE = "@feed:96f6f426/late-feed", DESIGN = "@feed:96f6f426/design", SHOP = "@feed:96f6f426/shop-app", NOTES = "@feed:96f6f426/release-notes", MISSING = "@feed:96f6f426/no-such-feed", AMBIG = "@feed:96f6f4261/build", BARE = "@feed:design-review";
 const UNAVAILABLE = "That feed's hub isn't connected on this device.";
 const INCOMING = `Tracked in ${SHOP}, notes in ${NOTES}. Not here: ${MISSING} and ${AMBIG}. Bare: ${BARE}. Text: #release-notes and issue#12. Code: \`${SHOP}\`.`;
 
@@ -50,17 +50,22 @@ async function run() {
     created_at: new Date(1700000000000 + i * 60000).toISOString(), sent_at: null, received_at: null, state: outgoing ? "delivered" : "received", fetched_at: null, delivered_at: null, read_at: null, error: null, attachments: [] } as Message);
   const chat = (peer: string): Message[] => peer === PAT ? [message(PAT, 0, INCOMING, false), message(PAT, 1, "Lunch at noon?", false),
     { ...message(PAT, 2, `Agreed, ${NOTES} first.`, true), reply_to: PAT + "-0" }, message(PAT, 3, `See ${SHOP}.`, true),
-    ...(view === "chip-picture" ? [message(PAT, 4, `Pictures: ${DESIGN}, ${SHOP} and ${BARE}.`, false)] : [])] : [];
+    ...(view === "chip-picture" ? [message(PAT, 4, `Pictures: ${DESIGN}, ${SHOP} and ${BARE}.`, false)] : []),
+    // all seen: the chat opens at its newest message, not at a first unread one far up
+    ...(view === "chip-unlisted" ? [...Array.from({ length: 30 }, (_, i) => message(PAT, 10 + i, "Filler line " + i + ".\nA second line.", i % 2 === 0)), message(PAT, 40, `Have a look at ${LATE}.`, false)] : [])]
+    .map((m) => (view === "chip-unlisted" ? { ...m, seen: true } as Message : m)) : [];
+  const T = (min: number) => new Date(1700000000000 + min * 60000).toISOString();
   const refAnswer = (mention: string): FeedRef => {
-    const found = (slug: string, name: string | null): FeedRef => ({ mention, status: "found", key: "#" + HA + "/" + slug, hub: A, name, picture: null, reason: null });
+    // K68: the hub's picture_at of a feed that isn't in the list (FeedRef.picture_at)
+    const found = (slug: string, name: string | null, at: string | null = null): FeedRef => ({ mention, status: "found", key: "#" + HA + "/" + slug, hub: A, name, picture: null, picture_at: at, reason: null } as FeedRef);
     if (mention === SHOP) return found("shop-app", "Shop app");
     if (mention === DESIGN) return found("design", "Old design");
     if (mention === NOTES) return found("release-notes", null);
-    if (mention === BARE) return found("design-review", "Design review");
+    if (mention === BARE) return found("design-review", "Design review", view === "chip-unlisted" ? T(5) : null);
+    if (mention === LATE) return found("late-feed", "Late feed", T(7));
     if (mention === AMBIG) return { mention, status: "ambiguous", key: null, hub: null, name: null, picture: null, reason: null };
     return { mention, status: "missing", key: null, hub: null, name: null, picture: null, reason: null };
   };
-  const T = (min: number) => new Date(1700000000000 + min * 60000).toISOString();
   const feed = (slug: string, o: Partial<Feed>): Feed => ({ key: "#" + HA + "/" + slug, hub: A, hub_id: HA, slug, name: null, name_by: null, name_at: null, picture: null, picture_by: null, picture_at: null,
     state: "inspecting", listed: true, unread: 0, sort_at: null, last: null, mention: "@feed:96f6f426/" + slug, link: "hubchat://feed?hub=" + HA + "&feed=" + slug, pending_create: false, gone: false, unavailable: null, ...o } as Feed);
   const PIC = { picture_owner: null, revision: "r1", sha256: "feed-pic", width: 64, height: 64, bytes: 100 };
@@ -69,6 +74,9 @@ async function run() {
   const NOTES_FEED = feed("release-notes", { state: "inspecting", unread: 0, sort_at: T(-30), last: { post_id: "p1", from: "docs.x.123456", preview: "4.13.0 notes are up", files: 0, at: T(-31), removed: false, outgoing: false } });
   let FEEDS = params.get("nofeeds") === "1" ? [] : [SHOP_FEED, DESIGN_FEED, NOTES_FEED];
   const picPng = (() => { const c = document.createElement("canvas"); c.width = c.height = 64; const g = c.getContext("2d")!; g.fillStyle = "#3a7bd5"; g.fillRect(0, 0, 64, 64); g.fillStyle = "#f6d365"; g.fillRect(0, 32, 64, 32); return c.toDataURL("image/png").slice(22); })();
+  // K68: a feed that isn't in your list: its picture by picture_at; every picture request is counted (pics)
+  const unlistedPng = (() => { const c = document.createElement("canvas"); c.width = c.height = 64; const g = c.getContext("2d")!; g.fillStyle = "#2e9e5b"; g.fillRect(0, 0, 64, 64); g.fillStyle = "#ffffff"; g.fillRect(16, 16, 32, 32); return c.toDataURL("image/png").slice(22); })();
+  const pics: string[] = [];
   const held: (() => void)[] = [];
   const release = () => { for (const f of held.splice(0)) f(); };
   const hold = params.get("hold") === "1";
@@ -97,13 +105,16 @@ async function run() {
       calls.push("find:" + q);
       if (view.startsWith("dir")) {
         // the Directory (the user's 14:15:55Z request): Studio has four feeds, Lab one; with onehub=1 Lab has no feeds
+        const AT: Record<string, string | null> = { "design-review": T(5), "lab-notes": T(6), zines: null, "archive-2019": T(8) };
         const hit = (hubUrl: string, hubId: string, slug: string, name: string | null, listed: boolean, state = "inspecting") =>
-          ({ key: "#" + hubId + "/" + slug, hub: hubUrl, hub_id: hubId, slug, name, picture: slug === "design" ? PIC : null, listed, state, mention: "@feed:" + hubId.slice(0, 8) + "/" + slug });
+          ({ key: "#" + hubId + "/" + slug, hub: hubUrl, hub_id: hubId, slug, name, picture: slug === "design" ? PIC : null, picture_at: listed ? null : slug in AT ? AT[slug] : T(100 + Number(slug.slice(5))), listed, state, mention: "@feed:" + hubId.slice(0, 8) + "/" + slug });
         // unanswered=1: Lab has feeds but its answer failed
         const one = params.get("onehub") === "1", down = params.get("unanswered") === "1";
         const qq = q.trim().replace(/^#/, "").toLowerCase();
         const all = [hit(A, HA, "design", "Design", true, "subscribed"), hit(A, HA, "shop-app", "Shop app", true, "subscribed"), hit(A, HA, "design-review", "Design review", false), hit(A, HA, "zines", null, false),
           ...(one || down ? [] : [hit(B, HB, "lab-notes", "Lab notes", false)]),
+          // long=1: forty more feeds on Studio that aren't in your list, each with a picture
+          ...(params.get("long") === "1" ? Array.from({ length: 40 }, (_, i) => hit(A, HA, "feed-" + String(i + 1).padStart(2, "0"), "Feed " + String(i + 1).padStart(2, "0"), false)) : []),
           // past Studio's first page: only a search reaches it
           ...(qq ? [hit(A, HA, "archive-2019", "Archive 2019", false)] : [])];
         return { hits: all.filter((h) => h.slug.startsWith(qq) || (h.name ?? "").toLowerCase().startsWith(qq)),
@@ -111,13 +122,19 @@ async function run() {
       }
       const all = [
         { key: DESIGN_FEED.key, hub: A, hub_id: HA, slug: "design", name: "Design", picture: null, listed: true, state: "subscribed", mention: DESIGN_FEED.mention },
-        { key: "#" + HA + "/design-review", hub: A, hub_id: HA, slug: "design-review", name: "Design review", picture: null, listed: false, state: "inspecting", mention: "@feed:96f6f426/design-review" },
+        { key: "#" + HA + "/design-review", hub: A, hub_id: HA, slug: "design-review", name: "Design review", picture: null, picture_at: view === "newchat-pic" ? T(5) : null, listed: false, state: "inspecting", mention: "@feed:96f6f426/design-review" },
       ];
       const qq = q.toLowerCase();
       return { hits: all.filter((h) => h.slug.startsWith(qq) || (h.name ?? "").toLowerCase().startsWith(qq)), unavailable: [] };
     },
     resolveFeed: async (hubUrl: string, slug: string) => { calls.push("resolve:" + hubUrl + "/" + slug); return slug === "taken-name" ? { result: "opened", feed: { ...feed("taken-name", { hub: hubUrl, listed: false }) } } : { result: "missing" }; },
-    feedPicture: async (key: string) => (key === DESIGN_FEED.key ? { ...PIC, data: picPng } : null),
+    feedPicture: async (key: string, at?: string | null) => {
+      pics.push("pic:" + key.split("/").pop() + (at === undefined || at === null ? "" : "@" + at));
+      if (key === DESIGN_FEED.key) return { ...PIC, data: picPng };
+      if (!at) return null;
+      if (params.get("fail") === "1" && key.endsWith("/design-review")) throw "the hub didn't answer";
+      return { picture_owner: null, revision: "r-" + at, sha256: "u-" + key, width: 64, height: 64, bytes: 100, data: unlistedPng };
+    },
   });
   const root = createRoot(document.getElementById("root")!);
   if (view === "rows") {
@@ -164,7 +181,68 @@ async function run() {
     await settled(6);
   };
   const subLine = () => (document.querySelector(".modal-h .dim, .appbar .sub")?.textContent ?? "");
-  if (view === "dir-feeds") {
+  // ---- K68: a feed that isn't in your list shows its picture (the coordinator's ruling 14:50:57Z; clarification K68)
+  const picRow = (name: string) => feedRows().find((r) => r.querySelector(".t1")?.textContent === name);
+  const imgOf = (r: Element | null | undefined) => r?.querySelector<HTMLImageElement>(".av.k-feed img") ?? null;
+  const asked = (slug: string) => pics.filter((p) => p.startsWith("pic:" + slug + "@")).length;
+  const askedSlugs = () => pics.filter((p) => p.includes("@")).map((p) => p.slice(4, p.indexOf("@")));
+  const feedsChip = () => kindChips().find((b) => b.textContent === "Feeds");
+  // a row or chip on screen asks after a short while (useOnScreen); wait for it, up to 3 s
+  const until = async (ok: () => unknown) => { for (let i = 0; i < 40 && !ok(); i++) await settle(); await settled(2); };
+  if (view === "dir-pic") {
+    await click(feedsChip()); await until(() => imgOf(picRow("Lab notes")));
+    check("the Directory: a feed that isn't in your list shows its picture", imgOf(picRow("Design review"))?.src.endsWith(unlistedPng) && imgOf(picRow("Lab notes"))?.src.endsWith(unlistedPng), { pics, html: picRow("Design review")?.outerHTML });
+    check("asked once each, by the hub's picture_at", JSON.stringify(pics.filter((p) => p.includes("@")).sort()) === JSON.stringify(["pic:design-review@" + T(5), "pic:lab-notes@" + T(6)]), pics);
+    check("a feed whose picture_at is null asks nothing and shows its initials", !pics.some((p) => p.startsWith("pic:zines")) && !imgOf(picRow("#zines")) && (picRow("#zines")?.querySelector(".av")?.textContent ?? "") !== "", { pics, html: picRow("#zines")?.outerHTML });
+    check("a feed of the list is drawn as before (its picture by its metadata, no time)", imgOf(picRow("Design"))?.src.endsWith(picPng) && !pics.some((p) => p.startsWith("pic:design@")), pics);
+    const n = pics.length;
+    await click(kindChips().find((b) => b.textContent === "All")); await click(feedsChip()); await settled(4);
+    check("rows mounted again ask nothing more for pictures already shown", pics.length === n && imgOf(picRow("Design review"))?.src.endsWith(unlistedPng), pics);
+    window.feedsB2Zoom = ".nc-row.nc-feed";
+  } else if (view === "dir-pic-long") {
+    await click(feedsChip()); await settled(8);
+    const rows = feedRows();
+    const slugOf = (r: Element) => /#([\w-]+)/.exec(r.querySelector(".t2")?.textContent ?? "")?.[1] ?? "";
+    let scroller: HTMLElement | null = rows[0]?.parentElement ?? null;
+    while (scroller && !(scroller.scrollHeight > scroller.clientHeight + 4 && /auto|scroll/.test(getComputedStyle(scroller).overflowY))) scroller = scroller.parentElement;
+    const visible = () => { const s = scroller!.getBoundingClientRect(); return feedRows().filter((r) => { const b = r.getBoundingClientRect(); return b.bottom > Math.max(s.top, 0) && b.top < Math.min(s.bottom, innerHeight); }).map(slugOf); };
+    const first = askedSlugs(), seen = visible();
+    check("a long list asks only for the rows on screen", !!scroller && first.length > 0 && first.every((s) => seen.includes(s)) && !first.includes("feed-40"), { first, seen, rows: rows.length, scroller: !!scroller });
+    scroller!.scrollTop = scroller!.scrollHeight; await settled(6);
+    const later = askedSlugs(), bottom = visible();
+    check("more as the list scrolls, and not the rows scrolled past unseen", later.length > first.length && later.includes("feed-40") && later.slice(first.length).every((s) => bottom.includes(s)) && !later.includes("feed-20"), { later, bottom });
+    scroller!.scrollTop = 0; await settled(4);
+    check("never twice for the same picture_at", askedSlugs().length === new Set(askedSlugs()).size && askedSlugs().length === later.length, pics);
+  } else if (view === "dir-pic-fail") {
+    await click(feedsChip()); await until(() => asked("design-review"));
+    check("a request that fails leaves the initials", asked("design-review") === 1 && !imgOf(picRow("Design review")) && (picRow("Design review")?.querySelector(".av")?.textContent ?? "") !== "", { pics, html: picRow("Design review")?.outerHTML });
+    // a hub with feeds comes: every picture of the window is looked at again
+    hubs.push({ ...hubs[0], url: "wss://third.invalid", name: "Third", hub_id: "0d0d0d0d-1111-4222-8333-444455556666" } as HubStatus);
+    const { refreshAll } = await import("../src/lib/store");
+    await refreshAll(); await settled(6);
+    check("it isn't repeated while the row stays mounted", asked("design-review") === 1, pics);
+    // the row goes (a search that matches nothing) and comes back
+    await typeSearch("zzz"); await typeSearch(""); await until(() => asked("design-review") > 1);
+    check("it is tried again when the row is mounted anew", asked("design-review") === 2 && !!picRow("Design review"), pics);
+  } else if (view === "newchat-pic") {
+    await until(() => document.querySelector(".nc-row.nc-feed .av.k-feed img[src$='" + unlistedPng.slice(-12) + "']"));
+    const r = [...document.querySelectorAll<HTMLElement>(".nc-row.nc-feed")].find((e) => e.querySelector(".t1")?.textContent === "Design review");
+    check("New chat: a found feed that isn't in your list shows its picture", imgOf(r)?.src.endsWith(unlistedPng), { pics, html: r?.outerHTML });
+    check("asked once, by its picture_at", JSON.stringify(pics.filter((p) => p.includes("@"))) === JSON.stringify(["pic:design-review@" + T(5)]), pics);
+    window.feedsB2Zoom = ".nc-row.nc-feed";
+  } else if (view === "chip-unlisted") {
+    // the chat settles at its newest message; then its chip's picture (up to 3 s)
+    for (let i = 0; i < 40 && !chip(LATE)?.querySelector(".fav img"); i++) await settle();
+    const late = chip(LATE);
+    const lateImg = late?.querySelector<HTMLImageElement>(".fav img");
+    check("a chip of a feed that isn't in your list shows its picture", !!lateImg && lateImg.src.endsWith(unlistedPng) && !late?.querySelector(".fav")?.hasAttribute("data-initials"), { pics, html: late?.outerHTML });
+    const tl = document.querySelector<HTMLElement>(".timeline");
+    check("a chip far up the timeline asks nothing", asked("late-feed") === 1 && asked("design-review") === 0, { pics, timeline: tl && [tl.scrollTop, tl.scrollHeight, tl.clientHeight] });
+    chip(BARE)?.scrollIntoView({ block: "center" }); await until(() => chip(BARE)?.querySelector(".fav img"));
+    check("scrolled to, it asks once and shows its picture", asked("design-review") === 1 && !!chip(BARE)?.querySelector<HTMLImageElement>(".fav img")?.src.endsWith(unlistedPng), { pics, html: chip(BARE)?.outerHTML });
+    late?.scrollIntoView({ block: "center" }); await settled(2);
+    window.feedsB2Zoom = 'a.fref[data-oref="' + LATE + '"]';
+  } else if (view === "dir-feeds") {
     const labels = kindChips().map((b) => b.textContent);
     check("a Feeds chip follows the kinds, after Systems", labels.at(-1) === "Feeds" && labels.indexOf("Feeds") === labels.indexOf(labels.includes("Systems") ? "Systems" : "Agents") + 1, labels);
     // All shows feeds too, so the visit's one search starts with the Directory
