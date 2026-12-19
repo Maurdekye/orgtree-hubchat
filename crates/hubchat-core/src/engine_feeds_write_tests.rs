@@ -1800,3 +1800,49 @@ async fn k63_the_window_hears_of_a_taken_post_before_its_mark_is_answered() {
     assert!(store.owed_feed_marks(HUB_ID, "build", 100).unwrap().is_empty());
     e.shutdown();
 }
+
+/// K63, review addition 2 (lead m952e3ef40ee7): a first post whose `list`
+/// (`state`) request fails: the own post's mark waits with it. No
+/// `mark_read` goes after the receipt, the mark stays owed and the row has
+/// the receipt's post and time; the next connect sends the list, then the
+/// mark, and nothing is owed after.
+#[tokio::test]
+async fn k63_a_first_posts_mark_waits_while_its_list_is_owed_and_goes_after_it_on_the_next_connect() {
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    let me = Identity::generate("alice").unwrap();
+    store.set_meta("identity.address", &me.address()).unwrap();
+    let cap = Arc::new(Capture(Mutex::new(Vec::new()), tempfile::tempdir().unwrap()));
+    let e = Engine::new(store.clone(), me, Profile::default(), cap);
+    let (base, hub) = fake_hub(vec![
+        Answer::Json(404, json!({ "code": "feed_missing", "detail": "no such feed" })),
+        Answer::Json(200, receipt(true)),
+        Answer::Json(503, json!({ "code": "hub_busy", "detail": "busy" })),
+        Answer::Json(200, resolved(true, "off", "1", "9")),
+        // the next connect: the owed list, then the owed mark (a mark sent
+        // after the receipt would take the list's answer and change the order)
+        Answer::Json(200, json!({ "feed_id": "build", "mode": "off", "listed": true, "rev": "1", "duplicate": false })),
+        Answer::Json(200, k63_marked()),
+    ])
+    .await;
+    let client = attach(&e, base);
+    let url = client.address().to_string();
+    e.open_feed(&url, "build", true, Some("Build updates")).await.unwrap();
+    e.feed_send(post("c1", "Starting")).await.unwrap();
+    e.send_feed_post("c1", (url.clone(), client, 0)).await.unwrap();
+    assert_eq!(store.owed_lists(HUB_ID).unwrap().len(), 1, "the list is owed");
+    assert_eq!(store.owed_feed_marks(HUB_ID, "build", 100).unwrap(), ["p9"], "the mark is owed with it");
+    assert_eq!(k63_row(&e), (Some(("p9".to_owned(), true)), Some("2026-12-17T11:10:00.000Z".to_owned())), "the receipt's post and time");
+    e.feeds_on_connect(&url).await;
+    let seen = heard(hub, 6).await;
+    let lines: Vec<String> = seen.iter().map(|x| path_of(&x.0)).collect();
+    assert_eq!(
+        lines,
+        ["GET /api/feeds/resolve", "POST /api/feeds/send", "POST /api/feeds/state", "GET /api/feeds/resolve", "POST /api/feeds/state", "POST /api/feeds/mark_read"],
+        "no mark_read before the list; on the connect the list, then the mark"
+    );
+    assert_eq!((seen[5].1["ids"].clone(), seen[5].1["inspected"].as_bool()), (json!(["p9"]), Some(true)));
+    assert!(store.owed_lists(HUB_ID).unwrap().is_empty(), "the list was taken");
+    assert!(store.owed_feed_marks(HUB_ID, "build", 100).unwrap().is_empty(), "the mark was taken");
+    assert_eq!(k63_row(&e).1.as_deref(), Some("2026-12-17T11:20:00Z"), "the hub's visit");
+    e.shutdown();
+}
