@@ -87,7 +87,10 @@
 .conv { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--bg); position: relative; }
 .conv-head { height: 62px; flex: none; display: flex; align-items: center; gap: 12px; padding: 0 12px 0 20px; border-bottom: 1px solid var(--line-soft); background: var(--bg); --ring: var(--bg); }
 .conv-head .who { flex: 1; min-width: 0; cursor: pointer; display: flex; flex-direction: column; gap: 1px; }
-.conv-head .n1 { display: flex; align-items: center; gap: 8px; min-width: 0; overflow: hidden; } /* its chips stop at the row (lib/headfit.ts: a short header) */
+/* The name row keeps the name first: it wraps inside one line's height (the name's 15.5px at 1.45, a chip's 22px), so a
+   chip or the slug that doesn't fit drops out of sight whole, the last in the row first, and the name ends in an
+   ellipsis only when it stands alone (a flex line breaks before anything shrinks; the lead's round 2, 2026-12-19) */
+.conv-head .n1 { display: flex; flex-wrap: wrap; align-content: flex-start; align-items: center; gap: 8px; min-width: 0; height: 23px; overflow: hidden; }
 .conv-head .name { font-weight: 600; font-size: 15.5px; color: var(--ink-strong); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .conv-head .n2 { font-size: 12.5px; color: var(--dim); display: flex; align-items: center; gap: 8px; white-space: nowrap; overflow: hidden; }
 .conv-head .n2 .mono { font-size: 12px; color: var(--faint); }
