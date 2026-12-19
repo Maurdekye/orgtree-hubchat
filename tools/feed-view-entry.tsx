@@ -914,7 +914,10 @@ async function run() {
         else document.hasFocus = hasFocus;
         window.dispatchEvent(new Event("focus")); document.dispatchEvent(new Event("visibilitychange"));
       };
-      const ev = async (e: Parameters<NonNullable<typeof deliver>>[0]) => { calls.length = 0; deliver?.(e); await sleep(300); return [...calls]; };
+      // the calls the delivered event itself makes: K62's retry runs inside the store's listener, so they are made
+      // before deliver returns. A window of time would also catch the mock's own `hub` events (its lab hub retries
+      // about every 17 s, mock.ts reconnect), which ask too, rightly
+      const ev = async (e: Parameters<NonNullable<typeof deliver>>[0]) => { calls.length = 0; deliver?.(e); const made = [...calls]; await sleep(300); return made; };
       const out: Record<string, unknown> = { hub };
       try {
         deliver?.({ type: "feed", key: k }); await settle();
