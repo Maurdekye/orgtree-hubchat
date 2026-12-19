@@ -104,7 +104,26 @@ export function FeedInfo({ feedKey: key, onClose, onContactInfo, onShowPost }: {
   // only where the row's menu has it (feedMenuShape: not for a feed that isn't created yet, K60)
   const acts = [{ a: feedCopyLinkEntry(f, web), bad: false }, { a: feedCopyMentionEntry(f), bad: false },
     ...(feedMenuShape(f, false).includes("remove") ? [{ a: feedRemoveEntry(f), bad: true }] : [])];
-  const note = (text: ReactNode) => <div className="dim" role="status" style={{ fontSize: 13 }}>{text}</div>;
+  // as ContactInfo's notes: a list row's second line on Android
+  const note = (text: ReactNode) => platform === "android"
+    ? <div className="li"><div className="t"><div className="t2" role="status">{text}</div></div></div>
+    : <div className="dim" role="status" style={{ fontSize: 13 }}>{text}</div>;
+  const subsBody = (
+    <>
+      {subs.error && subs.key === key ? note(<>{subs.error} <button className="link" onClick={() => setRetry((t) => t + 1)}>Retry</button></>) : null}
+      {subRows.map((r) => <ContactRow key={r.address + "/" + r.author_ref} c={contactOf(r.address)} hubs={hubs} onOpen={onContactInfo} onInfo={onContactInfo} />)}
+      {subs.page?.next ? <button className="link" onClick={more}>Show more</button> : null}
+      {!subs.error && subs.key === key && subs.page && !subRows.length ? note("Nobody is subscribed") : null}
+    </>
+  );
+  const filesBody = (
+    <>
+      {files.error && files.key === key ? note(files.error) : null}
+      {fileRows.map(({ a, m }) => <ContactFile key={owner + "/" + key + "/" + a.local_id} a={a} m={m} owner={owner} onShowMessage={(id) => onShowPost(id)} />)}
+      {!files.error && files.key === key && files.page && !fileRows.length ? note("No files yet") : null}
+    </>
+  );
+  const subsTitle = "Subscribers" + (count !== null ? " (" + count + ")" : "");
 
   const nameDirty = nameV.trim() !== (f.name ?? "");
   const nameSec = (
@@ -158,17 +177,12 @@ export function FeedInfo({ feedKey: key, onClose, onContactInfo, onShowPost }: {
         <div className="help" style={{ marginTop: 6 }}>Everyone on {hub} can read it and post in it.</div>
       </div>
       <div className="info-sec feed-subs">
-        <h4 aria-level={2}>Subscribers{count !== null ? " (" + count + ")" : ""}</h4>
-        {subs.error && subs.key === key ? note(<>{subs.error} <button className="link" onClick={() => setRetry((t) => t + 1)}>Retry</button></>) : null}
-        {subRows.map((r) => <ContactRow key={r.address + "/" + r.author_ref} c={contactOf(r.address)} hubs={hubs} onOpen={onContactInfo} onInfo={onContactInfo} />)}
-        {subs.page?.next ? <button className="link" onClick={more}>Show more</button> : null}
-        {!subs.error && subs.key === key && subs.page && !subRows.length ? note("Nobody is subscribed") : null}
+        <h4 aria-level={2}>{subsTitle}</h4>
+        {subsBody}
       </div>
       <div className="info-sec">
         <h4 aria-level={2}>Files</h4>
-        {files.error && files.key === key ? note(files.error) : null}
-        {fileRows.map(({ a, m }) => <ContactFile key={owner + "/" + key + "/" + a.local_id} a={a} m={m} owner={owner} onShowMessage={(id) => onShowPost(id)} />)}
-        {!files.error && files.key === key && files.page && !fileRows.length ? note("No files yet") : null}
+        {filesBody}
       </div>
       {/* the contact info panel's action style: ghost buttons with their icons, one per row; Remove from list alone in a
           last section in the danger style, as Block (the user 2026-12-19; ruling of the coordinator) */}
@@ -181,11 +195,52 @@ export function FeedInfo({ feedKey: key, onClose, onContactInfo, onShowPost }: {
     </>
   );
 
+  // Android: the contact info screen's parts (ContactInfo's Android branch): the hero with the profile's picture button,
+  // the quick row for the actions (Remove from list in the destructive colour), the profile's Display name field,
+  // section headers and list rows. Same texts and actions as desktop
+  const androidBody = (
+    <>
+      {picEdit(96, (avatar) => (
+        <div className="hero">
+          {avatar}
+          <div className="name">{feedTitle(f)}</div>
+          {f.name ? <div className="slug">#{f.slug}</div> : null}
+          <span className="chip k-feed">Feed</span>
+          {picLine ? <div className="help">{picLine}</div> : null}
+        </div>
+      ))}
+      <div className="quick feed-acts">
+        {acts.map(({ a, bad }) => <button key={a.label} className={bad ? "bad" : undefined} onClick={a.run}>{a.icon ? <Icon name={a.icon} /> : null}{a.label}</button>)}
+      </div>
+      <div className="feed-name">
+        <div className="field" style={{ marginTop: 8 }}>
+          <label htmlFor="fi-name">Display name</label>
+          <label className="input"><input id="fi-name" aria-label="Display name" value={nameV} maxLength={48} placeholder={"#" + f.slug} disabled={!canEdit} onChange={(e) => setNameV(e.target.value)} /></label>
+          {nameLine ? <div className="help">{nameLine}</div> : null}
+          <div className="help">Up to 48 characters.</div>
+        </div>
+        <div className="pad" style={{ marginBottom: 8 }}>
+          <button className="btn primary block" disabled={!canEdit || !nameDirty || nameBusy} onClick={() => void saveName()}>{nameBusy ? "Saving…" : "Save"}</button>
+        </div>
+      </div>
+      <div className="sec-h" role="heading" aria-level={2}>Id</div>
+      <div className="li"><div className="t"><div className="t1 mono" style={{ fontSize: 14 }}>#{f.slug}</div></div></div>
+      <div className="sec-h" role="heading" aria-level={2}>Hub</div>
+      <div className="li"><Icon name="dns" /><div className="t"><div className="t1">{hub}</div><div className="t2">Everyone on {hub} can read it and post in it.</div></div></div>
+      <div className="feed-subs">
+        <div className="sec-h" role="heading" aria-level={2}>{subsTitle}</div>
+        {subsBody}
+      </div>
+      <div className="sec-h" role="heading" aria-level={2}>Files</div>
+      {filesBody}
+    </>
+  );
+
   if (platform === "android") {
     return (
       <>
         <div className="appbar flat"><button className="icon-btn" onClick={onClose} aria-label="Back"><Icon name="back" /></button><div className="title">Feed info</div></div>
-        <div className="scr-body feed-info">{body}</div>
+        <div className="scr-body feed-info">{androidBody}</div>
       </>
     );
   }

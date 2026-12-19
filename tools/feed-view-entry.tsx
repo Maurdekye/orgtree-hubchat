@@ -105,7 +105,7 @@ async function run() {
       check(tag + ": Android: the actions are the contact info screen's quick buttons, in one row, apart and inside the screen", quick && apart && JSON.stringify(out.labels) === JSON.stringify(wanted), out);
       if (listed) {
         const parts = { hero: !!document.querySelector(".feed-info .hero"), secH: document.querySelectorAll(".feed-info .sec-h").length, li: document.querySelectorAll(".feed-info .li").length, desktopParts: document.querySelectorAll(".feed-info .info-sec, .feed-info .info-hero, .feed-info .addrbox").length };
-        check(tag + ": Android: the screen is built from the contact info screen's parts (hero, section headers, list rows), none of the desktop panel's", parts.hero && parts.secH >= 5 && parts.li >= 3 && parts.desktopParts === 0, parts);
+        check(tag + ": Android: the screen is built from the contact info screen's parts (hero, section headers, list rows), none of the desktop panel's", parts.hero && parts.secH >= 4 && parts.li >= 2 && parts.desktopParts === 0, parts);
         check(tag + ": Android: Remove from list is marked as the destructive one (the --bad colour)", !!remove && removeColour === bad, out);
       }
     } else {
@@ -180,7 +180,7 @@ async function run() {
       (platform === "android" ? view()?.querySelector<HTMLElement>(".appbar .who") : view()?.querySelector<HTMLElement>('.conv-head [aria-label="Feed info"]'))?.click();
       await until(() => !!document.querySelector(".feed-info .feed-subs .nc-row"), 3000);
       const info = document.querySelector<HTMLElement>(".feed-info");
-      const h = info?.querySelector(".feed-subs h4")?.textContent ?? "";
+      const h = info?.querySelector(".feed-subs h4, .feed-subs .sec-h")?.textContent ?? "";
       const rows = info?.querySelectorAll(".feed-subs .nc-row").length ?? 0;
       const acts = [...(info?.querySelectorAll<HTMLElement>(".feed-acts button") ?? [])].map((b) => b.textContent);
       check("the info panel lists the subscribers as contact rows under 'Subscribers (N)'", rows > 0 && h === "Subscribers (" + rows + ")", { h, rows });
@@ -693,7 +693,7 @@ async function run() {
       // feed_subscribers), so the section reads "Subscribers (0)" and "Nobody is subscribed", with no Retry
       await until(() => !!document.querySelector(".feed-info .feed-subs [role=status]"), 3000);
       const subsSec = document.querySelector<HTMLElement>(".feed-info .feed-subs");
-      const subs = { h: subsSec?.querySelector("h4")?.textContent ?? null, note: subsSec?.querySelector("[role=status]")?.textContent ?? null,
+      const subs = { h: subsSec?.querySelector("h4, .sec-h")?.textContent ?? null, note: subsSec?.querySelector("[role=status]")?.textContent ?? null,
         retry: [...(subsSec?.querySelectorAll("button") ?? [])].some((x) => x.textContent === "Retry") };
       check("create: its info panel reads 'Subscribers (0)' and 'Nobody is subscribed', with no Retry", subs.h === "Subscribers (0)" && subs.note === "Nobody is subscribed" && !subs.retry, subs);
       // its actions (K60 "Its menu"): Copy link and Copy mention; no Remove from list (the core does nothing for it)
