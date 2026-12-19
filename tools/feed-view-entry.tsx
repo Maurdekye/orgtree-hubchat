@@ -122,7 +122,7 @@ async function run() {
   // the open conversation's header beside its info panel: whether its parts show, and whether it fits
   const MAYA_DM = "maya.e71f2b";
   // the thread header's widths with Contact info open (measured by the runner's sweep-thread)
-  const W_THREAD_FITS = 1300, W_THREAD_SHORT = 1260, W_THREAD_GONE = 1200;
+  const W_THREAD_FITS = 1300, W_THREAD_SHORT = 1260, W_THREAD_KINDOFF = 1200, W_THREAD_GONE = 1100;
   const openChat = async (peer: string) => {
     sessionStorage.setItem("hubchat.refresh-state", JSON.stringify({ [JSON.stringify(["desktop", me, undefined])]: { chat: peer, filter: "all", q: "" } }));
     root.unmount(); root = createRoot(document.getElementById("root")!); root.render(<App />);
@@ -182,16 +182,23 @@ async function run() {
     const tPart = tc ? a[[...n1!.children].filter((el) => getComputedStyle(el).visibility !== "hidden").indexOf(tc)] : undefined;
     const tchip = tc ? { state: tPart?.state ?? "hidden", w: Math.round(tc.getBoundingClientRect().width), h: +tc.getBoundingClientRect().height.toFixed(1), full: !!tEll && tEll.scrollWidth <= tEll.clientWidth + 0.5, text: tEll?.textContent ?? "" } : null;
     const tstat = a.find((p) => p.cls.split(" ").includes("crow-tstat"))?.state ?? null;
+    // the kind chip (in a thread header it gives way before the thread chip; the lead's round 4)
+    const kindEl = n1?.querySelector<HTMLElement>(":scope > .chip"), kind = kindEl ? (getComputedStyle(kindEl).visibility === "hidden" ? "off" : a.find((p) => p.cls === kindEl.getAttribute("class"))?.state ?? "off") : null;
+    // where nothing has wrapped, the row is as high as its line plus its padding (so the header is as before)
+    const box = n1 ? (() => { const cs = getComputedStyle(n1), hs = [...n1.children].filter((el) => getComputedStyle(el).visibility !== "hidden" && getComputedStyle(el).position !== "absolute").map((el) => el.getBoundingClientRect());
+      const top = Math.min(...hs.map((r) => r.top)), wrapped = hs.some((r) => r.top > top + 12);
+      const line = Math.max(0, ...hs.filter((r) => r.top <= top + 12).map((r) => r.height));
+      return { h: +n1.getBoundingClientRect().height.toFixed(2), line: +line.toFixed(2), pad: (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0), wrapped }; })() : null;
     return {
-      tchip, tstat, row: tchip ? tchip.state + (tchip.full ? "-full" : "-short") + "/" + (tstat ?? "-") : "",
+      tchip, tstat, kind, box, row: tchip ? tchip.state + (tchip.full ? "-full" : "-short") + "/" + (tstat ?? "-") + "/kind-" + kind : "",
       width: window.innerWidth, name: name?.textContent ?? null, nameW: name?.clientWidth ?? 0, nameFull, n1: a, n2: b,
       nameFirst: !!name && a[0]?.cls.split(" ").includes("name") && a[0].state === "in" && (nameFull || alone),
       whole: [...a, ...b].every((p) => p.state !== "partly") && !(lastIn && lastIn.cls.split(" ").includes("sep")),
     };
   };
   let sweepNow = "";
-  const reopened: Record<string, { width: number; before: boolean[]; after: boolean[]; panel: boolean }[]> = {};
-  const headRow = async (what: "feed" | "chat" | "thread", w: number, want?: "fits" | "short" | "gone") => {
+  const reopened: Record<string, { width: number; before: unknown[]; after: unknown[]; panel: boolean; kind: string | null; chip: string | null }[]> = {};
+  const headRow = async (what: "feed" | "chat" | "thread", w: number, want?: "fits" | "short" | "kindoff" | "gone") => {
     if (platform === "android") return { skipped: "android" };
     if (what === "feed") { await open("shop-app"); await openInfo(); } else if (what === "thread") await openThread(); else await openChat(MAYA_DM);
     await settle();
@@ -199,7 +206,11 @@ async function run() {
     const t = out.tchip;
     if (want === "fits") check("thread header at " + w + " px: the whole row fits, the thread chip whole and inside its row (its hover background too)", out.width === w && !!t && t.state === "in" && t.full && out.tstat !== "out" && out.tstat !== "partly", out);
     if (want === "short") check("thread header at " + w + " px: the thread chip has shortened (its own ellipsis) before it goes, no narrower than its mark and about six characters; the status has gone first", out.width === w && !!t && t.state === "in" && !t.full && t.w >= THREAD_CHIP_MIN - 0.5 && out.tstat !== "in", out);
-    if (want === "gone") check("thread header at " + w + " px: the thread chip has left whole, after the status and before the kind chip", out.width === w && !!t && t.state === "out" && out.tstat !== "in" && out.n1.filter((p) => p.state === "in").length >= 2, out);
+    if (want === "fits") {
+      check("thread header at " + w + " px: the kind chip shows, and the row is as high as its line plus its padding (nothing wrapped)", out.kind === "in" && !!out.box && !out.box.wrapped && Math.abs(out.box.h - out.box.line - out.box.pad) <= 0.5, out);
+    }
+    if (want === "kindoff") check("thread header at " + w + " px: the kind chip has given way and the thread chip shows (the thread's name before the kind)", out.width === w && !!t && t.state === "in" && out.kind === "off" && out.tstat !== "in", out);
+    if (want === "gone") check("thread header at " + w + " px: the name and the thread chip's floor don't fit: the thread chip has left whole after the kind chip, the name whole or alone with its ellipsis", out.width === w && !!t && t.state === "out" && out.kind === "off" && out.nameFirst, out);
     check(what + " header at " + w + " px with the info panel open: the name comes first (whole, or alone in its row and ending in an ellipsis)", out.width === w && out.nameFirst, out);
     check(what + " header at " + w + " px: no chip, slug or dot is partly inside its row, and no dot ends the status line", out.width === w && out.whole, out);
     return out;
@@ -299,6 +310,11 @@ async function run() {
       check("header: the display name with the slug beside it (mockup 3 and 7 D), and the Feed chip on desktop", text(".conv-head .name, .appbar .n .ell") === "Shop app" && text(".slug") === "#shop-app" && (platform === "android" || text(".chip.k-feed") === "Feed"), { name: text(".conv-head .name, .appbar .n .ell"), slug: text(".slug") });
       check("header: 'Subscribed' with the hub", n2.startsWith("Subscribed") && n2.includes("office"), n2);
       check("a subscribed feed's button is the outlined 'Subscribed' with a tick", !!btn && btn.textContent === "Subscribed" && !btn.classList.contains("primary"), btn?.outerHTML);
+      if (platform === "desktop") {
+        // where nothing has given way the header looks as before: the name row is as high as its line plus its padding
+        const bx = rowNow().box;
+        check("header where nothing gave way: the name row is as high as its line plus its padding (no fixed height)", !!bx && !bx.wrapped && Math.abs(bx.h - bx.line - bx.pad) <= 0.5, bx);
+      }
       return n2;
     },
     "posts": async () => {
@@ -352,7 +368,8 @@ async function run() {
       const frames = async () => { for (let i = 0; i < 4; i++) await frame(); };
       btn()?.click(); await frames(); btn()?.click(); await frames();
       const after = headNow();
-      (reopened[sweepNow] ??= []).push({ width: before.width, before: [before.avatar, before.label], after: [after.avatar, after.label], panel: after.apart });
+      const rb = rowNow();
+      (reopened[sweepNow] ??= []).push({ width: before.width, before: [before.avatar, before.label, before.row], after: [after.avatar, after.label, after.row], panel: after.apart, kind: rb.kind, chip: rb.tchip?.state ?? null });
       return after;
     },
     "sweep-reopen-verdict": async () => {
@@ -361,6 +378,8 @@ async function run() {
         const log = reopened[k] ?? [], off = log.filter((x) => x.before.join() !== x.after.join() || !x.panel);
         check(k + " header sweep: at every width, closing and opening the info panel again gives the step the narrowing gave", log.length >= 60 && off.length === 0, { widths: log.length, off });
       }
+      const th = reopened.thread ?? [], bad = th.filter((x) => x.kind === "in" && x.chip !== "in");
+      check("thread header sweep: the kind chip is never in while the thread chip is out", th.length >= 60 && bad.length === 0, { widths: th.length, bad: bad.map((x) => x.width) });
       return reopened;
     },
     "info-subscribers": async () => {
@@ -1141,6 +1160,7 @@ async function run() {
     // (24.3 px: 14 px at 1.45 and its padding) and its focus ring are not cut by the row
     "head-row-thread-fits": async () => headRow("thread", W_THREAD_FITS, "fits"),
     "head-row-thread-short": async () => headRow("thread", W_THREAD_SHORT, "short"),
+    "head-row-thread-kindoff": async () => headRow("thread", W_THREAD_KINDOFF, "kindoff"),
     "head-row-thread-gone": async () => headRow("thread", W_THREAD_GONE, "gone"),
     "head-row-thread-focus": async () => threadFocus(W_THREAD_FITS),
     "head-row-thread-focus-check": async () => threadFocusCheck(W_THREAD_FITS),
