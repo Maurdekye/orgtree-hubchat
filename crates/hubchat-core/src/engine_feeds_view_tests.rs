@@ -81,6 +81,8 @@ struct World {
     hint: &'static str,
     /// The view fetch moves nothing: no changes, the cursor it was given (a hub that breaks V3).
     stuck: bool,
+    /// Every change is filtered out for the reader: no changes, the later cursor (V3).
+    filtered: bool,
     /// At most this many changes a view page (0: all, `more: false`).
     page_size: usize,
     /// Answer a parked sync now (once).
@@ -234,6 +236,9 @@ async fn scripted_hub(world: World) -> Hub {
                         tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
                         let a = if fail != 0 {
                             (fail, json!({ "code": "busy", "detail": "busy" }))
+                        } else if w.lock().unwrap().filtered {
+                            let to = format!("M{}", w.lock().unwrap().pos());
+                            (200, json!({ "changes": [], "cursor": to, "more": false, "reset": false, "truncated": false }))
                         } else if w.lock().unwrap().stuck {
                             (200, json!({ "changes": [], "cursor": body["cursor"].clone(), "more": false, "reset": false, "truncated": false }))
                         } else {
@@ -538,5 +543,23 @@ async fn k66_a_view_fetch_that_moves_nothing_backs_off_as_a_failure() {
     assert!(named.len() >= 2 && named.len() <= 3, "named {named:?}, fetched {fetches:?}");
     assert!(named[1] - named[0] >= 3_900, "named again 4 s after the second empty fetch, not 2 s: {named:?} {fetches:?}");
     assert!(fetches.len() <= 3, "{fetches:?}");
+    e.shutdown();
+}
+
+/// V5.4 (rev 3), the other side: a page with no changes and a later cursor
+/// (every change filtered out for the reader, V3) is a success: the feed is
+/// named again at the later cursor with no back-off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn k66_a_view_page_filtered_empty_with_a_later_cursor_is_a_success() {
+    let hub = scripted_hub(World { view: true, filtered: true, ..Default::default() }).await;
+    let (e, _cap) = room_engine(&hub, "off");
+    e.feed_viewing(Some(&key("build"))).unwrap();
+    start(&e, &hub);
+    hub.until("named at M17", |h| h.named().iter().any(|(_, c)| c == "M17")).await;
+    hub.change(json!({ "type": "post", "post": hub_post(18, "blocked.123abc") }));
+    let t = hub.ms();
+    hub.until("named again at M18", |h| h.named().iter().any(|(_, c)| c == "M18")).await;
+    assert!(hub.ms() - t < 1_500, "no back-off: {:?}", hub.named());
+    assert!(!e.feed_timeline(&key("build")).unwrap().posts.iter().any(|p| p.id == "p18"));
     e.shutdown();
 }
