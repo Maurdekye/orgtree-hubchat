@@ -4,9 +4,12 @@
 // the hub's address kinds (people, orgs, chats) and, with several hubs, the hub.
 // Feeds (the user's request 2026-12-19 14:15:55Z): a Feeds chip after the kinds lists the feeds on your hubs instead
 // of contacts, and All ends with them: each hub's list (`findFeeds`, the search New chat and `#` use; with nothing
-// typed it browses) asked once per visit and once per typed pause, never per row. A hub without feeds adds nothing.
-import { useEffect, useState } from "react";
-import { api, type Contact, type FeedSearch, type HubStatus } from "../api";
+// typed it browses) asked once per visit and once per typed pause, never per row. Typing narrows what the visit has at
+// once, by any part of a name (lib/directoryFeeds.ts); the hub's search adds what lies past a hub's first page. A hub
+// without feeds adds nothing; a hub with feeds that didn't answer is named with why, as New chat names it.
+import { useEffect, useRef, useState } from "react";
+import { api, type Contact, type FeedHit, type FeedSearch, type HubStatus } from "../api";
+import { dirFeedRows, feedsCountLine, mergeFeedHits, unansweredFeedHubs } from "../lib/directoryFeeds";
 import { Icon } from "../lib/icons";
 import { displayName, kindBase, kindOf, lastAround, presence, type KindBase } from "../lib/peers";
 import { useSnap } from "../lib/store";
@@ -17,19 +20,30 @@ import { Addr, KindGlyph, Modal, ModalHead, PeerAvatar, pressKeys, usePlatform, 
 
 type KindF = "all" | KindBase | "feeds";
 
-/** The feeds on your hubs matching `q` (`findFeeds`; "" browses each hub's first page), asked when `on` and a moment
- *  after typing stops, as New chat asks. The same `q` isn't asked twice while the Directory is open. */
-function useDirectoryFeeds(q: string, on: boolean): FeedSearch | null {
-  const [r, setR] = useState<{ q: string; found: FeedSearch } | null>(null);
+/** The feeds on your hubs while `on`: `browse`, each hub's first page (`findFeeds("")`, once per visit), and `seen`,
+ *  that with the hits of the hub's search for what is typed (a moment after typing stops, as New chat asks; the same
+ *  text is asked once per visit), merged by key. */
+function useDirectoryFeeds(q: string, on: boolean): { browse: FeedSearch | null; seen: FeedHit[] } {
+  const [browse, setBrowse] = useState<FeedSearch | null>(null);
+  const [seen, setSeen] = useState<FeedHit[]>([]);
+  const asked = useRef(new Set<string>());
   const qq = q.trim().replace(/^#/, "").toLowerCase();
-  const have = r?.q === qq;
+  const browsed = browse !== null;
   useEffect(() => {
-    if (!on || have) return;
+    if (!on || browsed) return;
     let live = true;
-    const t = setTimeout(() => { api.findFeeds(qq).then((found) => { if (live) setR({ q: qq, found }); }, () => {}); }, qq ? 180 : 0);
-    return () => { live = false; clearTimeout(t); };
-  }, [qq, on, have]);
-  return on && have ? r!.found : null;
+    api.findFeeds("").then((found) => { if (live) { setBrowse(found); setSeen((s) => mergeFeedHits(found.hits, s)); } }, () => {});
+    return () => { live = false; };
+  }, [on, browsed]);
+  useEffect(() => {
+    if (!on || !qq || asked.current.has(qq)) return;
+    const t = setTimeout(() => {
+      asked.current.add(qq);
+      api.findFeeds(qq).then((found) => setSeen((s) => mergeFeedHits(s, found.hits)), () => {});
+    }, 180);
+    return () => clearTimeout(t);
+  }, [qq, on]);
+  return { browse: on ? browse : null, seen: on ? seen : [] };
 }
 
 /** What a device waiting to be linked says about itself (src-tauri/src/link.rs). */
@@ -82,8 +96,11 @@ export function Directory({ onOpen, onOpenFeed, onClose, onBack, onInfo }: { onO
   const hasSystem = all.some((c) => kindBase(c) === "system") || kf === "system";
   const hasCustom = all.some((c) => kindBase(c) === "custom") || kf === "custom";
   const qq = q.trim().toLowerCase();
-  const found = useDirectoryFeeds(q, kf === "all" || kf === "feeds");
-  const feeds = (found?.hits ?? []).filter((h) => hub === "all" || h.hub === hub);
+  const fx = useDirectoryFeeds(q, kf === "all" || kf === "feeds");
+  // a hub chip is one saved address; its feeds are its hub's, by id
+  const hubId = hub === "all" ? null : hubs.find((h) => h.url === hub)?.hub_id ?? "\u0000";
+  const feeds = dirFeedRows(fx.seen, q, hubId);
+  const unanswered = fx.browse ? unansweredFeedHubs(fx.browse.unavailable, hubs).filter((u) => !hubId || hubs.find((h) => h.url === u.hub)?.hub_id === hubId) : [];
   const shown = all.filter((c) => {
     if (kf === "feeds") return false;
     if (kf !== "all" && kindBase(c) !== kf) return false;
@@ -107,9 +124,10 @@ export function Directory({ onOpen, onOpenFeed, onClose, onBack, onInfo }: { onO
   const sec = (title: string, l: Contact[]) => (l.length ? <><div className="nc-sec">{title} · {l.length}</div>{l.map(row)}</> : null);
   const hubName = (url: string) => hubs.find((h) => h.url === url)?.name ?? url;
   const feedChip = (url: string) => { const h = hubs.find((x) => x.url === url); return <span className={"chip hubchip" + (!h || h.state === "connected" ? "" : " stale")}>{hubName(url)}</span>; };
-  const feedSec = feeds.length ? (
+  const feedSec = feeds.length || unanswered.length ? (
     <><div className="nc-sec">Feeds · {feeds.length}</div>
-      {feeds.map((h) => <FeedHitRow key={h.key} h={h} hub={hubName(h.hub)} hubChip={feedChip(h.hub)} quiet={snap.feeds.find((x) => x.key === h.key)?.references_only === true} onOpen={() => openFeedHit(h, hubName, onOpenFeed)} />)}</>
+      {feeds.map((h) => <FeedHitRow key={h.key} h={h} hub={hubName(h.hub)} hubChip={feedChip(h.hub)} quiet={snap.feeds.find((x) => x.key === h.key)?.references_only === true} onOpen={() => openFeedHit(h, hubName, onOpenFeed)} />)}
+      {unanswered.map((u) => <div key={u.hub} className="help">{u.name}: {u.reason}</div>)}</>
   ) : null;
 
   const fchip = (k: KindF, label: string) => <button key={k} className={"fchip" + (kf === k ? " on" : "")} onClick={() => setKf(k)}>{label}</button>;
@@ -131,7 +149,7 @@ export function Directory({ onOpen, onOpenFeed, onClose, onBack, onInfo }: { onO
       ))}
       {sec("Online now", online)}{sec("Busy now", busy)}{sec("Do not disturb", dnd)}{sec("Seen in the last 7 days", recent)}{sec("Not seen in over 7 days", quiet)}
       {feedSec}
-      {hubs.length && kf === "feeds" && found && !feeds.length ? (
+      {hubs.length && kf === "feeds" && fx.browse && !feeds.length && !unanswered.length ? (
         <div className={platform === "android" ? "empty" : "list-empty"}>{qq || hub !== "all" ? <><b>No feeds match</b>Try another filter.</> : <><b>No feeds on your hubs yet</b>Create one in New chat.</>}</div>
       ) : null}
       {hubs.length && kf !== "feeds" && !shown.length && !feeds.length ? (
@@ -139,7 +157,7 @@ export function Directory({ onOpen, onOpenFeed, onClose, onBack, onInfo }: { onO
       ) : null}
     </>
   );
-  const sub = kf === "feeds" ? (found ? feeds.length : "…") + " feeds on your hubs" : all.length + " on your " + (hubs.length > 1 ? hubs.length + " hubs" : "hub") + " · " + onlineCount + " online";
+  const sub = kf === "feeds" ? (fx.browse ? feedsCountLine(fx.browse.hits.length, hubs.length) : "…") : all.length + " on your " + (hubs.length > 1 ? hubs.length + " hubs" : "hub") + " · " + onlineCount + " online";
   const search = <input autoFocus={platform === "desktop"} value={q} onChange={(e) => setQ(e.target.value)} placeholder={platform === "android" ? "Search everyone" : "Search everyone by name, address or about"} autoComplete="off" autoCapitalize="off" spellCheck={false} />;
 
   if (platform === "android") {
