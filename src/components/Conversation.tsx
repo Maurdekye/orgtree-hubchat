@@ -2,6 +2,7 @@ import { FileBackgroundBanner } from "./Banners";
 // A conversation: header, hub banner, timeline (oldest to newest, day
 // dividers, grouped bubbles) and the composer. On desktop, files dropped on
 // it are attached.
+import { useHeadFit } from "../lib/useHeadFit";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, type Message, type SetupState } from "../api";
 import { shownText } from "../lib/translation";
@@ -541,6 +542,10 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onOpenFeed, onL
   const viaLabel = routed ? routeLabel(route, hubs) : via ? "via " + via.name : "";
   const line = useRef<HTMLDivElement>(null);
   const parts = useLineParts(line, peer + "|" + (routed || "") + "|" + (via?.name || ""));
+  // the header's steps when its row is short (lib/headfit.ts, as the feed header's; the user 2026-12-19 "Fix both the
+  // same way"): the name and status line truncate, then the avatar hides; it has no labelled button, so it stops there
+  const headEl = useRef<HTMLDivElement>(null);
+  const headStep = useHeadFit(headEl, peer + "|" + (threadName || "") + "|" + (onCloseDm ? 1 : 0));
 
   // ------------------------------------------------------------ timeline
   const rows: React.ReactNode[] = [];
@@ -893,8 +898,8 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onOpenFeed, onL
 
   return (
     <section className="conv" role="main" ref={conv} onKeyDown={keys}>
-      <div className="conv-head">
-        <span className="conv-av" onClick={onContact} onContextMenu={headMenu} title="Contact info"><PeerAvatar address={contact} c={c} hubs={hubs} size={40} dm thread={threadInfo} /></span>
+      <div className="conv-head" ref={headEl}>
+        <span className={"conv-av" + (headStep >= 1 ? " head-off" : "")} onClick={onContact} onContextMenu={headMenu} title="Contact info"><PeerAvatar address={contact} c={c} hubs={hubs} size={40} dm thread={threadInfo} /></span>
         <div className="who" onClick={onContact} onContextMenu={headMenu} title="Contact info">
           <div className="n1"><span className="name">{name}</span>{c ? <KindChip kind={kind} /> : null}
             {threadChip}
