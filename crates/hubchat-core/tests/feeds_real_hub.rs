@@ -172,6 +172,8 @@ struct RealHub {
     addr: String,
     logs: PathBuf,
     _data: tempfile::TempDir,
+    /// What `restart` starts again: the executable, the database URL, the data folder, the port.
+    again: (PathBuf, String, PathBuf, u16),
 }
 
 impl RealHub {
@@ -185,7 +187,15 @@ impl RealHub {
         let hub_data = data.path().join("hub");
         std::fs::create_dir_all(&hub_data).unwrap();
         let port = free_port();
-        let child = Command::new(&exe)
+        let child = RealHub::spawn(&exe, &db, &hub_data, port, &logs);
+        let mut hub = RealHub { child: Some(child), addr: format!("127.0.0.1:{port}"), logs, _data: data, again: (exe, db, hub_data, port) };
+        hub.wait_healthy().await;
+        hub
+    }
+
+    fn spawn(exe: &Path, db: &str, hub_data: &Path, port: u16, logs: &Path) -> Child {
+        let log = |name: &str| std::fs::OpenOptions::new().create(true).append(true).open(logs.join(name)).unwrap();
+        Command::new(exe)
             .arg("serve")
             .env("HUB_DATABASE_URL", &db)
             .env("HUB_DATA", &hub_data)
@@ -196,11 +206,25 @@ impl RealHub {
             .env_remove("HUB_PUBLIC")
             .env_remove("HUB_SECURE")
             .stdin(Stdio::null())
-            .stdout(std::fs::File::create(logs.join("hub.out")).unwrap())
-            .stderr(std::fs::File::create(logs.join("hub.err")).unwrap())
+            .stdout(log("hub.out"))
+            .stderr(log("hub.err"))
             .spawn()
-            .unwrap_or_else(|e| panic!("start {}: {e}", exe.display()));
-        let mut hub = RealHub { child: Some(child), addr: format!("127.0.0.1:{port}"), logs, _data: data };
+            .unwrap_or_else(|e| panic!("start {}: {e}", exe.display()))
+    }
+
+    /// Stop the hub and start it again on the same port, database and data folder.
+    async fn restart(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        let (exe, db, data, port) = self.again.clone();
+        self.child = Some(RealHub::spawn(&exe, &db, &data, port, &self.logs));
+        self.wait_healthy().await;
+    }
+
+    async fn wait_healthy(&mut self) {
+        let hub = self;
         let client = hubchat_core::HubClient::new(hubchat_core::HubAddress::parse(&hub.addr).unwrap());
         let t0 = Instant::now();
         loop {
@@ -213,7 +237,6 @@ impl RealHub {
             assert!(t0.elapsed() < Duration::from_secs(60), "the hub never answered /healthz (60 s):\n{}", hub.tail());
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        hub
     }
 
     fn tail(&self) -> String {
@@ -875,4 +898,110 @@ async fn feeds_whole_scenario_against_the_real_hub() {
     let _ = (a.shut().await, b.shut().await);
     drop(w);
     assert!(faults.is_empty(), "faults found on the way:\n{}", faults.join("\n"));
+}
+
+// ---------------------------------------------------------------- K66: the viewing room against the real hub
+
+/// K66 (feed-view-addendum.md V6, Hubchat core, the whole path): B inspects
+/// A's feed with its window on screen (`feedViewing`). A's new post, a
+/// reaction and a withdrawal reach B's window with no `feedOpen` and no alert;
+/// the post is unread and B's row doesn't move until B is shown it
+/// (`feedShown`), which marks it by id; after the hub is stopped and started
+/// again, what A posts reaches B's window too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn k66_an_open_inspected_feed_follows_the_real_hub() {
+    let mut w = world("room").await;
+    let dir = tempfile::tempdir().unwrap();
+    let a = device("alice", dir.path());
+    let b = device("bob", dir.path());
+    let row = connect(&a, &w).await;
+    assert!(row["features"].as_array().unwrap().iter().any(|f| f == "feed_view"), "the hub lists feed_view: {row}");
+    let url = row["url"].as_str().unwrap().to_owned();
+    let made = a.ok("create", "hc_open_feed", json!({ "hub": url, "slug": "build", "create": true, "name": "Build updates" })).await;
+    let key = made["feed"]["key"].as_str().unwrap().to_owned();
+    let send = |id: &'static str, body: &'static str| {
+        let key = key.clone();
+        let a = &a;
+        async move { a.ok("A posts", "hc_feed_send", json!({ "post": { "id": id, "key": key, "body": body, "reply_to": null, "attachments": [] } })).await }
+    };
+    send("a-1", "First build is green").await;
+    until!("A's first post on the hub", 20, async {
+        let t = a.call("hc_feed_timeline", json!({ "key": key })).await.ok()?;
+        post_by_body(&t, "First build is green").filter(|p| p.get("state").is_none()).map(|_| ())
+    });
+
+    // B finds and opens it (inspecting), reads it, and its window is on screen
+    connect(&b, &w).await;
+    let hub_url = b.hubs()[0]["url"].as_str().unwrap().to_owned();
+    let opened = b.ok("B opens", "hc_open_feed", json!({ "hub": hub_url, "slug": "build", "create": null, "name": null })).await;
+    assert_eq!(opened["feed"]["state"], "inspecting", "{opened}");
+    b.ok("B reads", "hc_feed_open", json!({ "key": key })).await;
+    until!("B reads A's first post", 20, async {
+        let t = b.call("hc_feed_timeline", json!({ "key": key })).await.ok()?;
+        post_by_body(&t, "First build is green").map(|_| ())
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let b_row = b.feed_row(&key).await.unwrap();
+    b.ok("B's window on screen", "hc_feed_viewing", json!({ "key": key })).await;
+    let in_b = |body: &'static str| {
+        let key = key.clone();
+        let b = &b;
+        async move {
+            let t = b.call("hc_feed_timeline", json!({ "key": key })).await.ok()?;
+            post_by_body(&t, body).cloned()
+        }
+    };
+
+    // A posts: it shows in B's window, unread, with no alert and B's row unmoved
+    let t0 = Instant::now();
+    send("a-2", "Second build is green").await;
+    let p2 = until!("A's second post in B's open window", 15, in_b("Second build is green"), async {
+        format!("{:?}", b.call("hc_feed_timeline", json!({ "key": key })).await)
+    });
+    let took = t0.elapsed();
+    assert_eq!(p2["unread"], true, "unread until shown: {p2}");
+    assert_eq!(b.feed_events(&key), 0, "no notification for an inspected feed");
+    let still = b.feed_row(&key).await.unwrap();
+    assert_eq!((&still["last"], &still["sort_at"], &still["unread"]), (&b_row["last"], &b_row["sort_at"], &b_row["unread"]), "B's row doesn't move");
+
+    // a reaction and the withdrawal reach it too
+    let first_id = until!("A's first post id", 10, async {
+        let t = a.call("hc_feed_timeline", json!({ "key": key })).await.ok()?;
+        post_by_body(&t, "First build is green").and_then(|p| p["id"].as_str().map(str::to_owned))
+    });
+    a.ok("A reacts", "hc_feed_react", json!({ "key": key, "id": first_id, "emoji": "👍", "op": "add" })).await;
+    until!("the reaction in B's window", 15, async {
+        in_b("First build is green").await.filter(|p| p["reactions"].as_array().is_some_and(|r| !r.is_empty()))
+    });
+    let second_id = until!("A's second post id", 10, async {
+        let t = a.call("hc_feed_timeline", json!({ "key": key })).await.ok()?;
+        post_by_body(&t, "Second build is green").filter(|p| p.get("state").is_none()).and_then(|p| p["id"].as_str().map(str::to_owned))
+    });
+    a.ok("A withdraws", "hc_feed_remove_post", json!({ "key": key, "id": second_id })).await;
+    until!("the withdrawal in B's window", 15, async {
+        let t = b.call("hc_feed_timeline", json!({ "key": key })).await.ok()?;
+        t["posts"].as_array()?.iter().find(|p| p["id"] == second_id && p["removed"] == true).map(|_| ())
+    });
+
+    // a third post, shown to B: marked by id, and B's row shows it
+    send("a-3", "Third build is green").await;
+    let p3 = until!("A's third post in B's window", 15, in_b("Third build is green"));
+    let p3_id = p3["id"].as_str().unwrap().to_owned();
+    b.ok("B is shown it", "hc_feed_shown", json!({ "key": key, "ids": [p3_id] })).await;
+    let marked = until!("B's row shows the post it was shown", 15, async {
+        b.feed_row(&key).await.filter(|r| r["last"]["post_id"] == p3_id)
+    }, async { format!("{:?}", b.feed_row(&key).await) });
+    assert_ne!(marked["sort_at"], b_row["sort_at"], "and takes that time: {marked}");
+    assert_eq!(in_b("Third build is green").await.unwrap()["unread"], false);
+
+    // the hub stops and starts again: what A posts after reaches B's open window
+    w.hub.restart().await;
+    send("a-4", "Fourth build, after the restart").await;
+    until!("A's post after the restart in B's window", 40, in_b("Fourth build, after the restart"), async {
+        format!("{:?}\n{}", b.call("hc_feed_timeline", json!({ "key": key })).await, w.hub.tail())
+    });
+    assert_eq!(b.feed_events(&key), 0, "still no notification");
+    eprintln!("[k66] a post reached the open window in {} ms", took.as_millis());
+    let _ = (a.shut().await, b.shut().await);
+    drop(w);
 }
