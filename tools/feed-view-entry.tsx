@@ -676,6 +676,31 @@ async function run() {
         return { queued, discarded };
       } finally { api.feeds = realFeeds; }
     },
+    "restart-restore": async () => {
+      // K62: Hubchat starts again (the App mounted anew with no refresh state; the mock keeps its data as the core
+      // does): the feed that was open comes back while the list holds it; a feed not created yet, with no post, doesn't.
+      // The store stays loaded here, so the wait for the feeds to load is the Node test's (tools/last-chat.test.ts).
+      const lastKey = "hubchat.lastchat." + me;
+      const restart = async () => {
+        root.unmount(); sessionStorage.clear();
+        root = createRoot(document.getElementById("root")!); root.render(<App />);
+        await sleep(400);
+      };
+      const k = key("shop-app");
+      await open("shop-app");
+      const kept = localStorage.getItem(lastKey);
+      await restart();
+      await until(() => view()?.dataset.feed === k && !!view()?.querySelector(".msg"), 4000);
+      await settle();
+      const back = { kept, feed: view()?.dataset.feed ?? null, name: text(".conv-head .name, .appbar .n .ell") };
+      check("restart: K62: the feed that was open comes back, with its name", back.kept === k && back.feed === k && back.name === "Shop app", back);
+      const p = await createFeed("not posted");
+      const keptP = localStorage.getItem(lastKey);
+      await restart(); await sleep(800); await settle();
+      const none = { kept: keptP, feed: view()?.dataset.feed ?? null };
+      check("restart: K62: a feed not created yet, with no post, doesn't come back", none.kept === p && none.feed === null, none);
+      return { back, none };
+    },
   };
   window.feedFixture = { checks, platform, step: async (name) => { const f = steps[name]; if (!f) throw Error("no step " + name); return f(); } };
 }
