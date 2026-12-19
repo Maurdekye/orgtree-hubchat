@@ -39,6 +39,16 @@ Rules for changing the desktop conversation header (`.conv-head`): the chat/DM a
   Contact info open, "auth-fix-review": all whole at 1280 px; the chip shortened from 1270 px; the kind chip off from
   1240 px with the chip whole again; the chip shortened from 1190 px and gone from 1160 px, the name whole. [decided: lead review round 2 m18e4f82edf03; verified: desktop.css, useLineParts.ts; tests:
   feed-view-entry.tsx head-row-feed-1120, head-row-feed-1070, head-row-chat-990]
+- 2026-12-19: A part of a header's row that is out of sight can't take the focus and can't scroll its row. The thread
+  chip leaves by measure too (`useKindPart`, `.n1-off`) when the name at its full width and the chip's floor don't
+  fit, the same width at which the row's wrap took it before: on the hidden line it was still a button, Tab reached
+  it and the focus scrolled the row 30 px, so the chip showed in place of the name (measured at 1100 px with
+  Contact info open). The name row clips (`overflow: clip`) rather than hides, so nothing can scroll it. With the
+  chip off nothing wraps, so the row is as high as its line, as in a DM's header. The focusable parts of a header's
+  rows: the thread chip (a button when the thread is known); the chat header's hub chip when it is a button
+  (off by measure, `.n2-off`); nothing in a feed's rows. The header's buttons never give way.
+  [decided: lead follow-up to round 4, ticket hubchat-a-thread-chip-that-gave-way-in-a-narrow-h; verified:
+  useLineParts.ts, desktop.css; tests: feed-view-entry.tsx head-row-thread-tab, head-row-thread-gone]
 - 2026-12-19: A header's step follows from its width, never from the way there: `useHeadFit` reads the avatar and
   the buttons with `.head-measuring` on the header (nothing but the name's column shrinks while it reads), since a
   row that overflows (the info panel just opened) squeezes them and gave too small a step (opening Feed info at
