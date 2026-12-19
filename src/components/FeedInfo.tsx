@@ -97,6 +97,10 @@ export function FeedInfo({ feedKey: key, onClose, onContactInfo, onShowPost }: {
   // a feed not created yet: its name's Change stays on, since feedSetName keeps the name for the first post (K20); only the
   // picture refuses there
   const canEdit = !f.gone && !f.unavailable;
+  // B2's entries: the row's menu, the header and this panel ask the same question in the one dialog. Remove from list
+  // only where the row's menu has it (feedMenuShape: not for a feed that isn't created yet, K60)
+  const acts = [{ a: feedCopyLinkEntry(f, web), bad: false }, { a: feedCopyMentionEntry(f), bad: false },
+    ...(feedMenuShape(f, false).includes("remove") ? [{ a: feedRemoveEntry(f), bad: true }] : [])];
   const note = (text: ReactNode) => <div className="dim" role="status" style={{ fontSize: 13 }}>{text}</div>;
 
   const nameSec = (
@@ -150,13 +154,14 @@ export function FeedInfo({ feedKey: key, onClose, onContactInfo, onShowPost }: {
         {fileRows.map(({ a, m }) => <ContactFile key={owner + "/" + key + "/" + a.local_id} a={a} m={m} owner={owner} onShowMessage={(id) => onShowPost(id)} />)}
         {!files.error && files.key === key && files.page && !fileRows.length ? note("No files yet") : null}
       </div>
+      {/* the contact info panel's action style: ghost buttons with their icons, one per row; Remove from list alone in a
+          last section in the danger style, as Block (the user 2026-12-19; ruling of the coordinator) */}
       <div className="info-sec feed-acts">
-        {/* B2's entries: the row's menu, the header and this panel ask the same question in the one dialog */}
-        {/* Remove from list only where the row's menu has it (feedMenuShape: not for a feed that isn't created yet, K60) */}
-        {[{ a: feedCopyLinkEntry(f, web), bad: false }, { a: feedCopyMentionEntry(f), bad: false },
-          ...(feedMenuShape(f, false).includes("remove") ? [{ a: feedRemoveEntry(f), bad: true }] : [])]
-          .map(({ a, bad }) => <button key={a.label} className={"btn sm" + (bad ? " bad" : "")} onClick={a.run}>{a.icon ? <Icon name={a.icon} /> : null}{a.label}</button>)}
+        {acts.filter((x) => !x.bad).map(({ a }) => <button key={a.label} className="btn ghost" onClick={a.run}>{a.icon ? <Icon name={a.icon} /> : null}{a.label}</button>)}
       </div>
+      {acts.filter((x) => x.bad).map(({ a }) => (
+        <div className="info-sec feed-acts" key={a.label}><button className="btn danger" onClick={a.run}>{a.icon ? <Icon name={a.icon} /> : null}{a.label}</button></div>
+      ))}
     </>
   );
 
