@@ -441,7 +441,9 @@ async fn k66_a_closed_feed_isnt_named_in_the_next_request_and_leaving_restarts_n
     let (e, _cap) = room_engine(&hub, "off");
     e.feed_viewing(Some(&key("build"))).unwrap();
     start(&e, &hub);
-    hub.until("named at M17", |h| h.named().iter().any(|(_, c)| c == "M17")).await;
+    // the session's first sync is answered at once: wait for the one that parks
+    hub.until("named at M17 and parked", |h| h.syncs().len() >= 2 && h.named().len() >= 2).await;
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     let n = hub.syncs().len();
     e.feed_viewing(None).unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
@@ -541,7 +543,7 @@ async fn k66_a_view_fetch_that_moves_nothing_backs_off_as_a_failure() {
     let named: Vec<u64> = hub.named().iter().map(|(t, _)| *t).filter(|t| *t >= from).collect();
     let fetches = hub.w.lock().unwrap().fetches.clone();
     assert!(named.len() >= 2 && named.len() <= 3, "named {named:?}, fetched {fetches:?}");
-    assert!(named[1] - named[0] >= 3_900, "named again 4 s after the second empty fetch, not 2 s: {named:?} {fetches:?}");
+    assert!(named.len() <= 3 && named[named.len() - 1] - named[named.len() - 2] >= 3_900, "named again 4 s after the second empty fetch, not 2 s: {named:?} {fetches:?}");
     assert!(fetches.len() <= 3, "{fetches:?}");
     e.shutdown();
 }
