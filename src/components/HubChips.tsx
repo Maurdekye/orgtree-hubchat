@@ -15,7 +15,7 @@ const chipTitle = (h: ChipHub) => "Reachable through " + h.name + (h.connected ?
 
 // The chip's text in two parts: the first five characters never shrink, the rest shrinks to its sixth character and the
 // ellipsis (CSS keeps a box's first character and clips the ellipsis instead, so the rest starts at the sixth). A short
-// row cuts a chip to "maurde…" and no further (the lead 2026-12-19 m7727edd20a7f, m8d1138a55eb5); a name of six
+// row cuts a chip to "riverb…" and no further (the lead 2026-12-19 m7727edd20a7f, m8d1138a55eb5); a name of six
 // characters or fewer is one part, always in full.
 function Chip({ h }: { h: ChipHub }) {
   const cs = [...h.name], cut = cs.length > 6, head = cut ? cs.slice(0, 5).join("") : h.name, tail = cut ? cs.slice(5).join("") : "";

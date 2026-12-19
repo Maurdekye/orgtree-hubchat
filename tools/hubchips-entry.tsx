@@ -18,17 +18,17 @@ declare global {
 }
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
-const H = ["wss://maurdekye-net.invalid", "wss://primordial-hub.invalid", "wss://star-hub.invalid", "wss://neoja-public.invalid"];
+const H = ["wss://riverbend-net.invalid", "wss://meadowlark-hub.invalid", "wss://pine-hub.invalid", "wss://aspen-public.invalid"];
 const hub = (url: string, name: string, state = "connected"): HubStatus =>
   ({ url, name, state, error: null, retry_at_ms: null, max_attachment_bytes: 1 << 30, features: ["v2"] }) as HubStatus;
-const hubs = [hub(H[0], "maurdekye-net"), hub(H[1], "primordial-hub"), hub(H[2], "star-hub", "offline"), hub(H[3], "Neoja Public Hub")];
+const hubs = [hub(H[0], "riverbend-net"), hub(H[1], "meadowlark-hub"), hub(H[2], "pine-hub", "offline"), hub(H[3], "Aspen Public Hub")];
 const contact = (address: string, name: string, kind: "person" | "org", on: string[], blurb = ""): Contact =>
   ({ address, kind, org_name: kind === "org" ? name : "", username: kind === "org" ? "" : name, blurb, online: true, busy: false,
     last_seen: null, hubs: on, picture: null }) as Contact;
 const ONE = contact("maya.111111", "Maya Lin", "person", [H[0]], "Designs things");
 const TWO = contact("pat.222222", "Pat Two-Hubs", "person", [H[0], H[1]]);
 const FOUR = contact("orgtree.333333", "Orgtree Agents Of Many Hubs", "org", H, "Answers outside mail");
-const LONG = contact("maurdekye.444444", "Maurdekye With A Rather Long Display Name", "person", H);
+const LONG = contact("riverbend.444444", "Riverbend With A Rather Long Display Name", "person", H);
 const ROWS = [ONE, TWO, FOUR, LONG];
 
 async function run() {
@@ -69,8 +69,8 @@ async function run() {
       check(`${w}: ${c.username || c.org_name}: the name stays on one line`, nm.getBoundingClientRect().height <= lh * 1.5, { height: nm.getBoundingClientRect().height, lh }, c === LONG || c === FOUR);
     }
     const four = rowOf(w, FOUR);
-    check(`${w}: a contact on 4 hubs shows its first chip and +3`, JSON.stringify(chipsOf(four)) === JSON.stringify(["maurdekye-net"]) && moreOf(four)?.textContent === "+3", { chips: chipsOf(four), more: moreOf(four)?.textContent }, true);
-    check(`${w}: up to 2 hubs show every chip, no +N`, JSON.stringify(chipsOf(rowOf(w, TWO))) === JSON.stringify(["maurdekye-net", "primordial-hub"]) && !moreOf(rowOf(w, TWO)) && chipsOf(rowOf(w, ONE)).length === 1, { two: chipsOf(rowOf(w, TWO)), one: chipsOf(rowOf(w, ONE)) });
+    check(`${w}: a contact on 4 hubs shows its first chip and +3`, JSON.stringify(chipsOf(four)) === JSON.stringify(["riverbend-net"]) && moreOf(four)?.textContent === "+3", { chips: chipsOf(four), more: moreOf(four)?.textContent }, true);
+    check(`${w}: up to 2 hubs show every chip, no +N`, JSON.stringify(chipsOf(rowOf(w, TWO))) === JSON.stringify(["riverbend-net", "meadowlark-hub"]) && !moreOf(rowOf(w, TWO)) && chipsOf(rowOf(w, ONE)).length === 1, { two: chipsOf(rowOf(w, TWO)), one: chipsOf(rowOf(w, ONE)) });
     const first = four.querySelector<HTMLElement>(".via .hubchip:not(.more)"), plus = moreOf(four);
     // rounds 2 and 3 (the lead 2026-12-19 m74478cccbc6a, m7727edd20a7f): names come first. The name takes the room its
     // text needs, the chips what is left; a short row shrinks the chips first, down to six characters of each hub name
@@ -127,7 +127,7 @@ async function run() {
       m?.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: document.body }));
       await sleep(150);
       const l = listed();
-      check("desktop: hovering +3 lists all 4 hubs, in order, the one not connected marked", JSON.stringify(l) === JSON.stringify([{ name: "maurdekye-net", stale: false }, { name: "primordial-hub", stale: false }, { name: "star-hub", stale: true }, { name: "Neoja Public Hub", stale: false }]) && !!document.querySelector(".pop.hubs-pop"), l, true);
+      check("desktop: hovering +3 lists all 4 hubs, in order, the one not connected marked", JSON.stringify(l) === JSON.stringify([{ name: "riverbend-net", stale: false }, { name: "meadowlark-hub", stale: false }, { name: "pine-hub", stale: true }, { name: "Aspen Public Hub", stale: false }]) && !!document.querySelector(".pop.hubs-pop"), l, true);
       return l;
     },
     unhover: async () => {

@@ -803,7 +803,7 @@ img.tpic-modal { width: 100%; height: 100%; object-fit: cover; border-radius: in
 .sheet.hubs-sheet .hubs-all li .hs { font-size: 13px; }
 /* a hub chip shrinks to six characters and the ellipsis, no further (HubChips.tsx Chip): five characters, then the rest
    in a track that holds at least one character and the whole ellipsis (1ch + 1em: the ellipsis comes from a fallback
-   font, 8.9 px against a 6 px cell here). So the chip's own minimum reads "maurde…", and the row's flexbox respects it */
+   font, 8.9 px against a 6 px cell here). So the chip's own minimum reads "riverb…", and the row's flexbox respects it */
 .dir-row .via .chip.hubchip { max-width: 100%; }
 .dir-row .via .chip.hubchip .hn.split { display: inline-grid; grid-template-columns: max-content minmax(calc(1ch + 1em), max-content); }
 .dir-row .via .chip.hubchip .hn .hr { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
