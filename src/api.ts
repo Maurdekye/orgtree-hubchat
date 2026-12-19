@@ -1149,7 +1149,7 @@ export const makeApi = ({ invoke, listen, mediaUrl }: Transport) => ({
   /** The picture's bytes for any feed on a connected hub with feeds (listed or not): cached and verified, or fetched. */
   /** K68: `pictureAt` (a found feed's or chip's `picture_at`) lets a feed with no row here be served from what the core
    *  kept; a later one asks the hub once. Without it, as before. */
-  feedPicture: (key: string, pictureAt?: string | null) => invoke<PictureRecord | null>("hc_feed_picture", { key, picture_at: pictureAt ?? null }),
+  feedPicture: (key: string, pictureAt?: string | null) => invoke<PictureRecord | null>("hc_feed_picture", { key, pictureAt: pictureAt ?? null }),
   // Feeds, the write path (signatures provisional for its owner; `file` is FeedFile.local_id).
   /** Post (a `pending_create` feed: the first post creates it). */
   feedSend: (post: NewFeedPost) => invoke<void>("hc_feed_send", { post }),

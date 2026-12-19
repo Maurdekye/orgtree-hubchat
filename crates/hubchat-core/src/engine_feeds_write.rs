@@ -144,7 +144,8 @@ impl Engine {
                 Ok(serde_json::to_value(self.feed_set_picture(arg(args, "key")?, data, crop).await?).unwrap_or(Value::Null))
             }
             "hc_feed_picture" => {
-                let at = args.get("picture_at").and_then(Value::as_str);
+                // the window's name is `pictureAt` (as `freshCopy`); `picture_at` is taken too
+                let at = args.get("pictureAt").or_else(|| args.get("picture_at")).and_then(Value::as_str);
                 Ok(serde_json::to_value(self.feed_picture_at(arg(args, "key")?, at).await?).unwrap_or(Value::Null))
             }
             "hc_feed_cancel_transfer" => {

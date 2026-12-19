@@ -1976,7 +1976,7 @@ async fn k68_a_feed_without_a_row_is_asked_once_per_picture_at_and_kept_quietly(
     let ops = feed_key(HUB_ID, "ops");
     let call = |at: &str| {
         let (e, ops, at) = (e.clone(), ops.clone(), at.to_owned());
-        async move { e.feed_write_call("hc_feed_picture", &json!({ "key": ops, "picture_at": at })).await.unwrap() }
+        async move { e.feed_write_call("hc_feed_picture", &json!({ "key": ops, "pictureAt": at })).await.unwrap() }
     };
     let got = call(P1).await;
     assert_eq!((got["revision"].as_str(), got["sha256"].as_str()), (Some(REV1), Some(sha(&png).as_str())));
