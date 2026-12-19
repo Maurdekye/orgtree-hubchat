@@ -214,8 +214,9 @@ impl Engine {
     }
 
     /// A view fetch ended: a success clears the back-off; a failure (the
-    /// hub out of reach, a 5xx) waits 2 s, doubling to 60 s, before the feed
-    /// is named again (V5.4). Either way the parked syncs look again.
+    /// hub out of reach, a 5xx, or a fetch that moved nothing: `more: false`
+    /// at the cursor it started from) waits 2 s, doubling to 60 s, before the
+    /// feed is named again (V5.4, addendum revision 3). Either way the parked syncs look again.
     fn view_fetched(&self, key: &str, r: Result<()>) {
         let wait = {
             let mut room = self.feed_room.lock().unwrap();
@@ -258,7 +259,8 @@ impl Engine {
         let Some(mut from) = self.store().feed_window(hub_id, slug, &addr)?.and_then(|w| w.read_changes).filter(|c| !c.is_empty()) else {
             return Ok(());
         };
-        let (mut changed, mut meta, mut pictured) = (false, false, false);
+        let started = from.clone();
+        let (mut changed, mut meta, mut pictured, mut moved_nothing) = (false, false, false, false);
         for page in 0..=VIEW_PAGES {
             if page == VIEW_PAGES {
                 self.view_hole(hub_id, slug);
@@ -276,6 +278,8 @@ impl Engine {
                     pictured |= did.pictured;
                     from = p.cursor;
                     if !p.more {
+                        // V5.4 (rev 3): a fetch that ends where it started moved nothing
+                        moved_nothing = from == started;
                         break;
                     }
                 }
@@ -304,6 +308,10 @@ impl Engine {
         }
         if pictured {
             self.spawn_owed_feed_pictures(hub_id, vec![slug.to_owned()]);
+        }
+        if moved_nothing {
+            // counted as a failed fetch: backs off before the feed is named again
+            return Err(Error::Refused(format!("the hub said {slug} moved, and its view page moved nothing")));
         }
         Ok(())
     }
