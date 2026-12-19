@@ -115,6 +115,7 @@ function makeEnv({ platform = "android", roomW = 360, roomH = 480 } = {}) {
       children: [],
       parentNode: null,
       listeners,
+      listenerOptions: new Map(),
       dataset: {},
       classList: {
         contains: (c) => String(node.props?.className || "").split(/\s+/).includes(c),
@@ -138,7 +139,7 @@ function makeEnv({ platform = "android", roomW = 360, roomH = 480 } = {}) {
       },
       getContext(kind) { return kind === "2d" ? make2dCtx() : null; },
       setPointerCapture() {},
-      addEventListener(t, fn) { addListener(listeners, t, fn); },
+      addEventListener(t, fn, o) { addListener(listeners, t, fn); node.listenerOptions.set(t, o); },
       removeEventListener(t, fn) { removeListener(listeners, t, fn); },
       dispatchDom(ev) {
         ev.currentTarget = this;
@@ -152,8 +153,7 @@ function makeEnv({ platform = "android", roomW = 360, roomH = 480 } = {}) {
         let cur = this;
         while (cur) {
           const cls = String(cur.props?.className || "").split(/\s+/);
-          if (sel === ".sk-handle" && cls.includes("sk-handle")) return cur;
-          if (sel === ".sk-inline" && cls.includes("sk-inline")) return cur;
+          if (sel.startsWith(".") && cls.includes(sel.slice(1))) return cur;
           cur = cur.parentNode;
         }
         return null;
@@ -578,4 +578,70 @@ test("RED page/WebView zoom guard: sketch.css locks .sk-page touch-action & over
   assert.ok(env.metaWrites.some((c) => /minimum-scale=1,\s*maximum-scale=1/.test(c)), "closing Sketch calls resetPageZoom");
   env.flushRafs();
   assert.equal(env.getMeta(), env.META_INIT, "viewport meta restored after close reset");
+});
+
+// Desktop wheel under Pan & Crop (@ticket:orgtree/hubchat-sketches-mouse-wheel-zooms-the-image-in-c;
+// USER 2026-12-19 m3bf69896f016): real WheelEvent-shaped events dispatched on the page's own DOM listener.
+function wheelOn(node, init) {
+  const ev = makeEvent("wheel", { target: node, ...init });
+  ev.deltaX = 0;
+  ev.deltaY = init.deltaY;
+  ev.deltaMode = init.deltaMode ?? 0;
+  ev.ctrlKey = init.ctrlKey ?? false;
+  node.dispatchDom(ev);
+  return ev;
+}
+
+test("RED mounted Sketch (desktop): the wheel over the image under Pan & Crop zooms about the cursor and keeps the page still", () => {
+  const env = makeEnv({ platform: "desktop", roomW: 360, roomH: 480 });
+  env.mount();
+  const top = () => env.byClass("sk-top");
+  const sheet = () => env.byClass("sk-sheet");
+  const page = () => env.byClass("sk-page");
+  const view = () => parseTransform(sheet().props?.style?.transform);
+  const near = (a, b, what) => assert.ok(Math.abs(a - b) < 1e-6, `${what}: ${a} vs ${b}`);
+
+  // outside Pan & Crop (Pen) the wheel is left alone
+  const pen = wheelOn(top().domNode, { clientX: 265, clientY: 260, deltaY: -100 });
+  env.render();
+  assert.equal(pen.defaultPrevented, false, "under Pen the wheel isn't touched");
+  assert.deepEqual(view(), { scale: 1, x: 0, y: 0 });
+
+  env.selectTool("Pan and crop");
+  assert.equal(page().domNode.listenerOptions.get("wheel")?.passive, false, "a passive listener can't keep the page still");
+
+  // one notch up at (265, 260): (+65, -60) from the sheet's centre (200, 320) stays put
+  const up = wheelOn(top().domNode, { clientX: 265, clientY: 260, deltaY: -100 });
+  env.render();
+  assert.equal(up.defaultPrevented, true, "the wheel over the image doesn't scroll the page or the chat");
+  const r = Math.exp(1 / 3);
+  const v1 = view();
+  near(v1.scale, r, "one notch up zooms in by the image viewer's step");
+  near(v1.x, 65 - 65 * r, "the point under the cursor stays put horizontally");
+  near(v1.y, -60 + 60 * r, "the point under the cursor stays put vertically");
+
+  // a trackpad pinch (ctrl+wheel, fine deltas) zooms a little further, about the same point
+  const pinch = wheelOn(top().domNode, { clientX: 265, clientY: 260, deltaY: -4, ctrlKey: true });
+  env.render();
+  assert.equal(pinch.defaultPrevented, true);
+  const v2 = view();
+  assert.ok(v2.scale > v1.scale && v2.scale < v1.scale * 1.05, `a small step: ${v2.scale}`);
+  near((265 - 200 - v2.x) / v2.scale, (265 - 200 - v1.x) / v1.scale, "the pinch keeps the point too");
+
+  // clamped at both ends, as the two-finger pinch is
+  for (let i = 0; i < 30; i++) { wheelOn(top().domNode, { clientX: 265, clientY: 260, deltaY: -100 }); env.render(); }
+  assert.equal(view().scale, env.pinchmath.MAX_SCALE);
+  for (let i = 0; i < 30; i++) { wheelOn(top().domNode, { clientX: 265, clientY: 260, deltaY: 100 }); env.render(); }
+  assert.deepEqual(view(), { scale: 1, x: 0, y: 0 });
+
+  // the zoom is the view the pinch uses: it stays when the tool changes, and the wheel then is the page's again
+  wheelOn(top().domNode, { clientX: 200, clientY: 320, deltaY: -100 });
+  env.render();
+  env.selectTool("Pen");
+  near(view().scale, r, "switching tools keeps the zoomed view");
+  const after = wheelOn(top().domNode, { clientX: 200, clientY: 320, deltaY: -100 });
+  env.render();
+  assert.equal(after.defaultPrevented, false);
+  near(view().scale, r, "under Pen the wheel doesn't zoom");
+  env.unmount();
 });
