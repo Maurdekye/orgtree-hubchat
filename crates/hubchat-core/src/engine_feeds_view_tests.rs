@@ -515,12 +515,17 @@ async fn k66_a_scope_hint_is_a_hole_told_once_and_never_bridged() {
     assert_eq!(e.store.feed_window(HUB_ID, "build", &e.me().address()).unwrap().unwrap().read_changes, None, "the position is forgotten");
     assert!(hub.paths("/api/feeds/delivery").is_empty(), "nothing fetched across the hole");
     // a position again (as an opening's load keeps one), then a second hole
+    let n = hub.named().len();
     e.store.set_read_changes(HUB_ID, "build", Some("M17")).unwrap();
     e.feed_viewing(None).unwrap();
     e.feed_viewing(Some(&key("build"))).unwrap();
-    hub.until("named again and answered", |h| h.named().len() >= 2).await;
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    assert_eq!(e.store.feed_window(HUB_ID, "build", &e.me().address()).unwrap().unwrap().read_changes, None);
+    // named again once the 2 s after the first hint are over (V5.5, rev 4), and answered `scope` again
+    hub.until("named again", |h| h.named().len() > n).await;
+    let t = std::time::Instant::now();
+    while e.store.feed_window(HUB_ID, "build", &e.me().address()).unwrap().unwrap().read_changes.is_some() {
+        assert!(t.elapsed() < std::time::Duration::from_secs(3), "the second hole forgets the position");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
     assert_eq!(stale_events(&cap), 1, "a second hole inside 10 s says nothing");
     e.shutdown();
 }
