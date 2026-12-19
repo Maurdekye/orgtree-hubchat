@@ -163,3 +163,19 @@ test("a reason shown as a toast is a sentence, as for contacts; the hover keeps 
   assert.equal(toastText!("That feed's hub isn't connected on this device."), "That feed's hub isn't connected on this device.");
   assert.equal(FEED_REASONS.missing, fixture._reasons.missing, "the fixture's words stay");
 });
+
+test("a found chip shows the feed as the list holds it; anything else keeps the core's answer (alpha.5 report)", () => {
+  const PIC = { revision: "r2", sha256: "abc" };
+  const key = "#96f6f426-1c2b-4a5d-9e8f-0123456789ab/shop-app";
+  const core = ref({ name: "Old name", picture: null }) as Parameters<typeof feedRefs.heldFeedRef>[0] & { picture: unknown };
+  assert.deepEqual(feedRefs.heldFeedRef(core, { key, name: "Shop lab", picture: PIC }), { ...core, name: "Shop lab", picture: PIC });
+  // the list's name is the truth, also when it has none (then #slug shows)
+  assert.equal(feedRefs.heldFeedRef(core, { key, name: null, picture: null })!.name, null);
+  assert.equal(feedChipView(tok, feedRefs.heldFeedRef(core, { key, name: null, picture: null }), hubName)!.text, "#shop-app");
+  // another feed, no row, or an answer that isn't found: unchanged
+  assert.equal(feedRefs.heldFeedRef(core, { key: key + "x", name: "Other", picture: PIC }), core);
+  assert.equal(feedRefs.heldFeedRef(core, undefined), core);
+  const gone = ref({ status: "gone", name: "Was" }) as typeof core;
+  assert.equal(feedRefs.heldFeedRef(gone, { key, name: "Shop lab", picture: PIC }), gone);
+  assert.equal(feedRefs.heldFeedRef(undefined, { key, name: "Shop lab", picture: PIC }), undefined);
+});
