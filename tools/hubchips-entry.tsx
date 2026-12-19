@@ -93,14 +93,21 @@ async function run() {
         for (const c of [FOUR, LONG]) {
           const r = rowOf(w, c), nm = nameOf(r)!, t = chipText(chips(c)[0]), plus = moreOf(r)!;
           const tb = r.querySelector<HTMLElement>(".t")!.getBoundingClientRect(), vb = r.querySelector<HTMLElement>(".via")!.getBoundingClientRect();
-          // at its minimum: six characters and the ellipsis, within half a character (the rest's track is 1.5ch, the
-          // room Chromium needs to draw the ellipsis at all)
-          check(`${label(c)}: the folded first chip stands at its minimum, "+3" in full`, t.shown >= t.min - 0.5 && t.shown - t.min <= t.full / [...chips(c)[0].textContent!].length * 0.6 && inFull(plus), { ...t, plus: [plus.scrollWidth, plus.clientWidth] }, true);
+          // at its minimum: six characters and the ellipsis as the page draws them (measured on a clone: the canvas
+          // takes the ellipsis from another font), within one em, the slack of the rest's track (1ch + 1em, the lead
+          // 2026-12-19 m8d1138a55eb5)
+          const c0 = chips(c)[0], k = document.createElement("span"); k.textContent = [...c0.textContent!].slice(0, 6).join("") + "…"; k.style.cssText = "position:absolute;visibility:hidden;white-space:nowrap"; c0.appendChild(k); const domMin = k.getBoundingClientRect().width; k.remove();
+          const em = parseFloat(getComputedStyle(c0).fontSize);
+          check(`${label(c)}: the folded first chip stands at its minimum, "+3" in full`, t.shown >= domMin - 0.5 && t.shown - domMin <= em + 0.5 && inFull(plus), { ...t, domMin, em, plus: [plus.scrollWidth, plus.clientWidth] }, true);
           check(`${label(c)}: the name ends in an ellipsis and takes the rest of the row`, nm.scrollWidth > nm.clientWidth && getComputedStyle(nm).textOverflow === "ellipsis" && vb.left - tb.right <= 13, { name: [nm.scrollWidth, nm.clientWidth], gap: vb.left - tb.right });
         }
       } else {
         fullRow(ONE); fullRow(TWO);
       }
+      // the lead 2026-12-19 m8d1138a55eb5: CSS keeps a box's first character and clips the ellipsis instead, so the
+      // shrinking rest must hold one character and the whole ellipsis, measured in the chip's font on a clone
+      const tailHolds = (ch: HTMLElement) => { const hr = ch.querySelector<HTMLElement>(".hr"); if (!hr) return { ok: [...ch.textContent!].length <= 6 }; const k = hr.cloneNode(false) as HTMLElement; k.textContent = [...hr.textContent!][0] + "…"; k.style.cssText = "position:absolute;visibility:hidden;width:auto;min-width:0;max-width:none;overflow:visible"; hr.parentElement!.appendChild(k); const need = k.getBoundingClientRect().width; k.remove(); const box = hr.getBoundingClientRect().width; return { ok: box >= need - 0.02, box, need }; };
+      for (const c of ROWS) check(`${label(c)}: a cut chip's rest holds a character and the whole ellipsis`, chips(c).every((ch) => tailHolds(ch).ok), chips(c).map(tailHolds), w === "info" && (c === FOUR || c === LONG));
       for (const c of ROWS) check(`${label(c)}: every chip shows at least six characters`, chips(c).every((ch) => { const t = chipText(ch); return t.shown >= t.min - 0.5; }), chips(c).map(chipText));
     }
     const lnm = nameOf(rowOf(w, LONG))!;
