@@ -8,6 +8,9 @@ export function useHeadFit(head: RefObject<HTMLElement | null>, key: string): He
   useLayoutEffect(() => {
     const el = head.current; if (!el) return;
     const fit = () => {
+      // read every part at its own width: while the row overflows (the info panel just opened) flex squeezes the
+      // avatar and the buttons, and their squeezed widths gave a step too small for the width (the lead's round 2)
+      el.classList.add("head-measuring");
       const cs = getComputedStyle(el);
       const lbl = el.querySelector<HTMLElement>(":scope > .head-lbl"), t = lbl?.querySelector<HTMLElement>(".head-lbl-t");
       const tW = t ? t.offsetWidth + (parseFloat(getComputedStyle(lbl!).columnGap) || 0) : 0;
@@ -20,6 +23,7 @@ export function useHeadFit(head: RefObject<HTMLElement | null>, key: string): He
         buttons: [...el.querySelectorAll<HTMLElement>(":scope > button")].filter((b) => b !== lbl).map((b) => b.offsetWidth),
         label: lbl ? lbl.offsetWidth + (off ? tW : 0) : 0,
       });
+      el.classList.remove("head-measuring");
       setStep((p) => (p === next ? p : next));
     };
     fit();
