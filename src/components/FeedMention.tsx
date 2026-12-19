@@ -4,7 +4,8 @@
 // sanitized and set with dangerouslySetInnerHTML, so the chip's mark lives outside it, as the contact mentions' marks
 // do (MentionMark.tsx): a host is placed in each link after every render and a portal draws into it. The core says
 // what each mention is (`api.feedRefs`, one request per message for all its chips; it caches the answers and tells
-// us with `feed_refs` when one changes, so this file keeps no cache). The token stays the link's text, out of sight
+// us with `feed_refs` when one changes, so this file keeps no cache). A feed of the list shows the list's name and
+// picture instead (`heldFeedRef`): the core keeps its answer, the list follows renames and pictures. The token stays the link's text, out of sight
 // (.otok), so a copied selection is the mention as written; the name and the letters are drawn by CSS.
 //
 // A click opens the feed INSPECTED (B1's `openFeed`: it joins the list as inspected and is never subscribed), then
@@ -13,11 +14,11 @@
 import { useEffect, useLayoutEffect, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { api, type FeedRef } from "../api";
-import { feedChipView, feedOpenFailText, feedToastText, parseFeedToken } from "../lib/feedRefs";
+import { feedChipView, feedOpenFailText, feedToastText, heldFeedRef, parseFeedToken } from "../lib/feedRefs";
 import { initials } from "../lib/format";
 import type { MenuEntry } from "../lib/ctxmenu";
 import { useFeedPicture } from "../lib/pictures";
-import { useSnap } from "../lib/store";
+import { useFeeds, useSnap } from "../lib/store";
 import { errText } from "../lib/native";
 import { copyMentionEntry } from "./ChatList";
 
@@ -42,8 +43,11 @@ export const feedMentionListeners = (): number => refsSubs.size;
 
 /** The chip's mark: the small hexagon (picture, else letters) or, when it can't open, the grey dot; then the name. It
  *  also sets what the link itself says and does. */
-function FeedChip({ anchor, token, answer }: { anchor: HTMLElement; token: string; answer: FeedRef | undefined }) {
+function FeedChip({ anchor, token, answer: core }: { anchor: HTMLElement; token: string; answer: FeedRef | undefined }) {
   const hubs = useSnap().state?.hubs;
+  // a feed of the list: its name and picture as the list holds them now (the row's and the header's source)
+  const feeds = useFeeds();
+  const answer = heldFeedRef(core, core?.key ? feeds.find((f) => f.key === core.key) : undefined);
   const t = parseFeedToken(token);
   const view = t ? feedChipView(t, answer, (url) => hubs?.find((h) => h.url === url)?.name || url || "") : null;
   const src = useFeedPicture(view?.open ? view.key : null, view?.open ? answer?.picture ?? null : null);
