@@ -3,7 +3,7 @@ import { FileBackgroundBanner } from "./Banners";
 // dividers, grouped bubbles) and the composer. On desktop, files dropped on
 // it are attached.
 import { useHeadFit } from "../lib/useHeadFit";
-import { gone, useLineParts } from "../lib/useLineParts";
+import { gone, gone1, useKindPart, useLineParts } from "../lib/useLineParts";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, type Message, type SetupState } from "../api";
 import { shownText } from "../lib/translation";
@@ -543,6 +543,10 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onOpenFeed, onL
   const viaLabel = routed ? routeLabel(route, hubs) : via ? "via " + via.name : "";
   const line = useRef<HTMLDivElement>(null);
   const parts = useLineParts(line, peer + "|" + (routed || "") + "|" + (via?.name || ""));
+  // in a thread header the kind chip (and the thread's status with it) gives way before the thread chip (the lead's
+  // round 4: the thread's name says which conversation is open)
+  const row = useRef<HTMLDivElement>(null);
+  const kindOn = useKindPart(row, peer + "|" + (threadName || "") + "|" + name);
   // the header's steps when its row is short (lib/headfit.ts, as the feed header's; the user 2026-12-19 "Fix both the
   // same way"): the name and status line truncate, then the avatar hides; it has no labelled button, so it stops there
   const headEl = useRef<HTMLDivElement>(null);
@@ -902,9 +906,9 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onOpenFeed, onL
       <div className="conv-head" ref={headEl}>
         <span className={"conv-av" + (headStep >= 1 ? " head-off" : "")} onClick={onContact} onContextMenu={headMenu} title="Contact info"><PeerAvatar address={contact} c={c} hubs={hubs} size={40} dm thread={threadInfo} /></span>
         <div className="who" onClick={onContact} onContextMenu={headMenu} title="Contact info">
-          <div className="n1"><span className="name">{name}</span>{c ? <KindChip kind={kind} /> : null}
+          <div className="n1" ref={row}><span className="name">{name}</span>{c ? <KindChip kind={kind} extra={gone1(kindOn)} /> : null}
             {threadChip}
-            {tstatus ? <span className={"crow-tstat " + tstatus.kind}>{tstatus.text}</span> : null}</div>
+            {tstatus ? <span className={"crow-tstat " + tstatus.kind + gone1(kindOn)}>{tstatus.text}</span> : null}</div>
           <div className="n2" ref={line}>
             <PresText c={c} hubs={hubs} dm thread={threadInfo} />
             <span className={"sep" + gone(parts.addr)} />

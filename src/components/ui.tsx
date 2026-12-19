@@ -128,12 +128,12 @@ export function PresText({ c, hubs, dm = false, thread }: { c: Contact | undefin
 
 /** `open`: the chip is a button that does it (Contact info: a local Orgtree
  *  org's badge opens it in Orgtree), with that tooltip and spoken label. */
-export function KindChip({ kind, short, open }: { kind: Kind; short?: boolean; open?: { title: string; label: string; onOpen: () => void } }) {
+export function KindChip({ kind, short, open, extra }: { kind: Kind; short?: boolean; open?: { title: string; label: string; onOpen: () => void }; extra?: string }) {
   const k = kindInfo(kind);
   const text = short ? k.short : k.label;
   const body = <><Icon name={k.icon} />{text}</>;
   if (open) return <button type="button" className={"chip chip-open " + k.cls} title={open.title} aria-label={open.label} onClick={open.onOpen}>{body}</button>;
-  return <span className={"chip " + k.cls} title={k.full !== text ? k.full : undefined}>{body}</span>;
+  return <span className={"chip " + k.cls + (extra ?? "")} title={k.full !== text ? k.full : undefined}>{body}</span>;
 }
 
 /** The small kind glyph after a name (bare people get none; subtypes and non-person kinds show their icon). */

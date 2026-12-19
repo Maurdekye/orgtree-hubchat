@@ -28,3 +28,33 @@ export function useLineParts(line: RefObject<HTMLDivElement | null>, key: string
   }, [line, key]);
   return parts;
 }
+
+/** A thread header's name row: the kind chip gives way before the thread chip (the lead's round 4, 2026-12-19). It is
+ *  off when the name at its full width, the kind chip and the thread chip's floor (its flex-basis: its mark and about
+ *  six characters with the ellipsis) don't fit the row together; the thread's status goes with it. The rest gives way
+ *  by the row's wrap (desktop.css). A part that is off stays measurable (`.n1-off`), and nothing measured depends on
+ *  what shows, so the answer follows the width alone. A row without a thread chip keeps its kind chip. */
+export const gone1 = (on: boolean) => (on ? "" : " n1-off");
+export function useKindPart(row: RefObject<HTMLDivElement | null>, key: string) {
+  const [on, setOn] = useState(true);
+  useLayoutEffect(() => {
+    const el = row.current; if (!el) return;
+    const fit = () => {
+      const t = el.querySelector<HTMLElement>(":scope > .tname"), k = el.querySelector<HTMLElement>(":scope > .chip"), n = el.querySelector<HTMLElement>(":scope > .name");
+      let next = true;
+      if (t && k && n) {
+        const cs = getComputedStyle(el), gap = parseFloat(cs.columnGap) || 0;
+        const room = el.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
+        const floor = Math.min(parseFloat(getComputedStyle(t).flexBasis) || 90, t.scrollWidth);
+        next = n.scrollWidth + gap + k.offsetWidth + gap + floor <= room + 0.5;
+      }
+      setOn((p) => (p === next ? p : next));
+    };
+    fit();
+    if (!window.ResizeObserver) return;
+    const ro = new ResizeObserver(fit);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [row, key]);
+  return on;
+}
