@@ -210,7 +210,7 @@ async function run() {
       check("thread header at " + w + " px: the kind chip shows, and the row is as high as its line plus its padding (nothing wrapped)", out.kind === "in" && !!out.box && !out.box.wrapped && Math.abs(out.box.h - out.box.line - out.box.pad) <= 0.5, out);
     }
     if (want === "kindoff") check("thread header at " + w + " px: the kind chip has given way and the thread chip shows (the thread's name before the kind)", out.width === w && !!t && t.state === "in" && out.kind === "off" && out.tstat !== "in", out);
-    if (want === "gone") check("thread header at " + w + " px: the name and the thread chip's floor don't fit: the thread chip has left whole after the kind chip, the name whole or alone with its ellipsis", out.width === w && !!t && t.state === "out" && out.kind === "off" && out.nameFirst, out);
+    if (want === "gone") check("thread header at " + w + " px: the name and the thread chip's floor don't fit: the thread chip has left whole after the kind chip, the name whole or alone with its ellipsis", out.width === w && !!t && (t.state === "out" || t.state === "hidden") && out.kind === "off" && out.nameFirst, out);
     check(what + " header at " + w + " px with the info panel open: the name comes first (whole, or alone in its row and ending in an ellipsis)", out.width === w && out.nameFirst, out);
     check(what + " header at " + w + " px: no chip, slug or dot is partly inside its row, and no dot ends the status line", out.width === w && out.whole, out);
     return out;
@@ -249,6 +249,44 @@ async function run() {
     }
     const out = { width: window.innerWidth, focused: !!chip && document.activeElement === chip, focusVisible: !!chip?.matches(":focus-visible"), ring, cuts };
     check("thread header at " + w + " px: the thread chip with keyboard focus (:focus-visible, forced over CDP) shows its focus ring whole", out.width === w && out.focused && ring > 0 && cuts.length === 0, out);
+    return out;
+  };
+  // every focusable element of a header, focused in turn as Tab would (focus() scrolls it into view as Tab does): none
+  // may be out of sight, and no row may scroll for it (a part that gave way can't take focus; the lead's follow-up to
+  // round 4, 2026-12-19)
+  const headTab = async (what: "thread", w: number) => {
+    if (platform === "android") return { skipped: "android" };
+    await openThread(); await settle();
+    const h = document.querySelector<HTMLElement>("section.conv .conv-head");
+    const n1 = h?.querySelector<HTMLElement>(".who .n1"), name = n1?.querySelector<HTMLElement>(":scope > .name");
+    const at = (el: Element | null | undefined) => { const b = el?.getBoundingClientRect(); return b ? { l: +b.left.toFixed(1), t: +b.top.toFixed(1), w: +b.width.toFixed(1) } : null; };
+    const before = at(name);
+    const sight = (el: HTMLElement) => {
+      if (getComputedStyle(el).visibility === "hidden") return false;
+      const b = el.getBoundingClientRect();
+      if (b.width === 0 || b.height === 0) return false;
+      for (let a = el.parentElement; a && a.tagName !== "SECTION"; a = a.parentElement) {
+        const st = getComputedStyle(a);
+        if (st.overflowX === "visible" && st.overflowY === "visible") continue;
+        const r = a.getBoundingClientRect();
+        if (b.left < r.left - 0.5 || b.right > r.right + 0.5 || b.top < r.top - 0.5 || b.bottom > r.bottom + 0.5) return false;
+      }
+      return true;
+    };
+    const all = [...(h?.querySelectorAll<HTMLElement>("button, a[href], input, select, textarea, [tabindex]") ?? [])].filter((el) => el.tabIndex >= 0 && !(el as HTMLButtonElement).disabled);
+    // in sight where it is before the focus moves there, and where it is once the focus is on it
+    const walk = all.map((el) => {
+      const was = sight(el);
+      el.focus();
+      const took = document.activeElement === el;
+      return { el: (el.getAttribute("class") ?? el.tagName) + " " + (el.getAttribute("aria-label") ?? ""), took, was, sight: took ? sight(el) : null };
+    });
+    await settle();
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    const out = { width: window.innerWidth, walk, scroll: n1 ? { top: n1.scrollTop, left: n1.scrollLeft } : null, before, after: at(name), row: rowNow().row };
+    check(what + " header at " + w + " px: moving the focus through the header never lands on an element out of sight", out.width === w && walk.length > 0 && walk.every((x) => !x.took || (x.was && x.sight)), out);
+    const same = !!before && !!out.after && Math.abs(before.l - out.after.l) <= 0.5 && Math.abs(before.t - out.after.t) <= 0.5;
+    check(what + " header at " + w + " px: after the focus went through the header its name row hasn't scrolled and the name is where it was", out.width === w && !!out.scroll && out.scroll.top === 0 && out.scroll.left === 0 && same, out);
     return out;
   };
   const headerFits = async (slug: string, what: string) => {
@@ -1164,6 +1202,7 @@ async function run() {
     "head-row-thread-gone": async () => headRow("thread", W_THREAD_GONE, "gone"),
     "head-row-thread-focus": async () => threadFocus(W_THREAD_FITS),
     "head-row-thread-focus-check": async () => threadFocusCheck(W_THREAD_FITS),
+    "head-row-thread-tab": async () => headTab("thread", W_THREAD_GONE),
     "header-pending": async () => {
       // K65: a feed that isn't created yet has Copy mention and info only (nothing to fetch or to remove); on Android its
       // ⋮ menu has Feed info and Copy mention
