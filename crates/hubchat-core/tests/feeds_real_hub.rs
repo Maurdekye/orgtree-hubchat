@@ -991,7 +991,7 @@ async fn k66_an_open_inspected_feed_follows_the_real_hub() {
     let marked = until!("B's row shows the post it was shown", 15, async {
         b.feed_row(&key).await.filter(|r| r["last"]["post_id"] == p3_id)
     }, async { format!("{:?}", b.feed_row(&key).await) });
-    assert_ne!(marked["sort_at"], b_row["sort_at"], "and takes that time: {marked}");
+    assert_eq!(marked["sort_at"], p3["at"], "and takes its post's time, not the hub's visit (K67): {marked}");
     assert_eq!(in_b("Third build is green").await.unwrap()["unread"], false);
 
     // the hub stops and starts again: what A posts after reaches B's open window

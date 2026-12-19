@@ -123,7 +123,7 @@ test("a feed row: name or #slug, the last post as \"sender: text\", the time; an
   assert.deepEqual(sub, { name: "Shop app", sender: "Bob", text: "Receipts done", muted: false, time: at(52), state: "subscribed", quiet: false });
   assert.equal(feedRowView(feed("release-notes", { last: last({ from: "docs.x.123456" }), sort_at: at(5) }), name).name, "#release-notes");
   assert.equal(feedRowView(feed("release-notes", { last: last({ from: "docs.x.123456" }), sort_at: at(5) }), name).sender, "docs.x.123456", "a sender the directory doesn't name shows its address");
-  // inspected: the time you last read it, not the post's
+  // the row shows its sort time (`sort_at`, the core's: the row's post's time, K67, else the visit)
   const insp = feedRowView(feed("release-notes", { state: "inspecting", sort_at: at(30), last: last({ at: at(5) }) }), name);
   assert.equal(insp.time, at(30));
   assert.equal(insp.state, "inspecting");

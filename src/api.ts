@@ -643,8 +643,9 @@ export interface Feed {
   listed: boolean;
   /** Unread posts: SUBSCRIBED feeds only, always 0 while inspecting. Exact however many (design 5.3). */
   unread: number;
-  /** Sort time. Subscribed: its newest post. Inspecting: when you last opened and read it (the visit time, also for a
-   *  feed opened just now with no post). `pending_create`: the queue time of its newest waiting post (queued, sending
+  /** Sort time: the time of the row's post, `last.at` (subscribed: its newest post; inspecting: the last post you
+   *  were shown), so an open, a visit or a name or picture refresh moves no row (user 2026-12-19, K67). With no such
+   *  post on this device, the visit time (also for a feed opened just now with no post). `pending_create`: the queue time of its newest waiting post (queued, sending
    *  or failed), null with none (K60). Null: never. */
   sort_at: string | null;
   /** Subscribed: the newest post. Inspecting: the last post you saw, as you left it. Null: none on this device (a

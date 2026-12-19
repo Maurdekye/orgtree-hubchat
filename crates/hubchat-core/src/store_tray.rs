@@ -22,7 +22,8 @@ pub struct RecentFeed {
     /// under `references_only`. The tray or taskbar dot counts this; the row
     /// keeps `unread` (K56 point 2).
     pub alerting: u64,
-    /// `Feed::sort_at`: a subscribed feed's newest post, an inspected one's last visit.
+    /// `Feed::sort_at`: the time of the row's post (a subscribed feed's newest, an inspected one's last shown;
+    /// the visit while none is cached, K67).
     pub at: Option<String>,
 }
 
