@@ -459,6 +459,9 @@ impl Engine {
                 }
                 self.host.event(Event::Feeds);
                 if mark {
+                    // the window hears of the taken post now, not after the
+                    // mark's round trip (a first post keeps Feeds, then Feed)
+                    self.host.event(Event::Feed { key: key.to_owned(), full: false });
                     self.mark_own_post(&out.hub_id, &out.slug).await;
                 }
                 Ok(Settled::Done)
