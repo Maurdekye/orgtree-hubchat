@@ -19,7 +19,7 @@ import { feedCopyLinkEntry, feedCopyMentionEntry, feedRemoveEntry } from "./Chat
 import { ContactFile } from "./ContactFile";
 import { ContactRow } from "./Directory";
 import { unlisted } from "./ForwardTo";
-import { PictureModal } from "./ThreadPictureModal";
+import { PictureEditor } from "./PictureEditor";
 import { FeedAvatar, usePlatform, useWeb } from "./ui";
 
 /** "Changed by <name> · <when>" under the name or the picture; nothing when it was never set. */
@@ -78,14 +78,17 @@ export function FeedInfo({ feedKey: key, onClose, onContactInfo, onShowPost }: {
   }, [files.page, f?.hub]);
 
   const picSrc = useFeedPicture(f?.key ?? null, f?.picture);
-  const [picOpen, setPicOpen] = useState(false);
-  useEffect(() => { setPicOpen(false); }, [key, owner]);
-  // the display name's Change: in place, saved through the core (anyone who can post may set or clear it, design 4.1)
-  const [editing, setEditing] = useState<string | null>(null);
-  const saveName = () => {
-    if (editing === null) return;
-    const v = editing.trim();
-    api.feedSetName(key, v ? v : null).then(() => setEditing(null), (e) => toast(errText(e)));
+  // the display name as your own profile's (the user 2026-12-19): the Display name field and a Save that is on once it
+  // changed, saved through the core (anyone who can post may set or clear it, design 4.1; empty clears it)
+  const [nameV, setNameV] = useState(f?.name ?? "");
+  const [nameBusy, setNameBusy] = useState(false);
+  useEffect(() => { setNameV(f?.name ?? ""); }, [key, owner, f?.name]);
+  const saveName = async () => {
+    const v = nameV.trim();
+    setNameBusy(true);
+    try { await api.feedSetName(key, v ? v : null); toast("Feed name saved"); }
+    catch (e) { toast("Couldn't save: " + errText(e)); }
+    finally { setNameBusy(false); }
   };
 
   if (!f) return null;
@@ -103,38 +106,51 @@ export function FeedInfo({ feedKey: key, onClose, onContactInfo, onShowPost }: {
     ...(feedMenuShape(f, false).includes("remove") ? [{ a: feedRemoveEntry(f), bad: true }] : [])];
   const note = (text: ReactNode) => <div className="dim" role="status" style={{ fontSize: 13 }}>{text}</div>;
 
+  const nameDirty = nameV.trim() !== (f.name ?? "");
   const nameSec = (
     <div className="info-sec feed-name">
-      <h4 aria-level={2}>Name</h4>
-      {editing !== null ? (
-        <div className="addrbox">
-          <input className="feed-name-in" value={editing} maxLength={48} autoFocus aria-label="Display name" placeholder={"#" + f.slug}
-            onChange={(e) => setEditing(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") saveName(); if (e.key === "Escape") setEditing(null); }} />
-          <button className="link" onClick={saveName}>Save</button>
-        </div>
-      ) : (
-        <div className="addrbox"><span>{f.name ?? "#" + f.slug}</span>{canEdit ? <button className="link" onClick={() => setEditing(f.name ?? "")}>Change</button> : null}</div>
-      )}
-      {nameLine ? <div className="help">{nameLine}</div> : null}
+      <div className="field">
+        <label htmlFor="fi-name">Display name</label>
+        <label className="input"><input id="fi-name" aria-label="Display name" value={nameV} maxLength={48} placeholder={"#" + f.slug} disabled={!canEdit} onChange={(e) => setNameV(e.target.value)} /></label>
+        {nameLine ? <div className="help">{nameLine}</div> : null}
+        <div className="help">Up to 48 characters.</div>
+      </div>
+      <button className="btn primary" disabled={!canEdit || !nameDirty || nameBusy} onClick={() => void saveName()}>{nameBusy ? "Saving…" : "Save"}</button>
     </div>
   );
-  const picSec = (
-    <div className="info-sec feed-picture">
-      <h4 aria-level={2}>Picture</h4>
-      <div className="feed-pic-row"><FeedAvatar name={f.name} slug={f.slug} size={48} src={picSrc} />{f.picture?.sha256 ? null : <span className="dim">None</span>}<span className="sp" />{canEdit ? <button className="link" onClick={() => setPicOpen(true)}>Change</button> : null}</div>
-      {picLine ? <div className="help">{picLine}</div> : null}
+  // the picture as your own profile's: the picture button (its pencil, a corner Remove) and the picture field under the
+  // hero (PictureEditor), through the core. What a feed can't take is said when the picture is pressed
+  const picOff = f.unavailable ?? (f.gone ? "This feed was removed by the hub's operator." : f.pending_create ? "Send the first post to create this feed, then change it." : null);
+  const picEdit = (size: number, hero: (avatar: ReactNode) => ReactNode) => (
+    <div className="feed-pic-edit">
+      <PictureEditor owner={owner + "/" + key} hasPicture={!!f.picture?.sha256} noun="feed" off={picOff}
+        help={"Static PNG, JPEG or WebP · up to 5 MiB and 16 megapixels. Everyone on " + hub + " can see it."}
+        store={async (data, crop) => {
+          const rec = await api.feedSetPicture(key, data, crop);
+          seedFeedPicture(owner, key, rec);
+          toast(data === null ? "Feed picture removed" : "Feed picture saved");
+        }}
+        trigger={(choose, busy, remove) => hero(
+          <span className="profile-picture-controls"><button type="button" className="profile-picture-button" aria-label="Change feed picture"
+            title="Change feed picture" disabled={busy} onClick={choose}>
+            <FeedAvatar name={f.name} slug={f.slug} size={size} src={picSrc} />
+            <span className="profile-picture-pencil" aria-hidden="true"><Icon name="edit" /></span>
+          </button>{f.picture?.sha256 ? <button type="button" className="profile-picture-remove" aria-label="Remove feed picture"
+            title="Remove feed picture" disabled={busy} onClick={remove}><Icon name="close" /></button> : null}</span>)} />
     </div>
   );
   const body = (
     <>
-      <div className="info-hero">
-        <FeedAvatar name={f.name} slug={f.slug} size={96} src={picSrc} />
-        <div className="name">{feedTitle(f)}</div>
-        {f.name ? <div className="slug">#{f.slug}</div> : null}
-        <span className="chip k-feed">Feed</span>
-      </div>
+      {picEdit(96, (avatar) => (
+        <div className="info-hero">
+          {avatar}
+          <div className="name">{feedTitle(f)}</div>
+          {f.name ? <div className="slug">#{f.slug}</div> : null}
+          <span className="chip k-feed">Feed</span>
+          {picLine ? <div className="help">{picLine}</div> : null}
+        </div>
+      ))}
       {nameSec}
-      {picSec}
       <div className="info-sec"><h4 aria-level={2}>Id</h4><div className="addrbox"><span className="mono">#{f.slug}</span></div></div>
       <div className="info-sec">
         <h4 aria-level={2}>Hub</h4>
@@ -165,22 +181,9 @@ export function FeedInfo({ feedKey: key, onClose, onContactInfo, onShowPost }: {
     </>
   );
 
-  // the picture's Change: the thread picture's editor (a file, its square crop, Remove), through the core
-  const picModal = picOpen ? (
-    <PictureModal resetKey={owner + "/" + key} kind="feed" name={feedTitle(f)} mark={<FeedAvatar name={f.name} slug={f.slug} size={72} src={picSrc} />}
-      hasPic={!!f.picture?.sha256} help={"Static PNG, JPEG or WebP · up to 5 MiB and 16 megapixels. Everyone on " + hub + " can see it."}
-      off={f.unavailable ?? (f.gone ? "This feed was removed by the hub's operator." : f.pending_create ? "Send the first post to create this feed, then change it." : null)} onClose={() => setPicOpen(false)}
-      store={async (data, crop) => {
-        const rec = await api.feedSetPicture(key, data, crop);
-        seedFeedPicture(owner, key, rec);
-        return data === null ? "Feed picture removed" : "Feed picture saved";
-      }} />
-  ) : null;
-
   if (platform === "android") {
     return (
       <>
-        {picModal}
         <div className="appbar flat"><button className="icon-btn" onClick={onClose} aria-label="Back"><Icon name="back" /></button><div className="title">Feed info</div></div>
         <div className="scr-body feed-info">{body}</div>
       </>
@@ -190,7 +193,6 @@ export function FeedInfo({ feedKey: key, onClose, onContactInfo, onShowPost }: {
     <aside className="info feed-info" aria-label="Feed info">
       <div className="info-head"><span>Feed info</span><button className="icon-btn" onClick={onClose} title="Close" aria-label="Close"><Icon name="close" /></button></div>
       <div className="info-body scroll">{body}</div>
-      {picModal}
     </aside>
   );
 }
