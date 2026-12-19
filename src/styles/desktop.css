@@ -490,11 +490,11 @@
 .fsep { width: 1px; height: 18px; background: var(--line); margin: 0 6px; }
 .flabel { font-size: 12px; color: var(--dim); margin-right: 2px; }
 .fchip.hubf { font-family: var(--mono); font-size: 12px; }
-/* the chips take what they need, up to 45% of the row (two chips at most, HubChips.tsx), and give way first: the name's
-   column keeps 40% of the row, also in the 352 px Feed info panel, and a long hub name ends in an ellipsis. A folded row
-   keeps "+N" on its chip's line. */
+/* the chips take what they need, up to 45% of the row (two chips at most, HubChips.tsx); the name's column keeps a
+   quarter of the row and ends in an ellipsis, so in the 352 px Feed info panel a folded row's first chip still shows
+   about six characters of its hub (the lead 2026-12-19 m74478cccbc6a). A folded row keeps "+N" on its chip's line. */
 .dir-row .via { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; flex: 0 1 auto; min-width: 0; max-width: 45%; }
-.dir-row .t { min-width: 40%; }
+.dir-row .t { min-width: 25%; }
 .dir-row .via:has(.chip.hubchip.more) { flex-wrap: nowrap; }
 .dir-row .via .chip.hubchip.more { flex: none; }
 .chip.hubchip.stale { opacity: .55; border-style: dashed; }

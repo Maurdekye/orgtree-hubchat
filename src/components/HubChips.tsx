@@ -4,10 +4,11 @@
 // bottom sheet (HubPicker's HubSheet). A click, tap or key on "+N" never reaches the row (it would open the chat, or
 // toggle a Forward to pick). Both are portalled to the body, as CtxMenu and EmojiPicker are; React still bubbles their
 // events to the row, so each stops them.
-import { useEffect, useRef, useState, type SyntheticEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type SyntheticEvent } from "react";
 import { createPortal } from "react-dom";
 import type { HubStatus } from "../api";
 import { hubChips, type ChipHub } from "../lib/hubchips";
+import { useBackCloses } from "./HubHelp";
 import { usePlatform } from "./ui";
 
 const chipTitle = (h: ChipHub) => "Reachable through " + h.name + (h.connected ? "" : " (not connected)");
@@ -34,6 +35,7 @@ export function HubChips({ urls, hubs }: { urls: readonly string[]; hubs: readon
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState({ x: 0, y: 0 });
   const btn = useRef<HTMLButtonElement>(null);
+  const popRef = useRef<HTMLDivElement>(null);
   const all = [...shown, ...more];
   const android = platform === "android";
 
@@ -42,6 +44,16 @@ export function HubChips({ urls, hubs }: { urls: readonly string[]; hubs: readon
     if (r) setPos({ x: Math.max(8, Math.min(r.left, window.innerWidth - 328)), y: r.bottom + 6 });
     setOpen(true);
   };
+  // the list opens below "+N"; when that would leave the window (a row near its bottom) it opens above
+  useLayoutEffect(() => {
+    if (!open || android) return;
+    const r = btn.current?.getBoundingClientRect(), p = popRef.current?.getBoundingClientRect();
+    if (!r || !p || p.bottom <= window.innerHeight - 8) return;
+    const y = Math.max(8, r.top - 6 - p.height);
+    if (y !== pos.y) setPos({ x: pos.x, y });
+  }, [open, android, pos]);
+  // Android's Back closes the sheet, as the app's other sheets do
+  useBackCloses(open && android, () => setOpen(false));
   useEffect(() => {
     if (!open) return;
     const key = (e: KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); setOpen(false); } };
@@ -73,7 +85,7 @@ export function HubChips({ urls, hubs }: { urls: readonly string[]; hubs: readon
           </div>
         </>
       ) : (
-        <div className="pop hubpop hubs-pop" role="tooltip" style={{ left: pos.x, top: pos.y }} onClick={stop}>
+        <div ref={popRef} className="pop hubpop hubs-pop" role="tooltip" style={{ left: pos.x, top: pos.y }} onClick={stop}>
           <div className="pop-h">Reachable through</div>
           <HubList all={all} />
         </div>
