@@ -114,7 +114,7 @@ export const FEED_SUBSCRIBE_PENDING = "Send the first post to create this feed, 
  *  The hub's reason, then gone, then a feed that isn't created yet (K61). Only the button: reactions and the box keep
  *  their own rule (a pending feed keeps its composer). */
 export function feedSubscribeWhy(f: { unavailable?: string | null; gone?: boolean; pending_create?: boolean }, hub: string): string | null {
-  return f.unavailable ?? (f.gone ? "This feed was removed from " + hub + "." : null);
+  return f.unavailable ?? (f.gone ? "This feed was removed from " + hub + "." : f.pending_create ? FEED_SUBSCRIBE_PENDING : null);
 }
 export const feedPlaceholder = (slug: string, hub: string): string => `Message #${slug}. Everyone on ${hub} can read it.`;
 export const feedFilesNote = (hub: string): string => `Everyone on ${hub} can open files you post here.`;

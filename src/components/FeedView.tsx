@@ -19,7 +19,7 @@ import { useFeedRow, useFeedTimeline, useSnap } from "../lib/store";
 import { useFollowBottom } from "../lib/usefollowbottom";
 import { nextReactionOp } from "../lib/reactions";
 import { recordRecentEmoji } from "../lib/emojiPicker";
-import { feedRows, feedStatusLine, feedTitle, dividerText, fillAction, sinceText, SKIPPED_TEXT, subscribedMenu, subscribedPick, topAction, upJump } from "../lib/feedview";
+import { feedRows, feedStatusLine, feedSubscribeWhy, feedTitle, dividerText, fillAction, sinceText, SKIPPED_TEXT, subscribedMenu, subscribedPick, topAction, upJump } from "../lib/feedview";
 import { postsById } from "../lib/feedpost";
 import { useFeedPicture } from "../lib/pictures";
 import { postsOnScreen } from "../lib/attops";
@@ -349,9 +349,11 @@ export function FeedView({ feedKey: key, reading, onBack, onLeave, onOpenAddr, o
     })));
   };
   const why = f?.unavailable ?? (f?.gone ? "This feed was removed from " + hubLabel + "." : null);
+  // the button's own reason (K61): `why` and a pending feed's Subscribe, which is off until its first post; the box keeps `why`
+  const subWhy = f ? feedSubscribeWhy(f, hubLabel) : null;
   const subBtn = !f ? null : subscribed
-    ? <button className="btn feed-sub on" onClick={subMenu} disabled={!canAct} title={why ?? undefined} aria-haspopup="menu"><Icon name="check" />Subscribed</button>
-    : <button className="btn primary feed-sub" onClick={subscribe} disabled={!canAct} title={why ?? undefined}><Icon name="bell" />Subscribe</button>;
+    ? <button className="btn feed-sub on" onClick={subMenu} disabled={!!subWhy} title={subWhy ?? undefined} aria-haspopup="menu"><Icon name="check" />Subscribed</button>
+    : <button className="btn primary feed-sub" onClick={subscribe} disabled={!!subWhy} title={subWhy ?? undefined}><Icon name="bell" />Subscribe</button>;
   const status = f ? feedStatusLine(f.state, f.references_only === true) : "";
   const avatar = <FeedAvatar name={f?.name ?? null} slug={f?.slug ?? ""} size={40} src={picSrc} />;
   const replies = replyTo && msgs.get(replyTo) ? [msgs.get(replyTo)!] : NO_MSGS;
