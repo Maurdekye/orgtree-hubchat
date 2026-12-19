@@ -101,6 +101,9 @@
 /* A part of the status line that gives way (useLineParts): out of the line, still measured */
 .conv-head .n2 { position: relative; }
 .conv-head .n2 .n2-off, .conv-head .n2 .sep.n2-off + .hubchip { position: absolute; left: 0; top: 0; visibility: hidden; pointer-events: none; }
+/* a header's parts that gave way (lib/headfit.ts): out of the row, still measurable */
+.conv-head { position: relative; }
+.conv-head .head-off { position: absolute; left: 0; top: 0; visibility: hidden; pointer-events: none; }
 .conv-head .sep { width: 3px; height: 3px; border-radius: 50%; background: var(--faint); flex: none; }
 .tl-wrap { flex: 1; min-height: 0; position: relative; }
 .timeline { position: absolute; inset: 0; padding: 6px 28px 18px; }

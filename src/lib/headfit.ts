@@ -14,6 +14,10 @@ export type HeadFit = 0 | 1 | 2;
 /** The step a row of `room` px takes, from the widths it has: `pad` its padding, `gap` its column gap, `avatar` the
  *  avatar's width, `buttons` the icon buttons' widths, `label` the labelled button's full width (0 when it has none). The name is the row's one other item. */
 export function headFit(o: { room: number; pad: number; gap: number; avatar: number; buttons: number[]; label: number }): HeadFit {
-  void o;
-  return 0;
+  const items = o.buttons.length + (o.label ? 1 : 0);
+  const fixed = o.pad + NAME_MIN + o.buttons.reduce((w, b) => w + b, 0) + items * o.gap;
+  const need = (av: boolean, lbl: number) => fixed + (av ? o.avatar + o.gap : 0) + lbl;
+  if (o.room >= need(true, o.label)) return 0;
+  if (o.room >= need(false, o.label) || !o.label) return 1;
+  return 2;
 }

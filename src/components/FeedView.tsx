@@ -16,6 +16,7 @@ import { toast } from "../lib/toast";
 import { openMenu } from "../lib/ctxmenu";
 import { displayName, hubName, kindOf } from "../lib/peers";
 import { onFeedChange, onHubChange, useFeedRow, useFeedTimeline, useSnap } from "../lib/store";
+import { useHeadFit } from "../lib/useHeadFit";
 import { tellFeedViewing, useDocumentVisible } from "../lib/visibility";
 import { refetchFeed } from "../lib/refetch";
 import { useFollowBottom } from "../lib/usefollowbottom";
@@ -384,9 +385,17 @@ export function FeedView({ feedKey: key, reading, onBack, onLeave, onOpenAddr, o
   const why = f?.unavailable ?? (f?.gone ? "This feed was removed from " + hubLabel + "." : null);
   // the button's own reason (K61): `why` and a pending feed's Subscribe, which is off until its first post; the box keeps `why`
   const subWhy = f ? feedSubscribeWhy(f, hubLabel) : null;
+  // the header makes room in steps when its column is short (lib/headfit.ts, shared with the chat header): the name and
+  // status line truncate, then the avatar hides, then Subscribe / Subscribed (its labelled button) shows only its icon
+  const head = useRef<HTMLDivElement>(null);
+  const fit = useHeadFit(head, key + "/" + (subscribed ? 1 : 0) + "/" + (f ? feedHeaderShape(f).join() : "-"));
+  const subLabel = subscribed ? "Subscribed" : "Subscribe";
+  const subIconOnly = fit >= 2;
+  const subAttrs = { disabled: !!subWhy, title: subWhy ?? (subIconOnly ? subLabel : undefined), "aria-label": subIconOnly ? subLabel : undefined };
+  const subText = <span className={"feed-sub-label head-lbl-t" + (subIconOnly ? " head-off" : "")}>{subLabel}</span>;
   const subBtn = !f ? null : subscribed
-    ? <button className="btn feed-sub on" onClick={subMenu} disabled={!!subWhy} title={subWhy ?? undefined} aria-haspopup="menu"><Icon name="check" />Subscribed</button>
-    : <button className="btn primary feed-sub" onClick={subscribe} disabled={!!subWhy} title={subWhy ?? undefined}><Icon name="bell" />Subscribe</button>;
+    ? <button className="btn feed-sub head-lbl on" onClick={subMenu} {...subAttrs} aria-haspopup="menu"><Icon name="check" />{subText}</button>
+    : <button className="btn primary feed-sub head-lbl" onClick={subscribe} {...subAttrs}><Icon name="bell" />{subText}</button>;
   const status = f ? feedStatusLine(f.state, f.references_only === true) : "";
   const avatar = <FeedAvatar name={f?.name ?? null} slug={f?.slug ?? ""} size={40} src={picSrc} />;
   const replies = replyTo && msgs.get(replyTo) ? [msgs.get(replyTo)!] : NO_MSGS;
@@ -426,8 +435,8 @@ export function FeedView({ feedKey: key, reading, onBack, onLeave, onOpenAddr, o
   }
   return (
     <section className="conv feed-view" role="main" data-feed={key}>
-      <div className="conv-head">
-        <span className="conv-av" onClick={onFeedInfo} title="Feed info">{avatar}</span>
+      <div className="conv-head" ref={head}>
+        <span className={"conv-av" + (fit >= 1 ? " head-off" : "")} onClick={onFeedInfo} title="Feed info">{avatar}</span>
         <div className="who" onClick={onFeedInfo} title="Feed info">
           <div className="n1"><span className="name">{title}</span>{f?.name ? <span className="slug">#{f.slug}</span> : null}<span className="chip k-feed">Feed</span></div>
           <div className="n2"><span className="ptext">{status}</span>{hubLabel ? <><span className="sep" /><span className="chip hubchip" title={"Posts go through hub " + hubLabel}>via {hubLabel}</span></> : null}</div>
