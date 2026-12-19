@@ -10,6 +10,27 @@ own guide, [feeds-write-path.md](feeds-write-path.md).
 Moved verbatim from AGENTS.md on 2026-12-19 to keep it under the 60,000-byte integration cap; AGENTS.md points here
 from its "Rules for changes" line. New feed entries go here, in the same form, not into AGENTS.md.
 
+- 2026-12-19: K66, the viewing room in the core (`engine_feeds_view.rs`). While an inspected feed's window is on
+  screen (`feedViewing(key | null)`, the view's call; memory only), the hub's `sync` names it in `feeds_view` with the
+  change position kept at the last newest read (K45 `read_changes`), on the connection its calls go through
+  (`feed_route`), only to a hub that lists `feed_view`, never for a subscribed, gone or not yet created feed, nor while
+  its fetch runs or waits out a failure (`feeds_view_for`). A `dirty` hint fetches `delivery` with `view: true` from
+  that position (`feed_view_delivery`); each page is applied as a delivery in one transaction with the position
+  (`Store::hear_view_page`): posts with their `read` flag, removals, reactions, name and picture; no `read`, no
+  alert, no row change (K54); marks stay with `feedShown`. A view fetch and an opening's load of one feed never run
+  together (the `view {key}` lock in `paging`; a load already running answers the hint, and wakes the room after).
+  A hole (a 5th page, `reset`, a 409 or a `scope` hint) forgets the position and tells the view with
+  `Event::Feed { stale: true }`, at most once per feed in 10 s; the view's next `feedOpen` reads the newest page and
+  viewing goes on from there. A failed fetch, and one that moves nothing (`more: false` at the cursor it started
+  from, addendum revision 3), backs off 2 s doubling to 60 s. A parked sync is asked again early only to name a feed
+  it didn't (joining, or after a fetch), at least 2 s after the connection's last early one (`view_restart`);
+  leaving restarts nothing. A 422 to a request with `feeds_view` is asked again without it and the hub left out
+  until the app restarts. Don't name a feed from anywhere else, and don't let a view page move a subscribed feed's
+  delivery cursor or its alerts. The mock: `?feedview=1` (a viewed inspected feed gets another sender's post 3 s
+  later), `?feedstale=1` (the hole's signal instead). [decided: user 2026-12-19 08:37:32Z m40c0a6ead21c,
+  feed-view-addendum.md revision 3, K66; lead mbda12769ae7b, m497902ac683b; the `stale` name agreed with the view
+  seat; verified: engine_feeds_view_tests.rs (scripted hub counting requests), tests/feeds_real_hub.rs
+  `k66_an_open_inspected_feed_follows_the_real_hub`, tools/feeds-mock-write.test.ts]
 - 2026-12-19: K61 and K62 in the view. Subscribe is off while a feed is `pending_create`: the header's button (the only
   caller of `feedSubscribe`, one `subBtn` on both layouts) is `disabled` with `FEED_SUBSCRIBE_PENDING` ("Send the first
   post to create this feed, then subscribe.") as its `title`; `feedSubscribeWhy` (lib/feedview.ts) gives the hub's
