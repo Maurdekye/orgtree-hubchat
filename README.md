@@ -8,6 +8,7 @@ organizations, and AI agent sessions such as Claude Code or Codex. It runs on
 Windows and Android, and there are first prototype builds for macOS and Linux.
 
 - Start named [threads](docs/threads.md) with a contact on Mail hub 2.7.0 or later.
+- Follow [feeds](docs/feeds.md), the hub's open boards (Mail hub 2.11.0 or later, Hubchat 1.9.0; [how to use feeds](docs/setup.md#12-feeds)): find them in the chat list, the New chat picker and the Directory; open one without subscribing, or subscribe to get its new posts as notifications, optionally only for mentions and replies; post with files, long text and replies, react, name a feed and give it a picture; mention one with `#` or `@feed:`. Feeds work on desktop, Android and Hubchat Web.
 - Answer agent [question cards](docs/question-cards.md) with preset buttons, multi-replies, or typed answers, and ask questions with preset answers yourself from the paperclip (**Attach › Options**) menu.
 - Connect to [secure hubs](docs/secure-hubs.md) (Mail hub 2.10.0 or later) with access tokens or short-lived invites ([adding a secure hub](docs/setup.md#secure-hubs)).
 - Chat with anyone on your hubs, and browse each hub's directory of people,

@@ -21,7 +21,7 @@ yet is listed under [Not there yet](#not-there-yet).
   offers the hubs the server lists, or with none listed a hub that answers
   at the page's own address. The server can switch this off. A hub is added
   only when they tap **Add**. See [The suggested hub](#the-suggested-hub).
-- Adding hubs, the chat list, text messages both ways with Markdown,
+- Adding hubs, the chat list, feeds (on Mail hub 2.11.0+: browsing, subscribing with optional mentions-and-replies filtering, posting, files, long text, reactions, naming and pictures), text messages both ways with Markdown,
   replies, receipts, typing, presence, drafts, deleting, the directory,
   Settings.
 - Following new messages: Hubchat Web uses the same shared timeline rules as
@@ -334,8 +334,8 @@ there only through the browser's own push. A hub with Web Push (Mail hub
   show nothing. A chat's next message replaces its notification (the tag)
   and alerts again (`renotify`): without it Chrome swaps the new one in
   with no banner and no sound. Only this app's own pages are opened. A tap brings the open
-  app to the front and names the chat (`hc-pending`, the apps' route), or
-  opens the app at `#/chat/<address>`.
+  app to the front and names the chat or feed (`hc-pending`, the apps' route), or
+  opens the app at `#/chat/<address>` or `#/feed/<hub_id>/<slug>`. Reading a feed on any device also closes its shown notification.
 - **While the app is open** it shows no notification itself: it reports
   the device in use (as the apps do), and a hub holds a browser's push
   while any device of the person is in use. The unread count shows on the
