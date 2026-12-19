@@ -46,11 +46,15 @@ export function useKindPart(row: RefObject<HTMLDivElement | null>, key: string) 
       const t = el.querySelector<HTMLElement>(":scope > .tname"), k = el.querySelector<HTMLElement>(":scope > .chip"), n = el.querySelector<HTMLElement>(":scope > .name");
       let kind = true, thread = true;
       if (t && n) {
+        // exact widths, as the browser wraps on them (whole-pixel reads said "fits" up to about 0.8 px after it had
+        // wrapped; the lead's round 2, 2026-12-19): the name's box, or its scrollWidth while it is cut; the chip's
+        // box, which is at least its basis while it has shortened. A part leaves a quarter pixel early, never late
+        const W = (e: HTMLElement) => e.getBoundingClientRect().width;
         const cs = getComputedStyle(el), gap = parseFloat(cs.columnGap) || 0;
-        const room = el.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
-        const floor = Math.min(parseFloat(getComputedStyle(t).flexBasis) || 90, t.scrollWidth);
-        thread = n.scrollWidth + gap + floor <= room + 0.5;
-        if (k) kind = n.scrollWidth + gap + k.offsetWidth + gap + floor <= room + 0.5;
+        const room = W(el) - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0) - 0.25;
+        const name = Math.max(W(n), n.scrollWidth), floor = Math.min(parseFloat(getComputedStyle(t).flexBasis) || 90, Math.max(W(t), t.scrollWidth));
+        thread = name + gap + floor <= room;
+        if (k) kind = name + gap + W(k) + gap + floor <= room;
       }
       setOn((p) => (p.kind === kind && p.thread === thread ? p : { kind, thread }));
     };
