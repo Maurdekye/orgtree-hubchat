@@ -108,6 +108,13 @@ export function subscribedPick(e: SubscribedEntry): { set: boolean } | "unsubscr
   if (e.current || e.disabled) return null;
   return { set: e.choice === "references" };
 }
+/** K62 (added 08:13Z): a window whose last load failed (`FeedTimeline.error`) asks again (`feedOpen`) when its hub's
+ *  state changes: a `hub` event for its hub (`url`), or `attached` (`url` null). Only while the window is read, and
+ *  only while the error stands; one call per event. A window nobody reads asks nothing (K35). */
+export function feedReopenOnHub(o: { reading: boolean; error: string | null | undefined; hub: string; url: string | null }): boolean {
+  void o;
+  return false;
+}
 /** K61: Subscribe is off until the feed's first post; the core answers `feedSubscribe` with the same sentence. */
 export const FEED_SUBSCRIBE_PENDING = "Send the first post to create this feed, then subscribe.";
 /** Why the header's Subscribe (and Subscribed) button is off, its `title` and accessible description; null: it is on.

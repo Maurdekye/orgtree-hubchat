@@ -6,7 +6,7 @@ import type { FeedPost } from "../src/api";
 import {
   feedRows, topAction, fillAction, upJump, feedTitle, feedStatusLine, feedPlaceholder, feedFilesNote,
   dividerText, sinceText, SKIPPED_TEXT, NEAR_TOP, type FeedRow, FEED_QUIET_LINE, subscribedMenu, subscribedPick,
-  FEED_SUBSCRIBE_PENDING, feedSubscribeWhy,
+  FEED_SUBSCRIBE_PENDING, feedSubscribeWhy, feedReopenOnHub,
 } from "../src/lib/feedview.ts";
 
 const KEY = "#96f6f426-1c2b-4d5e-9f00-7a1b2c3d4e5f/shop-app";
@@ -195,4 +195,17 @@ test("K61: the Subscribe button's reason, word for word: the hub's, then gone, t
   assert.equal(feedSubscribeWhy({ ...on, unavailable: "Studio is offline.", pending_create: true }, "Studio"), "Studio is offline.", "the hub's reason wins");
   assert.equal(feedSubscribeWhy({ ...on, gone: true, pending_create: true }, "Studio"), "This feed was removed from Studio.", "gone wins over pending");
   assert.equal(feedSubscribeWhy({}, "Studio"), null, "absent fields mean a feed that exists");
+});
+
+// ---- K62, added 08:13Z: a window whose load failed asks again when its hub connects
+
+test("K62: a read window whose last load failed asks feedOpen again on its hub's event, and only then", () => {
+  const hub = "https://office.example:8443";
+  const err = "That feed's hub isn't connected on this device.";
+  assert.equal(feedReopenOnHub({ reading: true, error: err, hub, url: hub }), true, "its hub's event");
+  assert.equal(feedReopenOnHub({ reading: true, error: err, hub, url: null }), true, "attached: every hub's state is read again");
+  assert.equal(feedReopenOnHub({ reading: true, error: err, hub, url: "https://home.example" }), false, "another hub's event");
+  assert.equal(feedReopenOnHub({ reading: true, error: null, hub, url: hub }), false, "no error, no call");
+  assert.equal(feedReopenOnHub({ reading: true, error: undefined, hub, url: hub }), false);
+  assert.equal(feedReopenOnHub({ reading: false, error: err, hub, url: hub }), false, "a window nobody reads asks nothing (K35)");
 });

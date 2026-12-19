@@ -676,6 +676,49 @@ async function run() {
         return { queued, discarded };
       } finally { api.feeds = realFeeds; }
     },
+    "reopen-on-hub": async () => {
+      // K62 (added 08:13Z): a read window whose last load failed asks feedOpen again when its hub's state changes. The
+      // mock's loads never fail, so the failure is shaped here: the timeline answers the core's reason while `failing`
+      const k = key("release-notes");
+      await open("release-notes");
+      const hub = (await api.feeds()).find((r) => r.key === k)?.hub ?? "";
+      const realTl = api.feedTimeline, realOpen = api.feedOpen;
+      const calls: string[] = [];
+      let failing = true;
+      api.feedTimeline = async (kk: string) => {
+        const tl = await realTl(kk);
+        return kk === k && failing ? { ...tl, error: "That feed's hub isn't connected on this device." } : tl;
+      };
+      api.feedOpen = (kk: string) => { calls.push(kk); return realOpen(kk); };
+      const hasFocus = document.hasFocus.bind(document);
+      const away = () => {
+        if (platform === "android") Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+        else document.hasFocus = () => false;
+        window.dispatchEvent(new Event("blur")); document.dispatchEvent(new Event("visibilitychange"));
+      };
+      const back = () => {
+        if (platform === "android") delete (document as unknown as { visibilityState?: string }).visibilityState;
+        else document.hasFocus = hasFocus;
+        window.dispatchEvent(new Event("focus")); document.dispatchEvent(new Event("visibilitychange"));
+      };
+      const ev = async (e: Parameters<NonNullable<typeof deliver>>[0]) => { calls.length = 0; deliver?.(e); await sleep(300); return [...calls]; };
+      const out: Record<string, unknown> = { hub };
+      try {
+        deliver?.({ type: "feed", key: k }); await settle();
+        out.own = await ev({ type: "hub", url: hub });
+        out.other = await ev({ type: "hub", url: "https://elsewhere.example" });
+        out.attached = await ev({ type: "attached" });
+        check("K62: a read window whose load failed asks feedOpen again, once, on its hub's event and on attached; not on another hub's",
+          JSON.stringify(out.own) === JSON.stringify([k]) && (out.other as string[]).length === 0 && JSON.stringify(out.attached) === JSON.stringify([k]), out);
+        away(); await settle();
+        out.away = await ev({ type: "hub", url: hub });
+        back(); await settle();
+        failing = false; deliver?.({ type: "feed", key: k }); await settle();
+        out.ok = await ev({ type: "hub", url: hub });
+        check("K62: not read, or no error: the hub's event asks nothing", (out.away as string[]).length === 0 && (out.ok as string[]).length === 0, out);
+      } finally { api.feedTimeline = realTl; api.feedOpen = realOpen; back(); failing = false; deliver?.({ type: "feed", key: k }); await settle(); }
+      return out;
+    },
     "restart-restore": async () => {
       // K62: Hubchat starts again (the App mounted anew with no refresh state; the mock keeps its data as the core
       // does): the feed that was open comes back while the list holds it; a feed not created yet, with no post, doesn't.
