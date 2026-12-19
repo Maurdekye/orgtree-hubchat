@@ -233,6 +233,46 @@ test("K66 V7: feedViewing takes the feed on screen and null, quietly", async () 
   assert.deepEqual(events, [], "no event");
 });
 
+const NOTES = feedKey(MOCK_FEEDS_HUB_ID, "release-notes");
+
+test("K66 ?feedview=1: an inspected feed on screen gets another sender's post, unread, with no alert and its row unmoved", async () => {
+  const { api, events } = world("feedview=1");
+  await api.feedOpen(NOTES);
+  await settle();
+  const row = await api.feedRow(NOTES), before = (await api.feedTimeline(NOTES)).posts.length;
+  events.length = 0;
+  await api.feedViewing(NOTES);
+  await settle();
+  const t = await api.feedTimeline(NOTES), p = last(t);
+  assert.equal(t.posts.length, before + 1, "one post came");
+  assert.ok(p.unread && !p.outgoing, "another sender's post, unread");
+  assert.deepEqual(events.map((e) => e.type), ["feed"], "the window hears of it; no feeds, no feed_incoming");
+  assert.deepEqual(await api.feedRow(NOTES), row, "the row doesn't move");
+});
+
+test("K66 ?feedview=1: a subscribed feed on screen, or none, gets nothing from the room", async () => {
+  const { api, events } = world("feedview=1");
+  await api.feedOpen(SHOP);
+  await settle();
+  const before = (await api.feedTimeline(SHOP)).posts.length;
+  events.length = 0;
+  await api.feedViewing(SHOP);
+  await api.feedViewing(null);
+  await settle();
+  assert.equal((await api.feedTimeline(SHOP)).posts.length, before);
+  assert.deepEqual(events, []);
+});
+
+test("K66 ?feedview=1&feedstale=1: the room's hole signal for the feed on screen", async () => {
+  const { api, events } = world("feedview=1&feedstale=1");
+  await api.feedOpen(NOTES);
+  await settle();
+  events.length = 0;
+  await api.feedViewing(NOTES);
+  await settle();
+  assert.deepEqual(events, [{ type: "feed", key: NOTES, stale: true }]);
+});
+
 test("?feedfailed=1 shows a failed own post in #shop-app; Retry sends it, Delete drops it; the seeded world has none", async () => {
   {
     const { api } = world();
