@@ -23,6 +23,16 @@ from its "Rules for changes" line. New feed entries go here, in the same form, n
 - 2026-12-18: K60: a `pending_create` feed's row is `empty` and sorts by its newest waiting post (null with none); a post
   queued in it sends `feeds`; it stays out of `recent_feeds` (tray, Jump List, shortcuts: their link can't open it).
   Details: feeds-data-model.md rev 9. [verified: k60_a_pending_feed_*, feeds-mock-write.test.ts]
+- 2026-12-19: K61, the core's part: `feedSubscribe` on a `pending_create` feed answers at once "Send the first post to
+  create this feed, then subscribe." and asks the hub nothing (the view's button is off with the same words). K63: an own
+  post the hub takes in a feed this account only inspects counts as seen, window open or not. The receipt's own
+  transaction (`Store::feed_post_sent`) makes it the row's `last_seen_post` (never one further back), its `at` the
+  visit time (never an earlier one) and owes its mark, so the row has its post and a time at once; `send_feed_post`
+  then sends that mark (`mark_read`, ids and `inspected`) after a first post's `list` and `resolve`; while the `list`
+  is still owed the mark waits, and both go on the next connect, the list first (`feeds_on_connect`). A mark the hub
+  didn't take stays owed. The hub's answer replaces both (`heard_visit`). A subscribed feed and a refused post owe no
+  mark. Details: feeds-data-model.md rev 10. [decided: the user 2026-12-19 07:40:09Z via K61, K63; verified:
+  engine_feeds_write tests k61_*, k63_*; feeds-mock-write.test.ts]
 - 2026-12-18: "Only mentions and replies notify me" (feeds 5b, K56; Mail hub feature `feed_references`; data model
   rev 7). The hub marks each post that references the reader (a `@net:` mention of their address or a reply to their
   post, K57) and keeps the account's choice `references_only` per feed; delivery stays COMPLETE, so the window, its
