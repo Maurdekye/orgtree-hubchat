@@ -21,7 +21,8 @@ const STALE_EVERY_MS: u64 = 10_000;
 /// doubling up to `BACKOFF_MAX_MS`.
 const BACKOFF_FIRST_MS: u64 = 2_000;
 const BACKOFF_MAX_MS: u64 = 60_000;
-/// V5.5: early requests on one connection are at least this far apart.
+/// V5.5: early requests on one connection are at least this far apart, and
+/// after a hint the feed isn't named for this long by any request (rev 4).
 pub(crate) const EARLY_GAP_MS: u64 = 2_000;
 
 /// What the room keeps in memory.
@@ -46,6 +47,8 @@ struct Follow {
     backoff_ms: u64,
     /// When the last hole signal went (V5.3).
     stale_at_ms: Option<u64>,
+    /// After a hint of any type: not named before this (V5.5, rev 4).
+    quiet_until_ms: u64,
 }
 
 fn now_ms() -> u64 {
@@ -97,7 +100,9 @@ impl Engine {
     /// on screen, when this hub lists `feed_view` and hasn't refused it, the
     /// feed's calls go through `url`, it exists, isn't gone, isn't created
     /// yet or subscribed by this account, a change position is held for it,
-    /// and no fetch of it runs or waits out a failure.
+    /// no fetch of it runs or waits out a failure (V5.4), no opening's load
+    /// of it runs (V5.2, rev 4: its end names it from the position it kept),
+    /// and no hint for it came in the last 2 s (V5.5, rev 4).
     pub(crate) fn feeds_view_for(&self, url: &str, features: &[String]) -> Option<BTreeMap<String, String>> {
         if !features.iter().any(|f| f == FEATURE_VIEW) {
             return None;
@@ -108,11 +113,15 @@ impl Engine {
                 return None;
             }
             let key = room.on_screen.clone()?;
-            if room.feeds.get(&key).is_some_and(|f| f.fetching || now_ms() < f.retry_at_ms) {
+            let now = now_ms();
+            if room.feeds.get(&key).is_some_and(|f| f.fetching || now < f.retry_at_ms || now < f.quiet_until_ms) {
                 return None;
             }
             key
         };
+        if self.feed_loads.lock().unwrap().get(&key).is_some_and(|l| l.loading) {
+            return None;
+        }
         let (hub_id, slug) = crate::store::feed_of(&key)?;
         let (id, feeds, _) = self.store().hub_feeds(url).ok()?;
         if !feeds || id.as_deref() != Some(hub_id) {
@@ -168,13 +177,31 @@ impl Engine {
         }
     }
 
-    /// A sync answer's `feeds_view` (V2, V5.2, V5.3). A hint for a feed that
+    /// A sync answer's `feeds_view` (V2, V5.2, V5.3, V5.5). Each hint's feed
+    /// isn't named for 2 s, whatever comes of the hint. A hint for a feed that
     /// isn't on screen any more is dropped. `dirty` starts a view fetch,
     /// unless an opening's load of the feed runs (its own result answers the
     /// hint); `gone` and `missing` are `resolve`'s 410 and 404; `scope` is a
     /// hole.
     pub(crate) fn hear_view_hints(&self, url: &str, hints: &[FeedViewHint]) {
         let Ok((Some(hub_id), true, _)) = self.store().hub_feeds(url) else { return };
+        // V5.5 (rev 4): whatever a hint is and whatever comes of it, its feed
+        // isn't named for 2 s; then the room looks again
+        {
+            let until = now_ms() + EARLY_GAP_MS;
+            let mut room = self.feed_room.lock().unwrap();
+            for h in hints {
+                room.feeds.entry(crate::store::feed_key(&hub_id, &h.feed_id)).or_default().quiet_until_ms = until;
+            }
+        }
+        if !hints.is_empty() {
+            if let Some(me) = self.this.upgrade() {
+                crate::rt::spawn(async move {
+                    crate::rt::time::sleep(std::time::Duration::from_millis(EARLY_GAP_MS)).await;
+                    me.wake_room();
+                });
+            }
+        }
         let Some(viewed) = self.feed_viewed() else { return };
         for h in hints {
             let key = crate::store::feed_key(&hub_id, &h.feed_id);
