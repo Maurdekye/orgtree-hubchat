@@ -15,11 +15,11 @@ import { errText } from "../lib/native";
 import { toast } from "../lib/toast";
 import { openMenu } from "../lib/ctxmenu";
 import { displayName, hubName, kindOf } from "../lib/peers";
-import { useFeedRow, useFeedTimeline, useSnap } from "../lib/store";
+import { onHubChange, useFeedRow, useFeedTimeline, useSnap } from "../lib/store";
 import { useFollowBottom } from "../lib/usefollowbottom";
 import { nextReactionOp } from "../lib/reactions";
 import { recordRecentEmoji } from "../lib/emojiPicker";
-import { feedRows, feedStatusLine, feedSubscribeWhy, feedTitle, dividerText, fillAction, sinceText, SKIPPED_TEXT, subscribedMenu, subscribedPick, topAction, upJump } from "../lib/feedview";
+import { feedReopenOnHub, feedRows, feedStatusLine, feedSubscribeWhy, feedTitle, dividerText, fillAction, sinceText, SKIPPED_TEXT, subscribedMenu, subscribedPick, topAction, upJump } from "../lib/feedview";
 import { postsById } from "../lib/feedpost";
 import { useFeedPicture } from "../lib/pictures";
 import { postsOnScreen } from "../lib/attops";
@@ -94,6 +94,15 @@ export function FeedView({ feedKey: key, reading, onBack, onLeave, onOpenAddr, o
   const sendingIds = useRef<{ key: string; ids: Set<string> } | null>(null);
   const readingNow = useRef(reading);
   readingNow.current = reading;
+  // K62 (added 08:13Z): a read window whose last load failed (its hub wasn't connected yet, as at a start before the
+  // bundled hub runs) asks feedOpen again when its hub's state changes; once per event, only while the error stands
+  const tlError = useRef<string | null>(null);
+  tlError.current = tl && tl.key === key ? tl.error : null;
+  const hubNow = useRef(hubUrl);
+  hubNow.current = hubUrl;
+  useEffect(() => onHubChange((url) => {
+    if (feedReopenOnHub({ reading: readingNow.current, error: tlError.current, hub: hubNow.current, url })) void api.feedOpen(key).catch((e) => toast(errText(e)));
+  }), [key]);
   const subscribedNow = useRef(false);
   subscribedNow.current = f?.state === "subscribed";
   useEffect(() => {

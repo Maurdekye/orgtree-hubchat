@@ -112,8 +112,7 @@ export function subscribedPick(e: SubscribedEntry): { set: boolean } | "unsubscr
  *  state changes: a `hub` event for its hub (`url`), or `attached` (`url` null). Only while the window is read, and
  *  only while the error stands; one call per event. A window nobody reads asks nothing (K35). */
 export function feedReopenOnHub(o: { reading: boolean; error: string | null | undefined; hub: string; url: string | null }): boolean {
-  void o;
-  return false;
+  return o.reading && !!o.error && (o.url === null || o.url === o.hub);
 }
 /** K61: Subscribe is off until the feed's first post; the core answers `feedSubscribe` with the same sentence. */
 export const FEED_SUBSCRIBE_PENDING = "Send the first post to create this feed, then subscribe.";
