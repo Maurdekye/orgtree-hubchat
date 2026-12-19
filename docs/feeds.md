@@ -21,9 +21,10 @@ from its "Rules for changes" line. New feed entries go here, in the same form, n
   2026-12-19 07:40:09Z via K61, K62; verified: tools/feed-view.test.ts, tools/last-chat.test.ts, proof-feed-view
   create-pending and restart-restore]
 - 2026-12-19: K62 (added at review) and K64 in the view. A read window whose last load failed (`FeedTimeline.error`,
-  kept by the core until the next `feedOpen`) calls `feedOpen` again on each `hub` event for its hub and on `attached`
-  (`onHubChange` in lib/store.ts, the rule `feedReopenOnHub` in lib/feedview.ts); not read, or no error, nothing is
-  asked (K35). "N unread since you last looked" counts by `countsSince`: unread when the reader came to it, not
+  kept by the core until the next `feedOpen`) calls `feedOpen` again on every `hub` event, whichever hub's, and on
+  `attached` (`onHubChange` in lib/store.ts, the rule `feedReopenOnHub` in lib/feedview.ts): a hub saved under two
+  addresses loads through whichever one connects (`feed_route`), not necessarily the URL `Feed.hub` names
+  (`row_reach`), and with no route the core answers on the device. Not read, or no error, nothing is asked (K35). "N unread since you last looked" counts by `countsSince`: unread when the reader came to it, not
   removed, and not a post that arrived in front of the reader (read and following the end as it came in, which
   FeedView keeps in `inFront` for the window's life and passes to `feedRows`); the window opens on the first post it
   counts. The core's `was_unread` and marks are unchanged. [decided: lead 2026-12-19 08:13Z via K62 (added), K64;
