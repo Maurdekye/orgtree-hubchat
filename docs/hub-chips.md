@@ -1,0 +1,40 @@
+# A contact's hub chips
+
+User 2026-12-19 14:03Z m093c9b4426d8: "when someone is in many hubs their entry in the subscribed list, directory,
+and other places can get muddled and crowded. if in more than a few it should be collapsed and hoverable to see the
+full list". The coordinator's rulings and the lead's (feeds team, 2026-12-19) fill in the details below.
+
+## The rule
+
+`src/lib/hubchips.ts` `hubChips(urls, hubs)`: a contact on up to two known hubs shows one chip per hub, as before.
+On three or more it shows the first chip and a "+N" chip (N = the rest), in the order of `Contact.hubs`. A hub the app
+doesn't know is skipped and not counted. Logic test: `tools/hubchips.test.ts`.
+
+## Where
+
+One component, `HubChips` (`src/components/HubChips.tsx`), used by `ContactRow` (`Directory.tsx`), so it is the same
+in the Directory, New chat, Forward to (pick rows) and Feed info's subscribers. `ContactRow` is the only place that
+draws hub chips on a contact row; a new contact row uses `ContactRow` or `HubChips`, never its own chips.
+
+## The full list
+
+- Desktop: "+N" shows every hub in the hub popover (`pop hubpop`, HubPicker's look) while it is hovered or has
+  keyboard focus; Escape closes it. It opens below "+N", or above when below would leave the window.
+- Android: a tap on "+N" opens the list in a bottom sheet (HubPicker's sheet look). A tap outside or Back closes it
+  (`useBackCloses`, as the app's other sheets).
+- Every hub is named; a hub that isn't connected has the chips' `stale` look and the words "not connected".
+- A click, tap or key on "+N" never reaches the row: it doesn't open the chat or toggle a Forward to pick.
+
+## Layout
+
+- The name truncates with an ellipsis before the kind glyph and the chips; it never wraps and never meets them.
+- Desktop: the chips take what they need, up to 45% of the row, and a long hub name ends in an ellipsis. The name's
+  column keeps at least a quarter of the row, so a folded row's first chip keeps about six characters in the 352 px
+  Feed info panel (the lead: "m…" reads as broken).
+- A folded row keeps "+N" on its chip's line through `.via:has(.more)`. `:has()` needs WebKitGTK 2.42 or later on
+  Linux; an older one lets "+N" wrap under its chip, nothing worse.
+- Android: the chips sit under the name, as before; "+N" keeps the chip's height (its tap area reaches past it through
+  `::after`), so a folded row is no taller than a one-hub row.
+
+Mounted check: `tools/proof-hubchips.mjs` (desktop at 760 px with the 352 px Feed info panel, Android at 360 and
+320 px).
