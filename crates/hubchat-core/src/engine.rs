@@ -2215,7 +2215,12 @@ impl Engine {
                                 continue;
                             }
                         }
-                        let outcome = self.store.upsert_live_synced_at_outcome(url, &me, m, self.offset(url))?;
+                        let delivery = crate::store::Delivery {
+                            at: &t,
+                            public_reads: rr,
+                            latch_unread: !catching_up && !rr && cancel_send_hub,
+                        };
+                        let outcome = self.store.upsert_live_synced_at_outcome(url, &me, m, self.offset(url), delivery)?;
                         if !outcome.accepted { continue; }
                         let fresh = outcome.fresh_unread;
                         if outcome.hub_added_to_existing {
@@ -2237,7 +2242,7 @@ impl Engine {
                         }
                         // Tell the hub our Read receipts setting on delivery (Mail hub 2.9.0):
                         // also latch silently on a second no-rr device receiving a live unread message.
-                        if incoming && (m.delivered_at.is_none() || ((fresh || outcome.hub_added_to_existing && m.content_digest.is_some()) && !catching_up && !rr && !m.read_by_reader() && cancel_send_hub)) {
+                        if incoming && m.content_digest.is_none() && (m.delivered_at.is_none() || (fresh && !catching_up && !rr && !m.read_by_reader() && cancel_send_hub)) {
                             to_deliver.push((m.env.id.clone(), "delivered", t.clone(), Some(rr)));
                         }
                         if fresh && !catching_up {
@@ -2316,6 +2321,11 @@ impl Engine {
             typing_seen = r.typing_seq.or(typing_seen);
             if !to_deliver.is_empty() {
                 client.receipts_with_flags(&self.me, &to_deliver).await?;
+            }
+            let owed = self.store.owed_deliveries(url)?;
+            if !owed.is_empty() {
+                client.receipts_with_flags(&self.me, &owed).await?;
+                self.store.finish_deliveries(url, &owed)?;
             }
             // Read failures leave durable per-holder debt, independent of
             // delivery acknowledgements and the ordinary sync cursor.
@@ -2882,7 +2892,10 @@ impl Engine {
                 if m.env.body.starts_with(crate::link::LINK_MESSAGE_PREFIX) {
                     continue;
                 }
-                if self.store.message(&m.env.id)?.is_none() {
+                let missing = self.store.message(&m.env.id)?.is_none();
+                let outcome = self.store.upsert_synced_at_outcome(url, &me, m, offset)?;
+                if !outcome.accepted { continue; }
+                if missing {
                     added += 1;
                     if m.env.from != me
                         && !m.read_by_reader()
@@ -2892,8 +2905,6 @@ impl Engine {
                         old_unread -= 1;
                     }
                 }
-                let outcome = self.store.upsert_synced_at_outcome(url, &me, m, offset)?;
-                if !outcome.accepted { continue; }
                 if outcome.hub_added_to_existing {
                     holders_changed = true;
                 }
@@ -2975,11 +2986,12 @@ impl Engine {
             if m.env.body.starts_with(crate::link::LINK_MESSAGE_PREFIX) {
                 continue;
             }
-            if self.store.message(&m.env.id)?.is_none() {
-                added += 1;
-            }
+            let missing = self.store.message(&m.env.id)?.is_none();
             let outcome = self.store.upsert_synced_at_outcome(url, &me, m, offset)?;
             if !outcome.accepted { continue; }
+            if missing {
+                added += 1;
+            }
             if outcome.hub_added_to_existing {
                 holders_changed = true;
             }

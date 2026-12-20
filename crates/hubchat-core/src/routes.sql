@@ -24,6 +24,9 @@ CREATE TABLE route_copies (
     delivered TEXT,
     public_read TEXT,
     private_seen TEXT,
+    ack_at TEXT,
+    ack_rr INTEGER,
+    ack_sent INTEGER NOT NULL DEFAULT 0,
     read_sent INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (id,hub)
 );

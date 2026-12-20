@@ -263,6 +263,11 @@ impl Engine {
                 if !m.outgoing {
                     return Err(Error::Refused("Only your own messages can be unsent".into()));
                 }
+                // A sent echo may only reveal some of the accepted holders.
+                // The legacy loop cannot prove complete unsend for a routed ID.
+                if self.store.routed(id)? {
+                    return Err(Error::Refused("Cannot unsend until all delivery hubs are confirmed".into()));
+                }
                 if m.state == "read" || m.read_at.is_some() {
                     let read_at = m.read_at.clone().filter(|s| !s.is_empty());
                     let silent = already_read_refusal_is_silent(read_at.as_deref(), None, system_now_ms());

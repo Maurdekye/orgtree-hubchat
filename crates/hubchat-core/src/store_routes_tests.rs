@@ -159,3 +159,46 @@ fn routes_cancel_before_copy_and_after_last_holder() {
     assert_eq!(s.message_hubs("m1").unwrap(), [B]);
     assert_eq!(s.unread(THEM).unwrap(), 1);
 }
+
+#[test]
+fn routes_delivery_debt_is_durable_and_scoped_to_its_holder() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("delivery.sqlite");
+    {
+        let s = Store::open(&path).unwrap();
+        setup(&s);
+        for hub in [A, B] {
+            let m = serde_json::from_value(copy(hub)).unwrap();
+            for public_reads in [false, true] {
+                let delivery = Delivery {
+                    at: "arrival",
+                    public_reads,
+                    latch_unread: false,
+                };
+                s.upsert_live_synced_at_outcome(hub, ME, &m, 0, delivery)
+                    .unwrap();
+            }
+        }
+        s.finish_deliveries(A, &s.owed_deliveries(A).unwrap())
+            .unwrap();
+    }
+    let s = Store::open(&path).unwrap();
+    assert!(s.owed_deliveries(A).unwrap().is_empty());
+    assert_eq!(
+        s.owed_deliveries(B).unwrap(),
+        vec![(
+            "m1".to_owned(),
+            "delivered",
+            "arrival".to_owned(),
+            Some(false)
+        )]
+    );
+    s.remove_synced_copy(B, "m1").unwrap();
+    assert!(s.owed_deliveries(B).unwrap().is_empty());
+    let evidence = s.route_evidence("m1").unwrap();
+    assert_eq!(evidence.len(), 2);
+    assert_eq!(evidence[0].hub_id, B_ID);
+    assert!(evidence[0].removed);
+    assert_eq!(evidence[1].hub_id, A_ID);
+    assert!(!evidence[1].removed);
+}

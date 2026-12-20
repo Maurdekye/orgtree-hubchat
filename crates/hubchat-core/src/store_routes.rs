@@ -213,7 +213,70 @@ pub(super) fn admit(
     })
 }
 
+/// Directly observed holder evidence. Deliberately excludes URLs, file
+/// locators, signatures, remote claims and private reads.
+#[derive(Debug, Serialize)]
+pub struct RouteEvidence {
+    pub hub_id: String,
+    pub accepted_at: String,
+    pub fetched_at: Option<String>,
+    pub delivered_at: Option<String>,
+    pub read_at: Option<String>,
+    pub removed: bool,
+}
+
+type Ack = (String, &'static str, String, Option<bool>);
+
 impl Store {
+    pub fn route_evidence(&self, id: &str) -> Result<Vec<RouteEvidence>> {
+        self.with(|c| {
+            let mut st = c.prepare(
+                "SELECT uuid,MIN(accepted),MIN(fetched),MIN(delivered),MIN(public_read),
+                EXISTS(SELECT 1 FROM route_removed r WHERE r.id=c.id AND r.uuid=c.uuid)
+                FROM route_copies c WHERE c.id=? GROUP BY uuid ORDER BY MIN(accepted),uuid",
+            )?;
+            let rows = st.query_map([id], |r| {
+                Ok(RouteEvidence {
+                    hub_id: r.get(0)?,
+                    accepted_at: r.get(1)?,
+                    fetched_at: r.get(2)?,
+                    delivered_at: r.get(3)?,
+                    read_at: r.get(4)?,
+                    removed: r.get(5)?,
+                })
+            })?;
+            rows.collect()
+        })
+    }
+
+    pub(crate) fn owed_deliveries(&self, hub: &str) -> Result<Vec<Ack>> {
+        self.with(|c| {
+            let mut st = c.prepare(
+                "SELECT c.id,c.ack_at,c.ack_rr FROM route_copies c
+                JOIN message_hubs h USING(id,hub)
+                JOIN meta u ON u.key='hub.hub_id.'||c.hub AND u.value=c.uuid
+                WHERE c.hub=? AND c.ack_at IS NOT NULL AND c.ack_sent=0 ORDER BY c.id LIMIT 64",
+            )?;
+            let rows = st.query_map([hub], |r| {
+                Ok((r.get(0)?, "delivered", r.get(1)?, r.get(2)?))
+            })?;
+            rows.collect()
+        })
+    }
+
+    pub(crate) fn finish_deliveries(&self, hub: &str, items: &[Ack]) -> Result<()> {
+        self.with(|c| {
+            let tx = c.transaction()?;
+            for (id, _, at, _) in items {
+                tx.execute(
+                    "UPDATE route_copies SET ack_sent=1 WHERE id=? AND hub=? AND ack_at=?",
+                    params![id, hub, at],
+                )?;
+            }
+            tx.commit()
+        })
+    }
+
     /// None means a sibling survived or this hub had no authority over
     /// the visible row. Do not dismiss the notification in either case.
     pub(crate) fn remove_synced_copy(&self, hub: &str, id: &str) -> Result<Option<Vec<String>>> {

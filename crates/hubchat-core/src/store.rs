@@ -470,6 +470,7 @@ END;
 
 #[path = "store_routes.rs"]
 mod store_routes;
+pub use store_routes::RouteEvidence;
 
 pub struct Store {
     con: Mutex<Connection>,
@@ -552,6 +553,12 @@ pub struct Message {
     /// (surfaces visible waiting state, including when the pinned hub does not hold it).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_reactions: Vec<crate::reactions::PendingReactionView>,
+}
+
+pub(crate) struct Delivery<'a> {
+    pub at: &'a str,
+    pub public_reads: bool,
+    pub latch_unread: bool,
 }
 
 /// Result of inserting or updating a synced message (`upsert_*_outcome`).
@@ -1512,26 +1519,27 @@ impl Store {
     /// ms): a message sorts by when the hub received it, on our clock, and
     /// one held on several hubs by the earliest of those times.
     pub fn upsert_synced_at(&self, hub: &str, me: &str, m: &SyncedMessage, offset_ms: i64) -> Result<bool> {
-        Ok(self.upsert_synced_with_visibility_outcome(hub, me, m, offset_ms, false)?.fresh_unread)
+        Ok(self.upsert_synced_with_visibility_outcome(hub, me, m, offset_ms, false, None)?.fresh_unread)
     }
 
     /// Like `upsert_synced_at`, also reporting whether an existing message gained a new hub copy.
     pub(crate) fn upsert_synced_at_outcome(&self, hub: &str, me: &str, m: &SyncedMessage, offset_ms: i64) -> Result<UpsertOutcome> {
-        self.upsert_synced_with_visibility_outcome(hub, me, m, offset_ms, false)
+        self.upsert_synced_with_visibility_outcome(hub, me, m, offset_ms, false, None)
     }
 
     /// Forward sync admits new incoming mail, including mail already read on
     /// another device. Historical pages and duplicate/receipt updates stay closed.
     pub fn upsert_live_synced_at(&self, hub: &str, me: &str, m: &SyncedMessage, offset_ms: i64) -> Result<bool> {
-        Ok(self.upsert_synced_with_visibility_outcome(hub, me, m, offset_ms, true)?.fresh_unread)
+        Ok(self.upsert_synced_with_visibility_outcome(hub, me, m, offset_ms, true, None)?.fresh_unread)
     }
 
     /// Like `upsert_live_synced_at`, also reporting whether an existing message gained a new hub copy.
-    pub(crate) fn upsert_live_synced_at_outcome(&self, hub: &str, me: &str, m: &SyncedMessage, offset_ms: i64) -> Result<UpsertOutcome> {
-        self.upsert_synced_with_visibility_outcome(hub, me, m, offset_ms, true)
+    pub(crate) fn upsert_live_synced_at_outcome(&self, hub: &str, me: &str, m: &SyncedMessage, offset_ms: i64,
+        delivery: Delivery<'_>) -> Result<UpsertOutcome> {
+        self.upsert_synced_with_visibility_outcome(hub, me, m, offset_ms, true, Some(delivery))
     }
 
-    fn upsert_synced_with_visibility_outcome(&self, hub: &str, me: &str, m: &SyncedMessage, offset_ms: i64, live: bool) -> Result<UpsertOutcome> {
+    fn upsert_synced_with_visibility_outcome(&self, hub: &str, me: &str, m: &SyncedMessage, offset_ms: i64, live: bool, delivery: Option<Delivery<'_>>) -> Result<UpsertOutcome> {
         let env = &m.env;
         let at = shift_ms(&env.received_at, -offset_ms).unwrap_or_else(|| env.received_at.clone());
         let outgoing = env.from == me;
@@ -1586,6 +1594,15 @@ impl Store {
                 }),
                 Admission::Copy{anchor,replay,seen} => (anchor,replay,seen),
             };
+            if !outgoing && m.content_digest.is_some() {
+                if let Some(d) = delivery {
+                    if m.delivered_at.is_none() || (d.latch_unread && !m.read_by_reader()) {
+                        tx.execute("UPDATE route_copies SET ack_at=?,ack_rr=?
+                            WHERE id=? AND hub=? AND ack_at IS NULL",
+                            params![d.at,d.public_reads,env.id,hub])?;
+                    }
+                }
+            }
             let fresh = existing.is_none() && !replay;
             if live && fresh && !outgoing {
                 // mail in a thread brings its contact back too
