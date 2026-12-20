@@ -586,7 +586,7 @@ async fn named_list_after_disconnect(initial: bool) {
     let second = json!({"name":"fake","cursor":"3-0-0000000000000000","changes":[],"more":false});
     let replay = json!({"name":"fake","cursor":"4-0-0000000000000000","changes":[{"type":"message","message":m}],"more":false});
     let run = || async {
-        let _ = tokio::time::timeout(
+        if let Err(err) = tokio::time::timeout(
             Duration::from_secs(5),
             e.sync_session(
                 &client,
@@ -597,7 +597,7 @@ async fn named_list_after_disconnect(initial: bool) {
             ),
         )
         .await
-        .unwrap();
+        .unwrap() { eprintln!("session ended {err:?}"); }
     };
     // A failed thread list leaves the mail cursor committed and the list owed.
     e.set_read_receipts(false);
