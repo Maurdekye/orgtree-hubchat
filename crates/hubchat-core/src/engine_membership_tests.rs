@@ -134,6 +134,16 @@ async fn routes_membership_counts_one_union_without_custody_or_receipts() {
         }
         assert!(a.calls("POST", "/api/receipts").is_empty());
     }
+    let mut stale = crate::store::store_routes_tests::named(A, "42");
+    stale["to"] = json!(me);
+    stale["id"] = json!("msg_b");
+    stale["read_at"] = json!("2026-12-20T00:00:01Z");
+    stale["content_digest"] = json!("f".repeat(64));
+    assert!(e
+        .read_elsewhere(url, &me, &serde_json::from_value(stale).unwrap())
+        .unwrap()
+        .is_none());
+    assert_eq!(s.unread(&key).unwrap(), 4);
     s.mark_seen(&key, "now").unwrap();
     assert_eq!(s.unread(&key).unwrap(), 0);
     assert_eq!(s.taskbar_counts().unwrap().0, 0);
@@ -204,6 +214,13 @@ async fn routes_membership_deferred_newest_main_and_thread_lists() {
             .unwrap();
         assert_eq!(row.unread, 1);
         assert_eq!(row.unread_coverage, "incomplete");
+        s.membership_session(url, false).unwrap();
+        assert_eq!(
+            s.unread(&key).unwrap(),
+            1,
+            "preview belongs to the ordinary list"
+        );
+        assert_eq!(s.unread_coverage(&key).unwrap(), "incomplete");
         let row = serde_json::from_value(full).unwrap();
         e.history_copy(url, &me, &row, 0).unwrap();
         e.history_copy(url, &me, &row, 0).unwrap();
