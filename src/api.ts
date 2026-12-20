@@ -421,6 +421,7 @@ export interface ChatSummary {
   peer: string;
   last: Message;
   unread: number;
+  unread_coverage?: "exact" | "legacy" | "provisional" | "incomplete";
   /** incoming question cards still unanswered (the taskbar dot's rule) */
   needs_answer: number;
   /** the oldest of them: where a click goes */

@@ -135,6 +135,7 @@ export interface ListChat {
   peer: string;
   last: Message | null;
   unread: number;
+  unread_coverage?: ChatSummary["unread_coverage"];
   needs_answer: number;
   first_question?: string | null;
 }
@@ -152,7 +153,7 @@ export interface ListRow extends ListChat {
   fold?: { folded: boolean; hidden: number };
   /** A contact's row: what waits in its main conversation and in all its threads together, every message once
    *  (the collapsed list's badge). The row's own `unread` stays the main conversation's. */
-  all?: { unread: number; needs_answer: number };
+  all?: Pick<ListChat, "unread" | "needs_answer" | "unread_coverage">;
   /** A feed's row (Mail hub feeds, design 5.1): the feed itself; `peer` is its key, `last` null (its last post is
    *  `feed.last`), and `unread` is 0 unless subscribed. */
   feed?: Feed;
@@ -291,10 +292,15 @@ export function chatList(i: ListInput): ChatList {
     rows.sort((a, b) => when(b) - when(a) || byText(a.name, b.name));
 
     let activity = g.main ? time(g.main.last.created_at) : 0;
-    const sum = { unread: g.main?.unread || 0, needs_answer: g.main?.needs_answer || 0 };
+    const sum: NonNullable<ListRow["all"]> = { unread: g.main?.unread || 0, needs_answer: g.main?.needs_answer || 0 };
+    const includeCoverage = (chat: ChatSummary | null) => {
+      if (chat?.unread_coverage === "incomplete") sum.unread_coverage = "incomplete";
+      else if (chat?.unread_coverage === "provisional" && !sum.unread_coverage) sum.unread_coverage = "provisional";
+    };
+    includeCoverage(g.main);
     for (const t of all) {
       activity = Math.max(activity, t.chat ? time(t.chat.last.created_at) : t.info?.open ? time(t.info.created_at) : 0);
-      if (t.chat) { sum.unread += t.chat.unread || 0; sum.needs_answer += t.chat.needs_answer || 0; }
+      if (t.chat) { includeCoverage(t.chat); sum.unread += t.chat.unread || 0; sum.needs_answer += t.chat.needs_answer || 0; }
     }
     const head: ListRow = { ...(g.main ?? blank(g.contact)), all: sum };
     if (base.length) head.fold = { folded, hidden: base.filter((t) => !rows.includes(t)).length };

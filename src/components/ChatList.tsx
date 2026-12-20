@@ -138,7 +138,12 @@ export function chatMenu(e: ReactMouseEvent, peer: string, onOpen: (peer: string
 const PRESS_CLICK_MS = 700;
 
 /** What a chat's unread badge says to a screen reader and on hover; the rail's button says it too. */
-const unreadLabel = (n: number) => n + " unread";
+type Coverage = ListRow["unread_coverage"];
+const unreadLabel = (n: number, coverage?: Coverage) => n + " unread" +
+  (coverage === "incomplete" ? " (some hub counts are unavailable)" :
+   coverage === "provisional" ? " (estimated across hubs)" : "");
+const unreadValue = (n: number, coverage?: Coverage) =>
+  coverage === "incomplete" || coverage === "provisional" ? "\u2248" + n : n;
 
 /** What a contact's fold arrow says: folding hides only the quiet threads (one with unread mail or a waiting
  *  question, and the one on screen, stay). */
@@ -266,7 +271,7 @@ export function ChatRows({ rows, selected, onOpen, onOpenFeed, onInfo, onCloseDm
         const cls = (selected === c.peer ? " sel" : "") + (c.unread ? " unread" : "") + (c.needs_answer ? " asks" : "");
         const click = () => { if (Date.now() - pressedAt.current <= PRESS_CLICK_MS) return; const go = rowClick(c, !!onShowQuestion); if (go.to === "question") onShowQuestion?.(c.peer, go.id); else onOpen(c.peer); };
         // each chat's own counts: a contact's row counts its main conversation, a thread's row the thread
-        const line2 = <div className="crow-l2"><span className="crow-prev">{prev}</span>{c.needs_answer ? <span className="badge asks-badge" title={needsAnswerLabel(c.needs_answer)} role="img" aria-label={needsAnswerLabel(c.needs_answer)}>?</span> : null}{c.unread ? <span className="badge" title={unreadLabel(c.unread)} role="img" aria-label={unreadLabel(c.unread)}>{c.unread}</span> : null}</div>;
+        const line2 = <div className="crow-l2"><span className="crow-prev">{prev}</span>{c.needs_answer ? <span className="badge asks-badge" title={needsAnswerLabel(c.needs_answer)} role="img" aria-label={needsAnswerLabel(c.needs_answer)}>?</span> : null}{c.unread ? <span className="badge" title={unreadLabel(c.unread, c.unread_coverage)} role="img" aria-label={unreadLabel(c.unread, c.unread_coverage)}>{unreadValue(c.unread, c.unread_coverage)}</span> : null}</div>;
         const when = <span className="crow-time">{m ? shortWhen(msgTime(m)) : ""}</span>;
         if (thread !== null) {
           // Closed, or nothing (lib/threads.ts `threadStatus`: no Active or Inactive words, user 2026-12-04); the
@@ -343,10 +348,10 @@ export function RailRows({ rows, selected, onOpen, onOpenFeed, onInfo, onCloseDm
         const all = c.all ?? c;
         return (
           <button key={c.peer} className={"rrow" + (on === c.peer ? " sel" : "") + (all.unread ? " unread" : "") + (all.needs_answer ? " asks" : "")} onClick={() => onOpen(c.peer)}
-            title={name} aria-label={name + (all.unread ? ", " + unreadLabel(all.unread) : "") + (all.needs_answer ? ", " + needsAnswerLabel(all.needs_answer) : "")}
+            title={name} aria-label={name + (all.unread ? ", " + unreadLabel(all.unread, all.unread_coverage) : "") + (all.needs_answer ? ", " + needsAnswerLabel(all.needs_answer) : "")}
             onContextMenu={(e) => chatMenu(e, c.peer, onOpen, onInfo, "Open", onCloseDm, c.unread)}>
             <PeerAvatar address={c.peer} c={ct} hubs={hubs} size={40} />
-            {all.unread ? <span className="badge">{all.unread}</span> : null}
+            {all.unread ? <span className="badge" title={unreadLabel(all.unread, all.unread_coverage)}>{unreadValue(all.unread, all.unread_coverage)}</span> : null}
           </button>
         );
       })}

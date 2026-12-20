@@ -297,3 +297,13 @@ test("a closed thread leaves a screen stack by giving up its place, never by goi
 test("the draft note finds the list's scroll box in every window, Android's too", () => {
   assert.deepEqual(DRAFT_NOTE_SCROLLERS.split(", "), [".clist", ".scroll", ".scr-body"]);
 });
+
+test("uncertain unread totals follow only the contributing open rows", () => {
+  const billing = { ...chat(ACME + "/billing", 2, 2), unread_coverage: "provisional" as const };
+  const rows = list({ chats: [chat(ACME, 1, 1), billing], threads: [thread(ACME, "billing")] });
+  assert.equal(row(rows, ACME).unread_coverage, undefined);
+  assert.equal(row(rows, ACME).all?.unread_coverage, "provisional");
+  assert.equal(row(rows, ACME + "/billing").unread_coverage, "provisional");
+  const partial = list({ chats: [{ ...chat(ACME, 1, 1), unread_coverage: "incomplete" }, billing], threads: [thread(ACME, "billing")] });
+  assert.equal(row(partial, ACME).all?.unread_coverage, "incomplete");
+});
