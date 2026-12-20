@@ -343,6 +343,8 @@ fn routes_named_waits_for_catalog_and_fences_a_late_download() {
     p.message.body_bytes = None;
     p.message.env.body = full;
     assert!(!s.retry_copy(A, ME, &p).unwrap().accepted);
+    assert!(s.due_copies(A, 0, true).unwrap().is_empty());
+    assert!(s.routed_or_pending("m1").unwrap());
     assert!(s.message("m1").unwrap().is_none());
 }
 
@@ -357,4 +359,50 @@ fn routes_incomplete_file_evidence_waits_for_a_complete_copy() {
     assert!(s.message("m1").unwrap().is_none());
     assert!(admit(&s, A, copy(A)));
     assert!(s.pending_copies(A, 0).unwrap().is_empty());
+}
+
+#[test]
+fn routes_original_thread_candidate_survives_missing_roster_in_both_orders() {
+    for (a, b) in [(A, B), (B, A)] {
+        let s = Store::open_in_memory().unwrap();
+        setup(&s);
+        put(&s, a, "one");
+        put(&s, b, "two");
+        s.set_roster(b, &[]).unwrap();
+        assert!(admit(&s, a, named(a, "one")));
+        assert!(!admit(&s, b, named(b, "two")));
+        assert_eq!(s.message_hubs("m1").unwrap(), [a]);
+        let p = s.pending_copies(b, 0).unwrap().pop().unwrap();
+        setup(&s);
+        assert!(s.retry_copy(b, ME, &p).unwrap().accepted);
+        assert_eq!(s.message_hubs("m1").unwrap(), [A, B]);
+        assert!(s.remove_synced_copy(a, "m1").unwrap().is_none());
+        assert_eq!(s.message_hubs("m1").unwrap(), [b]);
+        assert_eq!(s.unread(&format!("{THEM}/review")).unwrap(), 1);
+    }
+}
+
+#[test]
+fn routes_terminal_previews_leave_room_and_keep_collision_fences() {
+    let s = Store::open_in_memory().unwrap();
+    setup(&s);
+    put(&s, A, "current");
+    for i in 0..257 {
+        let mut m = named(A, "obsolete");
+        m["id"] = json!(format!("old-{i}"));
+        m["route_facts"]["facts"][0]["id"] = m["id"].clone();
+        m["body_bytes"] = json!(if i % 2 == 0 {
+            crate::engine::LONG_BODY_FETCH_MAX + 1
+        } else {
+            99
+        });
+        assert!(!admit(&s, A, m));
+    }
+    assert!(s.due_copies(A, 0, true).unwrap().is_empty());
+    assert!(s.routed_or_pending("old-0").unwrap());
+    assert!(s.routed_or_pending("old-1").unwrap());
+    let mut incomplete = copy(A);
+    incomplete["attachments"][0]["sha256"] = Value::Null;
+    assert!(!admit(&s, A, incomplete));
+    assert!(admit(&s, A, copy(A)));
 }

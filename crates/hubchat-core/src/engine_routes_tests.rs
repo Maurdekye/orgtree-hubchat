@@ -244,26 +244,30 @@ async fn routes_full_body_requires_exact_bytes_before_notice_and_ack() {
         }),
     )
     .unwrap();
+    let delivery = crate::store::Delivery {
+        at: "arrival",
+        public_reads: false,
+        latch_unread: false,
+        notify: true,
+        quiet: false,
+    };
+    assert!(
+        !s.upsert_live_synced_at_outcome(url, &me, &m, 0, delivery)
+            .unwrap()
+            .accepted
+    );
+    let original = s.due_copies(url, 0, true).unwrap().pop().unwrap().token;
+    s.set_meta(&cursor_key(url), "2-0-0000000000000000")
+        .unwrap();
     for (i, response) in ["Hello xyz".to_owned(), body.clone()]
         .into_iter()
         .enumerate()
     {
         assert_eq!(body.len(), response.len());
-        let delivery = crate::store::Delivery {
-            at: "arrival",
-            public_reads: false,
-            latch_unread: false,
-            notify: true,
-            quiet: false,
-        };
-        assert!(
-            !s.upsert_live_synced_at_outcome(url, &me, &m, 0, delivery)
-                .unwrap()
-                .accepted
-        );
         assert!(s.message("m1").unwrap().is_none());
         assert!(s.owed_deliveries(url).unwrap().is_empty());
         let pending = s.due_copies(url, 0, true).unwrap().pop().unwrap();
+        assert_eq!(pending.token, original);
         assert!(s.body_candidate(url, &me, &pending).unwrap());
         a.sync_batches.lock().unwrap().push_back(response);
         e.fetch_route_body(url, client.clone(), CancelFlag::default(), pending)
@@ -379,6 +383,90 @@ async fn routes_worker_verifies_a_body_larger_than_the_preview() {
             .unwrap()
             .iter()
             .filter(|x| matches!(x, Event::Incoming { .. }))
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn routes_history_finishes_original_live_delivery_once() {
+    let a = FakeHub::start().await;
+    let (e, events, s) = make_engine(&a.url);
+    let me = e.me().address();
+    let url = &a.url;
+    let client = HubClient::new(HubAddress::parse(url).unwrap());
+    let mut m = copy(A);
+    m["to"] = json!(me);
+    let mut incomplete = m.clone();
+    incomplete["attachments"][0]["sha256"] = Value::Null;
+    s.set_hub_feeds(url, Some(A_ID), false, None).unwrap();
+    s.set_roster(
+        url,
+        &[(THEM, "b"), (&me, "a")].map(|(slug, c)| {
+            serde_json::from_value(
+                json!({"slug":slug,"kind":"person","picture_owner":c.repeat(64)}),
+            )
+            .unwrap()
+        }),
+    )
+    .unwrap();
+    let delivery = crate::store::Delivery {
+        at: "first",
+        public_reads: false,
+        latch_unread: true,
+        notify: true,
+        quiet: false,
+    };
+    assert!(
+        !s.upsert_live_synced_at_outcome(
+            url,
+            &me,
+            &serde_json::from_value(incomplete).unwrap(),
+            0,
+            delivery
+        )
+        .unwrap()
+        .accepted
+    );
+    a.sync_batches
+        .lock()
+        .unwrap()
+        .push_back(json!({"messages":[m]}).to_string());
+    let step = e
+        .history_page(url, &client, THEM, 0, &Default::default(), 10)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(step.added, 1);
+    assert_eq!(
+        s.owed_deliveries(url).unwrap(),
+        vec![("m1".into(), "delivered", "first".into(), Some(false))]
+    );
+    let replay = crate::store::Delivery {
+        at: "second",
+        public_reads: true,
+        latch_unread: false,
+        notify: true,
+        quiet: false,
+    };
+    assert!(
+        !s.upsert_live_synced_at_outcome(url, &me, &serde_json::from_value(m).unwrap(), 0, replay)
+            .unwrap()
+            .fresh_unread
+    );
+    let owed = s.owed_deliveries(url).unwrap();
+    client.receipts_with_flags(&e.me, &owed).await.unwrap();
+    s.finish_deliveries(url, &owed).unwrap();
+    assert!(s.owed_deliveries(url).unwrap().is_empty());
+    assert_eq!(a.calls("POST", "/api/receipts").len(), 1);
+    assert_eq!(s.unread(THEM).unwrap(), 1);
+    assert_eq!(
+        events
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|ev| matches!(ev, Event::Incoming { .. }))
             .count(),
         1
     );
