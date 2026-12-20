@@ -3337,3 +3337,7 @@ pub use store_feeds::{feed_key, feed_link, feed_mention, feed_of, owned_feed_lin
 mod store_feeds_write;
 pub use store_feeds_write::{FeedBodyPart, FeedDownloadJob, FeedFileOfPost, FeedPictureKept, FeedPreviewInfo, FeedNameStep, FeedOpOut, FeedReactionOut, FeedRemoval, FeedOut, OwnFeedFile, StagedFeedFile, FEED_BODY_INLINE_MAX, FEED_NO_ANSWER, FEED_RETRY_HORIZON_MS};
 pub use store_reactions::{hub_reactions_key, reactions_cursor_key, ReactionDelta, NOTIFY_REACTIONS_KEY};
+
+#[cfg(test)]
+#[path = "store_routes_tests.rs"]
+mod store_routes_tests;
