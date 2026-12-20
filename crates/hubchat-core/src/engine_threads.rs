@@ -553,7 +553,12 @@ impl Engine {
                 if let Some(m) = &row.last {
                     if !m.env.body.starts_with(crate::link::LINK_MESSAGE_PREFIX) {
                         let m = placed(m, Scope::Thread(&row.thread.thread));
-                        self.store.upsert_synced_at(url, &me, &m, offset)?;
+                        // A reconnect can finish a pending live delivery here.
+                        // Preserve its saved alert decision and wake the receipt drain.
+                        let outcome = self.history_copy(url, &me, &m, offset)?;
+                        if outcome.hub_added_to_existing {
+                            self.host.event(Event::ChatFilled { peer: outcome.peer });
+                        }
                         self.body_changed.notify_one();
                         listed = Some(m.env.id.clone());
                     }
