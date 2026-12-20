@@ -20,6 +20,23 @@ export async function verifyVoice({ rpc, evaluate, check, shot, save }) {
   await evaluate('composer.addFiles(["fixture/retain.txt"])');
   await wait('!!btn("Remove retain.txt")');
   await shot("ready");
+  await evaluate('q("textarea").focus()');
+  for (const [label, modifiers] of [["Ctrl", 3], ["Shift", 9], ["Meta", 5]]) {
+    await key("r", "KeyR", modifiers);
+    await check(label + "+Alt+R leaves microphone alone", "idle() && micRequests===0");
+  }
+  await check("AltGraph R stays available to the keyboard layout", `(() => {
+    const e = new KeyboardEvent("keydown", { code: "KeyR", key: "r", altKey: true,
+      modifierAltGraph: true, bubbles: true, cancelable: true });
+    return e.getModifierState("AltGraph") && q("textarea").dispatchEvent(e) && micRequests === 0;
+  })()`);
+  for (const tag of ["input", "textarea", "div"]) {
+    await evaluate('window.other=document.body.appendChild(document.createElement("' + tag + '")); other.contentEditable="true"; other.focus()');
+    await key("r", "KeyR", 1);
+    await check("unrelated " + tag + " retains shortcut", "document.activeElement===other && idle() && micRequests===0");
+    await evaluate("other.remove()");
+  }
+
   await mouse("mousePressed",await evaluate("bounds()"));
   await wait('q(".voice-stop") && !q(".voice-stop").disabled');
   await duration();
@@ -68,9 +85,10 @@ export async function verifyVoice({ rpc, evaluate, check, shot, save }) {
   await check("touch hold does not send", "sent.length===3 && stopped()");
   await evaluate('btn("Discard voice note").click()');
   await wait("idle()");
-  await evaluate("window.deny=true");
+  await evaluate('q("textarea").focus();window.before=micRequests;window.deny=true');
   await key("r","KeyR",1);
   await wait('!!q(".voice-error")');
+  await check("plain Alt+R in composer requests once", "micRequests===before+1");
   await check("denial offers retry",'q(".voice-error").textContent.includes("blocked")');
   await evaluate('deny=false;q(".voice .link").click()');
   await wait('document.activeElement===btn("Stop recording") && !stopped()');

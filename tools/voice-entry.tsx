@@ -20,6 +20,7 @@ test.smallLimit = () => new Promise(resolve => {
 test.sent = [];
 test.staged = [];
 test.streams = [];
+test.micRequests = 0;
 test.format = mediaFormat;
 test.renderChat = (thread = false, of = "first") => {
   root.render(<Composer ref={r => { test.composer = r; }} c={undefined} peer={thread ? "org.note.123456/notes" : "org.note.123456"} of={thread ? of : undefined}
@@ -41,6 +42,7 @@ Object.assign(api, mockApi, {
 });
 const original = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
 navigator.mediaDevices.getUserMedia = async constraints => {
+  test.micRequests++;
   if (test.deny) throw new DOMException("Denied", "NotAllowedError");
   if (test.defer) await new Promise<void>(resolve => { test.resume = resolve; });
   const stream = await original(constraints);
