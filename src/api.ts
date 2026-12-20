@@ -75,6 +75,18 @@ export interface ProbeInviteFileResult {
   expires_at?: string | null;
 }
 
+export interface RouteVerification {
+  status: "inactive" | "legacy" | "unavailable" | "admission_required" | "unverified" | "suspended" | "verified";
+  confirmed_ms: number | null;
+}
+
+export interface RouteComparison {
+  hub_id: string;
+  version: string;
+  role: "current" | "historical";
+  fingerprint: string;
+}
+
 export interface HubStatus {
   url: string;
   name: string;
@@ -1046,6 +1058,11 @@ export const makeApi = ({ invoke, listen, mediaUrl }: Transport) => ({
   probeHubWithToken: (input: string, token: string | null) => invoke<Probe>("hc_probe_hub_with_token", { input, token }),
   /** A link's hub under each address it names: the likeliest that answers as `name`. */
   probeLinkHubs: (hubs: string[], name: string | null) => invoke<Probe>("hc_probe_link_hubs", { hubs, name }),
+  routeVerification: (url: string) => invoke<RouteVerification>("hc_route_verification", { url }),
+  beginComparison: (url: string) => invoke<string>("hc_begin_comparison", { url }),
+  comparisonChoices: (challenge: string) => invoke<RouteComparison[]>("hc_comparison_choices", { challenge }),
+  confirmComparison: (challenge: string, choice: RouteComparison) => invoke<void>("hc_confirm_comparison", { challenge, choice }),
+  cancelComparison: (challenge: string) => invoke<void>("hc_cancel_comparison", { challenge }),
   addHub: (input: string) => invoke<string>("hc_add_hub", { input }),
   setHubEnabled: (url: string, enabled: boolean) => invoke<void>("hc_set_hub_enabled", { url, enabled }),
   setHubToken: (url: string, token: string) => invoke<void>("hc_set_hub_token", { url, token }),
