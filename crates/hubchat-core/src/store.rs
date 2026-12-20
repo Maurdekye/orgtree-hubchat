@@ -488,6 +488,8 @@ mod store_routes;
 mod store_route_pending;
 pub(crate) use store_route_pending::PendingCopy;
 pub use store_routes::{RouteEvidence, SignedAcceptance};
+pub use store_routes::trust::enrollment::Comparison;
+pub(crate) use store_routes::trust::enrollment::{Offer,PinState};
 pub(crate) use store_routes::RoutePage;
 
 pub struct Store {

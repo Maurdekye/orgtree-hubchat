@@ -408,6 +408,7 @@ fn token_code_detail(code: Option<&str>) -> String {
 }
 
 pub struct Engine {
+    enrollment: Mutex<engine_enrollment::Gate>,
     store: Arc<Store>,
     me: Identity,
     profile: Mutex<Profile>,
@@ -492,6 +493,10 @@ impl Drop for SendWriter<'_> {
     }
 }
 
+#[path="engine_enrollment.rs"]
+mod engine_enrollment;
+pub use engine_enrollment::Verification;
+
 fn unix_ms() -> u64 {
     crate::rt::system_now()
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -508,6 +513,7 @@ impl Engine {
     ) -> Arc<Self> {
         Arc::new_cyclic(|this| Self {
             this: this.clone(),
+            enrollment: Mutex::new(Default::default()),
             feed_pictures_fetching: Mutex::new(std::collections::HashSet::new()),
             feed_room: Mutex::new(Default::default()),
             room_wake: tokio::sync::watch::channel(0).0,
@@ -560,6 +566,8 @@ impl Engine {
 
     /// Seed per-hub access tokens from the platform secret store before `start()`.
     pub fn load_hub_tokens(&self, map: HashMap<String, String>) {
+        let mut admission = self.enrollment.lock().unwrap();
+        admission.credentials_changed();
         let mut tokens = self.tokens.lock().unwrap();
         for (raw_url, raw_tok) in map {
             let url = HubAddress::parse(&raw_url)
@@ -599,6 +607,8 @@ impl Engine {
         let has_token = secret.is_some();
         let hint = secret.as_ref().map(crate::hub::SecretToken::hint);
         let raw_opt = secret.as_ref().map(|t| t.expose().to_owned());
+        let mut admission = self.enrollment.lock().unwrap();
+        admission.credentials_changed();
         {
             let mut tokens = self.tokens.lock().unwrap();
             match secret {
@@ -627,6 +637,7 @@ impl Engine {
                 None
             }
         };
+        drop(admission);
         if let Some((retry_now, kick)) = wake {
             retry_now.notify_one();
             kick.notify_one();
@@ -638,6 +649,8 @@ impl Engine {
     }
 
     pub fn clear_all_hub_tokens(&self) {
+        let mut admission = self.enrollment.lock().unwrap();
+        admission.credentials_changed();
         self.tokens.lock().unwrap().clear();
         for rt in self.hubs.lock().unwrap().values_mut() {
             rt.client.set_access_token(None);
@@ -802,6 +815,8 @@ impl Engine {
     /// Name this installation for v2 hubs (stable id, shown name). Call
     /// before start().
     pub fn set_device(&self, id: &str, name: &str) {
+        let mut gate=self.enrollment.lock().unwrap();
+        gate.pending=None;
         *self.device.lock().unwrap() = (id.to_owned(), name.to_owned());
     }
 
@@ -1012,7 +1027,11 @@ impl Engine {
 
     /// Remove a hub; with `unregister` also take our address off it.
     pub async fn remove_hub(&self, url: &str, unregister: bool) -> Result<()> {
-        let rt = self.hubs.lock().unwrap().remove(url);
+        let rt = {
+            let mut gate=self.enrollment.lock().unwrap();
+            gate.pending=None;
+            self.hubs.lock().unwrap().remove(url)
+        };
         if let Some(rt) = rt {
             let rt = HubRuntime { client: rt.client.detached(), ..rt };
             rt.stop.cancel();
@@ -1327,10 +1346,13 @@ impl Engine {
     /// Stop every hub connection and the sender (switching identity). The
     /// engine is not usable afterwards.
     pub fn shutdown(&self) {
+        {
+            let mut gate=self.enrollment.lock().unwrap();
+            gate.pending=None;
+            self.stopped.store(true,std::sync::atomic::Ordering::Relaxed);
+        }
         tracing::info!("engine shutting down");
         self.set_files_paused(true);
-        self.stopped
-            .store(true, std::sync::atomic::Ordering::Relaxed);
         for (_, rt) in self.hubs.lock().unwrap().drain() {
             rt.stop.cancel();
             rt.retry_now.notify_one();
@@ -1504,6 +1526,7 @@ impl Engine {
                 }
                 continue;
             }
+            self.invalidate_comparison(&url);
             let initial = prefetched.take();
             let outcome = tokio::select! {
                 r = stop.run(self.session(&client, &url, &stop, initial)) => Some(r),
@@ -1512,6 +1535,7 @@ impl Engine {
                 // may be on a connection that is long gone)
                 _ = kick.notified() => None,
             };
+            self.invalidate_comparison(&url);
             let Some(outcome) = outcome else {
                 failures = 0;
                 prefetched = None;

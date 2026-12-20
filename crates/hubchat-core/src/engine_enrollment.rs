@@ -1,0 +1,245 @@
+//! Local, single-use comparisons. No surface is enabled in a shipped
+//! build until operator public history and runtime verification are ready.
+use super::*;
+use crate::rt::Instant;
+use crate::store::{Comparison, Offer, PinState};
+
+const ENABLED: bool = cfg!(test);
+const TTL: Duration = Duration::from_secs(120);
+
+#[derive(Serialize)]
+pub struct Verification {
+    pub status: &'static str,
+    pub confirmed_ms: Option<u64>,
+}
+#[derive(Clone)]
+enum Step {
+    Ready,
+    Probing,
+    Compared(Offer),
+    Confirming,
+}
+#[derive(Clone)]
+pub(super) struct Attempt {
+    token: String,
+    url: String,
+    account: String,
+    device: String,
+    admission: u64,
+    stop: CancelFlag,
+    secure: bool,
+    expected: PinState,
+    expires: Instant,
+    step: Step,
+}
+#[derive(Default)]
+pub(super) struct Gate {
+    pub(super) pending: Option<Attempt>,
+    admission: u64,
+}
+impl Gate {
+    pub(super) fn credentials_changed(&mut self) {
+        self.admission = self.admission.wrapping_add(1);
+        self.pending = None;
+    }
+}
+fn stale() -> Error {
+    Error::Refused("Verification expired or the connection changed. Start again.".into())
+}
+
+impl Engine {
+    pub(super) fn invalidate_comparison(&self, url: &str) {
+        let mut gate = self.enrollment.lock().unwrap();
+        if gate.pending.as_ref().is_some_and(|p| p.url == url) {
+            gate.pending = None;
+        }
+    }
+
+    pub fn cancel_comparison(&self, token: &str) {
+        let mut gate = self.enrollment.lock().unwrap();
+        if gate.pending.as_ref().is_some_and(|p| p.token == token) {
+            gate.pending = None;
+        }
+    }
+
+    pub fn route_verification(&self, url: &str) -> Result<Verification> {
+        if !ENABLED {
+            return Ok(Verification {
+                status: "inactive",
+                confirmed_ms: None,
+            });
+        }
+        let saved = self.store.enrollment_state(url, &self.me.address())?;
+        let hubs = self.hubs.lock().unwrap();
+        let status = match hubs.get(url) {
+            Some(rt) if rt.status.state == HubState::TokenRequired => "admission_required",
+            Some(rt) if rt.status.state == HubState::Connected => {
+                saved.as_ref().map_or("unavailable", PinState::status)
+            }
+            _ => "unavailable",
+        };
+        Ok(Verification {
+            status,
+            confirmed_ms: saved.and_then(|s| s.confirmed_ms),
+        })
+    }
+
+    // Allocate before the first await so dismissal can also cancel that probe.
+    pub fn begin_comparison(&self, url: &str) -> Result<String> {
+        if !ENABLED {
+            return Err(Error::Cancelled);
+        }
+        let mut gate = self.enrollment.lock().unwrap();
+        gate.pending = None;
+        let hubs = self.hubs.lock().unwrap();
+        let rt = hubs
+            .get(url)
+            .filter(|h| h.status.state == HubState::Connected && !h.stop.is_cancelled())
+            .ok_or_else(stale)?;
+        let account = self.me.address();
+        let device = self.device().0;
+        let expected = self
+            .store
+            .enrollment_state(url, &account)?
+            .ok_or_else(stale)?;
+        if self.stopped.load(std::sync::atomic::Ordering::Relaxed)
+            || device.is_empty()
+            || rt.status.hub_id.as_deref() != Some(expected.uuid.as_str())
+        {
+            return Err(stale());
+        }
+        let token = uuid::Uuid::new_v4().to_string();
+        gate.pending = Some(Attempt {
+            token: token.clone(),
+            url: url.to_owned(),
+            account,
+            device,
+            admission: gate.admission,
+            stop: rt.stop.clone(),
+            secure: rt.status.secure,
+            expected,
+            expires: Instant::now() + TTL,
+            step: Step::Ready,
+        });
+        Ok(token)
+    }
+
+    fn comparison_bound(&self, p: &Attempt, rt: &HubRuntime) -> bool {
+        !self.stopped.load(std::sync::atomic::Ordering::Relaxed)
+            && !p.stop.is_cancelled()
+            && p.stop.same(&rt.stop)
+            && rt.status.state == HubState::Connected
+            && rt.status.secure == p.secure
+            && rt.status.hub_id.as_deref() == Some(p.expected.uuid.as_str())
+            && self.device().0 == p.device
+            && self.me.address() == p.account
+            && Instant::now() < p.expires
+    }
+
+    fn claim_comparison(
+        &self,
+        token: &str,
+        choice: Option<&Comparison>,
+    ) -> Result<(Attempt, HubClient)> {
+        let mut gate = self.enrollment.lock().unwrap();
+        let p = gate
+            .pending
+            .as_mut()
+            .filter(|p| p.token == token)
+            .ok_or_else(stale)?;
+        let old = p.clone();
+        p.step = match (&p.step, choice) {
+            (Step::Ready, None) => Step::Probing,
+            (Step::Compared(offer), Some(c)) if offer.choices.contains(c) => Step::Confirming,
+            _ => {
+                gate.pending = None;
+                return Err(stale());
+            }
+        };
+        let hubs = self.hubs.lock().unwrap();
+        let rt = hubs
+            .get(&old.url)
+            .filter(|rt| self.comparison_bound(&old, rt))
+            .ok_or_else(stale)?;
+        Ok((old, rt.client.clone()))
+    }
+
+    pub async fn comparison_choices(&self, token: &str) -> Result<Vec<Comparison>> {
+        let r = self.comparison_probe(token, None).await;
+        if r.is_err() {
+            self.cancel_comparison(token)
+        }
+        r
+    }
+
+    pub async fn confirm_comparison(&self, token: &str, choice: Comparison) -> Result<()> {
+        let r = self.comparison_probe(token, Some(choice)).await;
+        self.cancel_comparison(token);
+        r.map(|_| ())
+    }
+
+    async fn comparison_probe(
+        &self,
+        token: &str,
+        choice: Option<Comparison>,
+    ) -> Result<Vec<Comparison>> {
+        let (p, client) = self.claim_comparison(token, choice.as_ref())?;
+        let h = client.healthz().await.map_err(|_| stale())?;
+        if h.secure != p.secure {
+            return Err(stale());
+        }
+        let offer = p
+            .expected
+            .offer(&h, client.has_access_token())
+            .ok_or_else(|| {
+                Error::Refused(
+                    "The hub did not confirm the saved membership and key history.".into(),
+                )
+            })?;
+        let kick = {
+            // No network or event callback under these locks. Connection
+            // replacement and admission edits serialize with the pin write.
+            let mut gate = self.enrollment.lock().unwrap();
+            if gate.admission != p.admission
+                || !gate.pending.as_ref().is_some_and(|a| a.token == token)
+            {
+                return Err(stale());
+            }
+            let hubs = self.hubs.lock().unwrap();
+            let rt = hubs
+                .get(&p.url)
+                .filter(|rt| self.comparison_bound(&p, rt))
+                .ok_or_else(stale)?;
+            if let Some(selected) = choice {
+                gate.pending = None;
+                if !matches!(&p.step,Step::Compared(original) if original==&offer)
+                    || !self.store.confirm_enrollment(
+                        &p.url,
+                        &p.account,
+                        &p.expected,
+                        &offer,
+                        &selected,
+                        unix_ms(),
+                        || Instant::now() < p.expires,
+                    )?
+                {
+                    return Err(stale());
+                }
+                rt.kick.clone()
+            } else {
+                if self.store.enrollment_state(&p.url, &p.account)?.as_ref() != Some(&p.expected)
+                    || Instant::now() >= p.expires
+                {
+                    return Err(stale());
+                }
+                let choices = offer.choices.clone();
+                gate.pending.as_mut().ok_or_else(stale)?.step = Step::Compared(offer);
+                return Ok(choices);
+            }
+        };
+        kick.notify_one();
+        self.body_changed.notify_one();
+        self.host.event(Event::Hub { url: p.url });
+        Ok(Vec::new())
+    }
+}
