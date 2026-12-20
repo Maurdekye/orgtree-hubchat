@@ -495,3 +495,167 @@ fn routes_preview_loses_owner_even_without_snapshot_authority() {
         assert!(s.owed_deliveries(B).unwrap().is_empty());
     }
 }
+
+fn restore_roster(s: &Store, h: &str) {
+    s.set_roster(
+        h,
+        &[(THEM, "b"), (ME, "a")].map(|(slug, c)| {
+            serde_json::from_value(
+                json!({"slug":slug,"kind":"person","picture_owner":c.repeat(64)}),
+            )
+            .unwrap()
+        }),
+    )
+    .unwrap();
+}
+fn preview_read(s: &Store, h: &str) -> bool {
+    let mut m = signed(h).0;
+    m["to"] = json!(ME);
+    m["seen_at"] = json!("now");
+    let change = serde_json::from_value(m).unwrap();
+    s.uncount_change(h, THEM, "m1", false, Some(&change))
+        .unwrap()
+}
+fn no_authority(s: &Store, h: &str) {
+    assert!(s.owed_route_reads(h, false).unwrap().is_empty());
+    assert!(s.owed_deliveries(h).unwrap().is_empty());
+}
+#[test]
+fn routes_preview_snapshot_late_proof_counts_once_and_accepts_matching_read() {
+    let s = Store::open_in_memory().unwrap();
+    main_store(&s);
+    s.set_roster(A, &[]).unwrap();
+    list_preview(&s, A);
+    assert_eq!(s.unread(THEM).unwrap(), 1);
+    restore_roster(&s, A);
+    project_preview(&s, A);
+    assert_eq!(s.unread(THEM).unwrap(), 1);
+    assert!(preview_read(&s, A));
+    assert_eq!(s.unread(THEM).unwrap(), 0);
+    assert!(!preview_read(&s, A));
+    assert!(s.message("m1").unwrap().is_none());
+    no_authority(&s, A);
+}
+#[test]
+fn routes_preview_snapshot_late_proof_honors_read_on_other_holder() {
+    let s = Store::open_in_memory().unwrap();
+    main_store(&s);
+    assert!(main_page(&s, B, 1, None, &["m1"], &[]));
+    assert!(s.uncount_read_elsewhere(B, THEM, "m1").unwrap());
+    s.set_roster(A, &[]).unwrap();
+    list_preview(&s, A);
+    restore_roster(&s, A);
+    project_preview(&s, A);
+    assert_eq!(s.unread(THEM).unwrap(), 0);
+    s.membership_session(A, false).unwrap();
+    assert_eq!(s.unread(THEM).unwrap(), 0);
+    no_authority(&s, A);
+}
+#[test]
+fn routes_preview_snapshot_prune_removes_only_omitting_holder() {
+    for sibling in [false, true] {
+        let s = Store::open_in_memory().unwrap();
+        main_store(&s);
+        if sibling {
+            assert!(main_page(&s, B, 1, None, &["m1"], &[]));
+        }
+        list_preview(&s, A);
+        project_preview(&s, A);
+        let mut stage = s.begin_membership(A, ME, "d", 120002).unwrap().unwrap();
+        let mut page = answer(0);
+        for k in ["thread", "thread_ref", "after"] {
+            page[k] = Value::Null;
+        }
+        page["legacy_ids"] = json!([]);
+        page["routed"] = json!([]);
+        page["retention_epoch"] = json!("4");
+        assert_eq!(stage.push(page), Some(true));
+        assert!(s.publish_membership(A, ME, "d", &stage).unwrap());
+        assert_eq!(s.unread(THEM).unwrap(), u64::from(sibling));
+        assert_eq!(s.unread_coverage(THEM).unwrap(), "exact");
+        s.membership_session(A, false).unwrap();
+        assert_eq!(s.unread(THEM).unwrap(), u64::from(sibling));
+        assert!(s.message("m1").unwrap().is_none());
+        assert_eq!(s.due_copies(A, i64::MAX as u64, true).unwrap().len(), 1);
+        no_authority(&s, A);
+    }
+}
+#[test]
+fn routes_preview_snapshot_relisting_after_read_stays_quiet() {
+    for remote in [false, true] {
+        for scoped in [true, false] {
+            let s = Store::open_in_memory().unwrap();
+            main_store(&s);
+            list_preview(&s, A);
+            list_preview(&s, B);
+            if remote {
+                assert!(preview_read(&s, A));
+            } else {
+                s.mark_seen(THEM, "now").unwrap();
+            }
+            assert_eq!(s.unread(THEM).unwrap(), 0);
+            for h in [A, B] {
+                s.clear_history_marks(h).unwrap();
+                if !scoped {
+                    s.set_roster(h, &[]).unwrap();
+                }
+                list_preview(&s, h);
+                assert_eq!(
+                    s.unread(THEM).unwrap(),
+                    0,
+                    "remote={remote} scoped={scoped}"
+                );
+                assert_eq!(
+                    s.unread_coverage(THEM).unwrap(),
+                    "exact",
+                    "remote={remote} scoped={scoped}"
+                );
+                no_authority(&s, h);
+            }
+        }
+    }
+}
+#[test]
+fn routes_preview_snapshot_seen_unscoped_insert_does_not_bind_legacy_count() {
+    let s = Store::open_in_memory().unwrap();
+    main_store(&s);
+    s.set_roster(A, &[]).unwrap();
+    list_preview(&s, A);
+    s.mark_seen(THEM, "now").unwrap();
+    s.clear_history_marks(A).unwrap();
+    restore_roster(&s, A);
+    s.set_list_unread(
+        A,
+        THEM,
+        2,
+        Some("m1"),
+        signed(A).0["content_digest"].as_str(),
+    )
+    .unwrap();
+    assert_eq!(s.unread(THEM).unwrap(), 2);
+    s.set_roster(A, &[]).unwrap();
+    assert_eq!(s.unread(THEM).unwrap(), 2);
+    assert_eq!(s.unread_coverage(THEM).unwrap(), "legacy");
+    no_authority(&s, A);
+}
+#[test]
+fn routes_preview_snapshot_seen_unscoped_merges_into_existing_unseen() {
+    let s = Store::open_in_memory().unwrap();
+    main_store(&s);
+    s.set_roster(B, &[]).unwrap();
+    list_preview(&s, B);
+    s.mark_seen(THEM, "now").unwrap();
+    load_one(&s, A);
+    assert_eq!(s.unread(THEM).unwrap(), 1);
+    restore_roster(&s, B);
+    let mut m = signed(B).0;
+    m["to"] = json!(ME);
+    assert!(!s
+        .upsert_synced_at(B, ME, &serde_json::from_value(m).unwrap(), 0)
+        .unwrap());
+    assert!(s.message("m1").unwrap().unwrap().seen);
+    assert_eq!(s.unread(THEM).unwrap(), 0);
+    for h in [A, B] {
+        no_authority(&s, h);
+    }
+}
