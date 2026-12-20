@@ -1,26 +1,37 @@
 use super::*;
 use serde_json::{json, Value};
-const A: &str = "https://a.invalid";
-const B: &str = "https://b.invalid";
+pub(crate) const A: &str = "https://a.invalid";
+pub(crate) const B: &str = "https://b.invalid";
 const ME: &str = "me.aaaaaa";
-const THEM: &str = "sender.bbbbbb";
-const A_ID: &str = "95ab826a-1406-46a2-b5be-dfb138ae3d98";
-const B_ID: &str = "95ab826a-1406-46a2-b5be-dfb138ae3d99";
+pub(crate) const THEM: &str = "sender.bbbbbb";
+pub(crate) const A_ID: &str = "95ab826a-1406-46a2-b5be-dfb138ae3d98";
+pub(crate) const B_ID: &str = "95ab826a-1406-46a2-b5be-dfb138ae3d99";
 
 fn setup(s: &Store) {
-    for (url, uuid) in [(A,A_ID),(B,B_ID)] {
-        s.add_hub(url,"t").unwrap();
-        s.set_hub_feeds(url,Some(uuid),false,None).unwrap();
-        s.set_roster(url,&[(THEM,"b"),(ME,"a")].map(|(slug,c)|
-            serde_json::from_value(json!({"kind":"person","slug":slug,"picture_owner":c.repeat(64)})).unwrap()
-        )).unwrap();
+    for (url, uuid) in [(A, A_ID), (B, B_ID)] {
+        s.add_hub(url, "t").unwrap();
+        s.set_hub_feeds(url, Some(uuid), false, None).unwrap();
+        s.set_roster(
+            url,
+            &[(THEM, "b"), (ME, "a")].map(|(slug, c)| {
+                serde_json::from_value(
+                    json!({"kind":"person","slug":slug,"picture_owner":c.repeat(64)}),
+                )
+                .unwrap()
+            }),
+        )
+        .unwrap();
     }
 }
 
-fn copy(hub:&str) -> Value {
-    let v:Value=serde_json::from_str(include_str!("../tests/routing-wire-v1.json")).unwrap();
-    let i=&v["input"];
-    let (uuid,at,file)=if hub==A {(A_ID,"2026-12-20T00:00:08Z","file-a")} else {(B_ID,"2026-12-20T00:00:05Z","file-b")};
+pub(crate) fn copy(hub: &str) -> Value {
+    let v: Value = serde_json::from_str(include_str!("../tests/routing-wire-v1.json")).unwrap();
+    let i = &v["input"];
+    let (uuid, at, file) = if hub == A {
+        (A_ID, "2026-12-20T00:00:08Z", "file-a")
+    } else {
+        (B_ID, "2026-12-20T00:00:05Z", "file-b")
+    };
     json!({"from":THEM,"to":ME,"id":"m1","kind":i[5],"sent_at":i[6],"received_at":at,
     "reply_to":i[8],"meta":i[9],"body":v["body"],"conversation":"main",
     "attachments":[{"id":file,"name":i[11][0][0],"bytes":3,"sha256":i[11][0][2]}],
@@ -29,38 +40,122 @@ fn copy(hub:&str) -> Value {
     "name":"Test","id":"m1","from_owner":i[1],"to_owner":i[2],"accepted_at":at,
     "content_digest":v["content_digest"],"key_version":"1","signature":v["fact"]["signature"]}]}})
 }
-fn admit(s:&Store,hub:&str,v:Value)->bool {
-    s.upsert_live_synced_at(hub,ME,&serde_json::from_value(v).unwrap(),0).unwrap()
+fn admit(s: &Store, hub: &str, v: Value) -> bool {
+    s.upsert_live_synced_at(hub, ME, &serde_json::from_value(v).unwrap(), 0)
+        .unwrap()
 }
 
 #[test]
 fn routes_keep_first_anchor_and_isolate_collisions() {
-    for (first,next) in [(A,B),(B,A)] {
-        let s=Store::open_in_memory().unwrap();
+    for (first, next) in [(A, B), (B, A)] {
+        let s = Store::open_in_memory().unwrap();
         setup(&s);
-        assert!(admit(&s,first,copy(first)));
-        let anchor=s.message("m1").unwrap().unwrap().created_at;
-        for (k,v) in [("body",json!("other")),("to",json!("other.111111")),("conversation",json!("thread:other")),("route_facts",Value::Null)] {
-            let mut bad=copy(next);
-            bad[k]=v;
-            bad["read_at"]=json!("later");
-            assert!(!admit(&s,next,bad));
-            assert_eq!(s.message_hubs("m1").unwrap(),[first],"{k}");
-            assert_eq!(s.unread(THEM).unwrap(),1);
+        assert!(admit(&s, first, copy(first)));
+        let anchor = s.message("m1").unwrap().unwrap().created_at;
+        for (k, v) in [
+            ("body", json!("other")),
+            ("to", json!("other.111111")),
+            ("conversation", json!("thread:other")),
+            ("route_facts", Value::Null),
+        ] {
+            let mut bad = copy(next);
+            bad[k] = v;
+            bad["read_at"] = json!("later");
+            assert!(!admit(&s, next, bad));
+            assert_eq!(s.message_hubs("m1").unwrap(), [first], "{k}");
+            assert_eq!(s.unread(THEM).unwrap(), 1);
         }
-        assert!(!admit(&s,next,copy(next)));
-        assert_eq!(s.message_hubs("m1").unwrap(),[A,B]);
-        assert_eq!(s.message("m1").unwrap().unwrap().created_at,anchor);
-        assert_eq!(s.unread(THEM).unwrap(),1);
+        assert!(!admit(&s, next, copy(next)));
+        assert_eq!(s.message_hubs("m1").unwrap(), [A, B]);
+        assert_eq!(s.message("m1").unwrap().unwrap().created_at, anchor);
+        assert_eq!(s.unread(THEM).unwrap(), 1);
     }
 }
 
 #[test]
 fn routes_deleted_here_stay_deleted_after_obligations_clear() {
-    let s=Store::open_in_memory().unwrap();
+    let s = Store::open_in_memory().unwrap();
     setup(&s);
-    assert!(admit(&s,A,copy(A)));
-    s.forget_message("m1",&[],"later").unwrap();
-    assert!(!admit(&s,B,copy(B)));
+    assert!(admit(&s, A, copy(A)));
+    s.forget_message("m1", &[], "later").unwrap();
+    assert!(!admit(&s, B, copy(B)));
     assert!(s.message("m1").unwrap().is_none());
+}
+
+#[test]
+fn routes_restart_cancel_siblings_and_keep_receipt_evidence() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mail.sqlite");
+    {
+        let s = Store::open(&path).unwrap();
+        setup(&s);
+        assert!(admit(&s, A, copy(A)));
+        s.mark_seen_for_routes(THEM, "now", false).unwrap();
+        assert!(s.owed_route_reads(A, false).unwrap().is_empty());
+        let a = s.owed_route_reads(A, true).unwrap();
+        assert_eq!(a[0].1, "seen");
+        s.finish_route_reads(A, &a).unwrap();
+    }
+    let s = Store::open(&path).unwrap();
+    let mut late = copy(B);
+    late["delivered_at"] = json!("delivered-b");
+    assert!(!s
+        .upsert_synced(B, ME, &serde_json::from_value(late).unwrap())
+        .unwrap());
+    assert_eq!(s.unread(THEM).unwrap(), 0);
+    assert!(s.owed_route_reads(A, true).unwrap().is_empty());
+    assert_eq!(
+        s.owed_route_reads(B, true).unwrap(),
+        vec![("m1".to_string(), "seen", "now".to_string())]
+    );
+    assert!(s.remove_synced_copy(A, "m1").unwrap().is_none());
+    assert_eq!(s.message_hubs("m1").unwrap(), [B]);
+    assert_eq!(
+        s.message("m1").unwrap().unwrap().attachments[0]
+            .hub_id
+            .as_deref(),
+        Some("file-b")
+    );
+    assert!(!admit(&s, A, copy(A)));
+    assert_eq!(s.message_hubs("m1").unwrap(), [B]);
+    assert!(s.remove_synced_copy(B, "m1").unwrap().is_some());
+    assert!(!admit(&s, B, copy(B)));
+    assert!(s.message("m1").unwrap().is_none());
+    assert!(s.owed_route_reads(B, true).unwrap().is_empty());
+    s.with(|c| {
+        assert_eq!(
+            c.query_row("SELECT COUNT(*) FROM route_copies WHERE id='m1'", [], |r| r
+                .get::<_, usize>(0))?,
+            2
+        );
+        assert_eq!(
+            c.query_row(
+                "SELECT uuid FROM route_copies WHERE delivered='delivered-b'",
+                [],
+                |r| r.get::<_, String>(0)
+            )?,
+            B_ID
+        );
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn routes_cancel_before_copy_and_after_last_holder() {
+    let s = Store::open_in_memory().unwrap();
+    setup(&s);
+    s.remove_synced_copy(A, "m1").unwrap();
+    assert!(!admit(&s, A, copy(A)));
+    assert!(admit(&s, B, copy(B)));
+    s.forget_hub_messages(B).unwrap();
+    assert!(!admit(&s, B, copy(B)));
+    assert_eq!(s.unread(THEM).unwrap(), 1);
+    s.wipe().unwrap();
+    setup(&s);
+    assert!(admit(&s, A, copy(A)));
+    s.remove_synced_copy(A, "m1").unwrap();
+    assert!(!admit(&s, B, copy(B)));
+    assert_eq!(s.message_hubs("m1").unwrap(), [B]);
+    assert_eq!(s.unread(THEM).unwrap(), 1);
 }

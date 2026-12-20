@@ -464,7 +464,12 @@ END;
     // no mark (accepted: addendum 6, release notes).
     "ALTER TABLE feeds ADD COLUMN references_only INTEGER NOT NULL DEFAULT 0;
      ALTER TABLE feed_posts ADD COLUMN reference INTEGER NOT NULL DEFAULT 0;",
+    // 35: independent direct message copies and replay fences.
+    include_str!("routes.sql"),
 ];
+
+#[path = "store_routes.rs"]
+mod store_routes;
 
 pub struct Store {
     con: Mutex<Connection>,
@@ -553,6 +558,7 @@ pub struct Message {
 pub(crate) struct UpsertOutcome {
     /// True when this inserted a brand-new unread incoming message.
     pub(crate) fresh_unread: bool,
+    pub(crate) accepted: bool,
     /// True when an existing message gained a new hub copy in `message_hubs`.
     pub(crate) hub_added_to_existing: bool,
     /// The chat key (`messages.peer`) where the message lives after the upsert.
@@ -1209,6 +1215,9 @@ impl Store {
         let (body, qa) = crate::questions::incoming(&env.body, env.kind.as_deref(), env.reply_to.as_deref(), env.meta.as_ref());
         self.with(|c| {
             let tx = c.transaction()?;
+            if tx.query_row("SELECT EXISTS(SELECT 1 FROM routed_mail WHERE id=?)",[&env.id],|r|r.get::<_,bool>(0))? {
+                return Ok((false,false));
+            }
             let n = tx.execute(
                 "INSERT OR IGNORE INTO messages(id, peer, outgoing, hub, body, kind, reply_to, sent_at, received_at, created_at, state, meta)
                  VALUES(?,?,0,?,?,?,?,?,?,?,'received',?)",
@@ -1357,6 +1366,10 @@ impl Store {
     /// Like `mark_seen`, also reporting whether any unloaded `history_marks.old_unread`
     /// rows were cleared so callers still emit `Event::Chat` when only `old_unread` was non-zero.
     pub fn mark_seen_with_old(&self, peer: &str, now: &str) -> Result<(Vec<(String, Option<String>)>, bool)> {
+        self.mark_seen_for_routes(peer,now,false)
+    }
+
+    pub(crate) fn mark_seen_for_routes(&self,peer:&str,now:&str,public:bool)->Result<(Vec<(String,Option<String>)>,bool)> {
         self.with(|c| {
             let tx = c.transaction()?;
             let ids: Vec<(String, Option<String>)> = {
@@ -1366,6 +1379,9 @@ impl Store {
                 let rows = st.query_map([peer], |r| Ok((r.get(0)?, r.get(1)?)))?;
                 rows.collect::<rusqlite::Result<_>>()?
             };
+            tx.execute("UPDATE routed_mail SET read_kind=?,read_time=? WHERE read_kind IS NULL
+                AND id IN (SELECT id FROM messages WHERE peer=? AND outgoing=0 AND seen=0)",
+                params![if public {"read"} else {"seen"},now,peer])?;
             tx.execute(
                 "UPDATE messages SET seen=1, read_at=COALESCE(read_at, ?) WHERE peer=? AND outgoing=0 AND seen=0",
                 [now, peer],
@@ -1472,7 +1488,8 @@ impl Store {
             // threads, feeds or queued posts for the next one (lead m9cb2bf25144f)
             let tx = c.transaction()?;
             tx.execute_batch(
-                "DELETE FROM pending_reactions; DELETE FROM message_reaction_hubs; DELETE FROM message_reactions;
+                "DELETE FROM routed_mail; DELETE FROM route_removed;
+                 DELETE FROM pending_reactions; DELETE FROM message_reaction_hubs; DELETE FROM message_reactions;
                  DELETE FROM attachments; DELETE FROM messages; DELETE FROM roster; DELETE FROM hubs;
                  DELETE FROM drafts; DELETE FROM notification_replies; DELETE FROM meta; DELETE FROM closed_dms;
                  DELETE FROM draft_answers; DELETE FROM reply_links; DELETE FROM threads;",
@@ -1551,6 +1568,7 @@ impl Store {
             )?;
             if deleting {
                 return Ok(UpsertOutcome {
+                    accepted: false,
                     fresh_unread: false,
                     hub_added_to_existing: false,
                     peer: peer.to_owned(),
@@ -1560,7 +1578,15 @@ impl Store {
                 "SELECT state, created_at, peer FROM messages WHERE id=?", [&env.id],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             ).optional()?;
-            let fresh = existing.is_none();
+            use store_routes::Admission;
+            let (at,replay,already_seen) = match store_routes::admit(&tx,hub,me,m,&at,existing.is_some())? {
+                Admission::Legacy => (at,false,false),
+                Admission::Skip => return Ok(UpsertOutcome {
+                    accepted:false, fresh_unread:false, hub_added_to_existing:false, peer:peer.to_owned(),
+                }),
+                Admission::Copy{anchor,replay,seen} => (anchor,replay,seen),
+            };
+            let fresh = existing.is_none() && !replay;
             if live && fresh && !outgoing {
                 // mail in a thread brings its contact back too
                 close_dm::reopen(&tx, contact)?;
@@ -1587,7 +1613,7 @@ impl Store {
                             m.fetched_at,
                             m.delivered_at,
                             m.read_at,
-                            !outgoing && m.read_by_reader(),
+                            !outgoing && (already_seen || m.read_by_reader()),
                             qa.stored(),
                         ],
                     )?;
@@ -1658,6 +1684,7 @@ impl Store {
             }
             tx.commit()?;
             Ok(UpsertOutcome {
+                accepted:true,
                 fresh_unread: fresh && !outgoing && !m.read_by_reader(),
                 hub_added_to_existing: !fresh && hub_added,
                 peer: final_peer,
@@ -1718,6 +1745,7 @@ impl Store {
         self.with(|c| {
             let tx = c.transaction()?;
             let lids = attachment_ids(&tx, "a.message_id=?", id)?;
+            tx.execute("UPDATE routed_mail SET hidden=1 WHERE id=?", [id])?;
             owe(&tx, hubs, "SELECT ?2 AS id", id, now)?;
             tx.execute("DELETE FROM messages WHERE id=?", [id])?;
             tx.commit()?;
@@ -1738,6 +1766,7 @@ impl Store {
                 let rows = st.query_map([peer], |r| r.get(0))?;
                 rows.collect::<rusqlite::Result<_>>()?
             };
+            tx.execute("UPDATE routed_mail SET hidden=1 WHERE id IN (SELECT id FROM messages WHERE peer=?)", [peer])?;
             owe(&tx, hubs, "SELECT id FROM messages WHERE peer=?2", peer, now)?;
             tx.execute("DELETE FROM messages WHERE peer=?", [peer])?;
             tx.execute("DELETE FROM meta WHERE key=?", [format!("history.whole.{peer}")])?;
@@ -2617,7 +2646,7 @@ mod tests {
             sent_at: None,
             received_at: "2026-10-08T10:00:00.000Z".into(),
             reply_to: None,
-            attachments: vec![AttachmentMeta {
+            attachments: vec![AttachmentMeta { sha256: None,
                 id: "a1".into(),
                 name: "f.txt".into(),
                 bytes: 3,
@@ -2746,7 +2775,7 @@ mod tests {
             body_bytes: None,
             translation: None,
             thread: None,
-            reactions: vec![],
+            conversation: None, content_digest: None, route_facts: serde_json::Value::Null, reactions: vec![],
         }
     }
 
@@ -3340,4 +3369,4 @@ pub use store_reactions::{hub_reactions_key, reactions_cursor_key, ReactionDelta
 
 #[cfg(test)]
 #[path = "store_routes_tests.rs"]
-mod store_routes_tests;
+pub(crate) mod store_routes_tests;

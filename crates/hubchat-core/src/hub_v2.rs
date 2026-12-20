@@ -15,6 +15,12 @@ use crate::{Error, Identity, Result};
 /// stand now, and `body_bytes` when the body was cut for the answer.
 #[derive(Debug, Clone, Deserialize)]
 pub struct SyncedMessage {
+    #[serde(default)]
+    pub conversation: Option<String>,
+    #[serde(default)]
+    pub content_digest: Option<String>,
+    #[serde(default)]
+    pub route_facts: serde_json::Value,
     #[serde(flatten)]
     pub env: Envelope,
     #[serde(default)]
@@ -1219,7 +1225,7 @@ fn validate_upload(st: &UploadState, id: &str, bytes: u64) -> Result<()> {
 
 /// Upload meta for a finished resumable upload (it is an ordinary attachment).
 pub fn upload_meta(st: &UploadState, name: &str) -> AttachmentMeta {
-    AttachmentMeta {
+    AttachmentMeta { sha256: None,
         id: st.id.clone(),
         name: name.to_owned(),
         bytes: st.bytes,

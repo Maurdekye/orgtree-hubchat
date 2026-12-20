@@ -963,3 +963,6 @@ async fn cancel_already_read_uses_hub_read_at_and_now_and_falls_back_to_local_re
     let err = e.cancel_message_rpc("m-hub-deliv").await.unwrap_err();
     assert_eq!(err.to_string(), "Already delivered, so it can't be unsent");
 }
+
+#[path = "engine_routes_tests.rs"]
+mod routes_tests;

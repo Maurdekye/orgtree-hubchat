@@ -2216,6 +2216,7 @@ impl Engine {
                             }
                         }
                         let outcome = self.store.upsert_live_synced_at_outcome(url, &me, m, self.offset(url))?;
+                        if !outcome.accepted { continue; }
                         let fresh = outcome.fresh_unread;
                         if outcome.hub_added_to_existing {
                             filled_peers.insert(outcome.peer);
@@ -2236,7 +2237,7 @@ impl Engine {
                         }
                         // Tell the hub our Read receipts setting on delivery (Mail hub 2.9.0):
                         // also latch silently on a second no-rr device receiving a live unread message.
-                        if incoming && (m.delivered_at.is_none() || (fresh && !catching_up && !rr && !m.read_by_reader() && cancel_send_hub)) {
+                        if incoming && (m.delivered_at.is_none() || ((fresh || outcome.hub_added_to_existing && m.content_digest.is_some()) && !catching_up && !rr && !m.read_by_reader() && cancel_send_hub)) {
                             to_deliver.push((m.env.id.clone(), "delivered", t.clone(), Some(rr)));
                         }
                         if fresh && !catching_up {
@@ -2248,10 +2249,14 @@ impl Engine {
                         peers.insert(m.chat_key(&me));
                     }
                     crate::hub_v2::Change::Deleted { id, from, thread } => {
-                        self.drop_held(id);
                         to_deliver.retain(|(mid, _, _, _)| mid != id);
-                        if let Some(m) = self.store.message(id)? {
-                            let lids = self.store.cancel_local_message(id)?;
+                        let prior = self.store.message(id)?;
+                        let Some(lids) = self.store.remove_synced_copy(url,id)? else {
+                            if let Some(m) = prior { filled_peers.insert(m.peer); }
+                            continue;
+                        };
+                        self.drop_held(id);
+                        if let Some(m) = prior {
                             self.cancel_transfers(&lids);
                             if !m.attachments.is_empty() || m.body.len() as u64 > BODY_INLINE_MAX {
                                 self.host.file_work_changed();
@@ -2312,6 +2317,10 @@ impl Engine {
             if !to_deliver.is_empty() {
                 client.receipts_with_flags(&self.me, &to_deliver).await?;
             }
+            // Read failures leave durable per-holder debt, independent of
+            // delivery acknowledgements and the ordinary sync cursor.
+            let private = features.iter().any(|f| f == crate::hub_v2::PRIVATE_READ);
+            self.flush_route_reads(client, url, private).await?;
             // Persist the cursor only after everything before it is stored.
             self.store.set_meta(&key, &r.cursor)?;
             cursor = Some(r.cursor);
@@ -2883,7 +2892,9 @@ impl Engine {
                         old_unread -= 1;
                     }
                 }
-                if self.store.upsert_synced_at_outcome(url, &me, m, offset)?.hub_added_to_existing {
+                let outcome = self.store.upsert_synced_at_outcome(url, &me, m, offset)?;
+                if !outcome.accepted { continue; }
+                if outcome.hub_added_to_existing {
                     holders_changed = true;
                 }
                 if with_reactions {
@@ -2967,7 +2978,9 @@ impl Engine {
             if self.store.message(&m.env.id)?.is_none() {
                 added += 1;
             }
-            if self.store.upsert_synced_at_outcome(url, &me, m, offset)?.hub_added_to_existing {
+            let outcome = self.store.upsert_synced_at_outcome(url, &me, m, offset)?;
+            if !outcome.accepted { continue; }
+            if outcome.hub_added_to_existing {
                 holders_changed = true;
             }
             if with_reactions {
@@ -4056,7 +4069,8 @@ impl Engine {
         // what is unread on a hub and not held here, before it is cleared:
         // the hubs are told of it too (engine_read_sync)
         let unloaded = self.store.unloaded_unread(peer)?;
-        let (ids, cleared_old) = self.store.mark_seen_with_old(peer, &now())?;
+        let public = self.read_receipts.load(std::sync::atomic::Ordering::Relaxed);
+        let (ids, cleared_old) = self.store.mark_seen_for_routes(peer, &now(), public)?;
         if ids.is_empty() && !cleared_old {
             return Ok(());
         }
@@ -4073,7 +4087,12 @@ impl Engine {
             .collect();
         let pinned = self.store.send_hub(peer)?;
         let mut by_hub: HashMap<String, Vec<(String, &str, String)>> = HashMap::new();
+        let mut routed = false;
         for (id, hub) in ids {
+            if self.store.routed(&id)? {
+                routed = true;
+                continue;
+            }
             let target = match pinned.as_deref() {
                 Some(pin) => {
                     let on_pin = hub.as_deref() == Some(pin)
@@ -4086,6 +4105,13 @@ impl Engine {
                 if let Some(state) = self.read_state_for(&h) {
                     by_hub.entry(h).or_default().push((id, state, t.clone()));
                 }
+            }
+        }
+        if routed {
+            for (url,client) in &clients {
+                let private = self.hubs.lock().unwrap().get(url).is_some_and(|h|
+                    h.status.features.iter().any(|f| f == crate::hub_v2::PRIVATE_READ));
+                self.flush_route_reads(client,url,private).await?;
             }
         }
         for (hub, items) in by_hub {
@@ -4101,6 +4127,14 @@ impl Engine {
             None => unloaded,
         };
         self.read_unloaded(peer, &unloaded, &clients).await;
+        Ok(())
+    }
+
+    async fn flush_route_reads(&self, client: &HubClient, url: &str, private: bool) -> Result<()> {
+        let items = self.store.owed_route_reads(url,private)?;
+        if !items.is_empty() && client.receipts(&self.me,&items).await.is_ok() {
+            self.store.finish_route_reads(url,&items)?;
+        }
         Ok(())
     }
 

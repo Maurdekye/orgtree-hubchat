@@ -370,6 +370,8 @@ pub struct Registered {
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 pub struct AttachmentMeta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
     pub id: String,
     pub name: String,
     pub bytes: u64,
@@ -951,7 +953,7 @@ impl HubClient {
                     "hub returned inconsistent upload completion".into(),
                 ));
             }
-            Ok(AttachmentMeta {
+            Ok(AttachmentMeta { sha256: None,
                 id: r.id,
                 name: name.to_owned(),
                 bytes: r.bytes,
@@ -979,7 +981,7 @@ impl HubClient {
         if r.id.is_empty() {
             return Err(Error::Invalid("hub returned no id for the copy".into()));
         }
-        Ok(AttachmentMeta { id: r.id, name: r.name, bytes: r.bytes })
+        Ok(AttachmentMeta { sha256: None, id: r.id, name: r.name, bytes: r.bytes })
     }
 
     /// Download an attachment to `dest` (written to `dest.part`, renamed when
