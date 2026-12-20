@@ -270,3 +270,51 @@ fn routes_missing_uuid_survives_restart_and_cancel_invalidates_readiness() {
     assert!(!s.retry_copy(A, ME, &p).unwrap().accepted);
     assert!(s.message("m1").unwrap().is_none());
 }
+
+fn named(hub: &str, reference: &str) -> Value {
+    let v: Value = serde_json::from_str(include_str!("../tests/routing-wire-v1.json")).unwrap();
+    let vector = &v["controls"];
+    let mut m = copy(hub);
+    m["thread"] = json!("review");
+    m["thread_ref"] = json!(reference);
+    m["conversation"] = vector["input"][3].clone();
+    m["meta"] = vector["input"][9].clone();
+    m["attachments"][0]["name"] = vector["input"][11][0][0].clone();
+    m["content_digest"] = vector["content_digest"].clone();
+    m["route_facts"]["facts"][0]["content_digest"] = vector["content_digest"].clone();
+    m
+}
+fn put(s: &Store, hub: &str, reference: &str) {
+    let row=serde_json::from_value(json!({"with":THEM,"thread":"review","id":reference,"state":"open","peer_owner":"b".repeat(64)})).unwrap();
+    s.put_thread(hub, &row).unwrap();
+}
+
+#[test]
+fn routes_named_holder_reuse_cannot_move_a_message() {
+    for (a, b) in [(A, B), (B, A)] {
+        let s = Store::open_in_memory().unwrap();
+        setup(&s);
+        put(&s, a, "left");
+        put(&s, b, "right");
+        assert!(admit(&s, a, named(a, "left")));
+        assert!(!admit(&s, b, named(b, "left")));
+        assert_eq!(s.message_hubs("m1").unwrap(), [a]);
+        put(&s, b, "replacement");
+        assert!(!admit(&s, b, named(b, "replacement")));
+        assert_eq!(s.message_hubs("m1").unwrap(), [a]);
+        assert_eq!(s.unread(&format!("{THEM}/review")).unwrap(), 1);
+        assert_eq!(s.unread(THEM).unwrap(), 0);
+    }
+}
+
+#[test]
+fn routes_named_distinct_refs_share_an_incarnation() {
+    let s = Store::open_in_memory().unwrap();
+    setup(&s);
+    put(&s, A, "one");
+    put(&s, B, "two");
+    assert!(admit(&s, A, named(A, "one")));
+    assert!(!admit(&s, B, named(B, "two")));
+    assert_eq!(s.message_hubs("m1").unwrap(), [A, B]);
+    assert_eq!(s.unread(&format!("{THEM}/review")).unwrap(), 1);
+}
