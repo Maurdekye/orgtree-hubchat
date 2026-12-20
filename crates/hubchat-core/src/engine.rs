@@ -2058,7 +2058,11 @@ impl Engine {
                         Ok(value) => value,
                         Err(_) => {route_more=false;break}
                     };
-                    if !self.store.finish_reset_id(current,Some(&id),result.as_ref())? { break }
+                    let (ok, changed_peer) = self.store.finish_reset_id_with_peer(current, Some(&id), result.as_ref())?;
+                    if !ok { break }
+                    if let Some(peer) = changed_peer {
+                        self.host.event(Event::Chat { peer });
+                    }
                     route_more = true;
                     route = self.store.route_page(url, uuid, &me, &device_id)?;
                 }
@@ -2068,7 +2072,9 @@ impl Engine {
                 if let Some(id) = self.store.due_route_refresh(page, now)? {
                     if stop.is_cancelled() { return Ok(SessionEnd::Stopped) }
                     if let Ok(Some(manifest)) = client.route_manifest(&self.me, &id).await {
-                        self.store.finish_route_refresh(page, &id, now, &manifest)?;
+                        if let Some(peer) = self.store.finish_route_refresh_with_peer(page, &id, now, &manifest)? {
+                            self.host.event(Event::Chat { peer });
+                        }
                     }
                 }
             }
@@ -2413,7 +2419,11 @@ impl Engine {
             self.store.set_meta(&key, &r.cursor)?;
             cursor = Some(r.cursor);
             if let Some(page) = route.as_ref().filter(|p| !p.resetting()) {
-                route_more = self.store.apply_route_page(page, &r.route_updates)?;
+                let (more, route_peers) = self.store.apply_route_page_with_peers(page, &r.route_updates)?;
+                route_more = more;
+                for peer in route_peers {
+                    self.host.event(Event::Chat { peer });
+                }
             } else if route.is_none() {
                 route_more = false;
             }

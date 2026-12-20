@@ -496,7 +496,12 @@ END;
 mod store_routes;
 #[path = "store_route_files.rs"]
 mod store_route_files;
+#[path = "store_route_info.rs"]
+mod store_route_info;
 pub(crate) use store_route_files::{FileBinding, RouteFile};
+pub use store_route_info::{
+    DeliveryOutcome, DeliveryRoute, DeliveryVerification, MessageDelivery,
+};
 #[path = "store_route_pending.rs"]
 mod store_route_pending;
 pub(crate) use store_route_pending::PendingCopy;
@@ -586,6 +591,9 @@ pub struct Message {
     /// (surfaces visible waiting state, including when the pinned hub does not hold it).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_reactions: Vec<crate::reactions::PendingReactionView>,
+    /// Retained delivery-hub facts and completeness for Message Info (`Store::message`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<MessageDelivery>,
 }
 
 pub(crate) struct Delivery<'a> {
@@ -1354,10 +1362,11 @@ impl Store {
     }
 
     pub fn message(&self, id: &str) -> Result<Option<Message>> {
-        Ok(self
-            .messages_where("m.id=?", params![id])?
-            .into_iter()
-            .next())
+        let Some(mut msg) = self.messages_where("m.id=?", params![id])?.into_iter().next() else {
+            return Ok(None);
+        };
+        msg.delivery = Some(self.message_delivery(&msg)?);
+        Ok(Some(msg))
     }
 
     /// The newest unread incoming message stored locally for `peer`
@@ -2302,6 +2311,7 @@ impl Store {
                             .and_then(|v| crate::hub_v2::Translation::checked(&v)),
                         reactions: Vec::new(),
                         pending_reactions: Vec::new(),
+                        delivery: None,
                     })
                 })?
                 .collect::<rusqlite::Result<_>>()?;

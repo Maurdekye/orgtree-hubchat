@@ -4,7 +4,7 @@
 #[path = "route_trust.rs"]
 pub(super) mod trust;
 #[path = "route_updates.rs"]
-mod updates;
+pub(super) mod updates;
 pub use trust::SignedAcceptance;
 pub(crate) use updates::RoutePage;
 use super::*;
@@ -44,7 +44,7 @@ pub(super) fn owner(c: &Connection, hub: &str, address: &str) -> Sql<Option<Stri
     .optional()
 }
 
-fn generation(v: &Value) -> Option<u64> {
+pub(super) fn generation(v: &Value) -> Option<u64> {
     let s = v.as_str()?;
     let n = s.parse::<u64>().ok()?;
     (n > 0 && n.to_string() == s).then_some(n)

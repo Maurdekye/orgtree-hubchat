@@ -23,7 +23,7 @@ fn index(m: &Value, field: &str) -> Option<BTreeMap<String, Value>> {
 
 /// A carried seal describes only this holder's report. It cannot grant
 /// cancellation authority, introduce a locator, or suppress direct evidence.
-pub(super) fn merge(old: &Value, next: &Value) -> Option<Value> {
+pub(in crate::store) fn merge(old: &Value, next: &Value) -> Option<Value> {
     let a = NonZeroU64::new(generation(&old["generation"])?)?;
     let b = NonZeroU64::new(generation(&next["generation"])?)?;
     let known = index(old, "facts")?;
@@ -96,9 +96,9 @@ impl RoutePage {
         )?;
         Ok(())
     }
-    fn apply(&self, c: &Connection, id: &str, m: &Value) -> Sql<bool> {
+    fn apply(&self, c: &Connection, id: &str, m: &Value) -> Sql<Option<Option<String>>> {
         if !valid_route_id(id) {
-            return Ok(false);
+            return Ok(None);
         }
         let row: Option<(String, String, String, String)> = c
             .query_row(
@@ -110,7 +110,7 @@ impl RoutePage {
             .optional()?;
         // Missing local IDs arrive via ordinary envelopes. Never create mail here.
         let Some((fact, manifest, from, to)) = row else {
-            return Ok(true);
+            return Ok(Some(None));
         };
         let own: Value = serde_json::from_str(&fact).unwrap_or_default();
         let role = if from == self.me {
@@ -118,13 +118,13 @@ impl RoutePage {
         } else if to == self.me {
             "to_owner"
         } else {
-            return Ok(true);
+            return Ok(Some(None));
         };
         if owner(c, &self.hub, &self.me)?.as_deref() != own[role].as_str() {
-            return Ok(true);
+            return Ok(Some(None));
         }
         let Some(rows) = index(m, "facts") else {
-            return Ok(false);
+            return Ok(None);
         };
         if rows.get(&self.uuid) != Some(&own)
             || !trust::verified(c, &own)?
@@ -134,17 +134,23 @@ impl RoutePage {
                     .any(|k| f[*k] != own[*k])
             })
         {
-            return Ok(false);
+            return Ok(None);
         }
         let old: Value = serde_json::from_str(&manifest).unwrap_or_default();
         // Stale and conflicting reports never replace a retained set.
         if let Some(updated) = merge(&old, m) {
-            c.execute(
-                "UPDATE route_copies SET manifest=? WHERE id=? AND hub=?",
-                params![updated.to_string(), id, self.hub],
-            )?;
+            if updated != old {
+                c.execute(
+                    "UPDATE route_copies SET manifest=? WHERE id=? AND hub=?",
+                    params![updated.to_string(), id, self.hub],
+                )?;
+                let peer: Option<String> = c
+                    .query_row("SELECT peer FROM messages WHERE id=?", [id], |r| r.get(0))
+                    .optional()?;
+                return Ok(Some(peer));
+            }
         }
-        Ok(true)
+        Ok(Some(None))
     }
 }
 
@@ -190,13 +196,24 @@ impl Store {
     }
     /// Return true only when the next page should be requested immediately.
     pub(crate) fn apply_route_page(&self, p: &RoutePage, page: &Value) -> Result<bool> {
+        self.apply_route_page_with_peers(p, page)
+            .map(|(more, _)| more)
+    }
+
+    /// Like `apply_route_page`, also returning distinct chat peers whose stored
+    /// route manifest changed so open Message Info panels refresh without alerting.
+    pub(crate) fn apply_route_page_with_peers(
+        &self,
+        p: &RoutePage,
+        page: &Value,
+    ) -> Result<(bool, Vec<String>)> {
         let (Some(cursor), Some(more), Some(reset), Some(changes)) = (
             page["cursor"].as_str(),
             page["more"].as_bool(),
             page["reset"].as_bool(),
             page["changes"].as_array(),
         ) else {
-            return Ok(false);
+            return Ok((false, Vec::new()));
         };
         if p.resetting()
             || cursor.is_empty()
@@ -204,19 +221,23 @@ impl Store {
             || reset && (more || !changes.is_empty())
             || !reset && (p.cursor.is_empty() || more && cursor == p.cursor)
         {
-            return Ok(false);
+            return Ok((false, Vec::new()));
         }
         self.with(|c| {
             let tx = c.transaction()?;
             if !p.current(&tx)? {
-                return Ok(false);
+                return Ok((false, Vec::new()));
             }
+            let mut peers = std::collections::BTreeSet::new();
             for change in changes {
                 let Some(id) = change["id"].as_str() else {
-                    return Ok(false);
+                    return Ok((false, Vec::new()));
                 };
-                if !p.apply(&tx, id, &change["route_facts"])? {
-                    return Ok(false);
+                let Some(changed_peer) = p.apply(&tx, id, &change["route_facts"])? else {
+                    return Ok((false, Vec::new()));
+                };
+                if let Some(peer) = changed_peer {
+                    peers.insert(peer);
                 }
             }
             if reset {
@@ -225,7 +246,7 @@ impl Store {
                 p.save(&tx, cursor, None, "")?
             }
             tx.commit()?;
-            Ok(more || reset)
+            Ok((more || reset, peers.into_iter().collect()))
         })
     }
 
@@ -252,17 +273,35 @@ impl Store {
         })
     }
 
-    pub(crate) fn finish_route_refresh(&self,p:&RoutePage,id:&str,now:u64,m:&Value)->Result<()> {
+    pub(crate) fn finish_route_refresh(&self, p: &RoutePage, id: &str, now: u64, m: &Value) -> Result<()> {
+        self.finish_route_refresh_with_peer(p, id, now, m).map(|_| ())
+    }
+
+    pub(crate) fn finish_route_refresh_with_peer(
+        &self,
+        p: &RoutePage,
+        id: &str,
+        now: u64,
+        m: &Value,
+    ) -> Result<Option<String>> {
         self.with(|c| {
-            let tx=c.transaction()?;
-            if !p.current(&tx)? { return Ok(()) }
+            let tx = c.transaction()?;
+            if !p.current(&tx)? {
+                return Ok(None);
+            }
             // Compare the lease as well as the holder. A replay that made
             // the ID pending again must not lose its newer refresh.
-            let won=tx.execute(
+            let won = tx.execute(
                 "UPDATE route_copies SET refresh_due=NULL WHERE hub=? AND uuid=? AND id=? AND refresh_due=?",
-                params![p.hub,p.uuid,id,now.saturating_add(30_000)])?;
-            if won==1 && p.apply(&tx,id,m)? { tx.commit()? }
-            Ok(())
+                params![p.hub, p.uuid, id, now.saturating_add(30_000)],
+            )?;
+            if won == 1 {
+                if let Some(changed_peer) = p.apply(&tx, id, m)? {
+                    tx.commit()?;
+                    return Ok(changed_peer);
+                }
+            }
+            Ok(None)
         })
     }
 
@@ -292,13 +331,23 @@ impl Store {
         id: Option<&str>,
         manifest: Option<&Value>,
     ) -> Result<bool> {
+        self.finish_reset_id_with_peer(p, id, manifest)
+            .map(|(ok, _)| ok)
+    }
+
+    pub(crate) fn finish_reset_id_with_peer(
+        &self,
+        p: &RoutePage,
+        id: Option<&str>,
+        manifest: Option<&Value>,
+    ) -> Result<(bool, Option<String>)> {
         self.with(|c| {
             let tx = c.transaction()?;
             let Some(high) = p.high.as_deref() else {
-                return Ok(false);
+                return Ok((false, None));
             };
             if !p.current(&tx)? {
-                return Ok(false);
+                return Ok((false, None));
             }
             let next: Option<String> = tx
                 .query_row(
@@ -312,20 +361,22 @@ impl Store {
                 )
                 .optional()?;
             if id != next.as_deref() {
-                return Ok(false);
+                return Ok((false, None));
             }
+            let mut changed_peer = None;
             if let Some(id) = id {
                 if let Some(m) = manifest {
-                    if !p.apply(&tx, id, m)? {
-                        return Ok(false);
-                    }
+                    let Some(peer) = p.apply(&tx, id, m)? else {
+                        return Ok((false, None));
+                    };
+                    changed_peer = peer;
                 }
                 p.save(&tx, &p.cursor, Some(high), id)?;
             } else {
                 p.save(&tx, high, None, "")?
             }
             tx.commit()?;
-            Ok(true)
+            Ok((true, changed_peer))
         })
     }
 }
