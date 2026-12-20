@@ -4,7 +4,7 @@
 // desktop also only while the window is in use (IDLE_STOPS_READING).
 import { useEffect, useRef, useState } from "react";
 import { api, type Message, type PendingInviteFile } from "../api";
-import { getSnap, onChatChange, useSnap } from "./store";
+import { getSnap, onChatChange, onHubChange, useSnap } from "./store";
 import { isFeedKey } from "./feedkey";
 import { lastChatVerdict } from "./lastchat";
 
@@ -98,7 +98,7 @@ export function useReadTracking(peer: string | null, foreground: boolean, readin
   useEffect(() => { if (read && peer && unread > 0) mark(peer); }, [read, peer, unread]); // eslint-disable-line react-hooks/exhaustive-deps
 }
 
-/** One message, kept current (Message info). */
+/** One message, kept current (Message info: refreshes on chat, route, and hub changes). */
 export function useMessage(id: string | null, peer: string | null): Message | null {
   const [m, setM] = useState<Message | null>(null);
   const [tick, setTick] = useState(0);
@@ -108,7 +108,12 @@ export function useMessage(id: string | null, peer: string | null): Message | nu
     api.message(id).then((r) => { if (live) setM(r); }, () => {});
     return () => { live = false; };
   }, [id, tick]);
-  useEffect(() => (peer ? onChatChange(peer, () => setTick((t) => t + 1)) : undefined), [peer]);
+  useEffect(() => {
+    const bump = () => setTick((t) => t + 1);
+    const offChat = peer ? onChatChange(peer, bump) : undefined;
+    const offHub = onHubChange(bump);
+    return () => { offChat?.(); offHub(); };
+  }, [peer]);
   return m && m.id === id ? m : null;
 }
 

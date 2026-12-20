@@ -434,6 +434,25 @@ input:focus-visible, textarea:focus-visible { outline: none; }
 .sheet.emoji-sheet .ep-tone-dot { width: 18px; height: 18px; }
 
 .react-info-list { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+/* message info: accepted delivery hubs ("Sent through"), shared across desktop, Android and Web */
+.route-info-list { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.route-info-row { display: flex; align-items: flex-start; gap: 10px; padding: 5px 0; }
+.route-info-ic { width: 17px; height: 17px; color: var(--dim); flex: none; margin-top: 2px; }
+.route-info-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.route-info-head { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.route-info-name { font-size: 13.5px; font-weight: 600; color: var(--ink-strong); overflow-wrap: anywhere; }
+.route-info-id { font-size: 11.5px; color: var(--dim); }
+.route-info-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.route-badge { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; line-height: 1.5; }
+.route-badge.ok { background: var(--ok-soft); color: var(--ok); }
+.route-badge.warn { background: var(--warn-soft); color: var(--warn); }
+.route-badge.bad { background: var(--bad-soft); color: var(--bad); }
+.route-badge.dim { background: var(--panel-2); color: var(--dim); }
+.route-info-note { font-size: 11.5px; color: var(--dim); }
+.route-info-at { font: 12px var(--mono); color: var(--dim); flex: none; white-space: nowrap; margin-top: 2px; }
+.route-info-empty { font-size: 13px; color: var(--dim); padding: 4px 0; }
+.route-info-incomplete { font-size: 12.5px; color: var(--warn); padding-top: 2px; }
+.route-info-explain { font-size: 12px; margin-top: 2px; }
 /* message info: the replies to a message, each a reply quote that jumps to its reply */
 .reply-info-list { display: flex; flex-direction: column; margin-top: 6px; }
 .reply-info-list .quote { margin: 0 0 6px; }

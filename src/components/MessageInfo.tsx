@@ -2,7 +2,18 @@
 import { api, type Message } from "../api";
 import { Icon } from "../lib/icons";
 import { dayLabel, ms, timeSec } from "../lib/format";
-import { displayName, hubName, isAgent, isOrg, kindBase, kindInfo, kindOf, preview } from "../lib/peers";
+import { displayName, isAgent, isOrg, kindBase, kindInfo, kindOf, preview } from "../lib/peers";
+import {
+  DELIVERY_EXPLAIN_NOTE,
+  NO_HUB_ACCEPTED,
+  ROUTES_INCOMPLETE,
+  deliveredStepNote,
+  outcomeLabel,
+  resolveMessageDelivery,
+  sentStepView,
+  verificationLabel,
+  type ResolvedMessageDelivery,
+} from "../lib/messageInfo";
 import { forwardHead } from "../lib/forward";
 import { contactOf } from "../lib/chatkey";
 import { onChatChange, useSnap } from "../lib/store";
@@ -122,6 +133,85 @@ function Forwarded({ m, H }: { m: Message; H: (p: { t: string }) => ReactNode })
   );
 }
 
+/** Shared "Sent through" route list for both incoming and outgoing Message Info. */
+function SentThrough({
+  delivery,
+  H,
+  when,
+  padded,
+}: {
+  delivery: ResolvedMessageDelivery;
+  H: (p: { t: string }) => ReactNode;
+  when: (s: string | null) => string | null;
+  padded: boolean;
+}) {
+  const platform = usePlatform();
+  const padCls = platform === "android" && !padded ? " pad" : "";
+  return (
+    <div
+      data-delivery-routes="1"
+      data-delivery-complete={delivery.complete ? "1" : "0"}
+      data-delivery-legacy={delivery.legacy ? "1" : "0"}
+    >
+      <H t="Sent through" />
+      <div className={"route-info-list" + padCls}>
+        {delivery.routes.length === 0 ? (
+          <div className="route-info-empty" data-delivery-empty="1">{NO_HUB_ACCEPTED}</div>
+        ) : (
+          delivery.routes.map((r) => {
+            const ver = verificationLabel(r.verification);
+            const out = r.outcome ? outcomeLabel(r.outcome) : null;
+            const showHistorical = r.historical && !out;
+            const at = when(r.acceptedAt);
+            return (
+              <div className="route-info-row" key={r.key} data-delivery-route={r.key}>
+                <Icon name="dns" className="route-info-ic" />
+                <div className="route-info-main">
+                  <div className="route-info-head">
+                    <span className="route-info-name">{r.name}</span>
+                    {r.shortId ? <span className="route-info-id mono">{r.shortId}</span> : null}
+                  </div>
+                  {ver || out || showHistorical ? (
+                    <div className="route-info-meta">
+                      {ver ? (
+                        <span className={"route-badge " + ver.tone} data-route-verification={r.verification}>
+                          {ver.text}
+                        </span>
+                      ) : null}
+                      {out ? (
+                        <span className={"route-badge " + out.tone} data-route-outcome={r.outcome!}>
+                          {out.text}
+                        </span>
+                      ) : null}
+                      {out?.detail ? <span className="route-info-note">{out.detail}</span> : null}
+                      {showHistorical ? (
+                        <span className="route-badge dim" data-route-historical="1">
+                          Removed from this device
+                        </span>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </div>
+                <span className="route-info-at">{at || "—"}</span>
+              </div>
+            );
+          })
+        )}
+        {!delivery.complete && (delivery.routes.length > 0 || delivery.legacy) ? (
+          <div className="route-info-incomplete" data-delivery-incomplete="1">
+            {delivery.legacy && delivery.routes.length > 0
+              ? ROUTES_INCOMPLETE + " (older message history)"
+              : ROUTES_INCOMPLETE}
+          </div>
+        ) : null}
+        <div className="help route-info-explain" data-delivery-explain="1">
+          {DELIVERY_EXPLAIN_NOTE}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /** `onShowReply`: show a reply to this message in its chat (the Replies list's links). */
 export function MessageInfoBody({ m, onShowReply }: { m: Message; onShowReply?: (id: string) => void }) {
   const snap = useSnap();
@@ -131,7 +221,7 @@ export function MessageInfoBody({ m, onShowReply }: { m: Message; onShowReply?: 
   const c = snap.byAddr.get(contactOf(m.peer));
   const org = isOrg(c);
   const agent = isAgent(c);
-  const hub = hubName(hubs, m.hub);
+  const delivery = resolveMessageDelivery(m, hubs);
   const when = (s: string | null) => { const t = ms(s); return t ? timeSec(t) + " · " + dayLabel(t) : null; };
   const H = ({ t }: { t: string }) => (platform === "android" ? <div className="sec-h">{t}</div> : <h4 aria-level={2}>{t}</h4>);
 
@@ -141,9 +231,9 @@ export function MessageInfoBody({ m, onShowReply }: { m: Message; onShowReply?: 
       <div className={platform === "android" ? "pad" : "info-sec"}>
         <H t="Received" />
         {kv("Sent", (when(m.sent_at) || "—") + " (their clock)")}
-        {kv("Hub has it", when(m.received_at) || "—")}
+        {kv("Hub has it", when(delivery.earliestAcceptedAt || m.received_at) || "—")}
         {kv("Read", when(m.read_at) || (m.seen ? "Yes (the time wasn't kept)" : "Not read yet"))}
-        {kv("Hub", hub || "—")}
+        <SentThrough delivery={delivery} H={H} when={when} padded />
         <Forwarded m={m} H={H} />
         {m.translation ? <Translation m={m} kv={kv} H={H} /> : null}
         <RepliesInfo m={m} H={H} when={when} onShow={onShowReply} />
@@ -151,10 +241,11 @@ export function MessageInfoBody({ m, onShowReply }: { m: Message; onShowReply?: 
       </div>
     );
   }
+  const sent = sentStepView(m, delivery);
   const steps = [
     { label: "Written on this device", at: m.created_at, note: "Your clock" },
-    { label: "Sent: hub " + (hub || "") + " has it", at: m.received_at || (m.state === "sent" ? m.sent_at : null), note: "Hub clock: orders the conversation" },
-    { label: "Delivered", at: m.delivered_at, note: org ? "In its org mailbox" : agent ? "Delivered to the agent" : "On their device" },
+    { label: sent.label, at: sent.at, note: sent.note },
+    { label: "Delivered", at: m.delivered_at, note: deliveredStepNote(org, agent) },
     { label: "Read", at: m.read_at, note: agent ? "An agent or a person opened it" : "They opened the chat" },
   ];
   return (
@@ -178,8 +269,9 @@ export function MessageInfoBody({ m, onShowReply }: { m: Message; onShowReply?: 
         })}
       </ul>
       <div className={"help" + (platform === "android" ? " pad" : "")} style={{ fontSize: 12 }}>
-        Ticks: <Icon name="schedule" style={{ display: "inline", width: 13, height: 13, verticalAlign: -2 }} /> waiting · <Icon name="check" style={{ display: "inline", width: 14, height: 14, verticalAlign: -3 }} /> sent · <Icon name="done_all" style={{ display: "inline", width: 14, height: 14, verticalAlign: -3 }} /> delivered · <span style={{ color: "var(--ok)" }}><Icon name="done_all" style={{ display: "inline", width: 14, height: 14, verticalAlign: -3 }} /> read</span>. Delivered covers both “fetched” and “delivered”.
+        Ticks: <Icon name="schedule" style={{ display: "inline", width: 13, height: 13, verticalAlign: -2 }} /> waiting · <Icon name="check" style={{ display: "inline", width: 14, height: 14, verticalAlign: -3 }} /> sent · <Icon name="done_all" style={{ display: "inline", width: 14, height: 14, verticalAlign: -3 }} /> delivered · <span style={{ color: "var(--ok)" }}><Icon name="done_all" style={{ display: "inline", width: 14, height: 14, verticalAlign: -3 }} /> read</span>. Delivered covers both “fetched” and “delivered” at the account level.
       </div>
+      <SentThrough delivery={delivery} H={H} when={when} padded={false} />
       <Forwarded m={m} H={H} />
       <RepliesInfo m={m} H={H} when={when} onShow={onShowReply} />
       <ReactionsInfo m={m} H={H} when={when} />

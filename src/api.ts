@@ -317,6 +317,32 @@ export interface PendingReaction {
   not_on_pinned_hub?: boolean;
 }
 
+/** Trust / provenance state of one accepted delivery hub in Message Info. */
+export type DeliveryVerification = "verified" | "observed" | "reported" | "suspended" | "legacy";
+
+/** Per-hub unsend state surfaced when partial unsend affects a message. */
+export type DeliveryOutcome = "present" | "pending" | "cancelled" | "refused";
+
+/** One deduplicated hub that actually accepted this logical message (Message Info). */
+export interface DeliveryRoute {
+  hub_id: string | null;
+  key: string;
+  name: string;
+  accepted_at: string | null;
+  verification: DeliveryVerification;
+  direct: boolean;
+  historical: boolean;
+  outcome?: DeliveryOutcome | null;
+}
+
+/** Retained delivery-hub facts and completeness surfaced on incoming and outgoing Message Info. */
+export interface MessageDelivery {
+  routes: DeliveryRoute[];
+  complete: boolean;
+  legacy: boolean;
+  partial_unsend: boolean;
+}
+
 export interface Message {
   id: string;
   /** The key of the chat it is in: the contact's address, or `<address>/<thread>` for a message in a thread. */
@@ -354,6 +380,8 @@ export interface Message {
   reactions?: Reaction[];
   /** Locally queued reactions waiting to send on this message. */
   pending_reactions?: PendingReaction[];
+  /** Retained delivery-hub facts and completeness (populated by `api.message` for Message Info). */
+  delivery?: MessageDelivery | null;
 }
 
 /** What a forward says about its original, as its sender states it (the hub does not check it). */
