@@ -469,7 +469,7 @@ fn routes_preview_only_surviving_holder_counts_after_withdrawal() {
         s.membership_session(B, false).unwrap();
         assert_eq!(s.unread(THEM).unwrap(), 2);
         if hide {
-            s.delete_message("m1").unwrap();
+            s.forget_message("m1", &[A.to_owned()], "now").unwrap();
         } else {
             s.remove_synced_copy(A, "m1").unwrap();
         }

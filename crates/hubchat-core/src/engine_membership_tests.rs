@@ -268,7 +268,7 @@ async fn routes_membership_deferred_newest_main_and_thread_lists() {
             );
             assert_eq!(e.read_elsewhere(url, &me, &change).unwrap(), None);
         }
-        assert_eq!(s.unread(&key).unwrap(), i64::from(read == 0));
+        assert_eq!(s.unread(&key).unwrap(), u64::from(read == 0));
         assert!(s.message("m1").unwrap().is_none());
         assert!(s.owed_route_reads(url, false).unwrap().is_empty());
         let row = serde_json::from_value(full).unwrap();
@@ -276,7 +276,7 @@ async fn routes_membership_deferred_newest_main_and_thread_lists() {
         e.history_copy(url, &me, &row, 0).unwrap();
         assert_eq!(
             s.unread(&key).unwrap(),
-            i64::from(read == 0),
+            u64::from(read == 0),
             "named={named} read={read}"
         );
         assert_eq!(s.message("m1").unwrap().unwrap().seen, read != 0);
