@@ -335,3 +335,39 @@ fn routes_membership_mixed_with_only_loaded_routed_newest() {
     s.set_old_unread(A, THEM, 0, None).unwrap();
     assert_eq!(s.unread_coverage(THEM).unwrap(), "exact");
 }
+
+#[test]
+fn routes_membership_preview_after_published_snapshot_loses_capability() {
+    let s = Store::open_in_memory().unwrap();
+    main_store(&s);
+    let mut full = signed(A).0;
+    full["to"] = json!(ME);
+    let mut m = full.clone();
+    m["body_bytes"] = json!(full["body"].as_str().unwrap().len());
+    m["body"] = json!("Hello ");
+    assert!(!s
+        .upsert_synced_at(A, ME, &serde_json::from_value(m).unwrap(), 0)
+        .unwrap());
+    s.set_list_unread(A, THEM, 0, Some("m1"), full["content_digest"].as_str())
+        .unwrap();
+    let mut stage = scan(&s, A);
+    let mut page = answer(0);
+    for k in ["thread", "thread_ref", "after"] {
+        page[k] = Value::Null;
+    }
+    page["legacy_ids"] = json!([]);
+    page["routed"] = json!([{"id":"m1","content_digest":full["content_digest"]}]);
+    assert_eq!(stage.push(page), Some(true));
+    assert!(s.publish_membership(A, ME, "d", &stage).unwrap());
+    assert_eq!(s.unread(THEM).unwrap(), 1);
+    assert_eq!(s.unread_coverage(THEM).unwrap(), "incomplete");
+    s.membership_session(A, false).unwrap();
+    assert_eq!(s.unread(THEM).unwrap(), 1);
+    assert_eq!(s.unread_coverage(THEM).unwrap(), "incomplete");
+    assert!(s.message("m1").unwrap().is_none());
+    assert!(s.owed_deliveries(A).unwrap().is_empty());
+    load_one(&s, A);
+    assert_eq!(s.unread(THEM).unwrap(), 1);
+    assert_eq!(s.unread_coverage(THEM).unwrap(), "exact");
+    assert!(s.owed_deliveries(A).unwrap().is_empty());
+}
