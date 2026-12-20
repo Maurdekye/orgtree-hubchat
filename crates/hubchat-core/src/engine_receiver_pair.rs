@@ -409,7 +409,10 @@ fn check_delivery(e: &Engine, events: &Events, peer: &str, holders: &[Holder; 2]
     assert!(incoming.next().is_none());
 }
 
-async fn run() {
+#[path = "engine_receiver_updates.rs"]
+mod updates;
+
+async fn run(metadata: bool) {
     assert!(!std::io::stdin().is_terminal());
     assert!(!std::env::vars_os().any(|(key, _)| {
         let k = key.to_string_lossy().to_ascii_uppercase();
@@ -473,6 +476,14 @@ async fn run() {
     }
     check_delivery(&e, &events, peer, &holders, 1);
 
+    if metadata {
+        // Give the journal test sole ownership of the engine for the reopen.
+        drop(store);
+        updates::exercise(&path, e, events, peer, holders, echoes, pipe).await;
+        dir.close().unwrap();
+        assert!(std::fs::read_dir(root).unwrap().next().is_none());
+        return;
+    }
     let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
     for h in &holders {
         h.list(&e, peer).await;
@@ -532,6 +543,14 @@ async fn run() {
 }
 
 pub(super) fn check() {
+    launch(false, 45, "HUBCHAT_PAIR_OK");
+}
+
+pub(super) fn check_updates() {
+    launch(true, 60, "HUBCHAT_ROUTE_UPDATES_OK");
+}
+
+fn launch(metadata: bool, seconds: u64, marker: &str) {
     // A read from Tokio's stdin may still be waiting in the blocking pool
     // if sync fails before a barrier. Never wait for the parent to close
     // that pipe while it is waiting for this single-test process to exit.
@@ -541,7 +560,7 @@ pub(super) fn check() {
         .unwrap();
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         rt.block_on(async {
-            tokio::time::timeout(Duration::from_secs(45), Box::pin(run()))
+            tokio::time::timeout(Duration::from_secs(seconds), Box::pin(run(metadata)))
                 .await
                 .expect("pair deadline");
         })
@@ -551,6 +570,6 @@ pub(super) fn check() {
         std::panic::resume_unwind(payload);
     }
     let mut out = std::io::stdout().lock();
-    writeln!(out, "\nHUBCHAT_PAIR_OK").unwrap();
+    writeln!(out, "\n{marker}").unwrap();
     out.flush().unwrap();
 }

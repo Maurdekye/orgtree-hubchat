@@ -455,3 +455,10 @@ mod receiver_pair;
 fn disposable_receiver_pair() {
     receiver_pair::check();
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+#[ignore = "requires the isolated schema 34 route journal parent and private pipes"]
+fn disposable_route_updates() {
+    receiver_pair::check_updates();
+}
