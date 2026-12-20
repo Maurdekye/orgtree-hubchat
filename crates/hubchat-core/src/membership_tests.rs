@@ -371,3 +371,127 @@ fn routes_membership_preview_after_published_snapshot_loses_capability() {
     assert_eq!(s.unread_coverage(THEM).unwrap(), "exact");
     assert!(s.owed_deliveries(A).unwrap().is_empty());
 }
+
+fn list_preview(s: &Store, h: &str) {
+    let mut m = signed(h).0;
+    m["to"] = json!(ME);
+    m["body_bytes"] = json!(m["body"].as_str().unwrap().len());
+    m["body"] = json!("Hello ");
+    assert!(!s
+        .upsert_synced_at(h, ME, &serde_json::from_value(m.clone()).unwrap(), 0)
+        .unwrap());
+    s.set_list_unread(h, THEM, 0, Some("m1"), m["content_digest"].as_str())
+        .unwrap();
+}
+fn project_preview(s: &Store, h: &str) {
+    let mut stage = scan(s, h);
+    let mut page = answer(if h == A { 0 } else { 2 });
+    for k in ["thread", "thread_ref", "after"] {
+        page[k] = Value::Null;
+    }
+    page["legacy_ids"] = json!([]);
+    page["routed"] = json!([{"id":"m1","content_digest":signed(h).0["content_digest"]}]);
+    assert_eq!(stage.push(page), Some(true));
+    assert!(s.publish_membership(h, ME, "d", &stage).unwrap());
+}
+#[test]
+fn routes_preview_read_before_publish_survives_restart_and_admission() {
+    for published in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("read.db");
+        let s = Store::open(&path).unwrap();
+        main_store(&s);
+        list_preview(&s, A);
+        if published {
+            project_preview(&s, A);
+        }
+        assert_eq!(s.unread(THEM).unwrap(), 1);
+        s.mark_seen(THEM, "now").unwrap();
+        assert_eq!(s.unread(THEM).unwrap(), 0);
+        assert!(s.owed_route_reads(A, false).unwrap().is_empty());
+        drop(s);
+        let s = Store::open(&path).unwrap();
+        let mut m = signed(A).0;
+        m["to"] = json!(ME);
+        assert!(!s
+            .upsert_synced_at(A, ME, &serde_json::from_value(m).unwrap(), 0)
+            .unwrap());
+        assert!(s.message("m1").unwrap().unwrap().seen);
+        assert_eq!(s.unread(THEM).unwrap(), 0);
+        assert!(s.owed_route_reads(A, false).unwrap().is_empty());
+        assert!(s.owed_deliveries(A).unwrap().is_empty());
+    }
+}
+#[test]
+fn routes_preview_remote_read_and_late_holder() {
+    for late in [false, true] {
+        let s = Store::open_in_memory().unwrap();
+        main_store(&s);
+        if late {
+            assert!(main_page(&s, A, 2, None, &["msg_y", "m1"], &[]));
+            assert!(s.uncount_read_elsewhere(A, THEM, "m1").unwrap());
+        }
+        assert!(main_page(&s, A, 1, None, &["msg_y"], &[]));
+        list_preview(&s, B);
+        assert_eq!(s.unread(THEM).unwrap(), if late { 1 } else { 2 });
+        project_preview(&s, B);
+        if !late {
+            let mut m = signed(B).0;
+            m["to"] = json!(ME);
+            m["seen_at"] = json!("now");
+            let change = serde_json::from_value(m).unwrap();
+            assert!(s
+                .uncount_change(B, THEM, "m1", false, Some(&change))
+                .unwrap());
+        }
+        assert_eq!(s.unread(THEM).unwrap(), 1);
+        s.membership_session(B, false).unwrap();
+        assert_eq!(s.unread(THEM).unwrap(), 1);
+        let mut m = signed(B).0;
+        m["to"] = json!(ME);
+        assert!(!s
+            .upsert_synced_at(B, ME, &serde_json::from_value(m).unwrap(), 0)
+            .unwrap());
+        assert_eq!(s.unread(THEM).unwrap(), 1);
+        assert!(s.owed_route_reads(B, false).unwrap().is_empty());
+        assert!(s.owed_deliveries(B).unwrap().is_empty());
+    }
+}
+#[test]
+fn routes_preview_only_surviving_holder_counts_after_withdrawal() {
+    for hide in [false, true] {
+        let s = Store::open_in_memory().unwrap();
+        main_store(&s);
+        load_one(&s, A);
+        assert!(main_page(&s, A, 1, Some("m1"), &["msg_a", "m1"], &[]));
+        list_preview(&s, B);
+        project_preview(&s, B);
+        s.membership_session(B, false).unwrap();
+        assert_eq!(s.unread(THEM).unwrap(), 2);
+        if hide {
+            s.delete_message("m1").unwrap();
+        } else {
+            s.remove_synced_copy(A, "m1").unwrap();
+        }
+        assert_eq!(s.unread(THEM).unwrap(), if hide { 1 } else { 2 });
+        assert!(main_page(&s, A, 1, None, &["msg_a"], &[]));
+        assert_eq!(s.unread(THEM).unwrap(), if hide { 1 } else { 2 });
+        assert!(s.owed_deliveries(B).unwrap().is_empty());
+    }
+}
+#[test]
+fn routes_preview_loses_owner_even_without_snapshot_authority() {
+    for published in [false, true] {
+        let s = Store::open_in_memory().unwrap();
+        main_store(&s);
+        list_preview(&s, B);
+        if published {
+            project_preview(&s, B);
+        }
+        s.membership_session(B, false).unwrap();
+        assert_eq!(s.unread(THEM).unwrap(), 1);
+        s.set_roster(B, &[]).unwrap();
+        assert_eq!(s.unread(THEM).unwrap(), 0);
+        assert!(s.owed_deliveries(B).unwrap().is_empty());
+    }
+}

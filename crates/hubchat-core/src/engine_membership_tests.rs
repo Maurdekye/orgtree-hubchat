@@ -166,7 +166,14 @@ async fn routes_membership_counts_one_union_without_custody_or_receipts() {
 
 #[tokio::test]
 async fn routes_membership_deferred_newest_main_and_thread_lists() {
-    for named in [false, true] {
+    for (named, read) in [
+        (false, 0),
+        (true, 0),
+        (false, 1),
+        (true, 1),
+        (false, 2),
+        (true, 2),
+    ] {
         let h = FakeHub::start().await;
         let url = &h.url;
         let (e, events, s) = make_engine(url);
@@ -235,10 +242,45 @@ async fn routes_membership_deferred_newest_main_and_thread_lists() {
             "preview belongs to the ordinary list"
         );
         assert_eq!(s.unread_coverage(&key).unwrap(), "incomplete");
+        if read == 1 {
+            s.mark_seen(&key, "now").unwrap();
+        } else if read == 2 {
+            let mut remote = full.clone();
+            remote["seen_at"] = json!("2026-12-20T00:00:01Z");
+            for (field, value) in [
+                ("content_digest", json!("f".repeat(64))),
+                ("to", json!("other.aaaaaa")),
+                ("thread_ref", json!("99")),
+            ] {
+                let mut bad = remote.clone();
+                bad[field] = value;
+                assert_eq!(
+                    e.read_elsewhere(url, &me, &serde_json::from_value(bad).unwrap())
+                        .unwrap(),
+                    None
+                );
+                assert_eq!(s.unread(&key).unwrap(), 1);
+            }
+            let change = serde_json::from_value(remote).unwrap();
+            assert_eq!(
+                e.read_elsewhere(url, &me, &change).unwrap(),
+                Some(key.clone())
+            );
+            assert_eq!(e.read_elsewhere(url, &me, &change).unwrap(), None);
+        }
+        assert_eq!(s.unread(&key).unwrap(), i64::from(read == 0));
+        assert!(s.message("m1").unwrap().is_none());
+        assert!(s.owed_route_reads(url, false).unwrap().is_empty());
         let row = serde_json::from_value(full).unwrap();
         e.history_copy(url, &me, &row, 0).unwrap();
         e.history_copy(url, &me, &row, 0).unwrap();
-        assert_eq!(s.unread(&key).unwrap(), 1);
+        assert_eq!(
+            s.unread(&key).unwrap(),
+            i64::from(read == 0),
+            "named={named} read={read}"
+        );
+        assert_eq!(s.message("m1").unwrap().unwrap().seen, read != 0);
+        assert!(s.owed_route_reads(url, false).unwrap().is_empty());
         assert_eq!(s.unread_coverage(&key).unwrap(), "exact");
         assert!(s.owed_deliveries(url).unwrap().is_empty());
         assert!(h.calls("POST", "/api/receipts").is_empty());
