@@ -132,7 +132,8 @@ fn routes_membership_survivors_reads_and_legacy_coverage() {
 fn routes_membership_loaded_main_read_and_digest_conflict() {
     let s = Store::open_in_memory().unwrap();
     setup(&s);
-    let (m, _) = signed(A);
+    let (mut m, _) = signed(A);
+    m["to"]=json!(ME);
     let digest = m["content_digest"].clone();
     for h in [A, B] {
         s.set_old_unread(h, THEM, 1, None).unwrap();
