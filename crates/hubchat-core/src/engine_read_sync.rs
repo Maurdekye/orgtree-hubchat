@@ -53,7 +53,7 @@ impl Engine {
             return Ok(None);
         }
         let key = m.chat_key(me);
-        Ok(self.store.uncount_read_elsewhere(url, &key, &m.env.id)?.then_some(key))
+        Ok(self.store.uncount_change(url, &key, &m.env.id, false, Some(m))?.then_some(key))
     }
 
     /// Chat `peer` was read here while `unloaded` of it was unread on those

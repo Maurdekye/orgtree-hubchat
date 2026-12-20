@@ -164,7 +164,15 @@ impl Store {
     pub(crate) fn membership_session(&self, hub: &str, enabled: bool) -> Result<()> {
         self.with(|c| {
             if !enabled {
-                return detach(c, hub);
+                // A list preview exists even on a hub that has never
+                // supported snapshots. Only detach actual snapshot state.
+                let tx = c.transaction()?;
+                tx.execute("DELETE FROM unread_members WHERE hub=?", [hub])?;
+                tx.execute("UPDATE history_marks SET member_scope=NULL,member_status='detached',
+                    member_due=0,member_ticket=NULL,member_water=NULL
+                    WHERE hub=? AND (member_scope IS NOT NULL OR member_ticket IS NOT NULL)", [hub])?;
+                tx.commit()?;
+                return Ok(());
             }
             c.execute(
                 "UPDATE history_marks SET member_ticket=NULL,member_due=0 WHERE hub=?",

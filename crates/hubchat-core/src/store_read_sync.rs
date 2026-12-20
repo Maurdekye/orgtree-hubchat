@@ -55,6 +55,11 @@ impl Store {
     }
 
     pub(crate) fn uncount_member(&self, hub:&str, peer:&str, id:&str, withdrawn:bool) -> Result<bool> {
+        self.uncount_change(hub, peer, id, withdrawn, None)
+    }
+
+    pub(crate) fn uncount_change(&self, hub:&str, peer:&str, id:&str, withdrawn:bool,
+        change: Option<&SyncedMessage>) -> Result<bool> {
         let key = uncounted_key(hub, peer);
         self.with(|c| {
             let tx = c.transaction()?;
@@ -72,6 +77,16 @@ impl Store {
             let tracked:bool=tx.query_row("SELECT member_scope IS NOT NULL FROM history_marks WHERE hub=? AND peer=?",
                 [hub,peer],|r|r.get(0))?;
             if tracked {
+                if let Some(m) = change {
+                    // A legacy receipt or a same-name replacement cannot
+                    // create a cross-hub read on a different logical copy.
+                    let matched:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM unread_members u
+                        JOIN history_marks h USING(hub,peer) WHERE u.hub=? AND u.peer=? AND u.id=?
+                        AND u.digest IS ? AND (u.digest IS NULL OR
+                          (json_extract(u.identity_key,'$[0]')=? AND json_extract(h.member_scope,'$.thread_ref') IS ?)))",
+                        params![hub,peer,id,m.content_digest,m.env.to,m.thread_ref],|r|r.get(0))?;
+                    if !matched { return Ok(false) }
+                }
                 let changed = tx.execute("UPDATE unread_members SET cleared=?4
                     WHERE peer=?1 AND id=?2 AND hub=?3 AND cleared=0",
                     params![peer,id,hub,if withdrawn {2} else {1}])?;

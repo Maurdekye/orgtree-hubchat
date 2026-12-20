@@ -140,10 +140,24 @@ async fn routes_membership_counts_one_union_without_custody_or_receipts() {
     stale["read_at"] = json!("2026-12-20T00:00:01Z");
     stale["content_digest"] = json!("f".repeat(64));
     assert!(e
-        .read_elsewhere(url, &me, &serde_json::from_value(stale).unwrap())
+        .read_elsewhere(url, &me, &serde_json::from_value(stale.clone()).unwrap())
         .unwrap()
         .is_none());
     assert_eq!(s.unread(&key).unwrap(), 4);
+    stale["content_digest"] = json!("2".repeat(64));
+    stale["thread_ref"] = json!("94");
+    assert!(e
+        .read_elsewhere(url, &me, &serde_json::from_value(stale.clone()).unwrap())
+        .unwrap()
+        .is_none());
+    stale["thread_ref"] = json!("42");
+    assert_eq!(
+        e.read_elsewhere(url, &me, &serde_json::from_value(stale).unwrap())
+            .unwrap(),
+        Some(key.clone())
+    );
+    assert_eq!(s.unread(&key).unwrap(), 3);
+    assert!(a.calls("POST", "/api/receipts").is_empty());
     s.mark_seen(&key, "now").unwrap();
     assert_eq!(s.unread(&key).unwrap(), 0);
     assert_eq!(s.taskbar_counts().unwrap().0, 0);
