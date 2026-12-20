@@ -1,0 +1,129 @@
+use super::*;
+use crate::store::store_routes_tests::{manifest::signed, A, A_ID, B, B_ID, THEM};
+const ME: &str = "reader.aaaaaa";
+fn answer(i: usize) -> Value {
+    serde_json::from_str::<Value>(include_str!("../tests/unread-membership-v1.json")).unwrap()
+        ["pages"][i]["answer"]
+        .clone()
+}
+fn peer() -> String {
+    format!("{THEM}/review")
+}
+fn setup(s: &Store) {
+    for (url, uuid, i, count) in [(A, A_ID, 0, 3), (B, B_ID, 2, 2)] {
+        let page = answer(i);
+        s.add_hub(url, "t").unwrap();
+        s.set_hub_feeds(url, Some(uuid), false, None).unwrap();
+        s.set_roster(
+            url,
+            &[(THEM, "b"), (ME, "a")].map(|(slug, c)| {
+                serde_json::from_value(
+                    json!({"slug":slug,"kind":"person","picture_owner":c.repeat(64)}),
+                )
+                .unwrap()
+            }),
+        )
+        .unwrap();
+        s.set_meta(&cursor_key(url), page["sync_cursor"].as_str().unwrap())
+            .unwrap();
+        s.put_thread(url,&serde_json::from_value(json!({"with":THEM,"thread":"review","id":page["thread_ref"],"state":"open","peer_owner":"b".repeat(64)})).unwrap()).unwrap();
+        s.set_old_unread(url, &peer(), count, None).unwrap();
+        assert!(s.pin_route_key(url, uuid, "1", &signed(url).1).unwrap());
+    }
+}
+fn scan(s: &Store, h: &str) -> Membership {
+    s.begin_membership(h, ME, "d", 1).unwrap().unwrap()
+}
+fn publish(s: &Store, h: &str) {
+    let mut x = scan(s, h);
+    if h == A {
+        assert_eq!(x.push(answer(0)), Some(false));
+    }
+    assert_eq!(x.push(answer(if h == A { 1 } else { 2 })), Some(true));
+    assert!(s.publish_membership(h, ME, "d", &x).unwrap());
+    assert!(!s.publish_membership(h, ME, "d", &x).unwrap());
+}
+#[test]
+fn routes_membership_scope_epoch_duplicates_and_expiry_do_not_publish() {
+    for (k, v) in [
+        ("mail_seq", json!("108")),
+        ("retention_epoch", json!("3")),
+        ("thread_ref", json!("92")),
+        ("slug", json!("other")),
+        ("from_owner", json!("f".repeat(64))),
+        ("to_owner", json!("d".repeat(64))),
+        ("hub_id", json!(B_ID)),
+        ("sync_cursor", json!("new")),
+        ("legacy_ids", json!(["msg_b"])),
+        ("after", json!("fixture-A1")),
+        ("mail_seq", json!("0107")),
+    ] {
+        let s = Store::open_in_memory().unwrap();
+        setup(&s);
+        let mut x = scan(&s, A);
+        assert_eq!(x.push(answer(0)), Some(false));
+        let mut bad = answer(1);
+        bad[k] = v;
+        assert_eq!(x.push(bad), None, "{k}");
+        assert!(!s.publish_membership(A, ME, "d", &x).unwrap());
+        assert_eq!(s.unread(&peer()).unwrap(), 5);
+        assert_eq!(s.unread_coverage(&peer()).unwrap(), "incomplete");
+    }
+    let s = Store::open_in_memory().unwrap();
+    setup(&s);
+    let mut expired = scan(&s, A);
+    expired.push(answer(0)).unwrap();
+    assert_eq!(expired.push(json!({"reset":true})), None);
+    assert!(!s.publish_membership(A, ME, "d", &expired).unwrap());
+}
+#[test]
+fn routes_membership_inflight_cursor_owner_device_and_mark_read() {
+    for change in 0..4 {
+        let s = Store::open_in_memory().unwrap();
+        setup(&s);
+        let mut x = scan(&s, A);
+        x.push(answer(0)).unwrap();
+        match change {
+            0 => s.set_meta(&cursor_key(A), "new").unwrap(),
+            1 => {
+                s.mark_seen(&peer(), "now").unwrap();
+            }
+            2 => s.set_roster(A, &[]).unwrap(),
+            _ => {}
+        }
+        x.push(answer(1)).unwrap();
+        assert!(!s
+            .publish_membership(A, ME, if change == 3 { "other" } else { "d" }, &x)
+            .unwrap());
+        assert_eq!(s.unread(&peer()).unwrap(), if change == 1 { 0 } else { 5 });
+    }
+}
+
+#[test]
+fn routes_membership_survivors_reads_and_legacy_coverage() {
+    for cancel in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("unread.db");
+        let s = Store::open(&path).unwrap();
+        setup(&s);
+        publish(&s, B);
+        assert_eq!(s.unread_coverage(&peer()).unwrap(), "provisional");
+        publish(&s, A);
+        drop(s);
+        let s = Store::open(&path).unwrap();
+        assert_eq!(s.unread(&peer()).unwrap(), 4);
+        assert_eq!(s.unread_coverage(&peer()).unwrap(), "provisional");
+        assert!(s.uncount_read_elsewhere(A, &peer(), "legacy-1").unwrap());
+        assert_eq!(s.unread_coverage(&peer()).unwrap(), "exact");
+        assert_eq!(s.unread(&peer()).unwrap(), 3);
+        assert!(s.uncount_member(A, &peer(), "msg_b", cancel).unwrap());
+        assert_eq!(s.unread(&peer()).unwrap(), if cancel { 3 } else { 2 });
+        assert!(!s.uncount_member(A, &peer(), "msg_b", cancel).unwrap());
+        if cancel {
+            assert!(s.uncount_member(B, &peer(), "msg_b", true).unwrap());
+        }
+        assert_eq!(s.unread(&peer()).unwrap(), 2);
+        s.clear_history_marks(A).unwrap();
+        assert_eq!(s.unread(&peer()).unwrap(), 1);
+    }
+}

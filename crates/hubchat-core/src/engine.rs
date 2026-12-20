@@ -2327,7 +2327,7 @@ impl Engine {
                                 sender,
                                 thread.as_deref().filter(|t| crate::chat::valid_thread(t)),
                             );
-                            if self.store.uncount_read_elsewhere(url, &key, id)? {
+                            if self.store.uncount_member(url, &key, id, true)? {
                                 unread_removed.insert(key.clone());
                                 peers.insert(key);
                             }
@@ -2395,6 +2395,9 @@ impl Engine {
                 catching_up = false;
                 if self.store.meta(&chats_key(url))?.is_some() {
                     self.take_chat_list(client, url).await?;
+                }
+                if health.supports("unread_membership_v1") {
+                    self.refresh_membership(client, url, &device_id).await;
                 }
                 if !caught_up {
                     caught_up = true;
@@ -4665,6 +4668,8 @@ mod engine_reactions;
 
 #[path = "engine_read_sync.rs"]
 mod engine_read_sync;
+#[path = "engine_membership.rs"]
+mod engine_membership;
 #[path = "engine_cancel_send.rs"]
 mod engine_cancel_send;
 pub use engine_cancel_send::{

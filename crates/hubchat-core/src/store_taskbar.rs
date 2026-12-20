@@ -13,7 +13,7 @@ pub(crate) fn counted(peer: &str) -> String {
 fn attention_sql() -> String {
     format!(
         "SELECT EXISTS(SELECT 1 FROM messages WHERE outgoing=0 AND seen=0 AND {})
-            OR EXISTS(SELECT 1 FROM history_marks WHERE old_unread>0 AND {})
+            OR EXISTS(SELECT 1 FROM effective_unread history_marks WHERE old_unread>0 AND {})
             OR EXISTS(SELECT 1 FROM taskbar_questions WHERE pending=1 AND {})",
         counted("messages.peer"),
         counted("history_marks.peer"),
@@ -50,7 +50,7 @@ impl Store {
             c.query_row(
                 &format!(
                     "SELECT (SELECT COUNT(*) FROM messages WHERE outgoing=0 AND seen=0 AND {})
-                          + (SELECT COALESCE(SUM(old_unread), 0) FROM history_marks WHERE old_unread>0 AND {}),
+                          + (SELECT COALESCE(SUM(old_unread), 0) FROM effective_unread history_marks WHERE old_unread>0 AND {}),
                             (SELECT COUNT(*) FROM taskbar_questions WHERE pending=1 AND {})",
                     counted("messages.peer"),
                     counted("history_marks.peer"),

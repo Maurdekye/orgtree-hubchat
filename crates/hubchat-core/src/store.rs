@@ -479,6 +479,8 @@ END;
     include_str!("route_trust.sql"),
     // 40: scope route progress, endpoint continuity and promotion recovery.
     include_str!("route_continuity.sql"),
+    // 41: authenticated lazy unread membership.
+    include_str!("membership.sql"),
 
 ];
 
@@ -616,6 +618,7 @@ pub struct ChatSummary {
     pub peer: String,
     pub last: Message,
     pub unread: u64,
+    pub unread_coverage: String,
     /// incoming question cards still unanswered, by the taskbar rule (`taskbar_questions`)
     pub needs_answer: u64,
     /// the oldest of them: where a click goes (scroll to it and highlight)
@@ -1416,6 +1419,7 @@ impl Store {
                 "UPDATE messages SET seen=1, read_at=COALESCE(read_at, ?) WHERE peer=? AND outgoing=0 AND seen=0",
                 [now, peer],
             )?;
+            tx.execute("UPDATE unread_members SET cleared=1 WHERE peer=?",[peer])?;
             // what the hubs' chat lists counted but isn't loaded: seen too
             let cleared_old = tx.execute(
                 "UPDATE history_marks SET old_unread=0 WHERE peer=? AND old_unread<>0",
@@ -1433,7 +1437,7 @@ impl Store {
         self.with(|c| {
             c.query_row(
                 "SELECT (SELECT COUNT(*) FROM messages WHERE peer=?1 AND outgoing=0 AND seen=0)
-                   + (SELECT COALESCE(SUM(old_unread), 0) FROM history_marks WHERE peer=?1)",
+                   + (SELECT COALESCE(SUM(old_unread), 0) FROM effective_unread WHERE peer=?1)",
                 [peer],
                 |r| r.get(0),
             )
@@ -1444,7 +1448,7 @@ impl Store {
         let peers: Vec<(String, String, u64)> = self.with(|c| {
             let mut st = c.prepare(
                 "SELECT peer, MAX(created_at) AS last, SUM(CASE WHEN outgoing=0 AND seen=0 THEN 1 ELSE 0 END)
-                   + (SELECT COALESCE(SUM(h.old_unread), 0) FROM history_marks h WHERE h.peer=messages.peer)
+                   + (SELECT COALESCE(SUM(h.old_unread), 0) FROM effective_unread h WHERE h.peer=messages.peer)
                  FROM messages WHERE NOT EXISTS(SELECT 1 FROM closed_dms d WHERE d.peer=messages.contact)
                  GROUP BY peer ORDER BY last DESC",
             )?;
@@ -1466,7 +1470,8 @@ impl Store {
         for (peer, _, unread) in peers {
             if let Some(last) = self.chat(&peer, None, None, 1)?.pop() {
                 let (needs_answer, first_question) = asking.get(&peer).cloned().unwrap_or((0, None));
-                out.push(ChatSummary { peer, last, unread, needs_answer, first_question });
+                let unread_coverage = self.unread_coverage(&peer)?;
+                out.push(ChatSummary { peer, last, unread, unread_coverage, needs_answer, first_question });
             }
         }
         Ok(out)
@@ -1967,7 +1972,7 @@ impl Store {
         self.with(|c| {
             c.execute(
                 "INSERT INTO history_marks(hub, peer, old_unread, listed_id) VALUES(?,?,?,?)
-                 ON CONFLICT(hub, peer) DO UPDATE SET old_unread=excluded.old_unread, listed_id=excluded.listed_id",
+                 ON CONFLICT(hub, peer) DO UPDATE SET old_unread=excluded.old_unread, listed_id=excluded.listed_id, member_due=0",
                 params![hub, peer, n.max(0), listed_id],
             )?;
             // a new count: what was taken off the old one counts again
@@ -3447,6 +3452,9 @@ pub use store_questions::{DraftAnswers, DraftQuestion};
 mod store_tray;
 #[path = "store_read_sync.rs"]
 mod store_read_sync;
+#[path = "store_membership.rs"]
+mod store_membership;
+pub(crate) use store_membership::Membership;
 pub use store_read_sync::Unloaded;
 pub use store_tray::{merge_recent, RecentFeed, TrayChat};
 #[path = "store_shortcuts.rs"]

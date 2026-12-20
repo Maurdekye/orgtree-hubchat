@@ -51,6 +51,10 @@ impl Store {
     /// one fewer. False when nothing changed (not counted there, already
     /// taken off, the listed one, or nothing left to take off).
     pub fn uncount_read_elsewhere(&self, hub: &str, peer: &str, id: &str) -> Result<bool> {
+        self.uncount_member(hub,peer,id,false)
+    }
+
+    pub(crate) fn uncount_member(&self, hub:&str, peer:&str, id:&str, withdrawn:bool) -> Result<bool> {
         let key = uncounted_key(hub, peer);
         self.with(|c| {
             let tx = c.transaction()?;
@@ -62,6 +66,21 @@ impl Store {
             let Some((n, listed)) = mark else { return Ok(false) };
             if n <= 0 || listed.as_deref() == Some(id) {
                 return Ok(false);
+            }
+            // Withdrawal changes one holder. Read affects the same logical
+            // identity across all proven holders, but legacy IDs are local.
+            let tracked:bool=tx.query_row("SELECT member_scope IS NOT NULL FROM history_marks WHERE hub=? AND peer=?",
+                [hub,peer],|r|r.get(0))?;
+            if tracked {
+                let changed = tx.execute("UPDATE unread_members SET cleared=?4
+                    WHERE peer=?1 AND id=?2 AND hub=?3 AND cleared=0",
+                    params![peer,id,hub,if withdrawn {2} else {1}])?;
+                if changed==0 {return Ok(false)}
+                if !withdrawn {
+                    tx.execute("UPDATE unread_members SET cleared=1 WHERE peer=?1 AND id=?2 AND
+                        identity_key=(SELECT identity_key FROM unread_members WHERE peer=?1 AND id=?2 AND hub=?3)",
+                       [peer,id,hub])?;
+                }
             }
             let done: Option<String> = tx.query_row("SELECT value FROM meta WHERE key=?", [&key], |r| r.get(0)).optional()?;
             let done = done.unwrap_or_default();

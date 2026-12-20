@@ -1,0 +1,271 @@
+//! A scan is private staging, never a source of delivery or read authority.
+//! The last complete projection remains visible until one transaction swaps it.
+use super::*;
+#[cfg(test)]
+#[path = "membership_tests.rs"]
+mod tests;
+use rusqlite::Result as Sql;
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashSet};
+
+pub(crate) struct Membership {
+    pub peer: String,
+    scope: Value,
+    identity: String,
+    ticket: String,
+    device: String,
+    water: Option<(i64, i64)>,
+    after: Option<String>,
+    cursors: HashSet<String>,
+    rows: BTreeMap<String, Option<String>>,
+    pages: usize,
+    complete: bool,
+}
+
+fn decimal(v: &Value) -> Option<i64> {
+    let s = v.as_str()?;
+    let n = s.parse::<i64>().ok()?;
+    (n >= 0 && n.to_string() == s).then_some(n)
+}
+
+impl Membership {
+    pub fn request(&self) -> Value {
+        let mut q = self.scope.clone();
+        q["after"] = json!(self.after);
+        q["limit"] = json!(200);
+        q
+    }
+
+    // Any error discards the entire scan. Each page is requested exactly once.
+    pub fn push(&mut self, page: Value) -> Option<bool> {
+        if self.complete || self.pages >= 25 {
+            return None;
+        }
+        let scope = self.scope.as_object()?;
+        if page.as_object()?.len() != scope.len() + 5
+            || scope.iter().any(|(k, v)| page.get(k) != Some(v))
+        {
+            return None;
+        }
+        let water = (
+            decimal(&page["mail_seq"])?,
+            decimal(&page["retention_epoch"])?,
+        );
+        if self.water.replace(water).is_some_and(|w| w != water) {
+            return None;
+        }
+        let routed = page["routed"].as_array()?;
+        let legacy = page["legacy_ids"].as_array()?;
+        let count = routed.len() + legacy.len();
+        if count > 200 || count + self.rows.len() > 5000 {
+            return None;
+        }
+        for row in routed {
+            let id = row["id"].as_str()?;
+            let digest = row["content_digest"].as_str()?;
+            if row.as_object()?.len() != 2
+                || !orgtree_mailhub_routing::wire::valid_route_id(id)
+                || !crate::pictures::valid_owner(digest)
+                || self.rows.insert(id.into(), Some(digest.into())).is_some()
+            {
+                return None;
+            }
+        }
+        for row in legacy {
+            let id = row.as_str()?;
+            if id.is_empty() || id.contains('\0') || self.rows.insert(id.into(), None).is_some() {
+                return None;
+            }
+        }
+        self.pages += 1;
+        match page.get("after")? {
+            Value::Null => self.complete = true,
+            Value::String(v)
+                if count > 0
+                    && !v.is_empty()
+                    && v.len() <= 2048
+                    && self.cursors.insert(v.clone()) =>
+            {
+                self.after = Some(v.clone())
+            }
+            _ => return None,
+        }
+        Some(self.complete)
+    }
+}
+
+fn scope(c: &Connection, hub: &str, me: &str, peer: &str) -> Sql<Option<(Value, String)>> {
+    let contact = crate::chat::contact(peer);
+    let (Some(uuid), Some(from), Some(to)) = (
+        store_routes::local_uuid(c, hub)?,
+        store_routes::owner(c, hub, contact)?,
+        store_routes::owner(c, hub, me)?,
+    ) else {
+        return Ok(None);
+    };
+    if !store_routes::trust::enrolled(c, hub, &uuid)?
+        || !crate::pictures::valid_owner(&from)
+        || !crate::pictures::valid_owner(&to)
+    {
+        return Ok(None);
+    }
+    let cursor: Option<String> = c
+        .query_row(
+            "SELECT value FROM meta WHERE key=?",
+            [cursor_key(hub)],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(cursor) = cursor.filter(|v| !v.is_empty()) else {
+        return Ok(None);
+    };
+    let name = crate::chat::thread(peer);
+    let (reference, incarnation) = if let Some(t) = name {
+        let id:Option<String>=c.query_row("SELECT id FROM threads WHERE hub=? AND contact=? AND thread=? AND peer_owner=? AND stale=0",
+            params![hub,contact,t,from],|r|r.get(0)).optional()?;
+        let Some(of) = store_threads::of(c, contact, t)?.filter(|v| !v.is_empty()) else {
+            return Ok(None);
+        };
+        if !decimal(&json!(id)).is_some_and(|n| n > 0) {
+            return Ok(None);
+        }
+        (id, Some(of))
+    } else {
+        (None, None)
+    };
+    Ok(Some((
+        json!({"hub_id":uuid,"slug":me,"to_owner":to,"with":contact,"from_owner":from,
+        "thread":name,"thread_ref":reference,"sync_cursor":cursor}),
+        json!([me, to, from, peer, incarnation]).to_string(),
+    )))
+}
+
+impl Store {
+    pub(crate) fn begin_membership(
+        &self,
+        hub: &str,
+        me: &str,
+        device: &str,
+        now: u64,
+    ) -> Result<Option<Membership>> {
+        self.with(|c| {
+            let tx = c.transaction()?;
+            let peer: Option<String> = tx
+                .query_row(
+                    "SELECT peer FROM history_marks
+                WHERE hub=? AND old_unread>0 AND member_due<=? ORDER BY member_due,peer LIMIT 1",
+                    params![hub, now],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(peer) = peer else { return Ok(None) };
+            let ticket = uuid::Uuid::new_v4().to_string();
+            tx.execute(
+                "UPDATE history_marks SET member_ticket=?,member_due=?,member_status='incomplete'
+                WHERE hub=? AND peer=?",
+                params![ticket, now + 120_000, hub, peer],
+            )?;
+            let binding = scope(&tx, hub, me, &peer)?;
+            tx.commit()?;
+            Ok(binding.map(|(scope, identity)| Membership {
+                peer,
+                scope,
+                identity,
+                ticket,
+                device: device.into(),
+                water: None,
+                after: None,
+                cursors: HashSet::new(),
+                rows: BTreeMap::new(),
+                pages: 0,
+                complete: false,
+            }))
+        })
+    }
+
+    pub(crate) fn membership_current(
+        &self,
+        hub: &str,
+        me: &str,
+        device: &str,
+        scan: &Membership,
+    ) -> Result<bool> {
+        self.with(|c| current(c, hub, me, device, scan))
+    }
+
+    pub(crate) fn publish_membership(
+        &self,
+        hub: &str,
+        me: &str,
+        device: &str,
+        scan: &Membership,
+    ) -> Result<bool> {
+        self.with(|c|{
+            let tx=c.transaction()?;
+            if !scan.complete || !current(&tx,hub,me,device,scan)? {return Ok(false)}
+            let Some((seq,epoch))=scan.water else{return Ok(false)};
+            let peer=&scan.peer;
+            let mut legacy=false;
+            for (id,digest) in &scan.rows {
+                if let Some(d)=digest {
+                    // Keep the original on collision, never convert a disputed
+                    // digest to an ordinary legacy contribution.
+                    let conflict:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM unread_members
+                        WHERE peer=?1 AND id=?2 AND (digest IS NULL OR digest<>?3 OR identity_key<>?4))
+                        OR EXISTS(SELECT 1 FROM routed_mail WHERE id=?2 AND (digest<>?3 OR sender<>?5 OR recipient<>?6))
+                        OR EXISTS(SELECT 1 FROM messages WHERE id=?2 AND NOT EXISTS(SELECT 1 FROM routed_mail WHERE id=?2))",
+                        params![peer,id,d,scan.identity,crate::chat::contact(peer),me],|r|r.get(0))?;
+                    if conflict {return Ok(false)}
+                } else {
+                    legacy=true;
+                    if tx.query_row("SELECT EXISTS(SELECT 1 FROM routed_mail WHERE id=?1) OR EXISTS(
+                        SELECT 1 FROM unread_members WHERE id=?1 AND digest IS NOT NULL)",[id],|r|r.get::<_,bool>(0))? {return Ok(false)}
+                }
+            }
+            let mut cleared = HashSet::new();
+            {
+                let mut st = tx.prepare("SELECT id,identity_key FROM unread_members WHERE hub=? AND peer=? AND cleared=1")?;
+                for pair in st.query_map([hub,peer],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))? {
+                    cleared.insert(pair?);
+                }
+            }
+            tx.execute("DELETE FROM unread_members WHERE hub=? AND peer=?",[hub,peer])?;
+            {
+                let mut insert=tx.prepare("INSERT INTO unread_members(hub,peer,id,identity_key,digest,cleared) VALUES(?,?,?,?,?,?)")?;
+                for (id,digest) in &scan.rows {
+                    let key=if digest.is_some(){scan.identity.clone()}else{json!([hub,scan.scope["hub_id"],scan.identity]).to_string()};
+                    let seen = cleared.contains(&(id.clone(),key.clone()));
+                    insert.execute(params![hub,peer,id,key,digest,seen])?;
+                }
+            }
+            let status=if legacy{"provisional"}else{"exact"};
+            tx.execute("UPDATE history_marks SET member_ticket=NULL,member_scope=?,member_status=?,member_water=?
+                WHERE hub=? AND peer=?",params![scan.scope.to_string(),status,json!([seq,epoch]).to_string(),hub,peer])?;
+            tx.commit()?;
+            Ok(true)
+        })
+    }
+
+    pub fn unread_coverage(&self, peer: &str) -> Result<String> {
+        self.with(|c|c.query_row("SELECT CASE WHEN count(*)=0 THEN 'exact'
+            WHEN max(member_status='incomplete') THEN 'incomplete'
+            WHEN count(member_scope)=0 THEN 'legacy'
+            WHEN count(member_scope)<count(*) OR EXISTS(SELECT 1 FROM unread_members u JOIN history_marks h USING(hub,peer)
+              WHERE u.peer=?1 AND u.digest IS NULL AND h.old_unread>0 AND u.cleared=0 AND NOT EXISTS(
+              SELECT 1 FROM message_hubs x WHERE x.id=u.id AND x.hub=u.hub)) THEN 'provisional'
+            ELSE 'exact' END FROM history_marks WHERE peer=?1 AND old_unread>0",[peer],|r|r.get(0)))
+    }
+}
+
+fn current(c: &Connection, hub: &str, me: &str, device: &str, scan: &Membership) -> Sql<bool> {
+    if device != scan.device
+        || !c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM history_marks WHERE hub=? AND peer=? AND member_ticket=?)",
+            params![hub, scan.peer, scan.ticket],
+            |r| r.get::<_, bool>(0),
+        )?
+    {
+        return Ok(false);
+    }
+    Ok(scope(c, hub, me, &scan.peer)?.is_some_and(|(v, k)| v == scan.scope && k == scan.identity))
+}

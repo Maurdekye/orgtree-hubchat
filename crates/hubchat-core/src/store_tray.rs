@@ -99,9 +99,9 @@ impl Store {
         self.with(|c| {
             let counted = super::store_taskbar::counted;
             let any: bool = c.query_row(&format!("SELECT EXISTS(SELECT 1 FROM messages WHERE outgoing=0 AND seen=0 AND {})
-                OR EXISTS(SELECT 1 FROM history_marks WHERE old_unread>0 AND {})", counted("messages.peer"), counted("history_marks.peer")), [], |r| r.get(0))?;
+                OR EXISTS(SELECT 1 FROM effective_unread history_marks WHERE old_unread>0 AND {})", counted("messages.peer"), counted("history_marks.peer")), [], |r| r.get(0))?;
             let mut q = c.prepare(&format!("SELECT contact, SUM(CASE WHEN outgoing=0 AND seen=0 AND {} THEN 1 ELSE 0 END)
-                + (SELECT COALESCE(SUM(old_unread),0) FROM history_marks h
+                + (SELECT COALESCE(SUM(old_unread),0) FROM effective_unread h
                     WHERE (h.peer=m.contact OR substr(h.peer,1,length(m.contact)+1)=m.contact||'/') AND {})
                 , MAX(created_at)
                 FROM messages m WHERE NOT EXISTS(SELECT 1 FROM closed_dms d WHERE d.peer=m.contact)
