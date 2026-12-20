@@ -73,6 +73,14 @@ fn validate<'a>(
             })
         })
         .collect::<Option<Vec<_>>>()?;
+    // Named sends use thread_id for the canonical name, which the hub
+    // echoes in the legacy envelope. Only main mail has an opaque ID in
+    // the digest. Never infer a named thread from the opaque field.
+    let thread_id = match m.thread.as_deref() {
+        Some(name) if e.thread_id.as_deref().is_some_and(|id| id != name) => return None,
+        Some(_) => None,
+        None => e.thread_id.as_deref(),
+    };
     let content = Content {
         from_owner: from,
         to_owner: to,
@@ -80,7 +88,7 @@ fn validate<'a>(
         id: &e.id,
         kind: e.kind.as_deref(),
         sent_at: e.sent_at.as_deref()?,
-        thread_id: e.thread_id.as_deref(),
+        thread_id,
         reply_to: e.reply_to.as_deref(),
         meta: e.meta.as_ref().unwrap_or(&Value::Null),
         body_sha256: &sha256(e.body.as_bytes()),
@@ -139,7 +147,6 @@ fn thread_binding(
         return Ok(None);
     };
     if !crate::chat::valid_thread(name)
-        || e.thread_id.is_some()
         || m.conversation.as_deref() != Some(&format!("thread:{name}"))
     {
         return Ok(None);
