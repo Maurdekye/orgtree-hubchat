@@ -210,6 +210,29 @@ fn thread_binding(
     Ok(Some((of, Value::Object(map).to_string())))
 }
 
+/// Bind only the estimate. A pending body grants no custody or receipt
+/// authority. The holder, owner pair and occurrence must already agree
+/// before a local read can suppress an estimate from another endpoint.
+pub(super) fn preview_scope(
+    c: &Connection, hub: &str, peer: &str, id: &str, digest: &str,
+) -> Sql<Option<String>> {
+    let raw: Option<(String,String,Option<String>)> = c.query_row(
+        "SELECT envelope,uuid,thread_of FROM route_pending WHERE hub=? AND id=? AND digest=?",
+        params![hub,id,digest], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
+    let Some((raw, recorded, original))=raw else {return Ok(None)};
+    let Ok(m) = serde_json::from_str::<SyncedMessage>(&raw) else {return Ok(None)};
+    let e=&m.env;
+    if e.id!=id || e.from!=crate::chat::contact(peer) || m.chat_key(&e.to)!=peer
+        || m.content_digest.as_deref()!=Some(digest) {return Ok(None)}
+    let (Some(uuid),Some(from),Some(to))=(local_uuid(c,hub)?,owner(c,hub,&e.from)?,owner(c,hub,&e.to)?) else {return Ok(None)};
+    let Some((fact,_))=validate(&m,&uuid,&from,&to) else {return Ok(None)};
+    if (!recorded.is_empty() && recorded!=uuid) || trust::direct_rejection(c,hub,&uuid,fact)?.is_some() {return Ok(None)}
+    let Some((of,_))=thread_binding(c,hub,&uuid,&e.to,&m,&from,&to)? else {return Ok(None)};
+    if original.as_ref().is_some_and(|v|v!=&of) {return Ok(None)}
+    let identity = serde_json::json!([e.to,to,from,peer,m.thread.as_ref().map(|_| &of)]).to_string();
+    Ok(Some(serde_json::json!({"identity":identity,"hub_id":uuid,"thread_ref":m.thread_ref}).to_string()))
+}
+
 pub(super) fn body_candidate(c: &Connection, hub: &str, me: &str, p: &PendingCopy) -> Sql<bool> {
     let m = &p.message;
     let e = &m.env;

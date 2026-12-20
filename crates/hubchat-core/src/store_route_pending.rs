@@ -153,12 +153,13 @@ pub(super) struct Waiting {
     pub notify: bool,
     pub quiet: bool,
     pub long: bool,
+    pub preview_seen: bool,
 }
 pub(super) fn waiting(c: &Connection, hub: &str, id: &str) -> rusqlite::Result<Option<Waiting>> {
-    c.query_row("SELECT token,digest,uuid,json_extract(envelope,'$.thread_ref'),live,ack_at,public_reads,latch,notify,quiet,long_body
+    c.query_row("SELECT token,digest,uuid,json_extract(envelope,'$.thread_ref'),live,ack_at,public_reads,latch,notify,quiet,long_body,preview_seen
         FROM route_pending WHERE hub=? AND id=?",[hub,id],|r|Ok(Waiting{
             token:r.get(0)?,digest:r.get(1)?,uuid:r.get(2)?,thread_ref:r.get(3)?,live:r.get(4)?,
-            at:r.get(5)?,public_reads:r.get(6)?,latch:r.get(7)?,notify:r.get(8)?,quiet:r.get(9)?,long:r.get(10)?,
+            at:r.get(5)?,public_reads:r.get(6)?,latch:r.get(7)?,notify:r.get(8)?,quiet:r.get(9)?,long:r.get(10)?,preview_seen:r.get(11)?,
         })).optional()
 }
 

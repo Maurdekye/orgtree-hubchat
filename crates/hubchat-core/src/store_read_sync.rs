@@ -63,6 +63,27 @@ impl Store {
         let key = uncounted_key(hub, peer);
         self.with(|c| {
             let tx = c.transaction()?;
+            // The newest preview is separate from old_unread, and may
+            // survive loss of the optional membership feature. A matching
+            // remote read clears it without spending another row's count.
+            if let Some(m) = change.filter(|m| !withdrawn && m.read_by_reader()) {
+                let identity: Option<String> = tx.query_row(
+                    "SELECT json_extract(preview_scope,'$.identity') FROM history_marks
+                     WHERE hub=? AND peer=? AND listed_id=? AND member_preview=?
+                       AND json_extract(json_extract(preview_scope,'$.identity'),'$[0]')=?
+                       AND json_extract(preview_scope,'$.thread_ref') IS ?",
+                    params![hub,peer,id,m.content_digest,m.env.to,m.thread_ref], |r| r.get(0)).optional()?;
+                if let Some(identity) = identity {
+                    tx.execute("INSERT OR IGNORE INTO membership_reads VALUES(?,?,?)",
+                        params![id,identity,m.content_digest])?;
+                    tx.execute("UPDATE history_marks SET member_preview=NULL,member_ticket=NULL
+                        WHERE peer=? AND listed_id=? AND member_preview=?
+                          AND json_extract(preview_scope,'$.identity')=?",
+                        params![peer,id,m.content_digest,identity])?;
+                    tx.commit()?;
+                    return Ok(true);
+                }
+            }
             let mark: Option<(i64, Option<String>)> = tx
                 .query_row("SELECT old_unread, listed_id FROM history_marks WHERE hub=? AND peer=? AND member_status IS NOT 'detached' ", [hub, peer], |r| {
                     Ok((r.get(0)?, r.get(1)?))

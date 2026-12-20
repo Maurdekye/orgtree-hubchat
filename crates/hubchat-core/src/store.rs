@@ -483,6 +483,8 @@ END;
     include_str!("membership.sql"),
     // 42: distinguish logical reads, active snapshots and deferred previews.
     include_str!("membership_lifetime.sql"),
+    // 43: bind pending list estimates independently of snapshot authority.
+    include_str!("membership_preview.sql"),
 
 ];
 
@@ -1423,6 +1425,7 @@ impl Store {
                 [now, peer],
             )?;
             tx.execute("UPDATE unread_members SET cleared=1 WHERE peer=? AND cleared=0",[peer])?;
+            store_membership::see_previews(&tx, peer)?;
             // what the hubs' chat lists counted but isn't loaded: seen too
             let cleared_old = tx.execute(
                 "UPDATE history_marks SET old_unread=0,member_preview=NULL WHERE peer=? AND (old_unread<>0 OR member_preview IS NOT NULL)",
@@ -1674,7 +1677,7 @@ impl Store {
                             params![env.id,hub])?;
                     }
                     tx.execute("DELETE FROM route_pending WHERE hub=? AND id=?",params![hub,env.id])?;
-                    (anchor,replay,seen)
+                    (anchor,replay,seen || waiting.as_ref().is_some_and(|p|p.preview_seen))
                 }
             };
             if !outgoing && m.content_digest.is_some() {
@@ -1870,6 +1873,7 @@ impl Store {
                 let rows = st.query_map([peer], |r| r.get(0))?;
                 rows.collect::<rusqlite::Result<_>>()?
             };
+            store_membership::see_previews(&tx, peer)?;
             tx.execute("UPDATE history_marks SET old_unread=0,member_preview=NULL WHERE peer=?", [peer])?;
             tx.execute("UPDATE unread_members SET cleared=1 WHERE peer=? AND cleared=0", [peer])?;
             tx.execute("UPDATE routed_mail SET hidden=1 WHERE id IN (SELECT id FROM messages WHERE peer=?)", [peer])?;
@@ -1981,13 +1985,17 @@ impl Store {
         self.with(|c| {
             // Promotion can win between list ingestion and this statement.
             // Keep a separate estimate only while this exact preview waits.
+            let binding = match (listed_id,preview) {
+                (Some(id),Some(d)) => store_routes::preview_scope(c,hub,peer,id,d)?,
+                _ => None,
+            };
             c.execute(
-                "INSERT INTO history_marks(hub, peer, old_unread, listed_id,member_preview)
-                 VALUES(?1,?2,?3,?4,(SELECT digest FROM route_pending WHERE hub=?1 AND id=?4 AND digest=?5))
+                "INSERT INTO history_marks(hub, peer, old_unread, listed_id,member_preview,preview_scope)
+                 VALUES(?1,?2,?3,?4,(SELECT digest FROM route_pending WHERE hub=?1 AND id=?4 AND digest=?5 AND preview_seen=0),?6)
                  ON CONFLICT(hub, peer) DO UPDATE SET old_unread=excluded.old_unread, listed_id=excluded.listed_id,
-                 member_preview=excluded.member_preview,member_due=0,
+                 member_preview=excluded.member_preview,preview_scope=excluded.preview_scope,member_due=0,
                  member_status=CASE WHEN member_scope IS NOT NULL THEN 'incomplete' ELSE NULL END",
-                params![hub, peer, n.max(0), listed_id,preview],
+                params![hub, peer, n.max(0), listed_id,preview,binding],
             )?;
             // a new count: what was taken off the old one counts again
             store_read_sync::forget_uncounted(c, Some(hub), Some(peer)).map(|_| ())
@@ -2495,6 +2503,9 @@ fn migrate(con: &mut Connection) -> rusqlite::Result<()> {
     for (i, sql) in MIGRATIONS.iter().enumerate().skip(have) {
         let tx = con.transaction()?;
         tx.execute_batch(sql)?;
+        if i+1 == 43 {
+            store_membership::restore_preview_scopes(&tx)?;
+        }
         tx.pragma_update(None, "user_version", i + 1)?;
         tx.commit()?;
     }

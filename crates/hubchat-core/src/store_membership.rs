@@ -140,6 +140,40 @@ fn scope(c: &Connection, hub: &str, me: &str, peer: &str) -> Sql<Option<(Value, 
     )))
 }
 
+pub(super) fn restore_preview_scopes(c: &Connection) -> Sql<()> {
+    let rows = {
+        let mut q=c.prepare("SELECT hub,peer,listed_id,member_preview FROM history_marks WHERE member_preview IS NOT NULL")?;
+        let rows = q.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })?;
+        rows.collect::<Sql<Vec<_>>>()?
+    };
+    for (hub, peer, id, digest) in rows {
+        let scope = store_routes::preview_scope(c, &hub, &peer, &id, &digest)?;
+        c.execute(
+            "UPDATE history_marks SET preview_scope=? WHERE hub=? AND peer=?",
+            params![scope, hub, peer],
+        )?;
+    }
+    Ok(())
+}
+
+// Incomplete identity stays local to this pending envelope. Only proven
+// identities enter the ledger consulted by other holders and admission.
+pub(super) fn see_previews(c: &Connection, peer: &str) -> Sql<()> {
+    c.execute("INSERT OR IGNORE INTO membership_reads(id,identity_key,digest)
+        SELECT listed_id,json_extract(preview_scope,'$.identity'),member_preview
+        FROM history_marks WHERE peer=? AND member_preview IS NOT NULL AND preview_scope IS NOT NULL",[peer])?;
+    c.execute("UPDATE route_pending SET preview_seen=1 WHERE (hub,id,digest) IN
+        (SELECT hub,listed_id,member_preview FROM history_marks WHERE peer=? AND member_preview IS NOT NULL AND preview_scope IS NULL)",[peer])?;
+    Ok(())
+}
+
 pub(super) fn detach(c: &Connection, hub: &str) -> Sql<()> {
     c.execute("UPDATE history_marks SET member_status='detached',member_ticket=NULL,member_preview=NULL
         WHERE hub=? AND (member_scope IS NOT NULL OR member_ticket IS NOT NULL OR member_preview IS NOT NULL)",[hub])?;
@@ -150,13 +184,13 @@ pub(super) fn detach(c: &Connection, hub: &str) -> Sql<()> {
 // never in the temporary gap between deleting and reinserting identical rows.
 pub(super) fn check_roster(c: &Connection, hub: &str) -> Sql<()> {
     c.execute("UPDATE history_marks SET member_status='detached',member_preview=NULL
-        WHERE hub=? AND member_scope IS NOT NULL AND (
+        WHERE hub=? AND coalesce(member_scope,preview_scope) IS NOT NULL AND (
         NOT EXISTS(SELECT 1 FROM roster r JOIN meta m ON m.key='picture.peer.'||r.hub||char(10)||r.address
-            WHERE r.hub=history_marks.hub AND r.address=json_extract(json_extract(member_scope,'$.identity'),'$[0]')
-            AND m.value=json_extract(json_extract(member_scope,'$.identity'),'$[1]'))
+            WHERE r.hub=history_marks.hub AND r.address=json_extract(json_extract(coalesce(member_scope,preview_scope),'$.identity'),'$[0]')
+            AND m.value=json_extract(json_extract(coalesce(member_scope,preview_scope),'$.identity'),'$[1]'))
         OR NOT EXISTS(SELECT 1 FROM roster r JOIN meta m ON m.key='picture.peer.'||r.hub||char(10)||r.address
             WHERE r.hub=history_marks.hub AND r.address=substr(history_marks.peer,1,instr(history_marks.peer||'/','/')-1)
-            AND m.value=json_extract(json_extract(member_scope,'$.identity'),'$[2]')))",[hub])?;
+            AND m.value=json_extract(json_extract(coalesce(member_scope,preview_scope),'$.identity'),'$[2]')))",[hub])?;
     Ok(())
 }
 
