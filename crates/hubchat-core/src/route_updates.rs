@@ -229,6 +229,43 @@ impl Store {
         })
     }
 
+    /// Lease one late admission per ordinary page. A lost reply, stale
+    /// request or restart leaves the job eligible after the retry delay.
+    pub(crate) fn due_route_refresh(&self, p:&RoutePage, now:u64) -> Result<Option<String>> {
+        self.with(|c| {
+            let tx=c.transaction()?;
+            if p.resetting() || !p.current(&tx)? { return Ok(None) }
+            let id:Option<String> = tx.query_row(
+                "SELECT id FROM route_copies c JOIN routed_mail r USING(id)
+                 JOIN message_hubs h USING(id,hub)
+                 WHERE c.hub=?1 AND c.uuid=?2 AND c.refresh_due<=?3 AND r.hidden=0
+                 AND ((r.sender=?4 AND json_extract(c.fact,'$.from_owner')=?5)
+                   OR (r.recipient=?4 AND json_extract(c.fact,'$.to_owner')=?5))
+                 ORDER BY c.refresh_due,c.id LIMIT 1",
+                 params![p.hub,p.uuid,now,p.me,p.token], |r|r.get(0)).optional()?;
+            if let Some(id)=&id {
+                tx.execute("UPDATE route_copies SET refresh_due=? WHERE hub=? AND id=?",
+                    params![now.saturating_add(30_000),p.hub,id])?;
+            }
+            tx.commit()?;
+            Ok(id)
+        })
+    }
+
+    pub(crate) fn finish_route_refresh(&self,p:&RoutePage,id:&str,now:u64,m:&Value)->Result<()> {
+        self.with(|c| {
+            let tx=c.transaction()?;
+            if !p.current(&tx)? { return Ok(()) }
+            // Compare the lease as well as the holder. A replay that made
+            // the ID pending again must not lose its newer refresh.
+            let won=tx.execute(
+                "UPDATE route_copies SET refresh_due=NULL WHERE hub=? AND uuid=? AND id=? AND refresh_due=?",
+                params![p.hub,p.uuid,id,now.saturating_add(30_000)])?;
+            if won==1 && p.apply(&tx,id,m)? { tx.commit()? }
+            Ok(())
+        })
+    }
+
     /// At most four authenticated GETs between ordinary sync pages. The
     /// endpoint and ID are from direct custody, never a third-party claim.
     pub(crate) fn reset_ids(&self, p: &RoutePage) -> Result<Vec<String>> {

@@ -2037,6 +2037,14 @@ impl Engine {
                     route = self.store.route_page(url, uuid, &me, &device_id)?;
                 }
                 route = self.store.route_page(url, uuid, &me, &device_id)?;
+            } else if let Some(page) = route.as_ref() {
+                let now = unix_ms();
+                if let Some(id) = self.store.due_route_refresh(page, now)? {
+                    if stop.is_cancelled() { return Ok(SessionEnd::Stopped) }
+                    if let Ok(Some(manifest)) = client.route_manifest(&self.me, &id).await {
+                        self.store.finish_route_refresh(page, &id, now, &manifest)?;
+                    }
+                }
             }
             let view = self.feeds_view_for(url, features);
             self.mark_for(url, stop, |s| s.waiting_since_ms = Some(unix_ms()));

@@ -1658,6 +1658,13 @@ impl Store {
                     return Ok(skipped());
                 }
                 Admission::Copy{anchor,replay,seen} => {
+                    // An update or reset may already have passed this ID while
+                    // its preview was waiting. Reconcile the proven holder once
+                    // even if no more metadata changes arrive.
+                    if waiting.is_some() {
+                        tx.execute("UPDATE route_copies SET refresh_due=0 WHERE id=? AND hub=?",
+                            params![env.id,hub])?;
+                    }
                     tx.execute("DELETE FROM route_pending WHERE hub=? AND id=?",params![hub,env.id])?;
                     (anchor,replay,seen)
                 }
