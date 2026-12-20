@@ -82,42 +82,75 @@ fn rotation(
         .then_some(output)
 }
 
+#[path = "route_enrollment.rs"]
+pub(crate) mod enrollment;
+
+fn write_pin(tx: &Connection, hub: &str, uuid: &str, version: &str, public: &str) -> Sql<bool> {
+    let Some(n) = generation(&json!(version)) else {
+        return Ok(false);
+    };
+    if key(public).is_none() || !uuid_ok(uuid) {
+        return Ok(false);
+    }
+
+    if local_uuid(&tx, hub)?.as_deref() != Some(uuid) {
+        return Ok(false);
+    }
+    let old: Option<(String, String)> = tx
+        .query_row(
+            "SELECT active,public_key FROM route_trust JOIN route_keys USING(uuid)
+                WHERE uuid=? AND version=active",
+            [uuid],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    if let Some((v, k)) = old {
+        if n < v.parse::<u64>().unwrap_or(u64::MAX) {
+            if !enrolled(&tx, hub, uuid)? {
+                return Ok(false);
+            }
+            let inserted = tx.execute(
+                "INSERT OR IGNORE INTO route_keys VALUES(?,?,?)",
+                [uuid, version, public],
+            )?;
+
+            return Ok(inserted == 1);
+        }
+        if version == v && k != public {
+            return Ok(false);
+        }
+    }
+    tx.execute("INSERT INTO route_endpoints(hub,uuid,confirmed) VALUES(?,?,1) ON CONFLICT(hub) DO UPDATE SET uuid=excluded.uuid,confirmed=1",[hub,uuid])?;
+    tx.execute(
+        "INSERT OR IGNORE INTO route_keys VALUES(?,?,?)",
+        [uuid, version, public],
+    )?;
+    tx.execute(
+        "INSERT OR REPLACE INTO route_trust VALUES(?,?,0)",
+        [uuid, version],
+    )?;
+    Ok(true)
+}
+
 impl Store {
     /// Explicit confirmation of an independently checked endpoint and key.
     /// Reconfirmation may lift a suspension. Never replace an older key or
     /// regress the active version, even after removal and re-add.
     /// An independently checked missing older anchor is historical only.
     /// It cannot enroll an alias, lift suspension or replace any pin.
-    pub fn pin_route_key(
+    #[cfg(test)]
+    pub(crate) fn pin_route_key(
         &self,
         hub: &str,
         uuid: &str,
         version: &str,
         public: &str,
     ) -> Result<bool> {
-        let Some(n) = generation(&json!(version)) else {
-            return Ok(false);
-        };
-        if key(public).is_none() || !uuid_ok(uuid) {
-            return Ok(false);
-        }
-        self.with(|c|{
-            let tx=c.transaction()?;
-            if local_uuid(&tx,hub)?.as_deref()!=Some(uuid) {return Ok(false)}
-            let old:Option<(String,String)>=tx.query_row("SELECT active,public_key FROM route_trust JOIN route_keys USING(uuid)
-                WHERE uuid=? AND version=active",[uuid],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
-            if let Some((v,k))=old {
-                if n < v.parse::<u64>().unwrap_or(u64::MAX) {
-                    if !enrolled(&tx,hub,uuid)? {return Ok(false)}
-                    let inserted = tx.execute("INSERT OR IGNORE INTO route_keys VALUES(?,?,?)",[uuid,version,public])?;
-                    tx.commit()?;
-                    return Ok(inserted == 1)
-                }
-                if version==v && k!=public {return Ok(false)}
+        self.with(|c| {
+            let tx = c.transaction()?;
+            if !write_pin(&tx, hub, uuid, version, public)? {
+                return Ok(false);
             }
-            tx.execute("INSERT INTO route_endpoints(hub,uuid,confirmed) VALUES(?,?,1) ON CONFLICT(hub) DO UPDATE SET uuid=excluded.uuid,confirmed=1",[hub,uuid])?;
-            tx.execute("INSERT OR IGNORE INTO route_keys VALUES(?,?,?)",[uuid,version,public])?;
-            tx.execute("INSERT OR REPLACE INTO route_trust VALUES(?,?,0)",[uuid,version])?;
             tx.commit()?;
             Ok(true)
         })
@@ -175,11 +208,17 @@ impl Store {
                         [&next, &uuid],
                     )?;
                 }
-                tx.execute("UPDATE route_endpoints SET confirmed=1 WHERE hub=? AND uuid=?", [hub,&uuid])?;
+                tx.execute(
+                    "UPDATE route_endpoints SET confirmed=1 WHERE hub=? AND uuid=?",
+                    [hub, &uuid],
+                )?;
                 tx.commit()?;
                 Ok(true)
             } else {
-                tx.execute("UPDATE route_endpoints SET confirmed=0 WHERE uuid=?", [&uuid])?;
+                tx.execute(
+                    "UPDATE route_endpoints SET confirmed=0 WHERE uuid=?",
+                    [&uuid],
+                )?;
                 tx.execute("UPDATE route_trust SET suspended=1 WHERE uuid=?", [uuid])?;
                 tx.commit()?;
                 tracing::warn!("Delivery hub identity needs local confirmation");

@@ -1,0 +1,139 @@
+{
+  "fixture": "route-key-comparison-v1",
+  "source": "08f855aa4760e92146f896c23ac043f791f36d01:docs/routing-wire-v1.json",
+  "public_keys": [
+    {
+      "version": "1",
+      "public_key": "jJWYm0RlGUaZn5eCZHf5WgEMpIfu_vtXRyqbm5U3r2s",
+      "raw_hex": "8c95989b44651946999f97826477f95a010ca487eefefb57472a9b9b9537af6b"
+    },
+    {
+      "version": "2",
+      "public_key": "uZ6U7aHZS8RliXRO697JvTIjBWp5sHp2_PyLoMs_rv0",
+      "raw_hex": "b99e94eda1d94bc46589744eebdec9bd3223056a79b07a76fcfc8ba0cb3faefd"
+    }
+  ],
+  "initial": {
+    "hub_id": "95ab826a-1406-46a2-b5be-dfb138ae3d98",
+    "keys": [
+      {
+        "version": "1",
+        "role": "current",
+        "fingerprint": "ed25519-sha256:f0d6045a9513f956bb108ae09e6a390befc561e70bb2fe4fa44e68428ffc3a16"
+      }
+    ]
+  },
+  "rotated": {
+    "hub_id": "95ab826a-1406-46a2-b5be-dfb138ae3d98",
+    "keys": [
+      {
+        "version": "1",
+        "role": "historical",
+        "fingerprint": "ed25519-sha256:f0d6045a9513f956bb108ae09e6a390befc561e70bb2fe4fa44e68428ffc3a16"
+      },
+      {
+        "version": "2",
+        "role": "current",
+        "fingerprint": "ed25519-sha256:f409e893d64c9ede330b24aa1eff430112a8e4469bd9cadbe11bb0af5a5b67e0"
+      }
+    ]
+  },
+  "valid_version_strings": [
+    "1",
+    "9007199254740993",
+    "18446744073709551615"
+  ],
+  "reject_public_key": [
+    "jJWYm0RlGUaZn5eCZHf5WgEMpIfu_vtXRyqbm5U3r2s=",
+    "jJWYm0RlGUaZn5eCZHf5WgEMpIfu/vtXRyqbm5U3r2s",
+    "jJWYm0RlGUaZn5eCZHf5WgEMpIfu_vtXRyqbm5U3r2t",
+    "jJWYm0RlGUaZn5eCZHf5WgEMpIfu_vtXRyqbm5U3r2",
+    "jJWYm0RlGUaZn5eCZHf5WgEMpIfu_vtXRyqbm5U3r2sA",
+    " jJWYm0RlGUaZn5eCZHf5WgEMpIfu_vtXRyqbm5U3r2s",
+    "jJWYm0RlGUaZn5eCZHf5WgEMpIfu_vtXRyqbm5U3r2s\n",
+    "",
+    null
+  ],
+  "reject_against_initial": [
+    {
+      "field": "hub_id",
+      "value": "95AB826A-1406-46A2-B5BE-DFB138AE3D98"
+    },
+    {
+      "field": "hub_id",
+      "value": "95ab826a140646a2b5bedfb138ae3d98"
+    },
+    {
+      "field": "hub_id",
+      "value": "95ab826a-1406-46a2-b5be-dfb138ae3d99"
+    },
+    {
+      "field": "version",
+      "value": "2"
+    },
+    {
+      "field": "version",
+      "value": "01"
+    },
+    {
+      "field": "version",
+      "value": "0"
+    },
+    {
+      "field": "version",
+      "value": "+1"
+    },
+    {
+      "field": "version",
+      "value": "1 "
+    },
+    {
+      "field": "version",
+      "value": 1
+    },
+    {
+      "field": "version",
+      "value": "18446744073709551616"
+    },
+    {
+      "field": "role",
+      "value": "historical"
+    },
+    {
+      "field": "role",
+      "value": "CURRENT"
+    },
+    {
+      "field": "fingerprint",
+      "value": "ed25519-sha256:f409e893d64c9ede330b24aa1eff430112a8e4469bd9cadbe11bb0af5a5b67e0"
+    },
+    {
+      "field": "fingerprint",
+      "value": "ed25519-sha256:f9dc8769fe8fe058d430a58440e607d485a934076cd67e7f91c478f862eb439a"
+    },
+    {
+      "field": "fingerprint",
+      "value": "ed25519-sha256:f0d6045a9513f956bb108ae09e6a390befc561e70bb2fe4fa44e68428ffc3a17"
+    },
+    {
+      "field": "fingerprint",
+      "value": "ed25519-sha256:f0d6045a9513f956bb108ae09e6a390befc561e70bb2fe4fa44e68428ffc3a1"
+    },
+    {
+      "field": "fingerprint",
+      "value": "f0d6045a9513f956bb108ae09e6a390befc561e70bb2fe4fa44e68428ffc3a16"
+    },
+    {
+      "field": "fingerprint",
+      "value": "ed25519-sha256:F0D6045A9513F956BB108AE09E6A390BEFC561E70BB2FE4FA44E68428FFC3A16"
+    },
+    {
+      "field": "fingerprint",
+      "value": "ed25519-sha256:f0d6045a9513f956bb108ae09e6a390befc561e70bb2fe4fa44e68428ffc3a16\n"
+    },
+    {
+      "field": "fingerprint",
+      "value": "ed25519-sha256:f0d6045a95 13f956bb108ae09e6a390befc561e70bb2fe4fa44e68428ffc3a16"
+    }
+  ]
+}

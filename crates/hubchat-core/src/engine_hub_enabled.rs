@@ -6,6 +6,8 @@ impl Engine {
         let address = HubAddress::parse(url)?;
         let url = address.to_string();
         // Serialize policy and runtime changes in the same order as spawn.
+        let mut gate=self.enrollment.lock().unwrap();
+        gate.pending=None;
         let mut hubs = self.hubs.lock().unwrap();
         if self.stopped.load(std::sync::atomic::Ordering::Relaxed) { return Err(Error::Cancelled); }
         self.store.set_hub_enabled_for(Some(&self.me.address()), &url, enabled)?;
@@ -19,6 +21,7 @@ impl Engine {
         }
         let start = enabled && !hubs.contains_key(&url);
         drop(hubs);
+        drop(gate);
         if start {
             let saved = self.store.hubs()?.into_iter().find(|h| h.url == url).ok_or_else(|| Error::Invalid("no such hub".into()))?;
             self.spawn_hub(address, saved.name, saved.max_attachment_bytes);

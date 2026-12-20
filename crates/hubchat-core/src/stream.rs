@@ -99,6 +99,9 @@ enum Trip {
 
 pub(crate) struct Carrier {
     inner: Mutex<Inner>,
+    // Separate from the async long-poll lock. Serialize socket transitions
+    // with the final local enrollment write, never with a network wait.
+    connection: std::sync::Mutex<u64>,
     /// test knob `HUBCHAT_STREAM_TIME_DIV`: every back-off is divided by it
     div: u32,
 }
@@ -106,7 +109,7 @@ pub(crate) struct Carrier {
 impl Default for Carrier {
     fn default() -> Self {
         let div = std::env::var("HUBCHAT_STREAM_TIME_DIV").ok().and_then(|v| v.parse().ok()).filter(|d| *d >= 1).unwrap_or(1);
-        Carrier { inner: Mutex::new(Inner::default()), div }
+        Carrier { inner: Mutex::new(Inner::default()), connection: Default::default(), div }
     }
 }
 
@@ -132,6 +135,23 @@ fn jitter(secs: f64) -> f64 {
 }
 
 impl Carrier {
+    pub(crate) fn connection_guard(&self) -> std::sync::MutexGuard<'_, u64> {
+        self.connection.lock().unwrap()
+    }
+
+    // The sync epoch only controls health reprobes. A new socket after a
+    // drop must invalidate even a comparison begun during the backoff.
+    fn replace_connection(&self, g: &mut Inner, next: Option<Conn>, reprobe: bool) -> Option<Conn> {
+        let mut generation = self.connection_guard();
+        if reprobe || g.conn.is_some() || next.is_some() {
+            *generation = generation.wrapping_add(1);
+        }
+        if reprobe {
+            g.epoch = g.epoch.wrapping_add(1);
+        }
+        std::mem::replace(&mut g.conn, next)
+    }
+
     fn scaled(&self, d: Duration) -> Duration {
         d / self.div
     }
@@ -182,8 +202,7 @@ impl Carrier {
                 return Ok(r);
             }
             if g.conn.as_ref().is_some_and(|c| c.token_fp != client.access_token_fingerprint()) {
-                g.conn = None;
-                g.epoch = g.epoch.wrapping_add(1);
+                self.replace_connection(&mut g, None, true);
             }
             if g.conn.is_none() {
                 match self.open(client, me, &mut g).await {
@@ -193,11 +212,11 @@ impl Carrier {
                         // a 403 with no body is a hub that no longer has the stream: look again
                         handshake_403 = true;
                         g.probed = false;
-                        g.epoch = g.epoch.wrapping_add(1);
+                        self.replace_connection(&mut g, None, true);
                         continue;
                     }
                     Err(Opening::Downgraded) => {
-                        g.epoch = g.epoch.wrapping_add(1);
+                        self.replace_connection(&mut g, None, true);
                         self.fall_back(&mut g, "handshake_403", PROBE_MINUTES[0]);
                     }
                     Err(Opening::Failed(reason, after)) => self.fall_back_for(&mut g, &reason, after),
@@ -255,7 +274,7 @@ impl Carrier {
                 self.set_transport(g, "stream", None);
             }
         } else {
-            g.conn = None;
+            self.replace_connection(g, None, false);
             self.set_transport(g, "long poll", Some("no_feature".into()));
             g.next_attempt = None;
         }
@@ -286,7 +305,7 @@ impl Carrier {
                 self.scaled(Duration::from_secs(m * 60))
             }
         };
-        g.conn = None;
+        self.replace_connection(g, None, false);
         g.next_attempt = Some(Instant::now() + wait);
         g.status.next_probe_ms = Some(unix_ms() + wait.as_millis() as u64);
         self.set_transport(g, "long poll", Some(reason.into()));
@@ -365,14 +384,12 @@ impl Carrier {
             _ => return Err(Opening::Failed("no_welcome".into(), None)),
         }
         let recovered_from_fallback = g.next_attempt.is_some() || g.status.fallback_reason.is_some();
-        g.conn = Some(Conn { ws, opened: Instant::now(), answered: false, token_fp });
+        let next = Conn { ws, opened: Instant::now(), answered: false, token_fp };
+        self.replace_connection(g, Some(next), recovered_from_fallback);
         g.unauthorized_once = false;
         g.probe_step = 0;
         g.next_attempt = None;
         g.status.next_probe_ms = None;
-        if recovered_from_fallback {
-            g.epoch = g.epoch.wrapping_add(1);
-        }
         self.set_transport(g, "stream", None);
         Ok(())
     }
@@ -432,10 +449,8 @@ impl Carrier {
 
     /// The stream ended (spec 9.3, 9.4): decide what the request does next.
     fn dropped(&self, g: &mut Inner, close: Option<(u16, String)>) -> Trip {
-        let conn = g.conn.take();
-        if conn.is_some() {
-            g.epoch = g.epoch.wrapping_add(1);
-        }
+        let had_connection = g.conn.is_some();
+        let conn = self.replace_connection(g, None, had_connection);
         let code = close.as_ref().map(|(c, _)| *c);
         match close.as_ref() {
             Some((4401, _)) => match self.unauthorized(g) {
@@ -515,5 +530,27 @@ fn detail_of(body: &Value) -> String {
         Some(Value::String(s)) => s.clone(),
         Some(other) => other.to_string(),
         None => body.to_string(),
+    }
+}
+
+#[cfg(test)]
+impl Carrier {
+    /// Exercise the real drop path between two synthetic socket sessions.
+    /// Keep the same carrier, engine runtime, UUID and health response.
+    pub(crate) async fn test_reconnect(&self) {
+        use tokio::net::{TcpListener, TcpStream};
+        use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite::protocol::Role};
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut peers = Vec::new();
+        for first in [true, false] {
+            let stream = TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+            peers.push(listener.accept().await.unwrap());
+            let ws = WebSocketStream::from_raw_socket(MaybeTlsStream::Plain(stream), Role::Client, None).await;
+            let mut g = self.inner.lock().await;
+            g.conn = Some(Conn { ws, opened: Instant::now(), answered: true, token_fp: None });
+            if first {
+                assert!(matches!(self.dropped(&mut g, None), Trip::Retry));
+            }
+        }
     }
 }
