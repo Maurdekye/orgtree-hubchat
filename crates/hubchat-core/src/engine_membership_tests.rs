@@ -292,3 +292,155 @@ async fn routes_membership_deferred_newest_main_and_thread_lists() {
             .all(|e| !matches!(e, Event::Incoming { .. })));
     }
 }
+
+// Both gates stay off outside tests. The two synthetic origins present
+// distinct signing keys. Only the second pass offers membership pages.
+#[tokio::test]
+async fn routes_composed_pair_one_notice_and_one_unread_union() {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    use sha2::{Digest, Sha256};
+
+    let a = FakeHub::start().await;
+    let b = FakeHub::start().await;
+    assert_ne!(a.url, b.url);
+    let (e, events, s) = make_engine(&a.url);
+    e.set_device("pair", "fixture");
+    let me = e.me().address();
+    for snapshot in [false, true] {
+        for (hub, template, uuid) in [(&a, A, A_ID), (&b, B, B_ID)] {
+            let url = &hub.url;
+            let (mut message, public) = signed(template);
+            message["to"] = json!(me);
+            let key = json!({"version":"1","public_key":public});
+            let mut answer = json!({"ok":true,"name":"Test","hub_id":uuid,"secure":false,
+                "route_key":key,"route_keys":[key],"features":["sync"]});
+            let seq = if snapshot { "3" } else { "2" };
+            let cursor = format!("{seq}-0-0000000000000000-0");
+            if !snapshot {
+                s.add_hub(url, "t").unwrap();
+                s.set_hub_feeds(url, Some(uuid), false, None).unwrap();
+                s.set_meta(&cursor_key(url), "1-0-0000000000000000-0")
+                    .unwrap();
+                attach_hub(&e, url, "Test", HubState::Connected, &["sync"]);
+                {
+                    let mut hubs = e.hubs.lock().unwrap();
+                    let rt = hubs.get_mut(url).unwrap();
+                    rt.status.hub_id = Some(uuid.into());
+                    rt.client = rt.client.clone().bind_stop(rt.stop.clone());
+                }
+                let health = serde_json::from_value(answer.clone()).unwrap();
+                assert!(!s.observe_route_keys(url, &health).unwrap());
+                hub.cancel_status
+                    .lock()
+                    .unwrap()
+                    .insert("/healthz".into(), (200, answer.to_string()));
+                let token = e.begin_comparison(url).unwrap();
+                let mut choices = e.comparison_choices(&token).await.unwrap();
+                assert_eq!(choices.len(), 1);
+                let choice = choices.pop().unwrap();
+                // Compare against the fixture signer, independently of the HTTP response.
+                let digest = Sha256::digest(URL_SAFE_NO_PAD.decode(&public).unwrap());
+                assert_eq!(choice.fingerprint, format!("ed25519-sha256:{digest:x}"));
+                assert_eq!(choice.hub_id, uuid);
+                assert_eq!(choice.role, "current");
+                assert_eq!(choice.version, "1");
+                e.confirm_comparison(&token, choice).await.unwrap();
+                // The sync carrier can run its own ordinary health probe later.
+                assert_eq!(hub.calls("GET", "/healthz").len(), 2);
+                assert_eq!(e.route_verification(url).unwrap().status, "verified");
+            } else {
+                // Replay m1 and reconcile the same unloaded older ID from both hubs.
+                s.set_old_unread(url, THEM, 1, Some("m1")).unwrap();
+                answer["features"] = json!(["sync", "unread_membership_v1"]);
+            }
+            let batch = json!({"name":"Test","cursor":cursor,"more":false,
+                "changes":[{"type":"message","message":message}],
+                "roster":[{"slug":THEM,"kind":"person","picture_owner":"b".repeat(64)},
+                          {"slug":me,"kind":"person","picture_owner":"a".repeat(64)}]});
+            {
+                let mut q = hub.sync_batches.lock().unwrap();
+                q.push_back(batch.to_string());
+                if snapshot {
+                    q.push_back(
+                        json!({"hub_id":uuid,"slug":me,"with":THEM,"thread":null,
+                        "thread_ref":null,"sync_cursor":cursor,"mail_seq":seq,"retention_epoch":"0",
+                        "from_owner":"b".repeat(64),"to_owner":"a".repeat(64),
+                        "routed":[{"id":"m1","content_digest":message["content_digest"]},
+                                  {"id":"older","content_digest":"1".repeat(64)}],
+                        "legacy_ids":[],"after":null})
+                        .to_string(),
+                    );
+                }
+                // As in page(), stop the session on the next undecodable response.
+                q.push_back("null".into());
+            }
+            let (client, stop) = {
+                let hubs = e.hubs.lock().unwrap();
+                let rt = &hubs[url];
+                (rt.client.clone(), rt.stop.clone())
+            };
+            let health = serde_json::from_value(answer).unwrap();
+            let end = tokio::time::timeout(
+                Duration::from_secs(5),
+                e.sync_session(&client, url, &stop, &Profile::default(), &health),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                s.meta(&cursor_key(url)).unwrap().as_deref(),
+                Some(cursor.as_str())
+            );
+            assert!(end.is_err());
+            assert!(hub.sync_batches.lock().unwrap().is_empty());
+            let receipts = hub.calls("POST", "/api/receipts");
+            assert_eq!(receipts.len(), 1);
+            let body: Value = serde_json::from_str(&receipts[0].1).unwrap();
+            let rows = body["receipts"].as_array().unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0]["id"], "m1");
+            assert_eq!(rows[0]["state"], "delivered");
+        }
+        let rows = s.chat(THEM, None, None, 10).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "m1");
+        assert_eq!(s.message_hubs("m1").unwrap().len(), 2);
+        let evidence = s.route_evidence("m1").unwrap();
+        assert_eq!(evidence.len(), 2);
+        for uuid in [A_ID, B_ID] {
+            assert!(evidence.iter().any(|r| r.hub_id == uuid && !r.removed));
+        }
+        let expected = if snapshot { 2 } else { 1 };
+        assert_eq!(s.unread(THEM).unwrap(), expected);
+        assert_eq!(s.taskbar_counts().unwrap().0, expected);
+        assert_eq!(s.unread_coverage(THEM).unwrap(), "exact");
+        assert!(s.message("older").unwrap().is_none());
+        assert!(s.route_evidence("older").unwrap().is_empty());
+        assert!(s.queued().unwrap().is_empty());
+        let log = events.0.lock().unwrap();
+        let mut incoming = log.iter().filter(|ev| matches!(ev, Event::Incoming { .. }));
+        assert!(matches!(incoming.next(),Some(Event::Incoming{id,..}) if id=="m1"));
+        assert!(incoming.next().is_none());
+    }
+    for hub in [&a, &b] {
+        assert_eq!(hub.calls("POST", "/api/unread-membership").len(), 1);
+        assert_eq!(hub.calls("POST", "/api/sync").len(), 4);
+        for (method, path, body) in hub.seen.lock().unwrap().iter() {
+            match (method.as_str(), path.as_str()) {
+                ("GET", "/healthz") | ("POST", "/api/receipts" | "/api/unread-membership") => {}
+                ("POST", "/api/sync") => {
+                    let request: Value = serde_json::from_str(body).unwrap();
+                    for key in request.as_object().unwrap().keys() {
+                        assert!(
+                            matches!(
+                                key.as_str(),
+                                "device_id" | "device_name" | "cursor" | "wait" | "client_kinds"
+                            ),
+                            "unexpected sync field {key}"
+                        );
+                    }
+                }
+                _ => panic!("unexpected receiver request {method} {path}"),
+            }
+        }
+    }
+}
