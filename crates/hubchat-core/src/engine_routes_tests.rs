@@ -311,3 +311,75 @@ async fn routes_sealed_link_collision_with_pending_id_is_ack_only() {
     assert_eq!(hub.calls("POST", "/api/ack").len(), 1);
     assert!(hub.calls("POST", "/api/receipts").is_empty());
 }
+
+#[tokio::test]
+async fn routes_worker_verifies_a_body_larger_than_the_preview() {
+    use orgtree_mailhub_routing::wire::{canonical, sha256};
+    let hub = FakeHub::start().await;
+    let url = &hub.url;
+    let (e, events, s) = make_engine(url);
+    let me = e.me().address();
+    s.set_hub_feeds(url, Some(A_ID), false, None).unwrap();
+    s.set_roster(
+        url,
+        &[(THEM, "b"), (&me, "a")].map(|(slug, c)| {
+            serde_json::from_value(
+                json!({"slug":slug,"kind":"person","picture_owner":c.repeat(64)}),
+            )
+            .unwrap()
+        }),
+    )
+    .unwrap();
+    attach_hub(&e, url, "test", HubState::Connected, &["sync"]);
+    let fixture: Value =
+        serde_json::from_str(include_str!("../tests/routing-wire-v1.json")).unwrap();
+    let mut input = fixture["input"].clone();
+    let preview = "a".repeat(20_000);
+    let body = preview.clone() + &"\u{2603}".repeat(18_000);
+    input[10] = json!(sha256(body.as_bytes()));
+    let digest = sha256(&canonical(&input).unwrap());
+    let mut m = copy(A);
+    m["to"] = json!(me);
+    m["body"] = json!(preview);
+    m["body_bytes"] = json!(body.len());
+    m["content_digest"] = json!(digest);
+    m["route_facts"]["facts"][0]["content_digest"] = json!(digest);
+    let delivery = crate::store::Delivery {
+        at: "arrival",
+        public_reads: false,
+        latch_unread: false,
+        notify: true,
+        quiet: false,
+    };
+    let m = serde_json::from_value(m).unwrap();
+    assert!(
+        !s.upsert_live_synced_at_outcome(url, &me, &m, 0, delivery)
+            .unwrap()
+            .accepted
+    );
+    assert_eq!(s.unread(THEM).unwrap(), 0);
+    hub.sync_batches.lock().unwrap().push_back(body.clone());
+    let wake = e.status_wake.notified();
+    tokio::pin!(wake);
+    wake.as_mut().enable();
+    let work = tokio::spawn(e.clone().body_loop());
+    let completed = tokio::time::timeout(Duration::from_secs(5), wake).await;
+    e.stopped.store(true, std::sync::atomic::Ordering::Relaxed);
+    e.body_changed.notify_one();
+    work.await.unwrap();
+    completed.unwrap();
+    assert_eq!(s.message("m1").unwrap().unwrap().body, body);
+    assert_eq!(s.unread(THEM).unwrap(), 1);
+    assert_eq!(s.owed_deliveries(url).unwrap().len(), 1);
+    assert_eq!(hub.calls("GET", "/api/messages/m1/body").len(), 1);
+    assert_eq!(
+        events
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|x| matches!(x, Event::Incoming { .. }))
+            .count(),
+        1
+    );
+}

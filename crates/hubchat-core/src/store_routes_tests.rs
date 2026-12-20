@@ -345,3 +345,16 @@ fn routes_named_waits_for_catalog_and_fences_a_late_download() {
     assert!(!s.retry_copy(A, ME, &p).unwrap().accepted);
     assert!(s.message("m1").unwrap().is_none());
 }
+
+#[test]
+fn routes_incomplete_file_evidence_waits_for_a_complete_copy() {
+    let s = Store::open_in_memory().unwrap();
+    setup(&s);
+    let mut m = copy(A);
+    m["attachments"][0]["sha256"] = Value::Null;
+    assert!(!admit(&s, A, m));
+    assert_eq!(s.pending_copies(A, 0).unwrap().len(), 1);
+    assert!(s.message("m1").unwrap().is_none());
+    assert!(admit(&s, A, copy(A)));
+    assert!(s.pending_copies(A, 0).unwrap().is_empty());
+}

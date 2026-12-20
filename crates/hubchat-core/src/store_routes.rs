@@ -193,16 +193,29 @@ fn thread_binding(
     Ok(Some((of, Value::Object(map).to_string())))
 }
 
-pub(super) fn body_candidate(c:&Connection,hub:&str,me:&str,p:&PendingCopy)->Sql<bool>{
-    let m=&p.message;
-    let e=&m.env;
-    let (Some(uuid),Some(from),Some(to))=(local_uuid(c,hub)?,owner(c,hub,&e.from)?,owner(c,hub,&e.to)?) else {return Ok(false)};
-    if (me!=e.from && me!=e.to) || validate(m,&uuid,&from,&to).is_none(){return Ok(false)}
-    let Some((of,_))=thread_binding(c,hub,&uuid,me,m,&from,&to)? else {return Ok(false)};
-    c.query_row("SELECT EXISTS(SELECT 1 FROM route_pending WHERE hub=?1 AND id=?2 AND token=?3
+pub(super) fn body_candidate(c: &Connection, hub: &str, me: &str, p: &PendingCopy) -> Sql<bool> {
+    let m = &p.message;
+    let e = &m.env;
+    let (Some(uuid), Some(from), Some(to)) = (
+        local_uuid(c, hub)?,
+        owner(c, hub, &e.from)?,
+        owner(c, hub, &e.to)?,
+    ) else {
+        return Ok(false);
+    };
+    if (me != e.from && me != e.to) || validate(m, &uuid, &from, &to).is_none() {
+        return Ok(false);
+    }
+    let Some((of, _)) = thread_binding(c, hub, &uuid, me, m, &from, &to)? else {
+        return Ok(false);
+    };
+    c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM route_pending WHERE hub=?1 AND id=?2 AND token=?3
         AND (thread_of IS NULL OR thread_of=?4) AND (uuid='' OR uuid=?5))
         AND NOT EXISTS(SELECT 1 FROM route_removed WHERE id=?2 AND uuid=?5)",
-        params![hub,e.id,p.token,of,uuid], |r|r.get(0))
+        params![hub, e.id, p.token, of, uuid],
+        |r| r.get(0),
+    )
 }
 
 pub(super) fn admit(
@@ -250,7 +263,6 @@ pub(super) fn admit(
             .content_digest
             .as_deref()
             .is_some_and(crate::pictures::valid_owner)
-        || !m.route_facts["facts"].is_array()
     {
         return Ok(Admission::Skip);
     }
@@ -267,6 +279,15 @@ pub(super) fn admit(
         |r| r.get::<_, bool>(0),
     )? {
         return Ok(Admission::Skip);
+    }
+    // A replay can supply missing file digests or local evidence. Keep
+    // custody deferred without treating a carried report as our holder.
+    if m.route_facts["facts"]
+        .as_array()
+        .is_none_or(|facts| !facts.iter().any(|f| f["hub_id"] == uuid))
+        || e.attachments.iter().any(|f| f.sha256.is_none())
+    {
+        return Ok(Admission::Pending);
     }
     let Some((fact, gen)) = validate(m, &uuid, &from, &to) else {
         return Ok(Admission::Skip);
