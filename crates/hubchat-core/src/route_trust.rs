@@ -86,6 +86,8 @@ impl Store {
     /// Explicit confirmation of an independently checked endpoint and key.
     /// Reconfirmation may lift a suspension. Never replace an older key or
     /// regress the active version, even after removal and re-add.
+    /// An independently checked missing older anchor is historical only.
+    /// It cannot enroll an alias, lift suspension or replace any pin.
     pub fn pin_route_key(
         &self,
         hub: &str,
@@ -105,9 +107,15 @@ impl Store {
             let old:Option<(String,String)>=tx.query_row("SELECT active,public_key FROM route_trust JOIN route_keys USING(uuid)
                 WHERE uuid=? AND version=active",[uuid],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
             if let Some((v,k))=old {
-                if n<v.parse::<u64>().unwrap_or(u64::MAX) || (version==v && k!=public){return Ok(false)}
+                if n < v.parse::<u64>().unwrap_or(u64::MAX) {
+                    if !enrolled(&tx,hub,uuid)? {return Ok(false)}
+                    let inserted = tx.execute("INSERT OR IGNORE INTO route_keys VALUES(?,?,?)",[uuid,version,public])?;
+                    tx.commit()?;
+                    return Ok(inserted == 1)
+                }
+                if version==v && k!=public {return Ok(false)}
             }
-            tx.execute("INSERT INTO route_endpoints VALUES(?,?) ON CONFLICT(hub) DO UPDATE SET uuid=excluded.uuid",[hub,uuid])?;
+            tx.execute("INSERT INTO route_endpoints(hub,uuid,confirmed) VALUES(?,?,1) ON CONFLICT(hub) DO UPDATE SET uuid=excluded.uuid,confirmed=1",[hub,uuid])?;
             tx.execute("INSERT OR IGNORE INTO route_keys VALUES(?,?,?)",[uuid,version,public])?;
             tx.execute("INSERT OR REPLACE INTO route_trust VALUES(?,?,0)",[uuid,version])?;
             tx.commit()?;
@@ -167,9 +175,11 @@ impl Store {
                         [&next, &uuid],
                     )?;
                 }
+                tx.execute("UPDATE route_endpoints SET confirmed=1 WHERE hub=? AND uuid=?", [hub,&uuid])?;
                 tx.commit()?;
                 Ok(true)
             } else {
+                tx.execute("UPDATE route_endpoints SET confirmed=0 WHERE uuid=?", [&uuid])?;
                 tx.execute("UPDATE route_trust SET suspended=1 WHERE uuid=?", [uuid])?;
                 tx.commit()?;
                 tracing::warn!("Delivery hub identity needs local confirmation");
@@ -182,10 +192,24 @@ impl Store {
 pub(super) fn enrolled(c: &Connection, hub: &str, uuid: &str) -> Sql<bool> {
     c.query_row(
         "SELECT EXISTS(SELECT 1 FROM route_endpoints JOIN route_trust USING(uuid)
-        WHERE hub=? AND uuid=? AND suspended=0)",
+        WHERE hub=? AND uuid=? AND confirmed=1 AND suspended=0)",
         [hub, uuid],
         |r| r.get(0),
     )
+}
+
+pub(super) fn requires_pin(c: &Connection, hub: &str, uuid: &str) -> Sql<bool> {
+    c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM route_endpoints WHERE hub=?1)
+            OR EXISTS(SELECT 1 FROM route_trust WHERE uuid=?2)
+            OR EXISTS(SELECT 1 FROM meta WHERE key='route.keys_required.'||?1)",
+        [hub, uuid],
+        |r| r.get(0),
+    )
+}
+
+pub(super) fn continuous(c: &Connection, hub: &str, uuid: &str) -> Sql<bool> {
+    Ok(!requires_pin(c, hub, uuid)? || enrolled(c, hub, uuid)?)
 }
 
 pub(super) fn direct_rejection(
@@ -194,13 +218,7 @@ pub(super) fn direct_rejection(
     uuid: &str,
     f: &Value,
 ) -> Sql<Option<Admission>> {
-    let required: bool = c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM route_endpoints WHERE hub=?1 OR uuid=?2)
-            OR EXISTS(SELECT 1 FROM meta WHERE key='route.keys_required.'||?1)",
-        [hub, uuid],
-        |r| r.get(0),
-    )?;
-    if !required {
+    if !requires_pin(c, hub, uuid)? {
         return Ok(None);
     }
     let Some(version) = f["key_version"].as_str() else {

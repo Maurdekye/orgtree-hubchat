@@ -477,6 +477,8 @@ END;
     "CREATE TABLE route_retired(id TEXT PRIMARY KEY);",
     // 39: independent verification keys and route metadata cursor.
     include_str!("route_trust.sql"),
+    // 40: scope route progress, endpoint continuity and promotion recovery.
+    include_str!("route_continuity.sql"),
 
 ];
 

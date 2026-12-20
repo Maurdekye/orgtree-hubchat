@@ -4039,9 +4039,12 @@ impl Engine {
                 // new instance at the same URL nor missing health evidence
                 // can inherit a routed delete.
                 if let Some(expected) = self.store.delete_instance(url,&id)? {
-                    let same = capable && !expected.is_empty()
-                        && client.healthz().await.is_ok_and(|h| h.ok && h.supports("delete")
-                            && h.hub_id.as_deref()==Some(expected.as_str()));
+                    let same = if capable && !expected.is_empty() {
+                        match client.healthz().await {
+                            Ok(h) => self.store.confirm_delete(url, &id, &expected, &h)?,
+                            Err(_) => false,
+                        }
+                    } else { false };
                     if !same {
                         self.store.delete_later(url,&id,unix_ms())?;
                         tried.insert(id);

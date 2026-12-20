@@ -229,7 +229,7 @@ pub(super) fn body_candidate(c: &Connection, hub: &str, me: &str, p: &PendingCop
     c.query_row(
         "SELECT EXISTS(SELECT 1 FROM route_pending WHERE hub=?1 AND id=?2 AND token=?3
         AND (thread_of IS NULL OR thread_of=?4) AND (uuid='' OR uuid=?5))
-        AND NOT EXISTS(SELECT 1 FROM route_removed WHERE id=?2 AND uuid=?5)",
+        AND NOT EXISTS(SELECT 1 FROM route_removed WHERE id=?2 AND uuid=?5 AND hub IN ('',?1))",
         params![hub, e.id, p.token, of, uuid],
         |r| r.get(0),
     )
@@ -291,8 +291,8 @@ pub(super) fn admit(
         return Ok(Admission::Pending);
     };
     if c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM route_removed WHERE id=? AND uuid=?)",
-        params![e.id, uuid],
+        "SELECT EXISTS(SELECT 1 FROM route_removed WHERE id=? AND uuid=? AND hub IN ('',?))",
+        params![e.id, uuid, hub],
         |r| r.get::<_, bool>(0),
     )? {
         return Ok(Admission::Skip);
@@ -401,10 +401,18 @@ pub struct RouteEvidence {
 type Ack = (String, &'static str, String, Option<bool>);
 
 impl Store {
+    /// Confirm the freshly probed signing history before dispatching a
+    /// routed deletion. An observed key must never enable an unpinned hub.
+    pub(crate) fn confirm_delete(&self, hub:&str, id:&str, expected:&str, health:&crate::hub::Health) -> Result<bool> {
+        self.observe_route_keys(hub, health)?;
+        Ok(health.ok && health.supports("delete") && health.hub_id.as_deref()==Some(expected)
+            && self.delete_instance(hub,id)?.as_deref()==Some(expected))
+    }
+
     /// None is ordinary legacy mail. Empty means routed without proof.
     pub(crate) fn delete_instance(&self, hub: &str, id: &str) -> Result<Option<String>> {
         self.with(|c| {
-            c.query_row(
+            let instance: Option<String> = c.query_row(
                 "SELECT COALESCE(c.uuid,'') FROM routed_mail r
              LEFT JOIN route_copies c ON c.id=r.id AND c.hub=? AND c.uuid=
                 (SELECT value FROM meta WHERE key='hub.hub_id.' || c.hub)
@@ -412,7 +420,11 @@ impl Store {
                 [hub, id],
                 |r| r.get(0),
             )
-            .optional()
+            .optional()?;
+            if let Some(uuid) = instance.as_deref() {
+                if !trust::continuous(c,hub,uuid)? { return Ok(Some(String::new())) }
+            }
+            Ok(instance)
         })
     }
 
@@ -420,7 +432,7 @@ impl Store {
         self.with(|c| {
             let mut st = c.prepare(
                 "SELECT uuid,MIN(accepted),MIN(fetched),MIN(delivered),MIN(public_read),
-                EXISTS(SELECT 1 FROM route_removed r WHERE r.id=c.id AND r.uuid=c.uuid)
+                EXISTS(SELECT 1 FROM route_removed r WHERE r.id=c.id AND r.uuid=c.uuid AND r.hub IN ('',c.hub))
                 FROM route_copies c WHERE c.id=? GROUP BY uuid ORDER BY MIN(accepted),uuid",
             )?;
             let rows = st.query_map([id], |r| {
@@ -439,6 +451,8 @@ impl Store {
 
     pub(crate) fn owed_deliveries(&self, hub: &str) -> Result<Vec<Ack>> {
         self.with(|c| {
+            let Some(uuid) = local_uuid(c,hub)? else { return Ok(vec![]) };
+            if !trust::continuous(c,hub,&uuid)? { return Ok(vec![]) }
             let mut st = c.prepare(
                 "SELECT c.id,c.ack_at,c.ack_rr FROM route_copies c
                 JOIN message_hubs h USING(id,hub)
@@ -470,15 +484,22 @@ impl Store {
     pub(crate) fn remove_synced_copy(&self, hub: &str, id: &str) -> Result<Option<Vec<String>>> {
         self.with(|c|{
             let tx=c.transaction()?;
-            tx.execute("DELETE FROM route_pending WHERE id=? AND hub=?",[id,hub])?;
             let routed:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM routed_mail WHERE id=?)",[id],|r|r.get(0))?;
             let uuid=local_uuid(&tx,hub)?;
-            if let Some(uuid)=&uuid {
-                tx.execute("INSERT OR IGNORE INTO route_removed(id,uuid) VALUES(?,?)",[id,uuid])?;
+            let instance=uuid.as_deref().unwrap_or_default();
+            let enrolled=trust::enrolled(&tx,hub,instance)?;
+            let allowed=enrolled || !trust::requires_pin(&tx,hub,instance)?;
+            if allowed {
+                tx.execute("DELETE FROM route_pending WHERE id=? AND hub=? AND (uuid='' OR uuid=?)",[id,hub,instance])?;
+                if uuid.is_some() {
+                    tx.execute("INSERT OR IGNORE INTO route_removed(id,uuid,hub) VALUES(?,?,?)",[id,instance,if enrolled {""} else {hub}])?;
+                }
+            } else if routed || store_route_pending::waiting(&tx,hub,id)?.is_some() {
+                return Ok(None)
             }
             if routed {
                 let Some(uuid)=uuid else {return Ok(None)};
-                let removed=tx.execute("DELETE FROM message_hubs WHERE id=?1 AND hub IN (SELECT hub FROM route_copies WHERE id=?1 AND uuid=?2)",params![id,uuid])?;
+                let removed=tx.execute("DELETE FROM message_hubs WHERE id=?1 AND hub IN (SELECT hub FROM route_copies WHERE id=?1 AND uuid=?2 AND (?3 OR hub=?4))",params![id,uuid,enrolled,hub])?;
                 let other:Option<(String,String)>=tx.query_row("SELECT h.hub,c.locators FROM message_hubs h JOIN route_copies c USING(id,hub)
                     WHERE h.id=? ORDER BY h.hub LIMIT 1",[id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
                 if let Some((next,files))=other {
@@ -516,6 +537,8 @@ impl Store {
         private: bool,
     ) -> Result<Vec<(String, &'static str, String)>> {
         self.with(|c| {
+            let Some(uuid) = local_uuid(c,hub)? else { return Ok(vec![]) };
+            if !trust::continuous(c,hub,&uuid)? { return Ok(vec![]) }
             let mut st = c.prepare(
                 "SELECT c.id,r.read_kind,r.read_time FROM route_copies c
                 JOIN routed_mail r USING(id) JOIN message_hubs h USING(id,hub)
