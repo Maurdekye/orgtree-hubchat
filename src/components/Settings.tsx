@@ -399,13 +399,24 @@ function HubRow({ h, now, onToken, onRemove }: { h: HubStatus; now: number; onTo
     finally { setBusy(false); }
   };
   return (
-    <Row icon="dns" t1={h.name}
-      t2={<>
-        <span className="mono">{h.url}</span><br />
-        <span className={"hubst " + hubCls(h)}><span className="dot" />{hubStatusText(h, now)}</span>
-        <span className="dim" style={{ fontSize: 12 }}> · hub version {hubVersion(h)} · files up to {bytes(h.max_attachment_bytes)} per message{h.secure ? " · Secure" : ""}{h.has_token ? ` · Token ${h.token_hint || "saved"}` : ""}</span>
-      </>}
-      right={<div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap", justifyContent: "flex-end" }}>
+    <div className={(platform === "android" ? "li" : "set-row") + " hub-row"}>
+      <div className="hub-main">
+        <Icon name="dns" />
+        <div className="t">
+          <div className="t1">{h.name}</div>
+          <div className="t2">
+            <div className="mono hub-url">{h.url}</div>
+            <div className="hub-details-sub">
+              <span className={"hubst " + hubCls(h)}><span className="dot" />{hubStatusText(h, now)}</span>
+              <span className="dim hub-meta">
+                <span className="hub-meta-sep" aria-hidden="true"> · </span>
+                hub version {hubVersion(h)} · files up to {bytes(h.max_attachment_bytes)} per message{h.secure ? " · Secure" : ""}{h.has_token ? ` · Token ${h.token_hint || "saved"}` : ""}
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div className="hub-actions">
         <Switch on={h.state !== "disabled"} disabled={busy} onChange={(v) => void toggle(v)} label={"Enable hub " + h.name} />
         <button className={needTok ? "icon-btn on" : "icon-btn"} title={needTok ? "Set token" : "Token"} aria-label={(needTok ? "Set token for hub " : "Token for hub ") + h.name} onClick={onToken}><Icon name="key" /></button>
         {platform === "android" && lnBlocked
@@ -413,8 +424,9 @@ function HubRow({ h, now, onToken, onRemove }: { h: HubStatus; now: number; onTo
             ? <button className="btn" onClick={() => void allowLocalNetwork()}>Allow</button>
             : <button className="btn" onClick={() => void openLocalNetworkSettings()}>Open settings</button>)
           : bad ? <button className="btn" onClick={() => api.retryNow().catch(() => {})}><Icon name="refresh" />{platform === "android" ? "Retry" : "Retry now"}</button> : null}
-        <button className="icon-btn" title="Remove hub" aria-label={"Remove hub " + h.name} onClick={onRemove}><Icon name="delete" /></button>
-      </div>} />
+        <button className="icon-btn hub-remove" title="Remove hub" aria-label={"Remove hub " + h.name} onClick={onRemove}><Icon name="delete" /></button>
+      </div>
+    </div>
   );
 }
 
@@ -499,7 +511,7 @@ function Hubs() {
           style={nativeOver || webOver ? { outline: "2px dashed var(--accent)", outlineOffset: 4, borderRadius: 12 } : undefined}
         >
         <Card>
-          {hubs.map((h) => platform === "android" ? <div className="card" key={h.url}><HubRow h={h} now={now} onToken={() => setTokHub(h)} onRemove={() => setRm(h)} /></div> : <HubRow key={h.url} h={h} now={now} onToken={() => setTokHub(h)} onRemove={() => setRm(h)} />)}
+          {hubs.map((h) => platform === "android" ? <div className="card hub-card" key={h.url}><HubRow h={h} now={now} onToken={() => setTokHub(h)} onRemove={() => setRm(h)} /></div> : <HubRow key={h.url} h={h} now={now} onToken={() => setTokHub(h)} onRemove={() => setRm(h)} />)}
           {!hubs.length ? <Row t1="No hubs" t2={<>Add a hub to send and receive messages.{adding ? null : <> <HubHelpLink label="Don't have a mail hub?" /></>}</>} /> : null}
           {adding
             ? <div className={platform === "android" ? "" : "addhub"} style={platform === "android" ? { paddingTop: 12 } : undefined}><HubAdder existing={hubs.map((h) => h.url)} autoFocus onAdded={(_u, n) => { setAdding(false); toast("Added hub " + n); }} onCancel={() => setAdding(false)} /></div>
