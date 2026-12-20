@@ -466,10 +466,15 @@ END;
      ALTER TABLE feed_posts ADD COLUMN reference INTEGER NOT NULL DEFAULT 0;",
     // 35: independent direct message copies and replay fences.
     include_str!("routes.sql"),
+    // 36: retain copy envelopes until the authenticated roster arrives.
+    include_str!("route_pending.sql"),
 ];
 
 #[path = "store_routes.rs"]
 mod store_routes;
+#[path = "store_route_pending.rs"]
+mod store_route_pending;
+pub(crate) use store_route_pending::PendingCopy;
 pub use store_routes::RouteEvidence;
 
 pub struct Store {
@@ -559,6 +564,8 @@ pub(crate) struct Delivery<'a> {
     pub at: &'a str,
     pub public_reads: bool,
     pub latch_unread: bool,
+    pub notify: bool,
+    pub quiet: bool,
 }
 
 /// Result of inserting or updating a synced message (`upsert_*_outcome`).
@@ -1222,7 +1229,7 @@ impl Store {
         let (body, qa) = crate::questions::incoming(&env.body, env.kind.as_deref(), env.reply_to.as_deref(), env.meta.as_ref());
         self.with(|c| {
             let tx = c.transaction()?;
-            if tx.query_row("SELECT EXISTS(SELECT 1 FROM routed_mail WHERE id=?)",[&env.id],|r|r.get::<_,bool>(0))? {
+            if tx.query_row("SELECT EXISTS(SELECT 1 FROM routed_mail WHERE id=?1 UNION ALL SELECT 1 FROM route_pending WHERE id=?1)",[&env.id],|r|r.get::<_,bool>(0))? {
                 return Ok(None);
             }
             let n = tx.execute(
@@ -1520,27 +1527,27 @@ impl Store {
     /// ms): a message sorts by when the hub received it, on our clock, and
     /// one held on several hubs by the earliest of those times.
     pub fn upsert_synced_at(&self, hub: &str, me: &str, m: &SyncedMessage, offset_ms: i64) -> Result<bool> {
-        Ok(self.upsert_synced_with_visibility_outcome(hub, me, m, offset_ms, false, None)?.fresh_unread)
+        Ok(self.upsert_synced_with_visibility_outcome(hub, me, m, offset_ms, false, None, None)?.fresh_unread)
     }
 
     /// Like `upsert_synced_at`, also reporting whether an existing message gained a new hub copy.
     pub(crate) fn upsert_synced_at_outcome(&self, hub: &str, me: &str, m: &SyncedMessage, offset_ms: i64) -> Result<UpsertOutcome> {
-        self.upsert_synced_with_visibility_outcome(hub, me, m, offset_ms, false, None)
+        self.upsert_synced_with_visibility_outcome(hub, me, m, offset_ms, false, None, None)
     }
 
     /// Forward sync admits new incoming mail, including mail already read on
     /// another device. Historical pages and duplicate/receipt updates stay closed.
     pub fn upsert_live_synced_at(&self, hub: &str, me: &str, m: &SyncedMessage, offset_ms: i64) -> Result<bool> {
-        Ok(self.upsert_synced_with_visibility_outcome(hub, me, m, offset_ms, true, None)?.fresh_unread)
+        Ok(self.upsert_synced_with_visibility_outcome(hub, me, m, offset_ms, true, None, None)?.fresh_unread)
     }
 
     /// Like `upsert_live_synced_at`, also reporting whether an existing message gained a new hub copy.
     pub(crate) fn upsert_live_synced_at_outcome(&self, hub: &str, me: &str, m: &SyncedMessage, offset_ms: i64,
         delivery: Delivery<'_>) -> Result<UpsertOutcome> {
-        self.upsert_synced_with_visibility_outcome(hub, me, m, offset_ms, true, Some(delivery))
+        self.upsert_synced_with_visibility_outcome(hub, me, m, offset_ms, true, Some(delivery), None)
     }
 
-    fn upsert_synced_with_visibility_outcome(&self, hub: &str, me: &str, m: &SyncedMessage, offset_ms: i64, live: bool, delivery: Option<Delivery<'_>>) -> Result<UpsertOutcome> {
+    fn upsert_synced_with_visibility_outcome(&self, hub: &str, me: &str, m: &SyncedMessage, offset_ms: i64, live: bool, delivery: Option<Delivery<'_>>, retry: Option<&str>) -> Result<UpsertOutcome> {
         let env = &m.env;
         let at = shift_ms(&env.received_at, -offset_ms).unwrap_or_else(|| env.received_at.clone());
         let outgoing = env.from == me;
@@ -1569,6 +1576,17 @@ impl Store {
         };
         self.with(|c| {
             let tx = c.transaction()?;
+            let skipped = || UpsertOutcome {
+                accepted:false, fresh_unread:false, hub_added_to_existing:false, peer:peer.to_owned(),
+            };
+            if let Some(token) = retry {
+                // A racing tombstone, new envelope or changed endpoint wins.
+                if tx.execute("DELETE FROM route_pending WHERE hub=? AND id=? AND token=? AND
+                    (uuid='' OR uuid=(SELECT value FROM meta WHERE key='hub.hub_id.'||route_pending.hub))",
+                    params![hub,env.id,token])? == 0 {
+                    return Ok(skipped());
+                }
+            }
             // deleted here, its delete still owed to some hub: not back
             let deleting: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM pending_deletes WHERE id=?1)
@@ -1591,13 +1609,23 @@ impl Store {
             use store_routes::Admission;
             let (at,replay,already_seen) = match store_routes::admit(&tx,hub,me,m,&at,existing.is_some())? {
                 Admission::Legacy => (at,false,false),
+                Admission::Pending => {
+                    if retry.is_none() {
+                        store_route_pending::defer(&tx,hub,m,offset_ms,live,delivery.as_ref())?;
+                        tx.commit()?;
+                    }
+                    return Ok(skipped());
+                }
                 omitted @ (Admission::Skip | Admission::Hidden) => {
-                    if matches!(omitted, Admission::Hidden) { tx.commit()?; }
+                    if matches!(omitted, Admission::Hidden) || retry.is_some() { tx.commit()?; }
                     return Ok(UpsertOutcome {
                         accepted:false, fresh_unread:false, hub_added_to_existing:false, peer:peer.to_owned(),
                     });
                 }
-                Admission::Copy{anchor,replay,seen} => (anchor,replay,seen),
+                Admission::Copy{anchor,replay,seen} => {
+                    tx.execute("DELETE FROM route_pending WHERE hub=? AND id=?",params![hub,env.id])?;
+                    (anchor,replay,seen)
+                }
             };
             if !outgoing && m.content_digest.is_some() {
                 if let Some(d) = delivery {

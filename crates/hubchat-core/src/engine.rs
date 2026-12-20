@@ -2222,6 +2222,8 @@ impl Engine {
                         let delivery = crate::store::Delivery {
                             at: &t,
                             public_reads: rr,
+                            notify: !catching_up,
+                            quiet: !r.active.is_empty(),
                             latch_unread: !catching_up && !rr && cancel_send_hub,
                         };
                         let outcome = self.store.upsert_live_synced_at_outcome(url, &me, m, self.offset(url), delivery)?;
@@ -2289,6 +2291,7 @@ impl Engine {
                     crate::hub_v2::Change::Other => {}
                 }
             }
+            self.retry_inline_copies(client,url).await?;
             if read_closed {
                 self.clean_staging().await;
             }
@@ -4156,6 +4159,28 @@ impl Engine {
             None => unloaded,
         };
         self.read_unloaded(peer, &unloaded, &clients).await;
+        Ok(())
+    }
+
+    async fn retry_inline_copies(&self, client:&HubClient, url:&str) -> Result<()> {
+        for pending in self.store.pending_copies(url,unix_ms())? {
+            let m=&pending.message;
+            if m.body_bytes.is_some() { continue; }
+            self.store.postpone_copy(&pending.token,unix_ms()+1)?;
+            self.finish_pending_copy(client,url,&pending)?;
+        }
+        Ok(())
+    }
+
+    fn finish_pending_copy(&self,client:&HubClient,url:&str,p:&crate::store::PendingCopy)->Result<()> {
+        let Some(result)=client.session_commit(||self.store.retry_copy(url,&self.me.address(),p)) else {return Ok(())};
+        let outcome=result?;
+        if !outcome.accepted {return Ok(())}
+        if outcome.fresh_unread && p.live && p.notify {
+            self.notice_incoming(url,&p.message,p.quiet);
+        }
+        self.host.event(Event::ChatFilled{peer:outcome.peer.clone()});
+        self.host.event(Event::Chat{peer:outcome.peer});
         Ok(())
     }
 

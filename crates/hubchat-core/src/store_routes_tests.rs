@@ -184,6 +184,8 @@ fn routes_delivery_debt_is_durable_and_scoped_to_its_holder() {
                 let delivery = Delivery {
                     at: "arrival",
                     public_reads,
+                    notify: true,
+                    quiet: false,
                     latch_unread: false,
                 };
                 s.upsert_live_synced_at_outcome(hub, ME, &m, 0, delivery)
@@ -246,5 +248,25 @@ fn routes_sent_echoes_and_changed_roster_owners() {
     assert_eq!(s.pending_deletes(A).unwrap(), ["m1"]);
     assert_eq!(s.pending_deletes(B).unwrap(), ["m1"]);
     assert!(!s.upsert_synced(B, THEM, &second).unwrap());
+    assert!(s.message("m1").unwrap().is_none());
+}
+
+#[test]
+fn routes_missing_uuid_survives_restart_and_cancel_invalidates_readiness() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("missing.sqlite");
+    {
+        let s = Store::open(&path).unwrap();
+        setup(&s);
+        s.set_hub_feeds(A, None, false, None).unwrap();
+        assert!(!admit(&s, A, copy(A)));
+        assert!(s.message("m1").unwrap().is_none());
+    }
+    let s = Store::open(&path).unwrap();
+    s.set_hub_feeds(A, Some(A_ID), false, None).unwrap();
+    let mut copies = s.pending_copies(A, 0).unwrap();
+    let p = copies.pop().unwrap();
+    s.remove_synced_copy(A, "m1").unwrap();
+    assert!(!s.retry_copy(A, ME, &p).unwrap().accepted);
     assert!(s.message("m1").unwrap().is_none());
 }

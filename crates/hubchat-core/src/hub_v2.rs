@@ -13,7 +13,7 @@ use crate::{Error, Identity, Result};
 
 /// A message as sync reports it: poll's envelope plus the receipts as they
 /// stand now, and `body_bytes` when the body was cut for the answer.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct SyncedMessage {
     #[serde(default)]
     pub conversation: Option<String>,

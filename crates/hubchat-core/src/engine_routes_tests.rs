@@ -162,3 +162,60 @@ async fn routes_poll_collision_ack_only_and_replacement_holds_delete() {
     assert_eq!(a.calls("DELETE", "/api/messages/legacy").len(), 1);
     assert!(a.calls("DELETE", "/api/messages/m1").is_empty());
 }
+
+#[tokio::test]
+async fn routes_late_roster_replays_once_after_cursor_advance() {
+    let a = FakeHub::start().await;
+    let url = &a.url;
+    let (e, events, s) = make_engine(url);
+    let me = e.me().address();
+    s.set_hub_feeds(url, Some(A_ID), false, None).unwrap();
+    s.set_meta(&cursor_key(url), "1-0-0000000000000000")
+        .unwrap();
+    let mut m = copy(A);
+    m["to"] = json!(me);
+    let first = json!({"name":"fake","cursor":"2-0-0000000000000000","changes":[{"type":"message","message":m}],
+        "roster":[{"slug":me,"kind":"person","picture_owner":"a".repeat(64)}],"more":false});
+    let later = json!({"name":"fake","cursor":"3-0-0000000000000000","changes":[],
+        "roster":[{"slug":THEM,"kind":"person","picture_owner":"b".repeat(64)}],"more":false});
+    let client = HubClient::new(HubAddress::parse(url).unwrap());
+    let health =
+        serde_json::from_value(json!({"ok":true,"name":"fake","hub_id":A_ID,"features":["sync"]}))
+            .unwrap();
+    for (i, batch) in [first, later.clone(), later].iter().enumerate() {
+        a.sync_batches
+            .lock()
+            .unwrap()
+            .extend([batch.to_string(), "null".into()]);
+        let _ = e
+            .sync_session(
+                &client,
+                url,
+                &CancelFlag::default(),
+                &Profile::default(),
+                &health,
+            )
+            .await;
+        assert_eq!(
+            s.meta(&cursor_key(url)).unwrap().as_deref(),
+            batch["cursor"].as_str()
+        );
+        let count = usize::from(i > 0);
+        assert_eq!(
+            s.pending_copies(url, i64::MAX as u64).unwrap().len(),
+            1 - count
+        );
+        assert_eq!(s.unread(THEM).unwrap(), count as u64);
+        assert_eq!(a.calls("POST", "/api/receipts").len(), count);
+        assert_eq!(
+            events
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|x| matches!(x, Event::Incoming { .. }))
+                .count(),
+            count
+        );
+    }
+}

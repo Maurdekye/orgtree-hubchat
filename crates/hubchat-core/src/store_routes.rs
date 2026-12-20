@@ -9,6 +9,7 @@ use serde_json::Value;
 type Logical = (String, String, String, String, bool, Option<String>);
 pub(super) enum Admission {
     Legacy,
+    Pending,
     Skip,
     Hidden,
     Copy {
@@ -139,7 +140,12 @@ pub(super) fn admit(
         )
         .optional()?;
     if m.content_digest.is_none() && m.conversation.is_none() && m.route_facts.is_null() {
-        return Ok(if old.is_none() {
+        let waiting: bool = c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM route_pending WHERE id=?)",
+            [&e.id],
+            |r| r.get(0),
+        )?;
+        return Ok(if old.is_none() && !waiting {
             Admission::Legacy
         } else {
             Admission::Skip
@@ -148,12 +154,21 @@ pub(super) fn admit(
     if (exists && old.is_none()) || (e.from != me && e.to != me) || e.from == e.to {
         return Ok(Admission::Skip);
     }
+    if !orgtree_mailhub_routing::wire::valid_route_id(&e.id)
+        || !m
+            .content_digest
+            .as_deref()
+            .is_some_and(crate::pictures::valid_owner)
+        || !m.route_facts["facts"].is_array()
+    {
+        return Ok(Admission::Skip);
+    }
     let (Some(uuid), Some(from), Some(to)) = (
         local_uuid(c, hub)?,
         owner(c, hub, &e.from)?,
         owner(c, hub, &e.to)?,
     ) else {
-        return Ok(Admission::Skip);
+        return Ok(Admission::Pending);
     };
     if c.query_row(
         "SELECT EXISTS(SELECT 1 FROM route_removed WHERE id=? AND uuid=?)",
@@ -309,6 +324,7 @@ impl Store {
     pub(crate) fn remove_synced_copy(&self, hub: &str, id: &str) -> Result<Option<Vec<String>>> {
         self.with(|c|{
             let tx=c.transaction()?;
+            tx.execute("DELETE FROM route_pending WHERE id=? AND hub=?",[id,hub])?;
             let routed:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM routed_mail WHERE id=?)",[id],|r|r.get(0))?;
             let uuid=local_uuid(&tx,hub)?;
             if let Some(uuid)=&uuid {
