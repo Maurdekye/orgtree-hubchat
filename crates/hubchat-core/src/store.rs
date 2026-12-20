@@ -487,11 +487,16 @@ END;
     include_str!("membership_preview.sql"),
     // 44: only one projection per holder after a completed snapshot.
     include_str!("membership_snapshot.sql"),
+    // 45: protected positions and replayable direct holder proofs.
+    include_str!("route_files.sql"),
 
 ];
 
 #[path = "store_routes.rs"]
 mod store_routes;
+#[path = "store_route_files.rs"]
+mod store_route_files;
+pub(crate) use store_route_files::{FileBinding, RouteFile};
 #[path = "store_route_pending.rs"]
 mod store_route_pending;
 pub(crate) use store_route_pending::PendingCopy;
@@ -1778,6 +1783,9 @@ impl Store {
                 tx.execute("UPDATE body_fetches SET done=0,retry_at=0,unavailable=NULL WHERE id=?1 AND unavailable=?3 AND NOT EXISTS(SELECT 1 FROM body_missing WHERE id=?1 AND hub=?2)",params![env.id,hub,body_store::BODY_MISSING])?;
             }
             let hub_added = held_by(&tx, &env.id, hub)? > 0;
+            if m.content_digest.is_some() && !env.attachments.is_empty() {
+                store_route_files::remember(&tx, hub, me, m)?;
+            }
             after_its_parent(&tx, &env.id)?;
             // attachment ids are per hub: ids of a hub that no longer holds
             // the message (it started over, or was removed) become this one's
