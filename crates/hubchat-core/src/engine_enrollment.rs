@@ -26,6 +26,7 @@ pub(super) struct Attempt {
     account: String,
     device: String,
     admission: u64,
+    binding: (u64, u64),
     stop: CancelFlag,
     secure: bool,
     expected: PinState,
@@ -119,6 +120,7 @@ impl Engine {
             account,
             device,
             admission: gate.admission,
+            binding: self.comparison_guard(url, rt)?.stamp(),
             stop: rt.stop.clone(),
             secure: rt.status.secure,
             expected,
@@ -126,6 +128,19 @@ impl Engine {
             step: Step::Ready,
         });
         Ok(token)
+    }
+
+    // Called under the enrollment and hub locks. A clone cannot substitute
+    // its credential for the one saved by this engine.
+    fn comparison_guard<'a>(
+        &self,
+        url: &str,
+        rt: &'a HubRuntime,
+    ) -> Result<crate::hub::ComparisonGuard<'a>> {
+        let tokens = self.tokens.lock().unwrap();
+        rt.client
+            .comparison_guard(tokens.get(url))
+            .ok_or_else(stale)
     }
 
     fn comparison_bound(&self, p: &Attempt, rt: &HubRuntime) -> bool {
@@ -165,6 +180,9 @@ impl Engine {
             .get(&old.url)
             .filter(|rt| self.comparison_bound(&old, rt))
             .ok_or_else(stale)?;
+        if self.comparison_guard(&old.url, rt)?.stamp() != old.binding {
+            return Err(stale());
+        }
         Ok((old, rt.client.clone()))
     }
 
@@ -188,7 +206,7 @@ impl Engine {
         choice: Option<Comparison>,
     ) -> Result<Vec<Comparison>> {
         let (p, client) = self.claim_comparison(token, choice.as_ref())?;
-        let h = client.healthz().await.map_err(|_| stale())?;
+        let h = client.comparison_health().await.map_err(|_| stale())?;
         if h.secure != p.secure {
             return Err(stale());
         }
@@ -217,6 +235,12 @@ impl Engine {
                 .get(&p.url)
                 .filter(|rt| self.comparison_bound(&p, rt))
                 .ok_or_else(stale)?;
+            // Keep this guard alive across both the generation check and
+            // SQLite commit. Do not reacquire client locks inside the store.
+            let binding = self.comparison_guard(&p.url, rt)?;
+            if binding.stamp() != p.binding {
+                return Err(stale());
+            }
             if let Some(selected) = choice {
                 gate.pending = None;
                 if !matches!(&p.step,Step::Compared(original) if original==&offer)

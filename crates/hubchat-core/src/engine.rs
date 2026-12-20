@@ -583,7 +583,7 @@ impl Engine {
         let tokens = self.tokens.lock().unwrap();
         for (url, rt) in hubs.iter() {
             let tok = tokens.get(url).map(|t| t.expose().to_owned());
-            rt.client.set_access_token(tok);
+            rt.client.set_saved_token(tok);
         }
     }
 
@@ -626,7 +626,7 @@ impl Engine {
         let wake = {
             let mut hubs = self.hubs.lock().unwrap();
             if let Some(rt) = hubs.get_mut(&norm) {
-                rt.client.set_access_token(raw_opt);
+                rt.client.set_saved_token(raw_opt);
                 rt.status.has_token = has_token;
                 rt.status.token_hint = hint;
                 if has_token {
@@ -653,7 +653,7 @@ impl Engine {
         admission.credentials_changed();
         self.tokens.lock().unwrap().clear();
         for rt in self.hubs.lock().unwrap().values_mut() {
-            rt.client.set_access_token(None);
+            rt.client.set_saved_token(None);
             rt.status.has_token = false;
             rt.status.token_hint = None;
         }

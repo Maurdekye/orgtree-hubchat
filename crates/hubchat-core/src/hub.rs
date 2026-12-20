@@ -537,6 +537,32 @@ impl CancelFlag {
 
 // -------------------------------------------------------------------- client
 
+#[derive(Default)]
+struct Credentials {
+    token: Option<SecretToken>,
+    bound: bool,
+    generation: u64,
+}
+
+/// Hold through the synchronous pin transaction only. Never acquire the
+/// async stream mutex here: a long poll may own it for nearly a minute.
+pub(crate) struct ComparisonGuard<'a> {
+    credentials: std::sync::MutexGuard<'a, Credentials>,
+    #[cfg(not(target_arch = "wasm32"))]
+    connection: std::sync::MutexGuard<'a, u64>,
+}
+
+impl ComparisonGuard<'_> {
+    pub(crate) fn stamp(&self) -> (u64, u64) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let epoch = *self.connection;
+        // Web has no stream. Engine shutdown fences worker handover.
+        #[cfg(target_arch = "wasm32")]
+        let epoch = 0;
+        (self.credentials.generation, epoch)
+    }
+}
+
 #[derive(Clone)]
 pub struct HubClient {
     addr: HubAddress,
@@ -546,7 +572,7 @@ pub struct HubClient {
     pub(crate) carrier: std::sync::Arc<crate::stream::Carrier>,
     /// Optional per-hub access token (`X-Hub-Token`); shared across clones so
     /// token updates and rotations apply immediately to every in-flight handle.
-    access_token: std::sync::Arc<std::sync::Mutex<Option<SecretToken>>>,
+    access_token: std::sync::Arc<std::sync::Mutex<Credentials>>,
 }
 
 impl HubClient {
@@ -565,35 +591,63 @@ impl HubClient {
             http,
             session_stop: CancelFlag::default(),
             carrier: Default::default(),
-            access_token: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            access_token: Default::default(),
         }
     }
 
+    /// Configure a standalone client. Engine-owned clients, including
+    /// auxiliary clones, accept changes only via Engine::set_hub_token.
     pub fn with_access_token(self, token: Option<String>) -> Self {
         self.set_access_token(token);
         self
     }
 
+    /// Standalone only, as for with_access_token. An attempted override
+    /// on a bound handle invalidates a comparison even if later restored.
     pub fn set_access_token(&self, token: Option<String>) {
-        *self.access_token.lock().unwrap() = token.and_then(SecretToken::new);
+        let mut cell = self.access_token.lock().unwrap();
+        cell.generation = cell.generation.wrapping_add(1);
+        if !cell.bound {
+            cell.token = token.and_then(SecretToken::new);
+        }
+    }
+
+    pub(crate) fn set_saved_token(&self, token: Option<String>) {
+        let mut cell = self.access_token.lock().unwrap();
+        cell.generation = cell.generation.wrapping_add(1);
+        cell.token = token.and_then(SecretToken::new);
+    }
+
+    pub(crate) fn comparison_guard(&self, saved: Option<&SecretToken>) -> Option<ComparisonGuard<'_>> {
+        let credentials = self.access_token.lock().unwrap();
+        if !credentials.bound || credentials.token.as_ref() != saved {
+            return None;
+        }
+        Some(ComparisonGuard {
+            credentials,
+            #[cfg(not(target_arch = "wasm32"))]
+            connection: self.carrier.connection_guard(),
+        })
     }
 
     pub(crate) fn access_token_str(&self) -> Option<String> {
         self.access_token
             .lock()
             .unwrap()
+            .token
             .as_ref()
             .map(|t| t.expose().to_owned())
     }
 
     pub fn has_access_token(&self) -> bool {
-        self.access_token.lock().unwrap().is_some()
+        self.access_token.lock().unwrap().token.is_some()
     }
 
     pub fn access_token_hint(&self) -> Option<String> {
         self.access_token
             .lock()
             .unwrap()
+            .token
             .as_ref()
             .map(SecretToken::hint)
     }
@@ -603,6 +657,7 @@ impl HubClient {
         self.access_token
             .lock()
             .unwrap()
+            .token
             .as_ref()
             .map(SecretToken::fingerprint)
     }
@@ -627,7 +682,11 @@ impl HubClient {
     pub(crate) async fn carrier_epoch(&self) -> u64 { self.carrier.epoch().await }
 
     /// Copied clients share the originating runtime cancellation generation.
-    pub(crate) fn bind_stop(mut self, stop: CancelFlag) -> Self { self.session_stop = stop; self }
+    pub(crate) fn bind_stop(mut self, stop: CancelFlag) -> Self {
+        self.access_token.lock().unwrap().bound = true;
+        self.session_stop = stop;
+        self
+    }
     pub(crate) fn detached(mut self) -> Self { self.session_stop = CancelFlag::default(); self }
     pub fn session_cancelled(&self) -> bool { self.session_stop.is_cancelled() }
     pub(crate) fn session_commit<T>(&self, action: impl FnOnce() -> T) -> Option<T> {
@@ -650,6 +709,14 @@ impl HubClient {
     /// when configured so a secure hub returns unredacted metadata and a
     /// `token` validity echo.
     pub async fn healthz(&self) -> Result<Health> {
+        self.probe_health(false).await
+    }
+
+    pub(crate) async fn comparison_health(&self) -> Result<Health> {
+        self.probe_health(true).await
+    }
+
+    async fn probe_health(&self, comparison: bool) -> Result<Health> {
         self.session_work(async {
         let wire = crate::diag::Wire::start(self.addr.as_str(), "GET", "/healthz");
         let resp = match self
@@ -678,6 +745,17 @@ impl HubClient {
         let text = resp.text().await?;
         let h: Health = serde_json::from_str(&text)
             .map_err(|_| Error::NotAHub("unexpected /healthz reply".into()))?;
+        // Keep ordinary legacy decoding, but never infer mode from a
+        // default or member admission from a role alias for enrollment.
+        if comparison {
+            let raw: serde_json::Value = serde_json::from_str(&text)
+                .map_err(|_| Error::NotAHub("invalid verification health".into()))?;
+            if raw["secure"].as_bool() != Some(h.secure)
+                || (h.secure && raw["token"]["kind"] != "member")
+            {
+                return Err(Error::NotAHub("incomplete verification health".into()));
+            }
+        }
         if !h.ok {
             return Err(Error::NotAHub("/healthz is not ok".into()));
         }
