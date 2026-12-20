@@ -549,3 +549,132 @@ async fn routes_authenticated_reset_get_then_more_without_another_notice() {
         1
     );
 }
+async fn named_list_after_disconnect(initial: bool) {
+    let hub = FakeHub::start().await;
+    let url = &hub.url;
+    let (e, events, s) = make_engine(url);
+    let me = e.me().address();
+    let features = ["sync", "threads", CANCEL_SEND];
+    attach_hub(&e, url, "fake", HubState::Connected, &features);
+    let client = HubClient::new(HubAddress::parse(url).unwrap());
+    let health =
+        serde_json::from_value(json!({"ok":true,"name":"fake","hub_id":A_ID,"features":features}))
+            .unwrap();
+    s.set_hub_feeds(url, Some(A_ID), false, None).unwrap();
+    if !initial {
+        s.set_meta(&cursor_key(url), "1-0-0000000000000000")
+            .unwrap();
+        e.start_from(url, Some(1)).unwrap();
+    }
+    let mut m = crate::store::store_routes_tests::named(A, "42");
+    m["to"] = json!(me);
+    m["thread_id"] = json!("review");
+    let mut incomplete = m.clone();
+    incomplete["attachments"][0]["sha256"] = Value::Null;
+    let row =
+        json!({"with":THEM,"thread":"review","id":"42","state":"open","peer_owner":"b".repeat(64)});
+    s.put_thread(url, &serde_json::from_value(row.clone()).unwrap())
+        .unwrap();
+    let mut listed = row;
+    listed["unread"] = json!(1);
+    listed["last"] = m.clone();
+    let list = json!({"threads":[listed]});
+    let first = json!({"name":"fake","cursor":"2-0-0000000000000000","start":"now","now":1,
+        "changes":[{"type":"message","message":incomplete}],
+        "roster":[{"slug":THEM,"kind":"person","picture_owner":"b".repeat(64)},
+                  {"slug":me,"kind":"person","picture_owner":"a".repeat(64)}],"more":false});
+    let second = json!({"name":"fake","cursor":"3-0-0000000000000000","changes":[],"more":false});
+    let replay = json!({"name":"fake","cursor":"4-0-0000000000000000","changes":[{"type":"message","message":m}],"more":false});
+    let run = || async {
+        let _ = tokio::time::timeout(
+            Duration::from_secs(5),
+            e.sync_session(
+                &client,
+                url,
+                &CancelFlag::default(),
+                &Profile::default(),
+                &health,
+            ),
+        )
+        .await
+        .unwrap();
+    };
+    // A failed thread list leaves the mail cursor committed and the list owed.
+    e.set_read_receipts(false);
+    hub.sync_batches
+        .lock()
+        .unwrap()
+        .extend([first.to_string(), "{}".into(), "null".into()]);
+    run().await;
+    assert_eq!(
+        s.meta(&cursor_key(url)).unwrap().as_deref(),
+        first["cursor"].as_str()
+    );
+    assert!(s.meta(&chats_key(url)).unwrap().is_some());
+    assert_eq!(hub.calls("GET", "/api/threads").len(), 1);
+    assert!(s.message("m1").unwrap().is_none());
+    assert!(hub.calls("POST", "/api/receipts").is_empty());
+    let p = s
+        .pending_copies(url, i64::MAX as u64)
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert_eq!(p.notify, !initial);
+    assert!(!p.public_reads);
+    let at = p.at.unwrap();
+
+    // The complete list wins after reconnect, with the original decision.
+    e.set_read_receipts(true);
+    hub.sync_batches.lock().unwrap().extend([
+        second.to_string(),
+        "{}".into(),
+        list.to_string(),
+        "null".into(),
+    ]);
+    run().await;
+    assert!(s.meta(&chats_key(url)).unwrap().is_none());
+    assert_eq!(
+        s.owed_deliveries(url).unwrap(),
+        vec![("m1".into(), "delivered", at.clone(), Some(false))]
+    );
+    hub.sync_batches
+        .lock()
+        .unwrap()
+        .extend([list.to_string(), replay.to_string(), "null".into()]);
+    e.take_thread_list(&client, url).await.unwrap();
+    run().await;
+    assert_eq!(
+        s.meta(&cursor_key(url)).unwrap().as_deref(),
+        replay["cursor"].as_str()
+    );
+    assert_eq!(hub.calls("GET", "/api/threads").len(), 3);
+    let ack = hub.calls("POST", "/api/receipts");
+    assert_eq!(ack.len(), 1);
+    let body: Value = serde_json::from_str(&ack[0].1).unwrap();
+    assert_eq!(
+        body["receipts"],
+        json!([{"id":"m1","state":"delivered","at":at,"read_receipts":false}])
+    );
+    assert!(s.owed_deliveries(url).unwrap().is_empty());
+    assert_eq!(s.unread(&format!("{THEM}/review")).unwrap(), 1);
+    assert_eq!(
+        events
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|x| matches!(x, Event::Incoming { .. }))
+            .count(),
+        usize::from(!initial)
+    );
+}
+
+#[tokio::test]
+async fn routes_named_list_reconnect_completes_live_once() {
+    named_list_after_disconnect(false).await;
+}
+
+#[tokio::test]
+async fn routes_named_list_initial_catchup_stays_quiet() {
+    named_list_after_disconnect(true).await;
+}

@@ -273,7 +273,7 @@ fn routes_missing_uuid_survives_restart_and_cancel_invalidates_readiness() {
     assert!(s.message("m1").unwrap().is_none());
 }
 
-fn named(hub: &str, reference: &str) -> Value {
+pub(crate) fn named(hub: &str, reference: &str) -> Value {
     let v: Value = serde_json::from_str(include_str!("../tests/routing-wire-v1.json")).unwrap();
     let vector = &v["controls"];
     let mut m = copy(hub);
