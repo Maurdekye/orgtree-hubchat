@@ -36,7 +36,8 @@ import {
 import { foldAt } from "../lib/replies";
 import { cardOf, type CardKnown } from "../lib/questions";
 import { feedFilesNote, feedPlaceholder } from "../lib/feedview";
-import { noteDraft, usePreparation, getPreparation, submitOutgoing, clearPreparation, getSnap, useSnap, usePendingRestore, takeRestore, holdsDraft } from "../lib/store";
+import { VoiceNote } from "./VoiceNote";
+import { refreshChats, noteDraft, usePreparation, getPreparation, submitOutgoing, clearPreparation, getSnap, useSnap, usePendingRestore, takeRestore, holdsDraft } from "../lib/store";
 import { addReplies, setReplies } from "../lib/answers";
 import { isSketchName, registerBox, requestSketch, type Made } from "../lib/sketch";
 import { FeedAvatar, KindGlyph, PeerAvatar, useOs, usePlatform, useWeb } from "./ui";
@@ -988,6 +989,9 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
               && !document.querySelector(".modal, .dialog")) { e.stopPropagation(); e.preventDefault(); onCancelReply(); }
           }} />
       </div>
+      {!feed && <VoiceNote key={JSON.stringify([peer, of])} peer={peer} of={of}
+        disabled={sending || (!!threadOf(peer) && !of)} limit={Math.min(MAX_PASTED_BYTES, lim?.bytes ?? Infinity)}
+        queued={() => { void refreshChats(); }} />}
       {/* pressing Send leaves the focus (and Android's keyboard) in the message box */}
       <button className="sendbtn" disabled={!can} onMouseDown={(e) => e.preventDefault()} onClick={send}title={platform === "desktop" ? (enter === "newline" ? "Send (Ctrl+Enter)" : "Send (Enter)") : "Send"} aria-label="Send"><Icon name="send" /></button>
     </div>
