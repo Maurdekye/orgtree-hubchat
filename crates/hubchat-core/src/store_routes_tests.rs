@@ -409,7 +409,7 @@ fn routes_terminal_previews_leave_room_and_keep_collision_fences() {
     assert!(admit(&s, A, copy(A)));
 }
 
-fn held_manifest(s: &Store, hub: &str) -> Value {
+pub(crate) fn held_manifest(s: &Store, hub: &str) -> Value {
     let raw: String = s
         .with(|c| {
             c.query_row(

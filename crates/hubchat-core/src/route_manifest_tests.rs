@@ -1,4 +1,6 @@
 use super::*;
+#[path = "route_continuity_tests.rs"]
+mod continuity;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use ring::signature::{Ed25519KeyPair, KeyPair};
 

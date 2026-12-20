@@ -94,7 +94,9 @@ impl FakeHub {
                     let path = head.split(' ').nth(1).unwrap_or("").split('?').next().unwrap_or("").to_string();
                     seen.lock().unwrap().push((method.clone(), path.clone(), body.clone()));
 
-                    let (code, json) = if method == "GET" && path == "/healthz" {
+                    let (code, json) = if method == "GET" && path == "/healthz" && cancel_status.lock().unwrap().contains_key("/healthz") {
+                        cancel_status.lock().unwrap()["/healthz"].clone()
+                    } else if method == "GET" && path == "/healthz" {
                         (
                             200u16,
                             r#"{"ok":true,"name":"fake","features":["sync","delete","webpush","cancel_send"]}"#
