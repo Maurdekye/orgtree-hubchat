@@ -300,10 +300,10 @@ test("the draft note finds the list's scroll box in every window, Android's too"
 
 test("uncertain unread totals follow only the contributing open rows", () => {
   const billing = { ...chat(ACME + "/billing", 2, 2), unread_coverage: "provisional" as const };
-  const rows = list({ chats: [chat(ACME, 1, 1), billing], threads: [thread(ACME, "billing")] });
+  const { rows } = list({ chats: [chat(ACME, 1, 1), billing], threads: [thread(ACME, "billing")] });
   assert.equal(row(rows, ACME).unread_coverage, undefined);
   assert.equal(row(rows, ACME).all?.unread_coverage, "provisional");
   assert.equal(row(rows, ACME + "/billing").unread_coverage, "provisional");
   const partial = list({ chats: [{ ...chat(ACME, 1, 1), unread_coverage: "incomplete" }, billing], threads: [thread(ACME, "billing")] });
-  assert.equal(row(partial, ACME).all?.unread_coverage, "incomplete");
+  assert.equal(row(partial.rows, ACME).all?.unread_coverage, "incomplete");
 });
