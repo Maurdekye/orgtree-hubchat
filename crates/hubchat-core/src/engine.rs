@@ -386,6 +386,9 @@ fn version_differs(seen: Option<&str>, session: Option<&str>) -> bool {
 fn health_changed(prev: &crate::hub::Health, next: &crate::hub::Health) -> bool {
     prev.features != next.features
         || prev.version != next.version
+        || prev.hub_id != next.hub_id
+        || prev.route_key != next.route_key
+        || prev.route_keys != next.route_keys
         || prev.name != next.name
         || prev.max_attachment_bytes != next.max_attachment_bytes
         || prev.translation_state() != next.translation_state()
@@ -1922,6 +1925,10 @@ impl Engine {
         health: &crate::hub::Health,
     ) -> Result<SessionEnd> {
         let features = &health.features;
+        let route_uuid = if self.store.observe_route_keys(url,health)? && health.supports("route_facts_v1") {
+            health.hub_id.as_deref()
+        } else { None };
+        let mut route_more = false;
         let mut session_version = health.version.clone();
         let mut carrier_epoch = client.carrier_epoch().await;
         let key = cursor_key(url);
@@ -2006,11 +2013,36 @@ impl Engine {
             let first_page = cursor.is_none();
             // the feed on screen, when this connection follows it (V5.1)
             room.borrow_and_update();
+            let mut route = match route_uuid {
+                Some(uuid) => self.store.route_page(url, uuid, &me, &device_id)?,
+                None => None,
+            };
+            if let (Some(uuid),Some(page)) = (route_uuid, route.as_ref().filter(|p|p.resetting())) {
+                // Bound reset work between ordinary mail requests. A failed
+                // GET leaves the saved high water untouched for a later retry.
+                route_more = false;
+                let ids = self.store.reset_ids(page)?;
+                if ids.is_empty() {
+                    route_more = self.store.finish_reset_id(page,None,None)?;
+                }
+                for id in ids {
+                    let Some(current) = route.as_ref() else { break };
+                    if stop.is_cancelled() { return Ok(SessionEnd::Stopped) }
+                    let result = match client.route_manifest(&self.me,&id).await {
+                        Ok(value) => value,
+                        Err(_) => {route_more=false;break}
+                    };
+                    if !self.store.finish_reset_id(current,Some(&id),result.as_ref())? { break }
+                    route_more = true;
+                    route = self.store.route_page(url, uuid, &me, &device_id)?;
+                }
+                route = self.store.route_page(url, uuid, &me, &device_id)?;
+            }
             let view = self.feeds_view_for(url, features);
             self.mark_for(url, stop, |s| s.waiting_since_ms = Some(unix_ms()));
             let asked = unix_ms();
             let sync = client
-                .sync_with_reactions(
+                .sync_route_page(
                     &self.me,
                     &device_id,
                     &device_name,
@@ -2018,7 +2050,7 @@ impl Engine {
                     lazy,
                     // While catching up, don't park: a live message arriving
                     // during the history fetch must still count as news.
-                    if catching_up || reactions_catching_up || reactions_more || threads_more || feeds_more {
+                    if catching_up || reactions_catching_up || reactions_more || threads_more || feeds_more || route_more {
                         0
                     } else {
                         crate::hub::POLL_WAIT_SECS
@@ -2028,6 +2060,7 @@ impl Engine {
                     reaction_cursor.as_deref(),
                     feeds_cursor.as_deref(),
                     view.as_ref(),
+                    route.as_ref().and_then(crate::store::RoutePage::request),
                 );
             let r = tokio::select! {
                 r = sync => r,
@@ -2345,6 +2378,11 @@ impl Engine {
             // Persist the cursor only after everything before it is stored.
             self.store.set_meta(&key, &r.cursor)?;
             cursor = Some(r.cursor);
+            if let Some(page) = route.as_ref().filter(|p| !p.resetting()) {
+                route_more = self.store.apply_route_page(page, &r.route_updates)?;
+            } else if route.is_none() {
+                route_more = false;
+            }
             if !r.more {
                 catching_up = false;
                 if self.store.meta(&chats_key(url))?.is_some() {

@@ -471,3 +471,81 @@ async fn routes_history_finishes_original_live_delivery_once() {
         1
     );
 }
+
+#[tokio::test]
+async fn routes_authenticated_reset_get_then_more_without_another_notice() {
+    let hub = FakeHub::start().await;
+    let (e, events, s) = make_engine(&hub.url);
+    let url = &hub.url;
+    let me = e.me().address();
+    let (mut m, pk) = crate::store::store_routes_tests::manifest::signed(A);
+    m["to"] = json!(me);
+    s.add_hub(url, "t").unwrap();
+    s.set_hub_feeds(url, Some(A_ID), false, None).unwrap();
+    s.set_meta(&cursor_key(url), "1-0-0000000000000000")
+        .unwrap();
+    s.set_roster(
+        url,
+        &[(THEM, "b"), (me.as_str(), "a")].map(|(slug, c)| {
+            serde_json::from_value(
+                json!({"kind":"person","slug":slug,"picture_owner":c.repeat(64)}),
+            )
+            .unwrap()
+        }),
+    )
+    .unwrap();
+    assert!(s.pin_route_key(url, A_ID, "1", &pk).unwrap());
+    let key = json!({"version":"1","public_key":pk});
+    let health = serde_json::from_value(json!({"ok":true,"name":"fake","hub_id":A_ID,
+        "features":["sync","route_facts_v1"],"route_key":key,"route_keys":[key]}))
+    .unwrap();
+    let first = json!({"name":"fake","cursor":"2-0-0000000000000000",
+        "changes":[{"type":"message","message":m}],
+        "route_updates":{"cursor":"high","reset":true,"changes":[],"more":false}});
+    let idle = json!({"name":"fake","cursor":"2-0-0000000000000000"});
+    let mut next = idle.clone();
+    next["route_updates"] = json!({"cursor":"past","changes":[],"reset":false,"more":true});
+    hub.sync_batches.lock().unwrap().extend([
+        first.to_string(),
+        json!({"route_facts":m["route_facts"]}).to_string(),
+        idle.to_string(),
+        next.to_string(),
+        "null".into(),
+    ]);
+    let client = HubClient::new(HubAddress::parse(url).unwrap());
+    let _ = tokio::time::timeout(
+        Duration::from_secs(5),
+        e.sync_session(
+            &client,
+            url,
+            &CancelFlag::default(),
+            &Profile::default(),
+            &health,
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(hub.calls("GET", "/api/messages/m1/routes").len(), 1);
+    let calls = hub.calls("POST", "/api/sync");
+    assert_eq!(calls.len(), 4);
+    for ((_, raw), expected) in
+        calls
+            .iter()
+            .zip([json!(""), Value::Null, json!("high"), json!("past")])
+    {
+        let body: Value = serde_json::from_str(raw).unwrap();
+        assert_eq!(body["route_updates"], expected);
+        assert!(body.get("receiver_dedup_v1").is_none() && body.get("routes").is_none());
+    }
+    assert_eq!(s.unread(THEM).unwrap(), 1);
+    assert_eq!(
+        events
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|ev| matches!(ev, Event::Incoming { .. }))
+            .count(),
+        1
+    );
+}

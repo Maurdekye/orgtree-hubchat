@@ -215,6 +215,8 @@ impl<'de> Deserialize<'de> for Change {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct SyncResult {
+    #[serde(default)]
+    pub route_updates: serde_json::Value,
     pub name: String,
     #[serde(default)]
     pub version: Option<String>,
@@ -445,6 +447,26 @@ impl HubClient {
         feeds: Option<&str>,
         feeds_view: Option<&std::collections::BTreeMap<String, String>>,
     ) -> Result<SyncResult> {
+        self.sync_route_page(me,device_id,device_name,cursor,start_now,wait_secs,typing,
+            threads,reactions,feeds,feeds_view,None).await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn sync_route_page(
+        &self,
+        me: &Identity,
+        device_id: &str,
+        device_name: &str,
+        cursor: Option<&str>,
+        start_now: bool,
+        wait_secs: u64,
+        typing: Option<serde_json::Value>,
+        threads: Option<&str>,
+        reactions: Option<&str>,
+        feeds: Option<&str>,
+        feeds_view: Option<&std::collections::BTreeMap<String, String>>,
+        route_cursor: Option<&str>,
+    ) -> Result<SyncResult> {
         self.session_work(async {
         let wait = wait_secs.min(crate::hub::POLL_WAIT_SECS);
         let mut body = serde_json::json!({
@@ -474,6 +496,9 @@ impl HubClient {
         }
         if let Some(v) = feeds_view.filter(|v| !v.is_empty()) {
             body["feeds_view"] = serde_json::json!(v);
+        }
+        if let Some(cursor) = route_cursor {
+            body["route_updates"] = cursor.into();
         }
         // the stream when the hub lists it, the long poll otherwise
         self.carrier.sync(self, me, body, wait).await
@@ -665,6 +690,29 @@ impl HubClient {
             .await?;
         let r = crate::hub::check(resp).await?.json::<R>().await?;
         Ok(r.entries.into_iter().find(|e| e.slug == address))
+        }).await
+    }
+
+    /// Only direct, retained copies on an enrolled endpoint are eligible.
+    pub(crate) async fn route_manifest(&self, me:&Identity, id:&str) -> Result<Option<serde_json::Value>> {
+        if !orgtree_mailhub_routing::wire::valid_route_id(id) {
+            return Err(Error::Invalid("invalid route ID".into()));
+        }
+        self.session_work(async {
+            let url = self.address().join(&format!("/api/messages/{id}/routes"));
+            let resp = self.apply_hub_token(self.http.get(url)
+                .header("X-Org-Auth",me.auth_header()).timeout(Duration::from_secs(10))).send().await?;
+            if resp.status()==reqwest::StatusCode::NOT_FOUND {return Ok(None)}
+            let mut stream=check(resp).await?.bytes_stream();
+            let mut raw=Vec::new();
+            while let Some(chunk)=stream.next().await {
+                let chunk=chunk?;
+                if raw.len()+chunk.len()>1024*1024 {return Err(Error::BodyTooLarge(1024*1024))}
+                raw.extend_from_slice(&chunk);
+            }
+            let mut v=orgtree_mailhub_routing::wire::parse_unique(&raw)
+                .map_err(|_| Error::Invalid("invalid route metadata".into()))?;
+            Ok(Some(v["route_facts"].take()))
         }).await
     }
 
