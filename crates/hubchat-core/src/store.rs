@@ -1570,7 +1570,8 @@ impl Store {
             let tx = c.transaction()?;
             // deleted here, its delete still owed to some hub: not back
             let deleting: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM pending_deletes WHERE id=?)",
+                "SELECT EXISTS(SELECT 1 FROM pending_deletes WHERE id=?1)
+                   AND NOT EXISTS(SELECT 1 FROM routed_mail WHERE id=?1 AND hidden=1)",
                 [&env.id],
                 |r| r.get(0),
             )?;
@@ -1589,9 +1590,12 @@ impl Store {
             use store_routes::Admission;
             let (at,replay,already_seen) = match store_routes::admit(&tx,hub,me,m,&at,existing.is_some())? {
                 Admission::Legacy => (at,false,false),
-                Admission::Skip => return Ok(UpsertOutcome {
-                    accepted:false, fresh_unread:false, hub_added_to_existing:false, peer:peer.to_owned(),
-                }),
+                omitted @ (Admission::Skip | Admission::Hidden) => {
+                    if matches!(omitted, Admission::Hidden) { tx.commit()?; }
+                    return Ok(UpsertOutcome {
+                        accepted:false, fresh_unread:false, hub_added_to_existing:false, peer:peer.to_owned(),
+                    });
+                }
                 Admission::Copy{anchor,replay,seen} => (anchor,replay,seen),
             };
             if !outgoing && m.content_digest.is_some() {
@@ -1763,7 +1767,10 @@ impl Store {
             let tx = c.transaction()?;
             let lids = attachment_ids(&tx, "a.message_id=?", id)?;
             tx.execute("UPDATE routed_mail SET hidden=1 WHERE id=?", [id])?;
-            owe(&tx, hubs, "SELECT ?2 AS id", id, now)?;
+            owe(&tx, hubs, "SELECT ?2 AS id WHERE NOT EXISTS(SELECT 1 FROM routed_mail WHERE id=?2)", id, now)?;
+            tx.execute("INSERT OR IGNORE INTO pending_deletes(hub,id,queued_at)
+                SELECT h.hub,h.id,? FROM message_hubs h JOIN routed_mail r USING(id)
+                JOIN hubs ON hubs.url=h.hub WHERE h.id=?",params![now,id])?;
             tx.execute("DELETE FROM messages WHERE id=?", [id])?;
             tx.commit()?;
             Ok(lids)
@@ -1784,7 +1791,11 @@ impl Store {
                 rows.collect::<rusqlite::Result<_>>()?
             };
             tx.execute("UPDATE routed_mail SET hidden=1 WHERE id IN (SELECT id FROM messages WHERE peer=?)", [peer])?;
-            owe(&tx, hubs, "SELECT id FROM messages WHERE peer=?2", peer, now)?;
+            owe(&tx, hubs, "SELECT id FROM messages WHERE peer=?2 AND NOT EXISTS
+                (SELECT 1 FROM routed_mail r WHERE r.id=messages.id)", peer, now)?;
+            tx.execute("INSERT OR IGNORE INTO pending_deletes(hub,id,queued_at)
+                SELECT h.hub,h.id,? FROM message_hubs h JOIN routed_mail r USING(id)
+                JOIN hubs ON hubs.url=h.hub JOIN messages m USING(id) WHERE m.peer=?",params![now,peer])?;
             tx.execute("DELETE FROM messages WHERE peer=?", [peer])?;
             tx.execute("DELETE FROM meta WHERE key=?", [format!("history.whole.{peer}")])?;
             tx.execute(

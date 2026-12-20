@@ -77,7 +77,18 @@ fn routes_deleted_here_stay_deleted_after_obligations_clear() {
     let s = Store::open_in_memory().unwrap();
     setup(&s);
     assert!(admit(&s, A, copy(A)));
-    s.forget_message("m1", &[], "later").unwrap();
+    s.forget_message("m1", &[B.to_owned()], "later").unwrap();
+    assert_eq!(s.pending_deletes(A).unwrap(), ["m1"]);
+    assert!(s.pending_deletes(B).unwrap().is_empty());
+    s.delete_done(A, "m1").unwrap();
+    let mut conflict = copy(B);
+    conflict["body"] = json!("wrong");
+    assert!(!admit(&s, B, conflict));
+    assert!(s.pending_deletes(B).unwrap().is_empty());
+    assert!(!admit(&s, B, copy(B)));
+    assert_eq!(s.pending_deletes(B).unwrap(), ["m1"]);
+    assert!(!admit(&s, A, copy(A)));
+    assert_eq!(s.pending_deletes(A).unwrap(), ["m1"]);
     assert!(!admit(&s, B, copy(B)));
     assert!(s.message("m1").unwrap().is_none());
 }
@@ -201,4 +212,39 @@ fn routes_delivery_debt_is_durable_and_scoped_to_its_holder() {
     assert!(evidence[0].removed);
     assert_eq!(evidence[1].hub_id, A_ID);
     assert!(!evidence[1].removed);
+}
+
+#[test]
+fn routes_sent_echoes_and_changed_roster_owners() {
+    let s = Store::open_in_memory().unwrap();
+    setup(&s);
+    let first = serde_json::from_value(copy(A)).unwrap();
+    assert!(!s.upsert_synced(A, THEM, &first).unwrap());
+    let mut v = copy(B);
+    v["delivered_at"] = json!("delivered");
+    let second = serde_json::from_value(v).unwrap();
+    s.upsert_roster(
+        B,
+        &[serde_json::from_value(
+            json!({"slug":ME,"kind":"person","picture_owner":"c".repeat(64)}),
+        )
+        .unwrap()],
+    )
+    .unwrap();
+    assert!(!s.upsert_synced(B, THEM, &second).unwrap());
+    assert_eq!(s.message_hubs("m1").unwrap(), [A]);
+    assert!(s.message("m1").unwrap().unwrap().delivered_at.is_none());
+    setup(&s);
+    assert!(!s.upsert_synced(B, THEM, &second).unwrap());
+    assert_eq!(s.message_hubs("m1").unwrap(), [A, B]);
+    assert_eq!(
+        s.message("m1").unwrap().unwrap().delivered_at.as_deref(),
+        Some("delivered")
+    );
+    assert_eq!(s.unread(ME).unwrap(), 0);
+    s.forget_chat(ME, &[], "later").unwrap();
+    assert_eq!(s.pending_deletes(A).unwrap(), ["m1"]);
+    assert_eq!(s.pending_deletes(B).unwrap(), ["m1"]);
+    assert!(!s.upsert_synced(B, THEM, &second).unwrap());
+    assert!(s.message("m1").unwrap().is_none());
 }

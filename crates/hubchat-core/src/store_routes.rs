@@ -10,6 +10,7 @@ type Logical = (String, String, String, String, bool, Option<String>);
 pub(super) enum Admission {
     Legacy,
     Skip,
+    Hidden,
     Copy {
         anchor: String,
         replay: bool,
@@ -166,17 +167,18 @@ pub(super) fn admit(
     };
     let digest = m.content_digest.as_deref().unwrap();
     let replay = old.is_some();
-    let (anchor, seen) = if let Some((sender, recipient, hash, anchor, hidden, read)) = old {
-        if hidden || sender != e.from || recipient != e.to || hash != digest {
+    let (anchor, seen, hidden) = if let Some((sender, recipient, hash, anchor, hidden, read)) = old
+    {
+        if sender != e.from || recipient != e.to || hash != digest {
             return Ok(Admission::Skip);
         }
-        (anchor, read.is_some())
+        (anchor, read.is_some(), hidden)
     } else {
         c.execute(
             "INSERT INTO routed_mail(id,sender,recipient,digest,anchor) VALUES(?,?,?,?,?)",
             params![e.id, e.from, e.to, digest, at],
         )?;
-        (at.to_owned(), false)
+        (at.to_owned(), false, false)
     };
     let prior: Option<(String, String, String)> = c
         .query_row(
@@ -202,6 +204,16 @@ pub(super) fn admit(
         manifest=excluded.manifest,fetched=coalesce(fetched,excluded.fetched),delivered=coalesce(delivered,excluded.delivered),
         public_read=coalesce(public_read,excluded.public_read),private_seen=coalesce(private_seen,excluded.private_seen)",
         params![e.id,hub,uuid,e.received_at,fact.to_string(),manifest,serde_json::json!(e.attachments).to_string(),m.fetched_at,m.delivered_at,m.read_at,m.seen_at])?;
+    if hidden {
+        // Keep the acceptance evidence and repay this newly discovered
+        // holder without resurrecting the message or acknowledging it.
+        c.execute(
+            "INSERT OR IGNORE INTO pending_deletes(hub,id,queued_at)
+            SELECT url,?,? FROM hubs WHERE url=?",
+            params![e.id, at, hub],
+        )?;
+        return Ok(Admission::Hidden);
+    }
     if e.to == me && m.read_by_reader() {
         c.execute("UPDATE routed_mail SET read_kind=coalesce(read_kind,?),read_time=coalesce(read_time,?) WHERE id=?",
             params![if m.seen_at.is_some(){"seen"}else{"read"},m.seen_at.as_ref().or(m.read_at.as_ref()),e.id])?;
