@@ -90,3 +90,83 @@ async fn routes_membership_counts_one_union_without_custody_or_receipts() {
     assert_eq!(s.taskbar_counts().unwrap().0, 0);
     assert!(!s.tray_overview().unwrap().1);
 }
+
+#[tokio::test]
+async fn routes_membership_deferred_newest_main_and_thread_lists() {
+    for named in [false, true] {
+        let h = FakeHub::start().await;
+        let url = &h.url;
+        let (e, events, s) = make_engine(url);
+        let me = e.me().address();
+        let key = if named {
+            format!("{THEM}/review")
+        } else {
+            THEM.to_owned()
+        };
+        s.add_hub(url, "fake").unwrap();
+        s.set_hub_feeds(url, Some(A_ID), false, None).unwrap();
+        s.set_roster(
+            url,
+            &[(THEM, "b"), (&me, "a")].map(|(slug, c)| {
+                serde_json::from_value(
+                    json!({"slug":slug,"kind":"person","picture_owner":c.repeat(64)}),
+                )
+                .unwrap()
+            }),
+        )
+        .unwrap();
+        s.set_meta(&cursor_key(url), "1-0-0000000000000000")
+            .unwrap();
+        let client = HubClient::new(HubAddress::parse(url).unwrap());
+        let mut full = if named {
+            crate::store::store_routes_tests::named(A, "42")
+        } else {
+            copy(A)
+        };
+        full["to"] = json!(me);
+        let mut previous = json!({"id":"prior","body":"prior","to":me,"from":THEM,"received_at":"2026-12-19T00:00:00Z","sent_at":"2026-12-19T00:00:00Z","read_at":"2026-12-19T00:00:01Z"});
+        if named {
+            previous["thread"] = json!("review");
+        }
+        s.upsert_synced_at(url, &me, &serde_json::from_value(previous).unwrap(), 0)
+            .unwrap();
+        assert_eq!(s.unread(&key).unwrap(), 0);
+        let mut preview = full.clone();
+        preview["body_bytes"] = json!(full["body"].as_str().unwrap().len());
+        preview["body"] = json!("Hello ");
+        let list = if named {
+            json!({"threads":[{"with":THEM,"thread":"review","id":"42","state":"open","peer_owner":"b".repeat(64),"unread":1,"last":preview}]})
+        } else {
+            json!({"conversations":[{"with":THEM,"unread":1,"last":preview}]})
+        };
+        h.sync_batches.lock().unwrap().push_back(list.to_string());
+        if named {
+            e.take_thread_list(&client, url).await.unwrap();
+        } else {
+            e.take_chat_list(&client, url).await.unwrap();
+        }
+        assert!(s.message("m1").unwrap().is_none());
+        assert_eq!(s.pending_copies(url, i64::MAX as u64).unwrap().len(), 1);
+        let row = s
+            .chats()
+            .unwrap()
+            .into_iter()
+            .find(|c| c.peer == key)
+            .unwrap();
+        assert_eq!(row.unread, 1);
+        assert_eq!(row.unread_coverage, "incomplete");
+        let row = serde_json::from_value(full).unwrap();
+        e.history_copy(url, &me, &row, 0).unwrap();
+        e.history_copy(url, &me, &row, 0).unwrap();
+        assert_eq!(s.unread(&key).unwrap(), 1);
+        assert_eq!(s.unread_coverage(&key).unwrap(), "exact");
+        assert!(s.owed_deliveries(url).unwrap().is_empty());
+        assert!(h.calls("POST", "/api/receipts").is_empty());
+        assert!(events
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|e| !matches!(e, Event::Incoming { .. })));
+    }
+}

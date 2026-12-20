@@ -133,7 +133,7 @@ fn routes_membership_loaded_main_read_and_digest_conflict() {
     let s = Store::open_in_memory().unwrap();
     setup(&s);
     let (mut m, _) = signed(A);
-    m["to"]=json!(ME);
+    m["to"] = json!(ME);
     let digest = m["content_digest"].clone();
     for h in [A, B] {
         s.set_old_unread(h, THEM, 1, None).unwrap();
@@ -174,4 +174,164 @@ fn routes_membership_loaded_main_read_and_digest_conflict() {
     );
     s.mark_seen(THEM, "later").unwrap();
     assert_eq!(s.unread(THEM).unwrap(), 0);
+}
+
+fn main_store(s: &Store) {
+    setup(s);
+    for h in [A, B] {
+        s.set_old_unread(h, &peer(), 0, None).unwrap();
+    }
+}
+fn main_page(
+    s: &Store,
+    h: &str,
+    n: i64,
+    listed: Option<&str>,
+    ids: &[&str],
+    legacy: &[&str],
+) -> bool {
+    s.set_old_unread(h, THEM, n, listed).unwrap();
+    let mut stage = scan(s, h);
+    let mut page = answer(if h == A { 0 } else { 2 });
+    for k in ["thread", "thread_ref", "after"] {
+        page[k] = Value::Null;
+    }
+    page["legacy_ids"] = json!(legacy);
+    page["routed"] = Value::Array(
+        ids.iter()
+            .map(|id| json!({"id":id,"content_digest":signed(A).0["content_digest"]}))
+            .collect(),
+    );
+    assert_eq!(stage.push(page), Some(true));
+    s.publish_membership(h, ME, "d", &stage).unwrap()
+}
+fn load_one(s: &Store, h: &str) {
+    let mut m = signed(h).0;
+    m["to"] = json!(ME);
+    assert!(s
+        .upsert_synced_at(h, ME, &serde_json::from_value(m).unwrap(), 0)
+        .unwrap());
+}
+fn legacy(s: &Store, h: &str, id: &str, from: &str) {
+    let row=serde_json::from_value(json!({"from":from,"to":ME,"id":id,"body":"test","sent_at":"2026-12-20T00:00:01Z","received_at":"2026-12-20T00:00:01Z"})).unwrap();
+    assert!(s.upsert_synced_at(h, ME, &row, 0).unwrap());
+}
+
+#[test]
+fn routes_membership_withdrawal_preserves_unloaded_sibling() {
+    let s = Store::open_in_memory().unwrap();
+    main_store(&s);
+    load_one(&s, A);
+    legacy(&s, B, "msg_c", THEM);
+    assert!(main_page(
+        &s,
+        A,
+        2,
+        Some("m1"),
+        &["msg_a", "m1"],
+        &["legacy-1"]
+    ));
+    assert!(main_page(&s, B, 1, Some("msg_c"), &["m1"], &["msg_c"]));
+    assert_eq!(s.unread(THEM).unwrap(), 4);
+    s.remove_synced_copy(A, "m1").unwrap();
+    assert_eq!(s.unread(THEM).unwrap(), 4);
+    assert!(main_page(&s, B, 1, Some("msg_c"), &["m1"], &["msg_c"]));
+    assert_eq!(s.unread(THEM).unwrap(), 4);
+    assert!(s.message("m1").unwrap().is_none());
+    assert!(s.message_hubs("m1").unwrap().is_empty());
+    assert!(s.owed_deliveries(B).unwrap().is_empty());
+    s.remove_synced_copy(B, "m1").unwrap();
+    assert_eq!(s.unread(THEM).unwrap(), 3);
+}
+
+#[test]
+fn routes_membership_read_precedes_late_holder_and_restart() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("seen.db");
+    let s = Store::open(&path).unwrap();
+    main_store(&s);
+    assert!(main_page(&s, A, 2, None, &["m1", "msg_y"], &[]));
+    assert!(s.uncount_read_elsewhere(A, THEM, "m1").unwrap());
+    assert!(main_page(&s, A, 1, None, &["msg_y"], &[]));
+    drop(s);
+    let s = Store::open(&path).unwrap();
+    assert!(main_page(&s, B, 1, None, &["m1"], &[]));
+    assert_eq!(s.unread(THEM).unwrap(), 1);
+    assert_eq!(s.unread_coverage(THEM).unwrap(), "exact");
+    assert!(s.owed_deliveries(B).unwrap().is_empty());
+    assert!(s.owed_route_reads(B, false).unwrap().is_empty());
+    let mut m = signed(B).0;
+    m["to"] = json!(ME);
+    assert!(!s
+        .upsert_synced_at(B, ME, &serde_json::from_value(m).unwrap(), 0)
+        .unwrap());
+    assert!(s.message("m1").unwrap().unwrap().seen);
+}
+
+#[test]
+fn routes_membership_detaches_invalid_published_scopes() {
+    for change in 0..4 {
+        let s = Store::open_in_memory().unwrap();
+        setup(&s);
+        publish(&s, A);
+        publish(&s, B);
+        match change {
+            0 => s.set_roster(A, &[]).unwrap(),
+            1 => {
+                s.set_hub_feeds(A, Some(B_ID), false, None).unwrap();
+            }
+            2 => {
+                let health =
+                    serde_json::from_value(json!({"ok":true,"name":"changed","hub_id":A_ID}))
+                        .unwrap();
+                assert!(!s.observe_route_keys(A, &health).unwrap());
+            }
+            _ => {
+                s.put_thread(A,&serde_json::from_value(json!({"with":THEM,"thread":"review","id":"101","state":"open","peer_owner":"b".repeat(64)})).unwrap()).unwrap();
+            }
+        }
+        assert_eq!(
+            s.unread_coverage(&peer()).unwrap(),
+            "incomplete",
+            "case {change}"
+        );
+        assert!(
+            !s.uncount_read_elsewhere(A, &peer(), "msg_b").unwrap(),
+            "case {change}"
+        );
+        assert_eq!(s.unread(&peer()).unwrap(), 2, "case {change}");
+    }
+}
+
+#[test]
+fn routes_membership_other_peer_collision_both_orders() {
+    for first in [true, false] {
+        let s = Store::open_in_memory().unwrap();
+        main_store(&s);
+        let other = "other.aaaaaa";
+        if first {
+            legacy(&s, B, "m1", other);
+        }
+        assert_eq!(main_page(&s, A, 1, None, &["m1"], &[]), !first);
+        if !first {
+            legacy(&s, B, "m1", other);
+        }
+        assert_eq!(s.unread(THEM).unwrap(), 1);
+        assert_eq!(s.unread_coverage(THEM).unwrap(), "incomplete");
+        assert_eq!(s.unread(other).unwrap(), 1);
+    }
+}
+
+#[test]
+fn routes_membership_mixed_with_only_loaded_routed_newest() {
+    let s = Store::open_in_memory().unwrap();
+    main_store(&s);
+    s.set_old_unread(A, THEM, 2, None).unwrap();
+    s.set_old_unread(B, THEM, 0, Some("m1")).unwrap();
+    assert_eq!(s.unread_coverage(THEM).unwrap(), "legacy");
+    load_one(&s, B);
+    assert_eq!(s.unread(THEM).unwrap(), 3);
+    assert_eq!(s.unread_coverage(THEM).unwrap(), "provisional");
+    s.set_old_unread(A, THEM, 0, None).unwrap();
+    assert_eq!(s.unread_coverage(THEM).unwrap(), "exact");
 }
