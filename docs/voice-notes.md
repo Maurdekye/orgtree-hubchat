@@ -27,13 +27,19 @@ A voice note never uses keyboard dictation, sends text or answers a question.
   body. It bypasses text draft cleanup. A local queue failure keeps the
   preview and reuses the message ID and staged file. Normal outbox retry
   applies after queueing. The ordinary attachment cache policy applies
-  once staging starts. No transcription, extra upload or new wire fields.
+  once staging starts. In the native app, discarding after a failed send
+  removes the preview but can leave a staged copy in the pasted-file cache
+  until its sweep after seven days. Discard before Send stages nothing.
+  No transcription, extra upload or new wire fields.
 - Voice filenames select the compact player. Other WebM attachments
   remain video. Incoming files use the usual hcmedia range and size limits,
   browser decoder, offscreen cleanup and Download row. Never autoplay.
 
 ## Platform checks
 
+On macOS Tauri merges src-tauri/Info.plist into the app. The release smoke
+checks the microphone purpose in the DMG and updater app. Check the actual
+permission dialog on a clean macOS profile before release.
 Web requires a secure context and microphone permission for the page itself.
 Android delegates permission to wry, which requests RECORD_AUDIO and
 MODIFY_AUDIO_SETTINGS. Windows uses WebView2 permissions. Linux enables

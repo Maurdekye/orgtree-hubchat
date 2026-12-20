@@ -27,6 +27,18 @@ mkdir -p "$work/tgz"; tar -xzf "$(ls "$out"/*.app.tar.gz)" -C "$work/tgz"
 cmp "$bin" "$work/tgz/Hubchat.app/Contents/MacOS/$exe"
 echo "updater tarball: same binary as the dmg"
 
+# This smoke also builds historical refs. Check both packaged plists when
+# the selected ref includes the voice recorder.
+if [[ -f src/components/VoiceNote.tsx ]]; then
+  key=NSMicrophoneUsageDescription
+  purpose="$(/usr/libexec/PlistBuddy -c "Print :$key" src-tauri/Info.plist)"
+  [[ -n "$purpose" ]]
+  for bundle in "$app" "$work/tgz/Hubchat.app"; do
+    [[ "$(/usr/libexec/PlistBuddy -c "Print :$key" "$bundle/Contents/Info.plist")" == "$purpose" ]]
+  done
+  echo "microphone purpose matches the source in both bundles"
+fi
+
 run_slice() {
   local arch="$1" log="$work/run-$1.log" alive=1
   echo "== launch ($arch)"

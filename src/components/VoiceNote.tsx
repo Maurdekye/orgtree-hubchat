@@ -112,8 +112,16 @@ export function VoiceNote({ peer, of, disabled, limit, queued }: Props) {
       if (e.repeat || e.isComposing || !root.current?.getClientRects().length ||
           document.querySelector(".modal, .dialog, [role=menu]")) return;
       if (e.key === "Escape" && phase !== "idle" && phase !== "sending") reset();
-      else if (e.altKey && e.code === "KeyR" && phase === "idle" && !disabled) begin();
-      else return;
+      else if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.getModifierState("AltGraph")
+        && e.code === "KeyR" && phase === "idle" && !disabled && !e.defaultPrevented) {
+        // Only the chat background, this voice control or its message box.
+        // A search field, inline editor or other composer owns its own keys.
+        const target = e.composedPath()[0];
+        const box = root.current.closest(".comp-row")?.querySelector(".comp-box textarea");
+        if (target !== document.body && target !== document.documentElement && target !== box
+          && !(target instanceof Node && root.current.contains(target))) return;
+        begin();
+      } else return;
       e.preventDefault(); e.stopImmediatePropagation();
     };
     document.addEventListener("visibilitychange", hidden);
