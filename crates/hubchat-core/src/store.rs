@@ -481,6 +481,8 @@ END;
     include_str!("route_continuity.sql"),
     // 41: authenticated lazy unread membership.
     include_str!("membership.sql"),
+    // 42: distinguish logical reads, active snapshots and deferred previews.
+    include_str!("membership_lifetime.sql"),
 
 ];
 
@@ -895,6 +897,7 @@ impl Store {
                     store_pictures::roster_owner(&tx,hub,e)?;
                 }
             }
+            store_membership::check_roster(&tx,hub)?;
             tx.commit()
         })
     }
@@ -1419,10 +1422,10 @@ impl Store {
                 "UPDATE messages SET seen=1, read_at=COALESCE(read_at, ?) WHERE peer=? AND outgoing=0 AND seen=0",
                 [now, peer],
             )?;
-            tx.execute("UPDATE unread_members SET cleared=1 WHERE peer=?",[peer])?;
+            tx.execute("UPDATE unread_members SET cleared=1 WHERE peer=? AND cleared=0",[peer])?;
             // what the hubs' chat lists counted but isn't loaded: seen too
             let cleared_old = tx.execute(
-                "UPDATE history_marks SET old_unread=0 WHERE peer=? AND old_unread<>0",
+                "UPDATE history_marks SET old_unread=0,member_preview=NULL WHERE peer=? AND (old_unread<>0 OR member_preview IS NOT NULL)",
                 [peer],
             )? > 0;
             store_read_sync::forget_uncounted(&tx, None, Some(peer))?;
@@ -1523,7 +1526,7 @@ impl Store {
             // threads, feeds or queued posts for the next one (lead m9cb2bf25144f)
             let tx = c.transaction()?;
             tx.execute_batch(
-                "DELETE FROM routed_mail; DELETE FROM route_removed; DELETE FROM route_retired;
+                "DELETE FROM membership_reads; DELETE FROM routed_mail; DELETE FROM route_removed; DELETE FROM route_retired;
                  DELETE FROM route_endpoints; DELETE FROM route_keys; DELETE FROM route_trust; DELETE FROM route_cursors;
                  DELETE FROM pending_reactions; DELETE FROM message_reaction_hubs; DELETE FROM message_reactions;
                  DELETE FROM attachments; DELETE FROM messages; DELETE FROM roster; DELETE FROM hubs;
@@ -1783,7 +1786,7 @@ impl Store {
             Ok(UpsertOutcome {
                 accepted:true,
                 deferred_live:prior.map(|p|(p.notify,p.quiet)),
-                fresh_unread: fresh && !outgoing && !m.read_by_reader(),
+                fresh_unread: fresh && !outgoing && !already_seen && !m.read_by_reader(),
                 hub_added_to_existing: !fresh && hub_added,
                 peer: final_peer,
             })
@@ -1867,8 +1870,8 @@ impl Store {
                 let rows = st.query_map([peer], |r| r.get(0))?;
                 rows.collect::<rusqlite::Result<_>>()?
             };
-            tx.execute("UPDATE history_marks SET old_unread=0 WHERE peer=?", [peer])?;
-            tx.execute("UPDATE unread_members SET cleared=1 WHERE peer=?", [peer])?;
+            tx.execute("UPDATE history_marks SET old_unread=0,member_preview=NULL WHERE peer=?", [peer])?;
+            tx.execute("UPDATE unread_members SET cleared=1 WHERE peer=? AND cleared=0", [peer])?;
             tx.execute("UPDATE routed_mail SET hidden=1 WHERE id IN (SELECT id FROM messages WHERE peer=?)", [peer])?;
             owe(&tx, hubs, "SELECT id FROM messages WHERE peer=?2 AND NOT EXISTS
                 (SELECT 1 FROM routed_mail r WHERE r.id=messages.id)", peer, now)?;
@@ -1971,11 +1974,20 @@ impl Store {
     /// A hub's chat list says `n` of the chat's messages, not loaded here,
     /// are unread; `listed_id` is its newest message, stored with the list.
     pub fn set_old_unread(&self, hub: &str, peer: &str, n: i64, listed_id: Option<&str>) -> Result<()> {
+        self.set_list_unread(hub, peer, n, listed_id, None)
+    }
+
+    pub(crate) fn set_list_unread(&self, hub: &str, peer: &str, n: i64, listed_id: Option<&str>, preview: Option<&str>) -> Result<()> {
         self.with(|c| {
+            // Promotion can win between list ingestion and this statement.
+            // Keep a separate estimate only while this exact preview waits.
             c.execute(
-                "INSERT INTO history_marks(hub, peer, old_unread, listed_id) VALUES(?,?,?,?)
-                 ON CONFLICT(hub, peer) DO UPDATE SET old_unread=excluded.old_unread, listed_id=excluded.listed_id, member_due=0",
-                params![hub, peer, n.max(0), listed_id],
+                "INSERT INTO history_marks(hub, peer, old_unread, listed_id,member_preview)
+                 VALUES(?1,?2,?3,?4,(SELECT digest FROM route_pending WHERE hub=?1 AND id=?4 AND digest=?5))
+                 ON CONFLICT(hub, peer) DO UPDATE SET old_unread=excluded.old_unread, listed_id=excluded.listed_id,
+                 member_preview=excluded.member_preview,member_due=0,
+                 member_status=CASE WHEN member_scope IS NOT NULL THEN 'incomplete' ELSE NULL END",
+                params![hub, peer, n.max(0), listed_id,preview],
             )?;
             // a new count: what was taken off the old one counts again
             store_read_sync::forget_uncounted(c, Some(hub), Some(peer)).map(|_| ())
@@ -2075,6 +2087,7 @@ impl Store {
                     store_pictures::roster_owner(&tx,hub,e)?;
                 }
             }
+            store_membership::check_roster(&tx,hub)?;
             tx.commit()
         })
     }
@@ -2088,6 +2101,7 @@ impl Store {
                     params![hub, a],
                 )?;
             }
+            store_membership::check_roster(&tx,hub)?;
             tx.commit()
         })
     }

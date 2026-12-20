@@ -59,7 +59,7 @@ impl Store {
         self.with(|c| {
             let tx = c.transaction()?;
             let mark: Option<(i64, Option<String>)> = tx
-                .query_row("SELECT old_unread, listed_id FROM history_marks WHERE hub=? AND peer=?", [hub, peer], |r| {
+                .query_row("SELECT old_unread, listed_id FROM history_marks WHERE hub=? AND peer=? AND member_status IS NOT 'detached' ", [hub, peer], |r| {
                     Ok((r.get(0)?, r.get(1)?))
                 })
                 .optional()?;

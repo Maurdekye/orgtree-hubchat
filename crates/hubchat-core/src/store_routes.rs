@@ -379,6 +379,12 @@ pub(super) fn admit(
         c.execute("UPDATE routed_mail SET read_kind=coalesce(read_kind,?),read_time=coalesce(read_time,?) WHERE id=?",
             params![if m.seen_at.is_some(){"seen"}else{"read"},m.seen_at.as_ref().or(m.read_at.as_ref()),e.id])?;
     }
+    // A read learned before custody is local suppression only. It
+    // confers no receipt authority and must not set routed_mail.read_kind.
+    let seen = seen || (e.to == me && c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM membership_reads WHERE id=? AND identity_key=? AND digest=?)",
+        params![e.id,serde_json::json!([me,to,from,m.chat_key(me),m.thread.as_ref().map(|_| &thread_of)]).to_string(),digest],
+        |r|r.get::<_,bool>(0))?);
     Ok(Admission::Copy {
         anchor,
         replay,

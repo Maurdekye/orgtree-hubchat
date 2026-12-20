@@ -85,6 +85,55 @@ async fn routes_membership_counts_one_union_without_custody_or_receipts() {
         .unwrap()
         .iter()
         .all(|ev| !matches!(ev, Event::Incoming { .. })));
+    // Reconnect before the 120-second timer, lose the feature without
+    // a reset, then recover on the same cursor. No metadata-only receipt.
+    let url = &a.url;
+    let client = HubClient::new(HubAddress::parse(url).unwrap());
+    let pk = signed(A).1;
+    let k = json!({"public_key":pk,"version":"1"});
+    let cursor = &fixture["pages"][0]["request"]["sync_cursor"];
+    for (enabled, calls, total) in [(true, 4, 4), (false, 4, 2), (true, 6, 4)] {
+        let mut features = vec!["sync", "threads"];
+        if enabled {
+            features.push("unread_membership_v1");
+        }
+        let health = serde_json::from_value(json!({"ok":true,"name":"fake","hub_id":A_ID,
+            "route_key":k,"route_keys":[k],"features":features}))
+        .unwrap();
+        {
+            let mut batches = a.sync_batches.lock().unwrap();
+            batches.push_back(
+                json!({"name":"fake","cursor":cursor,"changes":[],"more":false}).to_string(),
+            );
+            if enabled {
+                for i in 0..2 {
+                    let mut answer = fixture["pages"][i]["answer"].clone();
+                    answer["slug"] = json!(me);
+                    batches.push_back(answer.to_string());
+                }
+            }
+            batches.push_back("null".into());
+        }
+        let _ = tokio::time::timeout(
+            Duration::from_secs(5),
+            e.sync_session(
+                &client,
+                url,
+                &CancelFlag::default(),
+                &Profile::default(),
+                &health,
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(a.calls("POST", "/api/unread-membership").len(), calls);
+        assert_eq!(s.unread(&key).unwrap(), total);
+        if !enabled {
+            assert_eq!(s.unread_coverage(&key).unwrap(), "incomplete");
+            assert!(!s.uncount_read_elsewhere(url, &key, "msg_b").unwrap());
+        }
+        assert!(a.calls("POST", "/api/receipts").is_empty());
+    }
     s.mark_seen(&key, "now").unwrap();
     assert_eq!(s.unread(&key).unwrap(), 0);
     assert_eq!(s.taskbar_counts().unwrap().0, 0);

@@ -564,7 +564,8 @@ impl Engine {
                     }
                 }
                 let listed_unread = row.last.as_ref().is_some_and(|m| listed.is_some() && m.env.from != me && !m.read_by_reader());
-                self.store.set_old_unread(url, &key, row.unread - i64::from(listed_unread), listed.as_deref())?;
+                self.store.set_list_unread(url, &key, row.unread - i64::from(listed_unread), listed.as_deref(),
+                    row.last.as_ref().filter(|_| listed_unread).and_then(|m| m.content_digest.as_deref()))?;
                 self.host.event(Event::Chat { peer: key });
             }
             match next {

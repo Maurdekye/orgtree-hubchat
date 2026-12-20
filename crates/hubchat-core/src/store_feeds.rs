@@ -308,6 +308,9 @@ impl Store {
                 Some(v) => tx.execute("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [k, v]).map(|_| ()),
                 None => tx.execute("DELETE FROM meta WHERE key=?", [k]).map(|_| ()),
             };
+            if before.0 != after.0 {
+                super::store_membership::detach(&tx, url)?;
+            }
             put(hub_id_key(url), hub_id.map(str::to_owned))?;
             put(hub_feeds_key(url), feeds.then(|| "yes".to_owned()))?;
             put(hub_max_feed_history_key(url), max_feed_history.map(|m| m.to_string()))?;

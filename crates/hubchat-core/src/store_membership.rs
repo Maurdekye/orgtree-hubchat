@@ -140,7 +140,40 @@ fn scope(c: &Connection, hub: &str, me: &str, peer: &str) -> Sql<Option<(Value, 
     )))
 }
 
+pub(super) fn detach(c: &Connection, hub: &str) -> Sql<()> {
+    c.execute("UPDATE history_marks SET member_status='detached',member_ticket=NULL
+        WHERE hub=? AND (member_scope IS NOT NULL OR member_ticket IS NOT NULL OR member_preview IS NOT NULL)",[hub])?;
+    Ok(())
+}
+
+// Called in the roster write transaction, after the complete replacement,
+// never in the temporary gap between deleting and reinserting identical rows.
+pub(super) fn check_roster(c: &Connection, hub: &str) -> Sql<()> {
+    c.execute("UPDATE history_marks SET member_status='detached'
+        WHERE hub=? AND member_scope IS NOT NULL AND (
+        NOT EXISTS(SELECT 1 FROM roster r JOIN meta m ON m.key='picture.peer.'||r.hub||char(10)||r.address
+            WHERE r.hub=history_marks.hub AND r.address=json_extract(json_extract(member_scope,'$.identity'),'$[0]')
+            AND m.value=json_extract(json_extract(member_scope,'$.identity'),'$[1]'))
+        OR NOT EXISTS(SELECT 1 FROM roster r JOIN meta m ON m.key='picture.peer.'||r.hub||char(10)||r.address
+            WHERE r.hub=history_marks.hub AND r.address=substr(history_marks.peer,1,instr(history_marks.peer||'/','/')-1)
+            AND m.value=json_extract(json_extract(member_scope,'$.identity'),'$[2]')))",[hub])?;
+    Ok(())
+}
+
 impl Store {
+    pub(crate) fn membership_session(&self, hub: &str, enabled: bool) -> Result<()> {
+        self.with(|c| {
+            if !enabled {
+                return detach(c, hub);
+            }
+            c.execute(
+                "UPDATE history_marks SET member_ticket=NULL,member_due=0 WHERE hub=?",
+                [hub],
+            )?;
+            Ok(())
+        })
+    }
+
     pub(crate) fn begin_membership(
         &self,
         hub: &str,
@@ -153,7 +186,7 @@ impl Store {
             let peer: Option<String> = tx
                 .query_row(
                     "SELECT peer FROM history_marks
-                WHERE hub=? AND old_unread>0 AND member_due<=? ORDER BY member_due,peer LIMIT 1",
+                WHERE hub=? AND (old_unread>0 OR member_preview IS NOT NULL) AND member_due<=? ORDER BY member_due,peer LIMIT 1",
                     params![hub, now],
                     |r| r.get(0),
                 )
@@ -161,7 +194,7 @@ impl Store {
             let Some(peer) = peer else { return Ok(None) };
             let ticket = uuid::Uuid::new_v4().to_string();
             tx.execute(
-                "UPDATE history_marks SET member_ticket=?,member_due=?,member_status='incomplete'
+                "UPDATE history_marks SET member_ticket=?,member_due=?,member_status=CASE WHEN member_status='detached' THEN 'detached' ELSE 'incomplete' END
                 WHERE hub=? AND peer=?",
                 params![ticket, now + 120_000, hub, peer],
             )?;
@@ -171,12 +204,15 @@ impl Store {
             let previous: Option<String> = tx.query_row(
                 "SELECT member_scope FROM history_marks WHERE hub=? AND peer=?",
                 [hub,&peer], |r|r.get(0))?;
+            if previous.is_some() && binding.is_none() {
+                tx.execute("UPDATE history_marks SET member_status='detached' WHERE hub=? AND peer=?",[hub,&peer])?;
+            }
             if let (Some(raw),Some((scope,identity)))=(previous,binding.as_ref()) {
                 let old:Value=serde_json::from_str(&raw).unwrap_or_default();
                 if old["identity"]!=*identity || old["hub_id"]!=scope["hub_id"]
                     || old["thread_ref"]!=scope["thread_ref"] {
-                    tx.execute("DELETE FROM unread_members WHERE hub=? AND peer=?",[hub,&peer])?;
-                    tx.execute("UPDATE history_marks SET member_scope=NULL,member_water=NULL WHERE hub=? AND peer=?",[hub,&peer])?;
+                    tx.execute("UPDATE history_marks SET member_status='detached' WHERE hub=? AND peer=?",[hub,&peer])?;
+                    tx.execute("UPDATE history_marks SET member_ticket=?,member_due=? WHERE hub=? AND peer=?",params![ticket,now+120_000,hub,peer])?;
                 }
             }
             tx.commit()?;
@@ -225,7 +261,8 @@ impl Store {
                     // digest to an ordinary legacy contribution.
                     let conflict:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM unread_members
                         WHERE id=?2 AND (peer<>?1 OR digest IS NULL OR digest<>?3 OR identity_key<>?4))
-                        OR EXISTS(SELECT 1 FROM routed_mail WHERE id=?2 AND (digest<>?3 OR sender<>?5 OR recipient<>?6))
+                        OR EXISTS(SELECT 1 FROM routed_mail WHERE id=?2 AND (digest<>?3 OR sender<>?5 OR recipient<>?6
+                            OR thread_of<>coalesce(json_extract(?4,'$[4]'),'')))
                         OR EXISTS(SELECT 1 FROM messages WHERE id=?2 AND NOT EXISTS(SELECT 1 FROM routed_mail WHERE id=?2))",
                         params![peer,id,d,scan.identity,crate::chat::contact(peer),me],|r|r.get(0))?;
                     if conflict {return Ok(false)}
@@ -261,13 +298,17 @@ impl Store {
 
     pub fn unread_coverage(&self, peer: &str) -> Result<String> {
         self.with(|c|c.query_row("SELECT CASE WHEN count(*)=0 THEN 'exact'
-            WHEN max(member_status='incomplete') THEN 'incomplete'
+            WHEN max(member_preview IS NOT NULL OR member_status IN ('incomplete','detached')) THEN 'incomplete'
+            WHEN count(member_scope)=0 AND EXISTS(
+               SELECT 1 FROM messages l JOIN routed_mail r USING(id) JOIN message_hubs h USING(id)
+               JOIN history_marks m ON m.peer=l.peer AND m.hub<>h.hub AND m.old_unread>0
+               WHERE l.peer=?1 AND l.outgoing=0 AND l.seen=0) THEN 'provisional'
             WHEN count(member_scope)=0 THEN 'legacy'
             WHEN count(*)=1 AND (SELECT count(*) FROM hubs)=1 THEN 'exact'
             WHEN count(member_scope)<count(*) OR EXISTS(SELECT 1 FROM unread_members u JOIN history_marks h USING(hub,peer)
               WHERE u.peer=?1 AND u.digest IS NULL AND h.old_unread>0 AND u.cleared=0 AND NOT EXISTS(
               SELECT 1 FROM message_hubs x WHERE x.id=u.id AND x.hub=u.hub)) THEN 'provisional'
-            ELSE 'exact' END FROM history_marks WHERE peer=?1 AND old_unread>0",[peer],|r|r.get(0)))
+            ELSE 'exact' END FROM history_marks WHERE peer=?1 AND (old_unread>0 OR member_preview IS NOT NULL)",[peer],|r|r.get(0)))
     }
 }
 

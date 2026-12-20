@@ -1925,7 +1925,9 @@ impl Engine {
         health: &crate::hub::Health,
     ) -> Result<SessionEnd> {
         let features = &health.features;
-        let route_uuid = if self.store.observe_route_keys(url,health)? && health.supports("route_facts_v1") {
+        let verified = self.store.observe_route_keys(url,health)?;
+        self.store.membership_session(url,verified && health.supports("unread_membership_v1"))?;
+        let route_uuid = if verified && health.supports("route_facts_v1") {
             health.hub_id.as_deref()
         } else { None };
         let mut route_more = false;
@@ -2396,7 +2398,7 @@ impl Engine {
                 if self.store.meta(&chats_key(url))?.is_some() {
                     self.take_chat_list(client, url).await?;
                 }
-                if health.supports("unread_membership_v1") {
+                if verified && health.supports("unread_membership_v1") {
                     self.refresh_membership(client, url, &device_id).await;
                 }
                 if !caught_up {
@@ -2486,11 +2488,12 @@ impl Engine {
                 .last
                 .as_ref()
                 .is_some_and(|m| listed.is_some() && m.env.from != me && !m.read_by_reader());
-            self.store.set_old_unread(
+            self.store.set_list_unread(
                 url,
                 &c.with,
                 c.unread - i64::from(listed_unread),
                 listed,
+                c.last.as_ref().filter(|_| listed_unread).and_then(|m| m.content_digest.as_deref()),
             )?;
             if let Some(peer) = holder_filled {
                 self.host.event(Event::ChatFilled { peer });
