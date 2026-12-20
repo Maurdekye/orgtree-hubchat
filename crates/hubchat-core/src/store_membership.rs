@@ -170,7 +170,7 @@ pub(super) fn see_previews(c: &Connection, peer: &str) -> Sql<()> {
         SELECT listed_id,json_extract(preview_scope,'$.identity'),member_preview
         FROM history_marks WHERE peer=? AND member_preview IS NOT NULL AND preview_scope IS NOT NULL",[peer])?;
     c.execute("UPDATE route_pending SET preview_seen=1 WHERE (hub,id,digest) IN
-        (SELECT hub,listed_id,member_preview FROM history_marks WHERE peer=? AND member_preview IS NOT NULL AND preview_scope IS NULL)",[peer])?;
+        (SELECT hub,listed_id,member_preview FROM history_marks WHERE peer=? AND member_preview IS NOT NULL)",[peer])?;
     Ok(())
 }
 
@@ -314,6 +314,27 @@ impl Store {
                     legacy=true;
                     if tx.query_row("SELECT EXISTS(SELECT 1 FROM routed_mail WHERE id=?1) OR EXISTS(
                         SELECT 1 FROM unread_members WHERE id=?1 AND digest IS NOT NULL)",[id],|r|r.get::<_,bool>(0))? {return Ok(false)}
+                }
+            }
+            // Refresh an estimate's original evidence after a late pin or
+            // roster. Omission at this watermark removes only that estimate.
+            // It is neither a read nor proof that anyone else withdrew it.
+            let preview:Option<(String,String)>=tx.query_row(
+                "SELECT listed_id,member_preview FROM history_marks
+                 WHERE hub=? AND peer=? AND member_preview IS NOT NULL",
+                [hub,peer], |r|Ok((r.get(0)?,r.get(1)?))).optional()?;
+            if let Some((id,digest))=preview {
+                match scan.rows.get(&id) {
+                    Some(Some(d)) if d==&digest => {
+                        let binding=store_routes::preview_scope(&tx,hub,peer,&id,&digest)?;
+                        tx.execute("UPDATE history_marks SET preview_scope=? WHERE hub=? AND peer=?",
+                            params![binding,hub,peer])?;
+                    }
+                    Some(_) => return Ok(false), // the same ID with contradictory evidence
+                    None => {
+                        tx.execute("UPDATE history_marks SET member_preview=NULL WHERE hub=? AND peer=?",
+                            [hub,peer])?;
+                    }
                 }
             }
             let mut cleared = HashSet::new();

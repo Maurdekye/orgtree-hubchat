@@ -659,3 +659,17 @@ fn routes_preview_snapshot_seen_unscoped_merges_into_existing_unseen() {
         no_authority(&s, h);
     }
 }
+
+#[test]
+fn routes_preview_snapshot_preproof_read_with_another_older_unread() {
+    let s = Store::open_in_memory().unwrap();
+    main_store(&s);
+    s.set_roster(A, &[]).unwrap();
+    list_preview(&s, A);
+    s.mark_seen(THEM, "now").unwrap();
+    s.clear_history_marks(A).unwrap();
+    restore_roster(&s, A);
+    assert!(main_page(&s, A, 1, Some("m1"), &["msg_a", "m1"], &[]));
+    assert_eq!(s.unread(THEM).unwrap(), 1);
+    no_authority(&s, A);
+}

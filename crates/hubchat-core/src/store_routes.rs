@@ -217,7 +217,7 @@ pub(super) fn preview_scope(
     c: &Connection, hub: &str, peer: &str, id: &str, digest: &str,
 ) -> Sql<Option<String>> {
     let raw: Option<(String,String,Option<String>)> = c.query_row(
-        "SELECT envelope,uuid,thread_of FROM route_pending WHERE hub=? AND id=? AND digest=?",
+        "SELECT envelope,uuid,thread_of FROM route_pending WHERE hub=? AND id=? AND digest=? AND preview_seen=0",
         params![hub,id,digest], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
     let Some((raw, recorded, original))=raw else {return Ok(None)};
     let Ok(m) = serde_json::from_str::<SyncedMessage>(&raw) else {return Ok(None)};

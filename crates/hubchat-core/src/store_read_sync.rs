@@ -76,6 +76,13 @@ impl Store {
                 if let Some(identity) = identity {
                     tx.execute("INSERT OR IGNORE INTO membership_reads VALUES(?,?,?)",
                         params![id,identity,m.content_digest])?;
+                    // Retain the local suppression on every matching
+                    // pending envelope, even across a full list reset.
+                    tx.execute("UPDATE route_pending SET preview_seen=1 WHERE (hub,id,digest) IN
+                        (SELECT hub,listed_id,member_preview FROM history_marks
+                        WHERE peer=? AND listed_id=? AND member_preview=?
+                          AND json_extract(preview_scope,'$.identity')=?)",
+                        params![peer,id,m.content_digest,identity])?;
                     tx.execute("UPDATE history_marks SET member_preview=NULL,member_ticket=NULL
                         WHERE peer=? AND listed_id=? AND member_preview=?
                           AND json_extract(preview_scope,'$.identity')=?",

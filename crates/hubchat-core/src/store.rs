@@ -485,6 +485,8 @@ END;
     include_str!("membership_lifetime.sql"),
     // 43: bind pending list estimates independently of snapshot authority.
     include_str!("membership_preview.sql"),
+    // 44: only one projection per holder after a completed snapshot.
+    include_str!("membership_snapshot.sql"),
 
 ];
 
@@ -1754,7 +1756,7 @@ impl Store {
                             m.read_at,
                             state,
                             state,
-                            !outgoing && m.read_by_reader(),
+                            !outgoing && (already_seen || m.read_by_reader()),
                             env.id
                         ],
                     )?;
@@ -2503,7 +2505,7 @@ fn migrate(con: &mut Connection) -> rusqlite::Result<()> {
     for (i, sql) in MIGRATIONS.iter().enumerate().skip(have) {
         let tx = con.transaction()?;
         tx.execute_batch(sql)?;
-        if i+1 == 43 {
+        if matches!(i+1, 43 | 44) {
             store_membership::restore_preview_scopes(&tx)?;
         }
         tx.pragma_update(None, "user_version", i + 1)?;
