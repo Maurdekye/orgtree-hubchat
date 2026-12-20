@@ -863,6 +863,11 @@ export const mockApi: Api = {
     }
     return first ?? { result: "invalid", error: "the link names no hub" };
   },
+  routeVerification: async () => ({ status: "inactive" as const, confirmed_ms: null }),
+  beginComparison: async () => { throw new Error("Verification unavailable"); },
+  comparisonChoices: async () => { throw new Error("Verification unavailable"); },
+  confirmComparison: async () => { throw new Error("Verification unavailable"); },
+  cancelComparison: async () => {},
   addHub: async (input) => {
     const url = normHub(input);
     if (!url) throw "not a hub address";

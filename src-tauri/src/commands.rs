@@ -629,6 +629,34 @@ pub(crate) fn discovery_context(origin: Option<hubchat_core::link::Reception>) -
 }
 
 #[tauri::command]
+pub fn hc_route_verification(url: String) -> R<hubchat_core::engine::Verification> {
+    core::get()?.engine()?.route_verification(&url).map_err(s)
+}
+
+#[tauri::command]
+pub fn hc_begin_comparison(url: String) -> R<String> {
+    core::get()?.engine()?.begin_comparison(&url).map_err(s)
+}
+
+#[tauri::command]
+pub async fn hc_comparison_choices(challenge: String) -> R<Vec<hubchat_core::store::Comparison>> {
+    let engine = core::get()?.engine()?;
+    on_core(async move { engine.comparison_choices(&challenge).await.map_err(s) }).await
+}
+
+#[tauri::command]
+pub async fn hc_confirm_comparison(challenge: String, choice: hubchat_core::store::Comparison) -> R<()> {
+    let engine = core::get()?.engine()?;
+    on_core(async move { engine.confirm_comparison(&challenge, choice).await.map_err(s) }).await
+}
+
+#[tauri::command]
+pub fn hc_cancel_comparison(challenge: String) -> R<()> {
+    core::get()?.engine()?.cancel_comparison(&challenge);
+    Ok(())
+}
+
+#[tauri::command]
 pub fn hc_add_hub(input: String) -> R<String> {
     let c = core::get()?;
     let e = c.engine()?;

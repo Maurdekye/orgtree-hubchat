@@ -915,6 +915,20 @@ impl Shell {
                 self.set_hub_token_local(&res.url, Some(token))?;
                 out(res)
             }
+            "hc_route_verification" => out(self.engine()?.route_verification(&arg::<String>(args, "url")?).map_err(s)?),
+            "hc_begin_comparison" => {
+                let url: String = arg(args, "url")?;
+                if !page_can_reach(&url) {
+                    return Err(NEEDS_HTTPS.into());
+                }
+                out(self.engine()?.begin_comparison(&url).map_err(s)?)
+            }
+            "hc_comparison_choices" => out(self.engine()?.comparison_choices(&arg::<String>(args, "challenge")?).await.map_err(s)?),
+            "hc_confirm_comparison" => unit(self.engine()?.confirm_comparison(&arg::<String>(args, "challenge")?, arg(args, "choice")?).await),
+            "hc_cancel_comparison" => {
+                self.engine()?.cancel_comparison(&arg::<String>(args, "challenge")?);
+                Ok(Value::Null)
+            }
             "hc_add_hub" => {
                 let input: String = arg(args, "input")?;
                 let url = HubAddress::parse(&input).map_err(s)?.to_string();
