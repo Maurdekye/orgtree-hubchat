@@ -25,6 +25,7 @@ import { ALLOW_TEXT, allowInstalls, checkForUpdate, installUpdate, setAutoChecks
 import { formatCode, LinkDeviceModal, type LinkTab } from "./LinkDevice";
 import { copyWords, downloadWords } from "../lib/recovery";
 import { HubAdder } from "./HubAdder";
+import { HubVerification } from "./HubVerification";
 import { HubHelpLink } from "./HubHelp";
 import { openInviteFileDialog } from "./InviteFileModal";
 import { PictureEditor } from "./PictureEditor";
@@ -404,6 +405,7 @@ function HubRow({ h, now, onToken, onRemove }: { h: HubStatus; now: number; onTo
         <span className="mono">{h.url}</span><br />
         <span className={"hubst " + hubCls(h)}><span className="dot" />{hubStatusText(h, now)}</span>
         <span className="dim" style={{ fontSize: 12 }}> · hub version {hubVersion(h)} · files up to {bytes(h.max_attachment_bytes)} per message{h.secure ? " · Secure" : ""}{h.has_token ? ` · Token ${h.token_hint || "saved"}` : ""}</span>
+        <HubVerification key={JSON.stringify([h.url, h.hub_id, h.state, h.secure, h.has_token])} hub={h} />
       </>}
       right={<div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap", justifyContent: "flex-end" }}>
         <Switch on={h.state !== "disabled"} disabled={busy} onChange={(v) => void toggle(v)} label={"Enable hub " + h.name} />

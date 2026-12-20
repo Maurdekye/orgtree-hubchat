@@ -6,6 +6,7 @@
 // that hub" card) opens the hub help in place.
 import { useEffect, useRef, useState, type DragEvent } from "react";
 import { api, type Probe } from "../api";
+import { SHOW_HUB_VERIFICATION } from "./HubVerification";
 import { Icon } from "../lib/icons";
 import { bytes } from "../lib/format";
 import { useFileDrop } from "../lib/drop";
@@ -466,7 +467,7 @@ export function HubAdder({ onAdded, onPick, existing, autoFocus, onCancel, initi
       {card}
       {platform === "android" ? <div className="pad" style={{ marginBottom: 8, display: "flex", flexDirection: "column", gap: 8 }}>{checkBtn}{importBtn}</div> : null}
       <HubHelp ref={helpRef} open={help} onToggle={setHelp} />
-      <NoteCard icon="privacy"><b>The hub can read your messages.</b> The hub's operator can read messages that pass through it; everyone on a hub is listed in its directory. Only use hubs run by people you trust.</NoteCard>
+      <NoteCard icon="privacy"><b>The hub can read your messages.</b> The hub's operator can read messages that pass through it; everyone on a hub is listed in its directory. Only use hubs run by people you trust.{SHOW_HUB_VERIFICATION && " Participating operators may see which hubs accepted a message, including their UUIDs, public names and acceptance times. Your private labels and saved addresses stay on your device."}</NoteCard>
     </div>
   );
 }
