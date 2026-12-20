@@ -24,7 +24,7 @@ pub const STAND_IN: bool = cfg!(stand_in);
 /// (tools/web-static.mjs; a test here keeps the two equal).
 pub const CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src blob:; connect-src https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
 /// The camera is the page's own (scanning a link's QR code); nothing else.
-pub const PERMISSIONS: &str = "camera=(self), microphone=(), geolocation=()";
+pub const PERMISSIONS: &str = "camera=(self), microphone=(self), geolocation=()";
 
 pub enum Body {
     Fixed(&'static [u8]),
@@ -332,7 +332,7 @@ mod tests {
                 assert_eq!(header(&r, "x-content-type-options"), Some("nosniff"));
                 assert_eq!(header(&r, "referrer-policy"), Some("no-referrer"));
                 assert_eq!(header(&r, "cross-origin-opener-policy"), Some("same-origin"));
-                assert_eq!(header(&r, "permissions-policy"), Some("camera=(self), microphone=(), geolocation=()"));
+                assert_eq!(header(&r, "permissions-policy"), Some("camera=(self), microphone=(self), geolocation=()"));
                 assert_eq!(header(&r, "strict-transport-security"), https.then_some("max-age=31536000"), "only with its own HTTPS");
                 assert_eq!(header(&r, "set-cookie"), None);
                 assert_eq!(header(&r, "access-control-allow-origin"), None);

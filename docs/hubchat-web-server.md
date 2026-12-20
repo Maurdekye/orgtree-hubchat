@@ -354,8 +354,8 @@ Only `GET` and `HEAD`:
 Every answer carries a Content Security Policy (the page may load only its
 own files and call only hubs over https, or on the same machine), `X-Content-Type-Options:
 nosniff`, `Referrer-Policy: no-referrer`, `Cross-Origin-Opener-Policy:
-same-origin` and `Permissions-Policy: camera=(self), microphone=(),
-geolocation=()` (the camera is for scanning a link's QR code); with its own
+same-origin` and `Permissions-Policy: camera=(self), microphone=(self),
+geolocation=()` (the camera scans a link's QR code and voice notes use the microphone); with its own
 HTTPS also `Strict-Transport-Security`. Files under `/assets/` have a hash
 in their name and are kept by browsers for good; everything else is asked
 for again each time (and answered `304` when unchanged). Files are stored
