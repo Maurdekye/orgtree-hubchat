@@ -444,3 +444,14 @@ async fn routes_composed_pair_one_notice_and_one_unread_union() {
         }
     }
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "engine_receiver_pair.rs"]
+mod receiver_pair;
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+#[ignore = "requires the isolated two-hub copy-test parent and private pipes"]
+fn disposable_receiver_pair() {
+    receiver_pair::check();
+}
