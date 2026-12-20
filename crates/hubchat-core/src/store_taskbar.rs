@@ -189,11 +189,14 @@ mod tests {
         let path = dir.path().join("fixture.sqlite3");
         let s = Store {con:std::sync::Mutex::new(legacy_schema_fixture(&path,18)),attach_queries:Default::default()};
         s.add_hub(HUB, "2026-10-19T00:00:00.000Z").unwrap();
-        add(&s, "answered", false, PEER, serde_json::json!({"kind":"question"}));
-        add(&s, "answer", true, PEER, serde_json::json!({"reply_to":"answered"}));
-        // Keep this question after the first card's answer. Reply ordering
-        // normalizes that answer to 1ms after its parent, even on old schemas.
-        add(&s, "pending", false, PEER, serde_json::json!({"kind":"question","received_at":"2026-10-19T00:00:01.000Z"}));
+        // Seed the historical schema with its own columns. The current
+        // ingestion path requires later custody tables, absent in v18.
+        s.with(|c| c.execute_batch(
+            "INSERT INTO messages(id,peer,outgoing,body,kind,reply_to,created_at,state,read_at,seen)
+              VALUES ('answered','pat.4d5e6f',0,'','question',NULL,'2026-10-19T00:00:00.000Z','received','2026-10-19T00:01:00.000Z',1),
+                     ('answer','pat.4d5e6f',1,'',NULL,'answered','2026-10-19T00:00:00.001Z','read','2026-10-19T00:01:00.000Z',1),
+                     ('pending','pat.4d5e6f',0,'','question',NULL,'2026-10-19T00:00:01.000Z','received','2026-10-19T00:01:00.000Z',1);"
+        )).unwrap();
         // Reopen the genuine version18 schema with its retained message data.
         drop(s);
         let s = Store::open(&path).unwrap();
