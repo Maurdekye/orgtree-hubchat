@@ -95,3 +95,70 @@ async fn routes_two_live_syncs_one_notice_two_receipts() {
         );
     }
 }
+
+#[tokio::test]
+async fn routes_poll_collision_ack_only_and_replacement_holds_delete() {
+    let a = FakeHub::start().await;
+    let b = FakeHub::start().await;
+    let (e, events, s) = make_engine(&a.url);
+    page(&e, &a, A, A_ID).await;
+    s.add_hub(&b.url, "t").unwrap();
+    let client = HubClient::new(HubAddress::parse(&b.url).unwrap());
+    let health = serde_json::from_value(json!({"ok":true,"name":"legacy"})).unwrap();
+    for hidden in [false, true] {
+        if hidden {
+            s.forget_message("m1", &[], "t").unwrap();
+        }
+        let poll = json!({"name":"legacy","messages":[
+            {"id":"m1","from":THEM,"to":e.me().address(),"body":"collision","received_at":"t"},
+            {"id":"legacy","from":THEM,"to":e.me().address(),"body":"ok","received_at":"t"}]});
+        b.sync_batches.lock().unwrap().push_back(poll.to_string());
+        let _ = e
+            .mail_session(
+                &client,
+                &b.url,
+                &CancelFlag::default(),
+                &Profile::default(),
+                &health,
+            )
+            .await;
+        let ack = b.calls("POST", "/api/ack");
+        assert_eq!(
+            serde_json::from_str::<Value>(&ack.last().unwrap().1).unwrap()["ids"],
+            json!(["m1", "legacy"])
+        );
+        let sent = b.calls("POST", "/api/receipts");
+        let r = serde_json::from_str::<Value>(&sent.last().unwrap().1).unwrap();
+        assert_eq!(r["receipts"].as_array().unwrap().len(), 1);
+        assert_eq!(r["receipts"][0]["id"], "legacy");
+    }
+    assert_eq!(b.calls("POST", "/api/receipts").len(), 2);
+    assert_eq!(
+        events
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|x| matches!(x, Event::Incoming { .. }))
+            .count(),
+        2
+    );
+    let client = HubClient::new(HubAddress::parse(&a.url).unwrap());
+    assert_eq!(
+        s.delete_instance(&a.url, "m1").unwrap().as_deref(),
+        Some(A_ID)
+    );
+    // A fresh health response without identity holds the obligation.
+    e.send_queued_deletes(&client, &a.url, &["delete".into()], u64::MAX)
+        .await
+        .unwrap();
+    s.set_hub_feeds(&a.url, Some(B_ID), false, None).unwrap();
+    s.queue_deletes(&a.url, &["legacy".into()], "later")
+        .unwrap();
+    e.send_queued_deletes(&client, &a.url, &["delete".into()], u64::MAX)
+        .await
+        .unwrap();
+    assert_eq!(s.pending_deletes(&a.url).unwrap(), ["m1"]);
+    assert_eq!(a.calls("DELETE", "/api/messages/legacy").len(), 1);
+    assert!(a.calls("DELETE", "/api/messages/m1").is_empty());
+}

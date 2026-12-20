@@ -1213,17 +1213,17 @@ impl Store {
     /// Store an incoming message. Returns false for a duplicate (the hub is
     /// at-least-once: a lost ack redelivers).
     pub fn insert_incoming(&self, hub: &str, env: &Envelope, now: &str) -> Result<bool> {
-        Ok(self.insert_incoming_outcome(hub, env, now)?.0)
+        Ok(self.insert_incoming_outcome(hub, env, now)?.is_some_and(|(inserted,_)| inserted))
     }
 
     /// Like `insert_incoming`, also reporting whether an existing message gained a
     /// new hub copy in `message_hubs` (so callers can emit `Event::ChatFilled`).
-    pub(crate) fn insert_incoming_outcome(&self, hub: &str, env: &Envelope, now: &str) -> Result<(bool, bool)> {
+    pub(crate) fn insert_incoming_outcome(&self, hub: &str, env: &Envelope, now: &str) -> Result<Option<(bool, bool)>> {
         let (body, qa) = crate::questions::incoming(&env.body, env.kind.as_deref(), env.reply_to.as_deref(), env.meta.as_ref());
         self.with(|c| {
             let tx = c.transaction()?;
             if tx.query_row("SELECT EXISTS(SELECT 1 FROM routed_mail WHERE id=?)",[&env.id],|r|r.get::<_,bool>(0))? {
-                return Ok((false,false));
+                return Ok(None);
             }
             let n = tx.execute(
                 "INSERT OR IGNORE INTO messages(id, peer, outgoing, hub, body, kind, reply_to, sent_at, received_at, created_at, state, meta)
@@ -1239,7 +1239,7 @@ impl Store {
             }
             let hub_added = held_by(&tx, &env.id, hub)? > 0;
             tx.commit()?;
-            Ok((n > 0, n == 0 && hub_added))
+            Ok(Some((n > 0, n == 0 && hub_added)))
         })
     }
 
@@ -1285,7 +1285,8 @@ impl Store {
                      WHEN ? = 'delivered' AND state NOT IN ('read') THEN 'delivered'
                      WHEN ? = 'fetched' AND state IN ('queued','sending','sent') THEN 'fetched'
                      ELSE state END
-                 WHERE id=? AND outgoing=1",
+                 WHERE id=? AND outgoing=1 AND NOT EXISTS
+                    (SELECT 1 FROM routed_mail r WHERE r.id=messages.id)",
                 params![
                     r.fetched_at,
                     r.delivered_at,

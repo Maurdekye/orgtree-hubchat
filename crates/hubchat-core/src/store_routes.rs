@@ -240,6 +240,21 @@ pub struct RouteEvidence {
 type Ack = (String, &'static str, String, Option<bool>);
 
 impl Store {
+    /// None is ordinary legacy mail. Empty means routed without proof.
+    pub(crate) fn delete_instance(&self, hub: &str, id: &str) -> Result<Option<String>> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT COALESCE(c.uuid,'') FROM routed_mail r
+             LEFT JOIN route_copies c ON c.id=r.id AND c.hub=? AND c.uuid=
+                (SELECT value FROM meta WHERE key='hub.hub_id.' || c.hub)
+             WHERE r.id=?",
+                [hub, id],
+                |r| r.get(0),
+            )
+            .optional()
+        })
+    }
+
     pub fn route_evidence(&self, id: &str) -> Result<Vec<RouteEvidence>> {
         self.with(|c| {
             let mut st = c.prepare(

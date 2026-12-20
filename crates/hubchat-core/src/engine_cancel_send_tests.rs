@@ -124,6 +124,10 @@ impl FakeHub {
                         (200, r#"{"recorded":1}"#.to_string())
                     } else if method == "POST" && path == "/api/push" {
                         (200, r#"{"registered":true}"#.to_string())
+                    } else if method=="POST" && path=="/api/ack" {
+                        (200,r#"{"acked":1}"#.to_string())
+                    } else if method=="POST" && path=="/api/poll" {
+                        (200,sync_batches.lock().unwrap().pop_front().unwrap_or_else(||"null".into()))
                     } else if method == "POST" && path == "/api/sync" {
                         let next = sync_batches.lock().unwrap().pop_front();
                         match next {

@@ -1850,14 +1850,18 @@ impl Engine {
             }
             let t = now();
             let mut ids = Vec::new();
+            let mut delivered = Vec::new();
             for m in &p.messages {
+                // Poll custody stops redelivery even for an isolated collision.
+                // Only accepted legacy envelopes can earn a delivery receipt.
+                ids.push(m.id.clone());
                 // A sealed identity for a device being linked is no chat.
                 if m.body.starts_with(crate::link::LINK_MESSAGE_PREFIX) {
-                    ids.push(m.id.clone());
+                    if !self.store.routed(&m.id)? { delivered.push(m.id.clone()); }
                     continue;
                 }
                 // Persist first, then ack: the hub keeps it until we have it.
-                let (inserted, hub_added_to_existing) = self.store.insert_incoming_outcome(url, m, &t)?;
+                let Some((inserted, hub_added_to_existing)) = self.store.insert_incoming_outcome(url, m, &t)? else { continue; };
                 if inserted {
                     self.note_setup_reply(&m.from, &m.id, &m.body);
                     // markdown syntax is for the chat; a notification gets plain words
@@ -1876,15 +1880,15 @@ impl Engine {
                 self.host.event(Event::Chat {
                     peer: m.from.clone(),
                 });
-                ids.push(m.id.clone());
+                delivered.push(m.id.clone());
             }
             client.ack(&self.me, &ids).await?;
             let rr = self.read_receipts.load(std::sync::atomic::Ordering::Relaxed);
-            let rec: Vec<_> = ids
+            let rec: Vec<_> = delivered
                 .iter()
                 .map(|id| (id.clone(), "delivered", t.clone(), Some(rr)))
                 .collect();
-            client.receipts_with_flags(&self.me, &rec).await?;
+            if !rec.is_empty() { client.receipts_with_flags(&self.me, &rec).await?; }
             self.answered(url, stop);
             if ver_changed {
                 if let Some(fresh) = self.reprobe_health(client, url, stop, health).await? {
@@ -3986,6 +3990,19 @@ impl Engine {
                 return Ok(());
             }
             for id in batch {
+                // route_copies is independent of the visible row. Neither a
+                // new instance at the same URL nor missing health evidence
+                // can inherit a routed delete.
+                if let Some(expected) = self.store.delete_instance(url,&id)? {
+                    let same = capable && !expected.is_empty()
+                        && client.healthz().await.is_ok_and(|h| h.ok && h.supports("delete")
+                            && h.hub_id.as_deref()==Some(expected.as_str()));
+                    if !same {
+                        self.store.delete_later(url,&id,unix_ms())?;
+                        tried.insert(id);
+                        continue;
+                    }
+                }
                 let r = if capable {
                     client.delete_message(&self.me, &id).await.map(|_| ())
                 } else {
