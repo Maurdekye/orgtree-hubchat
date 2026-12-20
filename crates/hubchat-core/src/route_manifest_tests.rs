@@ -186,3 +186,64 @@ fn routes_enrollment_precedes_keyed_delivery_and_owner_change_fences_reset() {
     assert!(s.signed_acceptances("m1").unwrap().is_empty());
     assert!(s.route_page(A, A_ID, ME, "device").unwrap().is_none());
 }
+
+// Mail hub 98f1d28, copy_acceptance::named_copy_survives_reopen_with_its_original_fact_and_local_reference.
+// Synthetic peers and local key. The fixture digest comes from the canonical
+// JSON array independent of the Rust projection under test.
+#[test]
+fn routes_named_server_envelope_projects_only_the_opaque_digest_slot() {
+    let pair = Ed25519KeyPair::from_seed_unchecked(&[14; 32]).unwrap();
+    let pk = URL_SAFE_NO_PAD.encode(pair.public_key().as_ref());
+    let mut packet: Value =
+        serde_json::from_str(include_str!("../tests/named-envelope-v1.json")).unwrap();
+    let f = &mut packet["route_facts"]["facts"][0];
+    let bytes = orgtree_mailhub_routing::wire::canonical(&json!([
+        "mailhub/fact/v1",
+        f["hub_id"],
+        f["name"],
+        f["id"],
+        f["from_owner"],
+        f["to_owner"],
+        f["content_digest"],
+        f["accepted_at"],
+        f["key_version"]
+    ]))
+    .unwrap();
+    f["signature"] = json!(URL_SAFE_NO_PAD.encode(pair.sign(&bytes).as_ref()));
+    for (field, value, ok) in [
+        ("thread_id", json!("other"), false),
+        ("thread_id", json!("Topic"), false),
+        ("thread_ref", json!("2"), false),
+        ("thread", json!("other"), false),
+        ("conversation", json!("thread:other"), false),
+        ("thread_id", Value::Null, true),
+        ("thread_id", json!("topic"), true),
+    ] {
+        let s = Store::open_in_memory().unwrap();
+        setup(&s);
+        let thread = serde_json::from_value(json!({"with":THEM,"thread":"topic","id":"1",
+            "state":"open","peer_owner":"b".repeat(64)}))
+        .unwrap();
+        s.put_thread(A, &thread).unwrap();
+        assert!(s.pin_route_key(A, A_ID, "1", &pk).unwrap());
+        let mut m = packet.clone();
+        m[field] = value;
+        assert_eq!(admit(&s, A, m.clone()), ok, "{field} = {}", m[field]);
+        assert_eq!(
+            s.signed_acceptances("named").unwrap().len(),
+            usize::from(ok)
+        );
+        assert_eq!(s.unread(&format!("{THEM}/topic")).unwrap(), u64::from(ok));
+        assert_eq!(s.unread(THEM).unwrap(), 0);
+    }
+}
+
+#[test]
+fn routes_main_opaque_id_is_still_hashed() {
+    let s = Store::open_in_memory().unwrap();
+    setup(&s);
+    let mut m = copy(A);
+    m["thread_id"] = json!("topic");
+    assert!(!admit(&s, A, m));
+    assert!(admit(&s, A, copy(A)));
+}

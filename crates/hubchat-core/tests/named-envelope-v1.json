@@ -1,0 +1,31 @@
+{
+  "id": "named",
+  "from": "sender.bbbbbb",
+  "to": "me.aaaaaa",
+  "body": "clip",
+  "kind": null,
+  "thread_id": "topic",
+  "thread": "topic",
+  "thread_ref": "1",
+  "sent_at": "2026-12-20T10:26:00.000Z",
+  "received_at": "2026-12-20T10:26:01.000Z",
+  "attachments": [],
+  "conversation": "thread:topic",
+  "content_digest": "99322377fa4f6921f3de9fde7beec67d9ed2ea14d7ea3d26b9a3276664d8a213",
+  "route_facts": {
+    "generation": "1",
+    "settled": true,
+    "facts": [
+      {
+        "hub_id": "95ab826a-1406-46a2-b5be-dfb138ae3d98",
+        "name": "Mail hub",
+        "id": "named",
+        "from_owner": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "to_owner": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "content_digest": "99322377fa4f6921f3de9fde7beec67d9ed2ea14d7ea3d26b9a3276664d8a213",
+        "accepted_at": "2026-12-20T10:26:01.000Z",
+        "key_version": "1"
+      }
+    ]
+  }
+}
