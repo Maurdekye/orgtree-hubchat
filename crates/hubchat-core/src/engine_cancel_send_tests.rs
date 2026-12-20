@@ -124,7 +124,7 @@ impl FakeHub {
                         (200, r#"{"recorded":1}"#.to_string())
                     } else if method == "POST" && path == "/api/push" {
                         (200, r#"{"registered":true}"#.to_string())
-                    } else if method=="GET" && (path=="/api/messages/m1/body" || path=="/api/history") {
+                    } else if method=="GET" && (path=="/api/messages/m1/body" || path=="/api/history" || path=="/api/messages/m1/routes") {
                         (200,sync_batches.lock().unwrap().pop_front().unwrap_or_default())
                     } else if method=="POST" && path=="/api/ack" {
                         (200,r#"{"acked":1}"#.to_string())
@@ -431,6 +431,8 @@ async fn delivered_receipt_carries_read_receipts_setting_and_webpush_opts_in() {
         translation: None,
         secure: false,
         hub_id: None,
+        route_key: Default::default(),
+        route_keys: Default::default(),
         max_feed_history: None,
         door_redacted: false,
         token: None,
@@ -570,6 +572,8 @@ async fn recipient_sync_deleted_removes_row_drops_unread_drops_held_and_emits_un
         translation: None,
         secure: false,
         hub_id: None,
+        route_key: Default::default(),
+        route_keys: Default::default(),
         max_feed_history: None,
         door_redacted: false,
         token: None,

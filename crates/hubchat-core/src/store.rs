@@ -475,6 +475,8 @@ END;
      ALTER TABLE route_pending ADD COLUMN thread_of TEXT;",
     // 38: compact collision fences are independent of the active queue.
     "CREATE TABLE route_retired(id TEXT PRIMARY KEY);",
+    // 39: independent verification keys and route metadata cursor.
+    include_str!("route_trust.sql"),
 
 ];
 
@@ -483,7 +485,8 @@ mod store_routes;
 #[path = "store_route_pending.rs"]
 mod store_route_pending;
 pub(crate) use store_route_pending::PendingCopy;
-pub use store_routes::RouteEvidence;
+pub use store_routes::{RouteEvidence, SignedAcceptance};
+pub(crate) use store_routes::RoutePage;
 
 pub struct Store {
     con: Mutex<Connection>,
@@ -1514,6 +1517,7 @@ impl Store {
             let tx = c.transaction()?;
             tx.execute_batch(
                 "DELETE FROM routed_mail; DELETE FROM route_removed; DELETE FROM route_retired;
+                 DELETE FROM route_endpoints; DELETE FROM route_keys; DELETE FROM route_trust; DELETE FROM route_cursors;
                  DELETE FROM pending_reactions; DELETE FROM message_reaction_hubs; DELETE FROM message_reactions;
                  DELETE FROM attachments; DELETE FROM messages; DELETE FROM roster; DELETE FROM hubs;
                  DELETE FROM drafts; DELETE FROM notification_replies; DELETE FROM meta; DELETE FROM closed_dms;

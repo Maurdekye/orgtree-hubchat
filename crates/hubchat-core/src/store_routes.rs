@@ -1,6 +1,12 @@
 //! Direct copy custody for sync and history. Only an authenticated local
 //! holder can supply locators or remove its own copy. Carried facts remain
-//! reports until key continuity and signature checks are available.
+//! reports unless their signature chains to a local pin.
+#[path = "route_trust.rs"]
+pub(super) mod trust;
+#[path = "route_updates.rs"]
+mod updates;
+pub use trust::SignedAcceptance;
+pub(crate) use updates::RoutePage;
 use super::*;
 use orgtree_mailhub_routing::wire::{sha256, Content, FileDigest};
 use rusqlite::Result as Sql;
@@ -293,9 +299,12 @@ pub(super) fn admit(
     {
         return Ok(Admission::Pending);
     }
-    let Some((fact, gen)) = validate(m, &uuid, &from, &to) else {
+    let Some((fact, _)) = validate(m, &uuid, &from, &to) else {
         return Ok(Admission::Skip);
     };
+    if let Some(rejected) = trust::direct_rejection(c, hub, &uuid, fact)? {
+        return Ok(rejected);
+    }
     let digest = m.content_digest.as_deref().unwrap();
     if old
         .as_ref()
@@ -310,6 +319,9 @@ pub(super) fn admit(
     };
     if m.body_bytes.is_some() {
         return Ok(Admission::Pending);
+    }
+    if updates::merge(&m.route_facts,&m.route_facts).is_none() {
+        return Ok(Admission::Skip);
     }
     let replay = old.is_some();
     let (anchor, seen, hidden) = if let Some((sender, recipient, hash, anchor, hidden, read)) = old
@@ -338,11 +350,8 @@ pub(super) fn admit(
             return Ok(Admission::Skip);
         }
         let prev: Value = serde_json::from_str(&previous).unwrap_or_default();
-        if generation(&prev["generation"]) > Some(gen)
-            || (prev["settled"] == true && m.route_facts["settled"] != true)
-        {
-            manifest = previous;
-        }
+        manifest = updates::merge(&prev,&m.route_facts)
+            .map(|v|v.to_string()).unwrap_or(previous);
     }
     c.execute("INSERT INTO route_copies(id,hub,uuid,accepted,fact,manifest,locators,fetched,delivered,public_read,private_seen)
         VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id,hub) DO UPDATE SET

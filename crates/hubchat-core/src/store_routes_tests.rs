@@ -1,4 +1,6 @@
 use super::*;
+#[path = "route_manifest_tests.rs"]
+pub(crate) mod manifest;
 use serde_json::{json, Value};
 pub(crate) const A: &str = "https://a.invalid";
 pub(crate) const B: &str = "https://b.invalid";

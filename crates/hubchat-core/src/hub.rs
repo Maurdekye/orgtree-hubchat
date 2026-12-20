@@ -241,6 +241,10 @@ pub struct Health {
     /// Mail hub 2.10.0 (`secure_hubs`): stable opaque hub UUID for deduplication.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hub_id: Option<String>,
+    #[serde(default, skip_serializing)]
+    pub route_key: serde_json::Value,
+    #[serde(default, skip_serializing)]
+    pub route_keys: serde_json::Value,
     /// Mail hub 2.11.0 (`feeds`): the largest page of posts the hub hands out
     /// (`HUB_MAX_FEED_HISTORY`); absent is unknown, never a default (A1).
     #[serde(default, skip_serializing_if = "Option::is_none")]
