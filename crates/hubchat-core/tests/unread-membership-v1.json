@@ -1,0 +1,244 @@
+{
+  "version": 1,
+  "method": "POST",
+  "path": "/api/unread-membership",
+  "pages": [
+    {
+      "request": {
+        "hub_id": "95ab826a-1406-46a2-b5be-dfb138ae3d98",
+        "slug": "reader.aaaaaa",
+        "to_owner": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "with": "sender.bbbbbb",
+        "from_owner": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "thread": "review",
+        "thread_ref": "42",
+        "sync_cursor": "107-12-0000000000000000-88",
+        "limit": 2,
+        "after": null
+      },
+      "answer": {
+        "hub_id": "95ab826a-1406-46a2-b5be-dfb138ae3d98",
+        "slug": "reader.aaaaaa",
+        "to_owner": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "with": "sender.bbbbbb",
+        "from_owner": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "thread": "review",
+        "thread_ref": "42",
+        "sync_cursor": "107-12-0000000000000000-88",
+        "mail_seq": "107",
+        "retention_epoch": "2",
+        "routed": [
+          {
+            "id": "msg_a",
+            "content_digest": "1111111111111111111111111111111111111111111111111111111111111111"
+          }
+        ],
+        "legacy_ids": [
+          "legacy-1"
+        ],
+        "after": "fixture-A1"
+      }
+    },
+    {
+      "request": {
+        "hub_id": "95ab826a-1406-46a2-b5be-dfb138ae3d98",
+        "slug": "reader.aaaaaa",
+        "to_owner": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "with": "sender.bbbbbb",
+        "from_owner": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "thread": "review",
+        "thread_ref": "42",
+        "sync_cursor": "107-12-0000000000000000-88",
+        "limit": 2,
+        "after": "fixture-A1"
+      },
+      "answer": {
+        "hub_id": "95ab826a-1406-46a2-b5be-dfb138ae3d98",
+        "slug": "reader.aaaaaa",
+        "to_owner": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "with": "sender.bbbbbb",
+        "from_owner": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "thread": "review",
+        "thread_ref": "42",
+        "sync_cursor": "107-12-0000000000000000-88",
+        "mail_seq": "107",
+        "retention_epoch": "2",
+        "routed": [
+          {
+            "id": "msg_b",
+            "content_digest": "2222222222222222222222222222222222222222222222222222222222222222"
+          }
+        ],
+        "legacy_ids": [],
+        "after": null
+      }
+    },
+    {
+      "request": {
+        "hub_id": "95ab826a-1406-46a2-b5be-dfb138ae3d99",
+        "slug": "reader.aaaaaa",
+        "to_owner": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "with": "sender.bbbbbb",
+        "from_owner": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "thread": "review",
+        "thread_ref": "91",
+        "sync_cursor": "303-12-0000000000000000-88",
+        "limit": 2,
+        "after": null
+      },
+      "answer": {
+        "hub_id": "95ab826a-1406-46a2-b5be-dfb138ae3d99",
+        "slug": "reader.aaaaaa",
+        "to_owner": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "with": "sender.bbbbbb",
+        "from_owner": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "thread": "review",
+        "thread_ref": "91",
+        "sync_cursor": "303-12-0000000000000000-88",
+        "mail_seq": "303",
+        "retention_epoch": "6",
+        "routed": [
+          {
+            "id": "msg_b",
+            "content_digest": "2222222222222222222222222222222222222222222222222222222222222222"
+          },
+          {
+            "id": "msg_c",
+            "content_digest": "3333333333333333333333333333333333333333333333333333333333333333"
+          }
+        ],
+        "legacy_ids": [],
+        "after": null
+      }
+    }
+  ],
+  "context": {
+    "ordered_per_hub": [
+      [
+        "legacy-1",
+        "msg_a",
+        "msg_b"
+      ],
+      [
+        "msg_b",
+        "msg_c"
+      ]
+    ],
+    "newest_unread": [
+      "msg_b",
+      "msg_c"
+    ],
+    "same_local_incarnation": true,
+    "order": "ascending internal message sequence"
+  },
+  "controls": [
+    [
+      "fully_unloaded",
+      4,
+      "provisional"
+    ],
+    [
+      "loaded_unread_msg_b",
+      4,
+      "provisional"
+    ],
+    [
+      "loaded_read_msg_b",
+      3,
+      "provisional"
+    ],
+    [
+      "withdraw_A_msg_b",
+      4,
+      "provisional"
+    ],
+    [
+      "withdraw_both_msg_b",
+      3,
+      "provisional"
+    ],
+    [
+      "loaded_read_A_legacy",
+      3,
+      "exact"
+    ],
+    [
+      "duplicate_first_page",
+      4,
+      "provisional"
+    ],
+    [
+      "A_staging_incomplete",
+      null,
+      "incomplete"
+    ],
+    [
+      "legacy_only_old_A_count_2",
+      2,
+      "legacy"
+    ],
+    [
+      "old_A_2_plus_B",
+      4,
+      "provisional"
+    ]
+  ],
+  "failures": [
+    [
+      "missing caller authentication",
+      "auth refusal"
+    ],
+    [
+      "valid admission wrong owner",
+      "409"
+    ],
+    [
+      "cursor reused on different UUID",
+      "409"
+    ],
+    [
+      "same name new thread reference",
+      "409"
+    ],
+    [
+      "mail_seq=108 after private seen",
+      "409"
+    ],
+    [
+      "mail_seq=108 after cancellation",
+      "409"
+    ],
+    [
+      "mail_seq=107 retention_epoch=3 after physical prune",
+      "409"
+    ],
+    [
+      "cursor expired",
+      "409"
+    ],
+    [
+      "limit=201",
+      "422"
+    ],
+    [
+      "legacy ID repeated in routed",
+      "discard"
+    ],
+    [
+      "digest mismatch across hubs",
+      "isolate"
+    ],
+    [
+      "truncated response",
+      "discard"
+    ],
+    [
+      "current sync cursor changed locally",
+      "discard"
+    ],
+    [
+      "mark read between pages",
+      "discard"
+    ]
+  ]
+}
