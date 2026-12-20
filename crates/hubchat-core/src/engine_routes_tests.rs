@@ -556,7 +556,10 @@ async fn named_list_after_disconnect(initial: bool) {
     let me = e.me().address();
     let features = ["sync", "threads", CANCEL_SEND];
     attach_hub(&e, url, "fake", HubState::Connected, &features);
-    let client = HubClient::new(HubAddress::parse(url).unwrap());
+    let (client, stop) = {
+        let hubs = e.hubs.lock().unwrap();
+        (hubs[url].client.clone(), hubs[url].stop.clone())
+    };
     let health =
         serde_json::from_value(json!({"ok":true,"name":"fake","hub_id":A_ID,"features":features}))
             .unwrap();
@@ -586,18 +589,19 @@ async fn named_list_after_disconnect(initial: bool) {
     let second = json!({"name":"fake","cursor":"3-0-0000000000000000","changes":[],"more":false});
     let replay = json!({"name":"fake","cursor":"4-0-0000000000000000","changes":[{"type":"message","message":m}],"more":false});
     let run = || async {
-        if let Err(err) = tokio::time::timeout(
+        let result = tokio::time::timeout(
             Duration::from_secs(5),
             e.sync_session(
                 &client,
                 url,
-                &CancelFlag::default(),
+                &stop,
                 &Profile::default(),
                 &health,
             ),
         )
         .await
-        .unwrap() { eprintln!("session ended {err:?}"); }
+        .unwrap();
+        assert!(result.is_err(), "invalid synthetic response should end the session");
     };
     // A failed thread list leaves the mail cursor committed and the list owed.
     e.set_read_receipts(false);
