@@ -25,19 +25,19 @@ CREATE TRIGGER detach_members AFTER UPDATE OF member_status ON history_marks
 WHEN NEW.member_status='detached' AND OLD.member_status IS NOT 'detached' BEGIN
     DELETE FROM unread_members WHERE hub=NEW.hub AND peer=NEW.peer;
     UPDATE history_marks SET member_scope=NULL,member_water=NULL,member_ticket=NULL,
-        member_due=0,member_preview=NULL WHERE hub=NEW.hub AND peer=NEW.peer;
+        member_due=0 WHERE hub=NEW.hub AND peer=NEW.peer;
 END;
 CREATE TRIGGER detach_suspended AFTER UPDATE OF confirmed ON route_endpoints WHEN NEW.confirmed=0 BEGIN
-    UPDATE history_marks SET member_status='detached' WHERE hub=NEW.hub AND
+    UPDATE history_marks SET member_status='detached',member_preview=NULL,member_ticket=NULL WHERE hub=NEW.hub AND
         (member_scope IS NOT NULL OR member_ticket IS NOT NULL OR member_preview IS NOT NULL);
 END;
 CREATE TRIGGER detach_thread AFTER DELETE ON threads BEGIN
-    UPDATE history_marks SET member_status='detached' WHERE hub=OLD.hub AND peer=OLD.contact||'/'||OLD.thread
+    UPDATE history_marks SET member_status='detached',member_preview=NULL,member_ticket=NULL WHERE hub=OLD.hub AND peer=OLD.contact||'/'||OLD.thread
         AND (member_scope IS NOT NULL OR member_ticket IS NOT NULL OR member_preview IS NOT NULL);
 END;
 CREATE TRIGGER detach_thread_change AFTER UPDATE OF stale,id,peer_owner ON threads
 WHEN NEW.stale<>0 OR NEW.id<>OLD.id OR NEW.peer_owner IS NOT OLD.peer_owner BEGIN
-    UPDATE history_marks SET member_status='detached' WHERE hub=OLD.hub AND peer=OLD.contact||'/'||OLD.thread
+    UPDATE history_marks SET member_status='detached',member_preview=NULL,member_ticket=NULL WHERE hub=OLD.hub AND peer=OLD.contact||'/'||OLD.thread
         AND (member_scope IS NOT NULL OR member_ticket IS NOT NULL OR member_preview IS NOT NULL);
 END;
 -- Reject stale v41 estimates on upgrade. The new read ledger above is

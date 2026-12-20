@@ -141,7 +141,7 @@ fn scope(c: &Connection, hub: &str, me: &str, peer: &str) -> Sql<Option<(Value, 
 }
 
 pub(super) fn detach(c: &Connection, hub: &str) -> Sql<()> {
-    c.execute("UPDATE history_marks SET member_status='detached',member_ticket=NULL
+    c.execute("UPDATE history_marks SET member_status='detached',member_ticket=NULL,member_preview=NULL
         WHERE hub=? AND (member_scope IS NOT NULL OR member_ticket IS NOT NULL OR member_preview IS NOT NULL)",[hub])?;
     Ok(())
 }
@@ -149,7 +149,7 @@ pub(super) fn detach(c: &Connection, hub: &str) -> Sql<()> {
 // Called in the roster write transaction, after the complete replacement,
 // never in the temporary gap between deleting and reinserting identical rows.
 pub(super) fn check_roster(c: &Connection, hub: &str) -> Sql<()> {
-    c.execute("UPDATE history_marks SET member_status='detached'
+    c.execute("UPDATE history_marks SET member_status='detached',member_preview=NULL
         WHERE hub=? AND member_scope IS NOT NULL AND (
         NOT EXISTS(SELECT 1 FROM roster r JOIN meta m ON m.key='picture.peer.'||r.hub||char(10)||r.address
             WHERE r.hub=history_marks.hub AND r.address=json_extract(json_extract(member_scope,'$.identity'),'$[0]')
@@ -166,12 +166,14 @@ impl Store {
             if !enabled {
                 // A list preview exists even on a hub that has never
                 // supported snapshots. Only detach actual snapshot state.
-                let tx = c.transaction()?;
-                tx.execute("DELETE FROM unread_members WHERE hub=?", [hub])?;
-                tx.execute("UPDATE history_marks SET member_scope=NULL,member_status='detached',
-                    member_due=0,member_ticket=NULL,member_water=NULL
-                    WHERE hub=? AND (member_scope IS NOT NULL OR member_ticket IS NOT NULL)", [hub])?;
-                tx.commit()?;
+                // The capability controls only snapshot authority. The
+                // ordinary list still owns its pending preview. Identity
+                // changes instead clear both in their write transaction.
+                c.execute(
+                    "UPDATE history_marks SET member_status='detached',member_ticket=NULL
+                    WHERE hub=? AND (member_scope IS NOT NULL OR member_ticket IS NOT NULL)",
+                    [hub],
+                )?;
                 return Ok(());
             }
             c.execute(
@@ -213,13 +215,13 @@ impl Store {
                 "SELECT member_scope FROM history_marks WHERE hub=? AND peer=?",
                 [hub,&peer], |r|r.get(0))?;
             if previous.is_some() && binding.is_none() {
-                tx.execute("UPDATE history_marks SET member_status='detached' WHERE hub=? AND peer=?",[hub,&peer])?;
+                tx.execute("UPDATE history_marks SET member_status='detached',member_preview=NULL WHERE hub=? AND peer=?",[hub,&peer])?;
             }
             if let (Some(raw),Some((scope,identity)))=(previous,binding.as_ref()) {
                 let old:Value=serde_json::from_str(&raw).unwrap_or_default();
                 if old["identity"]!=*identity || old["hub_id"]!=scope["hub_id"]
                     || old["thread_ref"]!=scope["thread_ref"] {
-                    tx.execute("UPDATE history_marks SET member_status='detached' WHERE hub=? AND peer=?",[hub,&peer])?;
+                    tx.execute("UPDATE history_marks SET member_status='detached',member_preview=NULL WHERE hub=? AND peer=?",[hub,&peer])?;
                     tx.execute("UPDATE history_marks SET member_ticket=?,member_due=? WHERE hub=? AND peer=?",params![ticket,now+120_000,hub,peer])?;
                 }
             }
