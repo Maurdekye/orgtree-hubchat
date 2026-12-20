@@ -33,6 +33,7 @@ fn attach(e: &Arc<Engine>, h: &FakeHub, secure: bool) {
     {
         let mut hubs = e.hubs.lock().unwrap();
         let r = hubs.get_mut(url).unwrap();
+        r.client = r.client.clone().bind_stop(r.stop.clone());
         r.status.hub_id = Some(A_ID.into());
         r.status.secure = secure;
     }
@@ -280,4 +281,90 @@ async fn routes_enrollment_rechecks_history_and_deadline_in_transaction() {
         .unwrap());
     assert!(e.confirm_comparison(&t, c).await.is_err());
     assert!(e.route_verification(url).unwrap().confirmed_ms.is_none());
+}
+
+#[tokio::test]
+async fn routes_enrollment_changed_and_restored_clone_during_probe() {
+    use std::future::{poll_fn, Future};
+    use std::task::Poll;
+    let (h, e) = fixture(true).await;
+    let (t, c) = compare(&e, &h).await;
+    let mut claimed = Box::pin(e.confirm_comparison(&t, c));
+    poll_fn(|cx| {
+        assert!(claimed.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    })
+    .await;
+    let aux = e.hub_client(&h.url).unwrap();
+    aux.set_access_token(Some("changed".into()));
+    let _other = aux.with_access_token(Some("fixture".into()));
+    assert!(claimed.await.is_err());
+    assert_eq!(e.route_verification(&h.url).unwrap().status, "unverified");
+    let (t, c) = compare(&e, &h).await;
+    e.confirm_comparison(&t, c).await.unwrap();
+}
+#[tokio::test]
+async fn routes_enrollment_clone_only_member_cannot_stand_in_for_saved_one() {
+    let (h, e) = fixture(true).await;
+    e.set_hub_token(&h.url, None).unwrap();
+    let aux = e.hub_client(&h.url).unwrap();
+    let _other = aux.with_access_token(Some("fixture".into()));
+    assert!(e.hub_token_for(&h.url).is_none());
+    if let Ok(t) = e.begin_comparison(&h.url) {
+        assert!(e.comparison_choices(&t).await.is_err());
+    }
+    assert!(!e.hub_client(&h.url).unwrap().has_access_token());
+    assert_eq!(e.route_verification(&h.url).unwrap().status, "unverified");
+}
+async fn legacy_only(secure: bool) {
+    let (h, e) = fixture(secure).await;
+    let mut answer = health(secure, false);
+    if secure {
+        answer["token"] = json!({"valid":true,"role":"member"});
+    } else {
+        answer.as_object_mut().unwrap().remove("secure");
+    }
+    serve(&h, answer.clone());
+    let legacy = e.hub_client(&h.url).unwrap().healthz().await.unwrap();
+    assert_eq!(legacy.secure, secure);
+    if secure {
+        assert_eq!(legacy.token.unwrap().kind.as_deref(), Some("member"));
+    }
+    let t = e.begin_comparison(&h.url).unwrap();
+    assert!(e.comparison_choices(&t).await.is_err());
+    serve(&h, health(secure, false));
+    let (t, c) = compare(&e, &h).await;
+    serve(&h, answer);
+    assert!(e.confirm_comparison(&t, c).await.is_err());
+    assert_eq!(e.route_verification(&h.url).unwrap().status, "unverified");
+}
+#[tokio::test]
+async fn routes_enrollment_requires_member_kind_not_legacy_role() {
+    legacy_only(true).await;
+}
+#[tokio::test]
+async fn routes_enrollment_requires_explicit_open_mode() {
+    legacy_only(false).await;
+}
+
+#[tokio::test]
+async fn routes_enrollment_reconnected_carrier_same_runtime_unchanged_health() {
+    use std::future::{poll_fn, Future};
+    use std::task::Poll;
+    let (h, e) = fixture(false).await;
+    let client = e.hub_client(&h.url).unwrap();
+    let before = client.carrier_epoch().await;
+    let (t, c) = compare(&e, &h).await;
+    let mut claimed = Box::pin(e.confirm_comparison(&t, c));
+    poll_fn(|cx| {
+        assert!(claimed.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    })
+    .await;
+    client.carrier.test_reconnect().await;
+    assert_ne!(e.hub_client(&h.url).unwrap().carrier_epoch().await, before);
+    assert!(claimed.await.is_err());
+    assert_eq!(e.route_verification(&h.url).unwrap().status, "unverified");
+    let (t, c) = compare(&e, &h).await;
+    e.confirm_comparison(&t, c).await.unwrap();
 }

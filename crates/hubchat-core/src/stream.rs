@@ -517,3 +517,25 @@ fn detail_of(body: &Value) -> String {
         None => body.to_string(),
     }
 }
+
+#[cfg(test)]
+impl Carrier {
+    /// Exercise the real drop path between two synthetic socket sessions.
+    /// Keep the same carrier, engine runtime, UUID and health response.
+    pub(crate) async fn test_reconnect(&self) {
+        use tokio::net::{TcpListener, TcpStream};
+        use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite::protocol::Role};
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut peers = Vec::new();
+        for first in [true, false] {
+            let stream = TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+            peers.push(listener.accept().await.unwrap());
+            let ws = WebSocketStream::from_raw_socket(MaybeTlsStream::Plain(stream), Role::Client, None).await;
+            let mut g = self.inner.lock().await;
+            g.conn = Some(Conn { ws, opened: Instant::now(), answered: true, token_fp: None });
+            if first {
+                assert!(matches!(self.dropped(&mut g, None), Trip::Retry));
+            }
+        }
+    }
+}
