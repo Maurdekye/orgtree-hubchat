@@ -406,3 +406,36 @@ fn routes_terminal_previews_leave_room_and_keep_collision_fences() {
     assert!(!admit(&s, A, incomplete));
     assert!(admit(&s, A, copy(A)));
 }
+
+fn held_manifest(s: &Store, hub: &str) -> Value {
+    let raw: String = s
+        .with(|c| {
+            c.query_row(
+                "SELECT manifest FROM route_copies WHERE id='m1' AND hub=?",
+                [hub],
+                |r| r.get(0),
+            )
+        })
+        .unwrap();
+    serde_json::from_str(&raw).unwrap()
+}
+
+#[test]
+fn routes_a_new_generation_cannot_rewrite_a_sealed_manifest() {
+    let s = Store::open_in_memory().unwrap();
+    setup(&s);
+    let mut a = copy(A);
+    let mut b = copy(B)["route_facts"]["facts"][0].clone();
+    a["route_facts"]["facts"]
+        .as_array_mut()
+        .unwrap()
+        .push(b.clone());
+    a["route_facts"]["settled"] = json!(true);
+    assert!(admit(&s, A, a.clone()));
+    let first = held_manifest(&s, A);
+    a["route_facts"]["generation"] = json!("2");
+    b["name"] = json!("Changed");
+    a["route_facts"]["facts"][1] = b;
+    assert!(!admit(&s, A, a));
+    assert_eq!(held_manifest(&s, A), first);
+}
