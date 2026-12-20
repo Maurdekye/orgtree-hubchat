@@ -166,6 +166,19 @@ impl Store {
                 params![ticket, now + 120_000, hub, peer],
             )?;
             let binding = scope(&tx, hub, me, &peer)?;
+            // Retain the estimate across a new cursor, never across a
+            // replacement account, hub instance or thread occurrence.
+            let previous: Option<String> = tx.query_row(
+                "SELECT member_scope FROM history_marks WHERE hub=? AND peer=?",
+                [hub,&peer], |r|r.get(0))?;
+            if let (Some(raw),Some((scope,identity)))=(previous,binding.as_ref()) {
+                let old:Value=serde_json::from_str(&raw).unwrap_or_default();
+                if old["identity"]!=*identity || old["hub_id"]!=scope["hub_id"]
+                    || old["thread_ref"]!=scope["thread_ref"] {
+                    tx.execute("DELETE FROM unread_members WHERE hub=? AND peer=?",[hub,&peer])?;
+                    tx.execute("UPDATE history_marks SET member_scope=NULL,member_water=NULL WHERE hub=? AND peer=?",[hub,&peer])?;
+                }
+            }
             tx.commit()?;
             Ok(binding.map(|(scope, identity)| Membership {
                 peer,
@@ -211,7 +224,7 @@ impl Store {
                     // Keep the original on collision, never convert a disputed
                     // digest to an ordinary legacy contribution.
                     let conflict:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM unread_members
-                        WHERE peer=?1 AND id=?2 AND (digest IS NULL OR digest<>?3 OR identity_key<>?4))
+                        WHERE id=?2 AND (peer<>?1 OR digest IS NULL OR digest<>?3 OR identity_key<>?4))
                         OR EXISTS(SELECT 1 FROM routed_mail WHERE id=?2 AND (digest<>?3 OR sender<>?5 OR recipient<>?6))
                         OR EXISTS(SELECT 1 FROM messages WHERE id=?2 AND NOT EXISTS(SELECT 1 FROM routed_mail WHERE id=?2))",
                         params![peer,id,d,scan.identity,crate::chat::contact(peer),me],|r|r.get(0))?;
@@ -240,7 +253,7 @@ impl Store {
             }
             let status=if legacy{"provisional"}else{"exact"};
             tx.execute("UPDATE history_marks SET member_ticket=NULL,member_scope=?,member_status=?,member_water=?
-                WHERE hub=? AND peer=?",params![scan.scope.to_string(),status,json!([seq,epoch]).to_string(),hub,peer])?;
+                WHERE hub=? AND peer=?",params![json!({"identity":scan.identity,"hub_id":scan.scope["hub_id"],"thread_ref":scan.scope["thread_ref"]}).to_string(),status,json!([seq,epoch]).to_string(),hub,peer])?;
             tx.commit()?;
             Ok(true)
         })
@@ -250,6 +263,7 @@ impl Store {
         self.with(|c|c.query_row("SELECT CASE WHEN count(*)=0 THEN 'exact'
             WHEN max(member_status='incomplete') THEN 'incomplete'
             WHEN count(member_scope)=0 THEN 'legacy'
+            WHEN count(*)=1 AND (SELECT count(*) FROM hubs)=1 THEN 'exact'
             WHEN count(member_scope)<count(*) OR EXISTS(SELECT 1 FROM unread_members u JOIN history_marks h USING(hub,peer)
               WHERE u.peer=?1 AND u.digest IS NULL AND h.old_unread>0 AND u.cleared=0 AND NOT EXISTS(
               SELECT 1 FROM message_hubs x WHERE x.id=u.id AND x.hub=u.hub)) THEN 'provisional'

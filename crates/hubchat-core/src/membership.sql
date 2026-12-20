@@ -22,6 +22,13 @@ CREATE TRIGGER invalidate_member_scan AFTER UPDATE OF old_unread,listed_id ON hi
 WHEN OLD.member_ticket IS NOT NULL BEGIN
     UPDATE history_marks SET member_ticket=NULL WHERE hub=NEW.hub AND peer=NEW.peer;
 END;
+-- Local forgetting or a withdrawal must never uncover the same ID
+-- through a stale list after the visible row is removed.
+CREATE TRIGGER member_removed BEFORE DELETE ON messages BEGIN
+    UPDATE unread_members SET cleared=2 WHERE id=OLD.id AND peer=OLD.peer
+        AND (digest IS NOT NULL OR hub=OLD.hub OR hub IN (SELECT hub FROM message_hubs WHERE id=OLD.id));
+    UPDATE history_marks SET member_ticket=NULL WHERE peer=OLD.peer AND member_ticket IS NOT NULL;
+END;
 CREATE VIEW effective_unread AS
     SELECT peer,old_unread FROM history_marks INDEXED BY taskbar_old_unread
       WHERE old_unread>0 AND member_scope IS NULL
@@ -33,6 +40,7 @@ CREATE VIEW effective_unread AS
             AND (m.digest IS NOT NULL OR l.hub=m.hub OR EXISTS(
                SELECT 1 FROM message_hubs x WHERE x.id=m.id AND x.hub=m.hub)))
         AND NOT EXISTS(SELECT 1 FROM routed_mail r WHERE r.id=m.id AND m.digest IS NOT NULL)
+        AND NOT EXISTS(SELECT 1 FROM route_removed r WHERE r.id=m.id AND r.uuid=json_extract(h.member_scope,'$.hub_id') AND r.hub IN ('',m.hub) AND m.digest IS NOT NULL)
         AND NOT EXISTS(SELECT 1 FROM pending_deletes d WHERE d.hub=m.hub AND d.id=m.id)
         AND NOT EXISTS(SELECT 1 FROM unread_members q JOIN history_marks s USING(hub,peer)
             WHERE q.peer=m.peer AND q.id=m.id AND q.identity_key=m.identity_key

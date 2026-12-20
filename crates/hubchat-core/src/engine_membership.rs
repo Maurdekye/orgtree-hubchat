@@ -68,9 +68,13 @@ impl Engine {
         else {
             return;
         };
-        let _ = client
-            .session_work(self.membership_scan(client, url, &mut scan))
-            .await;
+        // Keep all pages within one budget. On a reset or timeout, let
+        // ordinary sync refresh scope and cursor before a later pass.
+        let _ = crate::rt::time::timeout(
+            Duration::from_secs(8),
+            client.session_work(self.membership_scan(client, url, &mut scan)),
+        )
+        .await;
         self.host.event(Event::Chat { peer: scan.peer });
     }
 }

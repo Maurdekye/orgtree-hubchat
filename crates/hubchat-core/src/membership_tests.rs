@@ -127,3 +127,50 @@ fn routes_membership_survivors_reads_and_legacy_coverage() {
         assert_eq!(s.unread(&peer()).unwrap(), 1);
     }
 }
+
+#[test]
+fn routes_membership_loaded_main_read_and_digest_conflict() {
+    let s = Store::open_in_memory().unwrap();
+    setup(&s);
+    let (m, _) = signed(A);
+    let digest = m["content_digest"].clone();
+    for h in [A, B] {
+        s.set_old_unread(h, THEM, 1, None).unwrap();
+        let mut stage = scan(&s, h);
+        assert_eq!(stage.peer, THEM);
+        let mut page = answer(if h == A { 0 } else { 2 });
+        for k in ["thread", "thread_ref", "after"] {
+            page[k] = Value::Null;
+        }
+        page["legacy_ids"] = json!([]);
+        page["routed"] = json!([{"id":"m1","content_digest":digest}]);
+        assert_eq!(stage.push(page.clone()), Some(true));
+        assert!(s.publish_membership(h, ME, "d", &stage).unwrap());
+        assert_eq!(s.unread(THEM).unwrap(), 1);
+        if h == B {
+            let mut bad = s.begin_membership(h, ME, "d", 120002).unwrap().unwrap();
+            if bad.peer != THEM {
+                bad = s.begin_membership(h, ME, "d", 120002).unwrap().unwrap();
+            }
+            page["routed"][0]["content_digest"] = json!("f".repeat(64));
+            assert_eq!(bad.push(page), Some(true));
+            assert!(!s.publish_membership(h, ME, "d", &bad).unwrap());
+            assert_eq!(s.unread(THEM).unwrap(), 1);
+            assert_eq!(s.unread_coverage(THEM).unwrap(), "incomplete");
+        }
+    }
+    let row = serde_json::from_value(m).unwrap();
+    assert!(s.upsert_synced_at(A, ME, &row, 0).unwrap());
+    assert_eq!(s.unread(THEM).unwrap(), 1);
+    assert_eq!(
+        s.chats()
+            .unwrap()
+            .iter()
+            .find(|c| c.peer == THEM)
+            .unwrap()
+            .unread,
+        1
+    );
+    s.mark_seen(THEM, "later").unwrap();
+    assert_eq!(s.unread(THEM).unwrap(), 0);
+}

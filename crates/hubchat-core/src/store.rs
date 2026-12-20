@@ -1867,6 +1867,8 @@ impl Store {
                 let rows = st.query_map([peer], |r| r.get(0))?;
                 rows.collect::<rusqlite::Result<_>>()?
             };
+            tx.execute("UPDATE history_marks SET old_unread=0 WHERE peer=?", [peer])?;
+            tx.execute("UPDATE unread_members SET cleared=1 WHERE peer=?", [peer])?;
             tx.execute("UPDATE routed_mail SET hidden=1 WHERE id IN (SELECT id FROM messages WHERE peer=?)", [peer])?;
             owe(&tx, hubs, "SELECT id FROM messages WHERE peer=?2 AND NOT EXISTS
                 (SELECT 1 FROM routed_mail r WHERE r.id=messages.id)", peer, now)?;
