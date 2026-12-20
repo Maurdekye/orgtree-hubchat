@@ -22,7 +22,7 @@ export function HubVerification({ hub }: { hub: HubStatus }) {
   const [state, setState] = useState<RouteVerification | null>(null);
   const [open, setOpen] = useState(false);
   useEffect(() => {
-    if (!SHOW_HUB_VERIFICATION || open) return;
+    if (!SHOW_HUB_VERIFICATION) return;
     let current = true;
     void api.routeVerification(hub.url).then(
       (next) => { if (current) setState(next); },
@@ -50,20 +50,58 @@ function CompareKey({ url, onClose }: { url: string; onClose: () => void }) {
   const [choice, select] = useState<RouteComparison | null>(null);
   const [matched, setMatched] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [failed, setFailed] = useState(false);
-  const active = useRef<{ id?: string; claimed?: boolean } | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
+  type Attempt = { id?: string; claimed?: boolean; expired: () => boolean };
+  const active = useRef<Attempt | null>(null);
   function invalidate() {
     const attempt = active.current;
     active.current = null;
     if (attempt?.id) cancel(attempt.id);
   }
   function close() { invalidate(); onClose(); }
+  function stop(message: string) {
+    invalidate();
+    setChoices([]);
+    select(null);
+    setMatched(false);
+    setSaving(false);
+    setFailure(message);
+  }
 
   useEffect(() => {
-    const attempt: { id?: string } = {};
+    // Start conservatively before issuance. The core owns the actual
+    // monotonic deadline and the guarded decision during confirmation.
+    const start = performance.now();
+    const wall = Date.now();
+    const attempt: Attempt = {
+      expired: () => performance.now() - start >= 120_000 || Date.now() - wall >= 120_000,
+    };
     active.current = attempt;
+    const expired = () => {
+      if (active.current === attempt && !attempt.claimed && attempt.expired()) {
+        stop("This comparison expired. Start a new comparison.");
+      }
+    };
+    const timer = window.setTimeout(() => {
+      if (active.current === attempt && !attempt.claimed) stop("This comparison expired. Start a new comparison.");
+    }, 120_000);
+    window.addEventListener("pageshow", expired);
+    window.addEventListener("focus", expired);
+    document.addEventListener("visibilitychange", expired);
+    let unlisten: (() => void) | undefined;
     const begin = async () => {
       try {
+        // A saved token can change without changing has_token. Subscribe
+        // before beginning so even a replacement followed by restoration
+        // invalidates the displayed fields and previous acknowledgment.
+        const off = await api.onEvent((event) => {
+          if (active.current !== attempt || attempt.claimed) return;
+          if (event.type === "attached" || (event.type === "hub" && event.url === url)) {
+            stop("The connection changed. Start a new comparison.");
+          }
+        });
+        if (active.current !== attempt) { off(); return; }
+        unlisten = off;
         const id = await api.beginComparison(url);
         if (active.current !== attempt) { cancel(id); return; }
         attempt.id = id;
@@ -74,11 +112,18 @@ function CompareKey({ url, onClose }: { url: string; onClose: () => void }) {
         setChoices(rows);
         select(current);
       } catch {
-        if (active.current === attempt) { invalidate(); setFailed(true); }
+        if (active.current === attempt) stop("Could not check the saved hub. Check your connection and membership, then try again.");
       }
     };
     void begin();
-    return invalidate;
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("pageshow", expired);
+      window.removeEventListener("focus", expired);
+      document.removeEventListener("visibilitychange", expired);
+      unlisten?.();
+      invalidate();
+    };
   }, [url]);
 
   useEffect(() => {
@@ -92,7 +137,13 @@ function CompareKey({ url, onClose }: { url: string; onClose: () => void }) {
   async function confirm() {
     const attempt = active.current;
     if (!attempt?.id || attempt.claimed || !matched || !choice) return;
+    if (attempt.expired()) { stop("This comparison expired. Start a new comparison."); return; }
+    // A successful commit itself emits a hub event. Clear the old display
+    // immediately and wait for the actual outcome, keeping Cancel available.
     attempt.claimed = true;
+    setMatched(false);
+    select(null);
+    setChoices([]);
     setSaving(true);
     try {
       await api.confirmComparison(attempt.id, choice);
@@ -101,20 +152,21 @@ function CompareKey({ url, onClose }: { url: string; onClose: () => void }) {
       onClose();
       toast(choice.role === "current" ? "Signing key verified on this device" : "Historical key verified on this device");
     } catch {
-      if (active.current === attempt) { invalidate(); setFailed(true); setSaving(false); }
+      if (active.current === attempt) stop("Verification could not be confirmed. Check the saved hub and start a new comparison.");
     }
   }
 
   const body = <div style={{ overflowWrap: "anywhere" }}>
-    <p>Check the saved address with the operator through a trusted channel. Compare every field with the operator?s local key list. Leave the key unverified if you cannot check it independently.</p>
+    <p>Check the saved address with the operator through a trusted channel. Compare every field with the local key list provided by the operator. Leave the key unverified if you cannot check it independently.</p>
     <b>Saved address</b><div className="mono" dir="ltr">{url}</div>
-    {failed ? <p role="alert">Could not verify this key. Check the connection and membership, then start a new comparison.</p>
-      : !choice ? <p role="status">Checking the saved hub?</p>
+    {failure ? <p role="alert">{failure}</p>
+      : saving ? <p role="status">Checking the key and your connection...</p>
+      : !choice ? <p role="status">Checking the saved hub...</p>
       : <>
         {choices.length > 1 && <label>Signing key <select value={choice.version} disabled={saving} onChange={(e) => {
           select(choices.find((c) => c.version === e.target.value) ?? null);
           setMatched(false);
-        }}>{choices.map((c) => <option key={c.version} value={c.version}>{c.role} ? version {c.version}</option>)}</select></label>}
+        }}>{choices.map((c) => <option key={c.version} value={c.version}>{c.role}, version {c.version}</option>)}</select></label>}
         <dl>
           <dt>Hub UUID</dt><dd className="mono" dir="ltr">{choice.hub_id}</dd>
           <dt>Version</dt><dd className="mono" dir="ltr">{choice.version}</dd>
@@ -126,9 +178,9 @@ function CompareKey({ url, onClose }: { url: string; onClose: () => void }) {
       </>}
   </div>;
   const actions = <>
-    <button type="button" className="btn ghost" onClick={close}>{failed ? "Close" : "Cancel"}</button>
-    {!failed && <button type="button" className="btn primary" disabled={!matched || !choice || saving} onClick={() => void confirm()}>
-      {saving ? "Checking?" : "Verify on this device"}
+    <button type="button" className="btn ghost" onClick={close}>{failure ? "Close" : "Cancel"}</button>
+    {!failure && <button type="button" className="btn primary" disabled={!matched || !choice || saving} onClick={() => void confirm()}>
+      {saving ? "Checking..." : "Verify on this device"}
     </button>}
   </>;
   if (platform === "android") return <KeyDialog close={close} actions={actions}>{body}</KeyDialog>;
