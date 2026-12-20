@@ -138,7 +138,8 @@ impl Store {
     /// regress the active version, even after removal and re-add.
     /// An independently checked missing older anchor is historical only.
     /// It cannot enroll an alias, lift suspension or replace any pin.
-    pub fn pin_route_key(
+    #[cfg(test)]
+    pub(crate) fn pin_route_key(
         &self,
         hub: &str,
         uuid: &str,

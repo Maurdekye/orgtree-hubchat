@@ -1,6 +1,8 @@
 use super::*;
 #[path = "engine_continuity_tests.rs"]
 mod continuity;
+#[path = "engine_enrollment_tests.rs"]
+mod enrollment;
 use crate::store::store_routes_tests::{copy, A, A_ID, B, B_ID, THEM};
 use serde_json::{json, Value};
 

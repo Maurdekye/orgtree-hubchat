@@ -38,6 +38,10 @@ pub(super) struct Gate {
     admission: u64,
 }
 impl Gate {
+    #[cfg(test)]
+    pub(super) fn expire(&mut self) {
+        self.pending.as_mut().unwrap().expires = Instant::now();
+    }
     pub(super) fn credentials_changed(&mut self) {
         self.admission = self.admission.wrapping_add(1);
         self.pending = None;
@@ -201,7 +205,10 @@ impl Engine {
             // replacement and admission edits serialize with the pin write.
             let mut gate = self.enrollment.lock().unwrap();
             if gate.admission != p.admission
-                || !gate.pending.as_ref().is_some_and(|a| a.token == token)
+                || !gate
+                    .pending
+                    .as_ref()
+                    .is_some_and(|a| a.token == token && Instant::now() < a.expires)
             {
                 return Err(stale());
             }
