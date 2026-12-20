@@ -18,6 +18,8 @@ pub struct SyncedMessage {
     #[serde(default)]
     pub conversation: Option<String>,
     #[serde(default)]
+    pub thread_ref: Option<String>,
+    #[serde(default)]
     pub content_digest: Option<String>,
     #[serde(default)]
     pub route_facts: serde_json::Value,

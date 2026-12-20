@@ -985,7 +985,7 @@ mod upgrade_reprobe_tests {
                 thread: None,
                 translation: None,
                 body_bytes: None,
-                conversation: None, content_digest: None, route_facts: serde_json::Value::Null, reactions: vec![],
+                conversation: None, thread_ref: None, content_digest: None, route_facts: serde_json::Value::Null, reactions: vec![],
             },
         )
         .unwrap();

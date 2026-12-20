@@ -468,6 +468,12 @@ END;
     include_str!("routes.sql"),
     // 36: retain copy envelopes until the authenticated roster arrives.
     include_str!("route_pending.sql"),
+    // 37: snapshot the thread's original local incarnation and per-hub IDs.
+    "ALTER TABLE routed_mail ADD COLUMN thread_of TEXT NOT NULL DEFAULT '';
+     ALTER TABLE routed_mail ADD COLUMN holder_refs TEXT NOT NULL DEFAULT '';
+     ALTER TABLE route_pending ADD COLUMN long_body INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE route_pending ADD COLUMN thread_of TEXT;",
+
 ];
 
 #[path = "store_routes.rs"]
@@ -1581,9 +1587,14 @@ impl Store {
             };
             if let Some(token) = retry {
                 // A racing tombstone, new envelope or changed endpoint wins.
-                if tx.execute("DELETE FROM route_pending WHERE hub=? AND id=? AND token=? AND
+                let incarnation=match m.thread.as_deref(){
+                    Some(name)=>store_threads::of(&tx,contact,name)?,
+                    None=>None,
+                };
+                if tx.execute("DELETE FROM route_pending WHERE hub=? AND id=? AND token=?
+                    AND (thread_of IS NULL OR thread_of=?) AND
                     (uuid='' OR uuid=(SELECT value FROM meta WHERE key='hub.hub_id.'||route_pending.hub))",
-                    params![hub,env.id,token])? == 0 {
+                    params![hub,env.id,token,incarnation])? == 0 {
                     return Ok(skipped());
                 }
             }
@@ -1611,7 +1622,7 @@ impl Store {
                 Admission::Legacy => (at,false,false),
                 Admission::Pending => {
                     if retry.is_none() {
-                        store_route_pending::defer(&tx,hub,m,offset_ms,live,delivery.as_ref())?;
+                        store_route_pending::defer(&tx,hub,me,m,offset_ms,live,delivery.as_ref())?;
                         tx.commit()?;
                     }
                     return Ok(skipped());
@@ -2832,7 +2843,7 @@ mod tests {
             body_bytes: None,
             translation: None,
             thread: None,
-            conversation: None, content_digest: None, route_facts: serde_json::Value::Null, reactions: vec![],
+            conversation: None, thread_ref: None, content_digest: None, route_facts: serde_json::Value::Null, reactions: vec![],
         }
     }
 

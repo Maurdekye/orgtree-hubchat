@@ -318,3 +318,30 @@ fn routes_named_distinct_refs_share_an_incarnation() {
     assert_eq!(s.message_hubs("m1").unwrap(), [A, B]);
     assert_eq!(s.unread(&format!("{THEM}/review")).unwrap(), 1);
 }
+
+#[test]
+fn routes_named_waits_for_catalog_and_fences_a_late_download() {
+    let s = Store::open_in_memory().unwrap();
+    setup(&s);
+    assert!(!admit(&s, A, named(A, "thread-1")));
+    assert!(s.message("m1").unwrap().is_none());
+    let p = s.pending_copies(A, 0).unwrap().pop().unwrap();
+    put(&s, A, "thread-1");
+    assert!(s.retry_copy(A, ME, &p).unwrap().fresh_unread);
+    assert!(!s.retry_copy(A, ME, &p).unwrap().accepted);
+    s.wipe().unwrap();
+    setup(&s);
+    put(&s, A, "thread-1");
+    let mut m = named(A, "thread-1");
+    let full = m["body"].as_str().unwrap().to_owned();
+    m["body_bytes"] = json!(full.len());
+    m["body"] = json!("Hello");
+    assert!(!admit(&s, A, m));
+    let mut p = s.due_copies(A, 0, true).unwrap().pop().unwrap();
+    assert!(s.body_candidate(A, ME, &p).unwrap());
+    put(&s, A, "thread-2");
+    p.message.body_bytes = None;
+    p.message.env.body = full;
+    assert!(!s.retry_copy(A, ME, &p).unwrap().accepted);
+    assert!(s.message("m1").unwrap().is_none());
+}

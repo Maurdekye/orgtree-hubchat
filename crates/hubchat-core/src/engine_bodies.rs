@@ -20,6 +20,17 @@ impl Engine {
             }
             let mut more = false;
             if !*suspended.borrow_and_update() && workers.len() < 2 {
+                // Use at most one of the existing two body workers for
+                // deferred copies. No additional task or download pool.
+                if !active.values().any(|id|id.is_empty()) {
+                    if let Some((hub,client,stop,pending))=self.next_route_body() {
+                        let engine=self.clone();
+                        let task=workers.spawn(async move {
+                            engine.fetch_route_body(&hub,client,stop,pending).await;
+                        });
+                        active.insert(task.id(),String::new());
+                    }
+                }
                 if let Ok(rows) = self.store.pending_bodies(&cursor, unix_ms()) {
                     more = rows.len() == 64;
                     for row in &rows {
@@ -69,6 +80,45 @@ impl Engine {
         }
     }
 
+    fn next_route_body(&self)->Option<(String,HubClient,CancelFlag,crate::store::PendingCopy)> {
+        let clients:Vec<_>=self.hubs.lock().unwrap().iter()
+            .filter(|(_,h)| h.status.state==HubState::Connected)
+            .map(|(u,h)|(u.clone(),h.client.clone(),h.stop.clone())).collect();
+        let now=unix_ms();
+        for (url,client,stop) in clients {
+            let Ok(rows)=self.store.due_copies(&url,now,true) else {continue};
+            for p in rows {
+                if self.store.postpone_copy(&p.token,now+30_000).is_err() {continue;}
+                if self.store.body_candidate(&url,&self.me.address(),&p).unwrap_or(false){
+                    return Some((url,client,stop,p));
+                }
+            }
+        }
+        None
+    }
+
+    pub(super) async fn fetch_route_body(&self,url:&str,client:HubClient,stop:CancelFlag,mut p:crate::store::PendingCopy){
+        let mut suspended=self.suspended.subscribe();
+        if *suspended.borrow_and_update() || self.stopped.load(std::sync::atomic::Ordering::Relaxed) {return}
+        let Some(total)=p.message.body_bytes.filter(|n| *n<=LONG_BODY_FETCH_MAX) else{return};
+        let response=tokio::select!{
+            biased;
+            _=suspended.changed()=>return,
+            r=stop.run(client.message_body(&self.me,&p.message.env.id,total))=>r,
+        };
+        let Ok(body)=response else{return};
+        if body.len() as u64!=total || !body.starts_with(&p.message.env.body)
+            || body.starts_with(crate::link::LINK_MESSAGE_PREFIX) || stop.is_cancelled(){return}
+        p.message.env.body=body;
+        p.message.body_bytes=None;
+        // Recompute the immutable digest on raw UTF-8 before storing any
+        // presentation transforms. Recheck token, thread and cancellation
+        // in the same transaction that grants custody.
+        if self.finish_pending_copy(&client,url,&p).is_ok() {
+            self.status_wake.notify_waiters();
+        }
+    }
+
     fn reap_body(
         &self,
         active: &mut HashMap<crate::rt::task::Id, String>,
@@ -79,7 +129,7 @@ impl Engine {
             Err(e) => e.id(),
         };
         if let Some(id) = active.remove(&id) {
-            if result.is_err() {
+            if result.is_err() && !id.is_empty() {
                 let _ = self.store.defer_body(&id, unix_ms());
             }
         }

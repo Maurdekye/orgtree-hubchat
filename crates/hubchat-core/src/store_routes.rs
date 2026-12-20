@@ -53,14 +53,7 @@ fn validate<'a>(
     let e = &m.env;
     let facts = &m.route_facts;
     let digest = m.content_digest.as_deref()?;
-    // A preview cannot prove the entire body. Neither can a thread name
-    // identify its incarnation. Defer these until holder recovery is wired.
-    if m.thread.is_some()
-        || m.conversation.as_deref() != Some("main")
-        || m.body_bytes.is_some()
-        || e.body.contains('\0')
-        || uuid::Uuid::parse_str(uuid).is_err()
-    {
+    if e.body.contains('\0') || uuid::Uuid::parse_str(uuid).is_err() {
         return None;
     }
     let files = e
@@ -77,7 +70,7 @@ fn validate<'a>(
     let content = Content {
         from_owner: from,
         to_owner: to,
-        conversation: "main",
+        conversation: m.conversation.as_deref()?,
         id: &e.id,
         kind: e.kind.as_deref(),
         sent_at: e.sent_at.as_deref()?,
@@ -87,7 +80,10 @@ fn validate<'a>(
         body_sha256: &sha256(e.body.as_bytes()),
         files: &files,
     };
-    if content.digest().ok()? != digest {
+    let computed = content.digest().ok()?;
+    // A body_part preview is never admitted. It can only enter the
+    // deferred lane until the original bytes have been fetched.
+    if m.body_bytes.is_none() && computed != digest {
         return None;
     }
     let gen = generation(&facts["generation"])?;
@@ -112,6 +108,101 @@ fn validate<'a>(
         }
     }
     Some((local?, gen))
+}
+
+// Thread names are reusable. Snapshot the catalog while the original
+// holder is current, including each hub UUID and its own reference.
+// A later catalog entry with only a matching name cannot extend that set.
+fn thread_binding(
+    c: &Connection,
+    hub: &str,
+    uuid: &str,
+    me: &str,
+    m: &SyncedMessage,
+    from: &str,
+    to: &str,
+) -> Sql<Option<(String, String)>> {
+    let e = &m.env;
+    let Some(name) = m.thread.as_deref() else {
+        return Ok(
+            (m.conversation.as_deref() == Some("main") && m.thread_ref.is_none())
+                .then(|| (String::new(), String::new())),
+        );
+    };
+    let Some(reference) = m.thread_ref.as_deref().filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    if !crate::chat::valid_thread(name)
+        || e.thread_id.is_some()
+        || m.conversation.as_deref() != Some(&format!("thread:{name}"))
+    {
+        return Ok(None);
+    }
+    let (peer, peer_owner) = if e.from == me {
+        (&e.to, to)
+    } else {
+        (&e.from, from)
+    };
+    let Some(of) = store_threads::of(c, peer, name)?.filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let mut st = c.prepare(
+        "SELECT hub,id FROM threads WHERE contact=? AND thread=? AND stale=0 AND peer_owner=?",
+    )?;
+    let rows = st.query_map(params![peer, name, peer_owner], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })?;
+    let mut map = serde_json::Map::new();
+    let mut current = false;
+    for row in rows {
+        let (url, id) = row?;
+        let Some(key) = local_uuid(c, &url)? else {
+            continue;
+        };
+        if owner(c, &url, &e.from)?.as_deref() != Some(from)
+            || owner(c, &url, &e.to)?.as_deref() != Some(to)
+        {
+            continue;
+        }
+        if url == hub && key == uuid && id == reference {
+            current = true
+        }
+        if map
+            .insert(key, Value::String(id.clone()))
+            .is_some_and(|old| old != id)
+        {
+            return Ok(None);
+        }
+    }
+    if !current {
+        return Ok(None);
+    }
+    let saved: Option<(String, String)> = c
+        .query_row(
+            "SELECT thread_of,holder_refs FROM routed_mail WHERE id=?",
+            [&e.id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    if let Some((original, raw)) = saved {
+        let refs: Value = serde_json::from_str(&raw).unwrap_or_default();
+        if original != of || refs[uuid] != reference {
+            return Ok(None);
+        }
+    }
+    Ok(Some((of, Value::Object(map).to_string())))
+}
+
+pub(super) fn body_candidate(c:&Connection,hub:&str,me:&str,p:&PendingCopy)->Sql<bool>{
+    let m=&p.message;
+    let e=&m.env;
+    let (Some(uuid),Some(from),Some(to))=(local_uuid(c,hub)?,owner(c,hub,&e.from)?,owner(c,hub,&e.to)?) else {return Ok(false)};
+    if (me!=e.from && me!=e.to) || validate(m,&uuid,&from,&to).is_none(){return Ok(false)}
+    let Some((of,_))=thread_binding(c,hub,&uuid,me,m,&from,&to)? else {return Ok(false)};
+    c.query_row("SELECT EXISTS(SELECT 1 FROM route_pending WHERE hub=?1 AND id=?2 AND token=?3
+        AND (thread_of IS NULL OR thread_of=?4) AND (uuid='' OR uuid=?5))
+        AND NOT EXISTS(SELECT 1 FROM route_removed WHERE id=?2 AND uuid=?5)",
+        params![hub,e.id,p.token,of,uuid], |r|r.get(0))
 }
 
 pub(super) fn admit(
@@ -181,6 +272,20 @@ pub(super) fn admit(
         return Ok(Admission::Skip);
     };
     let digest = m.content_digest.as_deref().unwrap();
+    if old
+        .as_ref()
+        .is_some_and(|(sender, recipient, hash, _, _, _)| {
+            sender != &e.from || recipient != &e.to || hash != digest
+        })
+    {
+        return Ok(Admission::Skip);
+    }
+    let Some((thread_of, holder_refs)) = thread_binding(c, hub, &uuid, me, m, &from, &to)? else {
+        return Ok(Admission::Pending);
+    };
+    if m.body_bytes.is_some() {
+        return Ok(Admission::Pending);
+    }
     let replay = old.is_some();
     let (anchor, seen, hidden) = if let Some((sender, recipient, hash, anchor, hidden, read)) = old
     {
@@ -190,8 +295,8 @@ pub(super) fn admit(
         (anchor, read.is_some(), hidden)
     } else {
         c.execute(
-            "INSERT INTO routed_mail(id,sender,recipient,digest,anchor) VALUES(?,?,?,?,?)",
-            params![e.id, e.from, e.to, digest, at],
+            "INSERT INTO routed_mail(id,sender,recipient,digest,anchor,thread_of,holder_refs) VALUES(?,?,?,?,?,?,?)",
+            params![e.id, e.from, e.to, digest, at,thread_of,holder_refs],
         )?;
         (at.to_owned(), false, false)
     };

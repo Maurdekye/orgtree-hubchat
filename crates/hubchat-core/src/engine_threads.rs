@@ -63,7 +63,9 @@ pub(super) fn placed<'a>(m: &'a SyncedMessage, scope: Scope<'_>) -> Cow<'a, Sync
         Scope::Main => None,
         Scope::Pair => return Cow::Borrowed(m),
     };
-    if m.thread.as_deref() == want {
+    // A negotiated envelope must carry its own original thread binding.
+    // Never manufacture it from the history request's scope.
+    if m.content_digest.is_some() || m.thread.as_deref() == want {
         return Cow::Borrowed(m);
     }
     let mut m = m.clone();

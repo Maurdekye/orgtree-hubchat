@@ -219,3 +219,95 @@ async fn routes_late_roster_replays_once_after_cursor_advance() {
         );
     }
 }
+
+#[tokio::test]
+async fn routes_full_body_requires_exact_bytes_before_notice_and_ack() {
+    let a = FakeHub::start().await;
+    let (e, events, s) = make_engine(&a.url);
+    let me = e.me().address();
+    let url = &a.url;
+    let client = HubClient::new(HubAddress::parse(url).unwrap());
+    let mut m = copy(A);
+    m["to"] = json!(me);
+    let body = m["body"].as_str().unwrap().to_owned();
+    m["body_bytes"] = json!(body.len());
+    m["body"] = json!("Hello ");
+    let m = serde_json::from_value(m).unwrap();
+    s.set_hub_feeds(url, Some(A_ID), false, None).unwrap();
+    s.set_roster(
+        url,
+        &[(THEM, "b"), (&me, "a")].map(|(slug, c)| {
+            serde_json::from_value(
+                json!({"slug":slug,"kind":"person","picture_owner":c.repeat(64)}),
+            )
+            .unwrap()
+        }),
+    )
+    .unwrap();
+    for (i, response) in ["Hello xyz".to_owned(), body.clone()]
+        .into_iter()
+        .enumerate()
+    {
+        assert_eq!(body.len(), response.len());
+        let delivery = crate::store::Delivery {
+            at: "arrival",
+            public_reads: false,
+            latch_unread: false,
+            notify: true,
+            quiet: false,
+        };
+        assert!(
+            !s.upsert_live_synced_at_outcome(url, &me, &m, 0, delivery)
+                .unwrap()
+                .accepted
+        );
+        assert!(s.message("m1").unwrap().is_none());
+        assert!(s.owed_deliveries(url).unwrap().is_empty());
+        let pending = s.due_copies(url, 0, true).unwrap().pop().unwrap();
+        assert!(s.body_candidate(url, &me, &pending).unwrap());
+        a.sync_batches.lock().unwrap().push_back(response);
+        e.fetch_route_body(url, client.clone(), CancelFlag::default(), pending)
+            .await;
+        assert_eq!(
+            events
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|x| matches!(x, Event::Incoming { .. }))
+                .count(),
+            i
+        );
+        assert_eq!(s.unread(THEM).unwrap(), i as u64);
+        assert_eq!(s.owed_deliveries(url).unwrap().len(), i);
+    }
+    assert_eq!(s.message("m1").unwrap().unwrap().body, body);
+    assert_eq!(a.calls("GET", "/api/messages/m1/body").len(), 2);
+}
+
+#[tokio::test]
+async fn routes_sealed_link_collision_with_pending_id_is_ack_only() {
+    let hub = FakeHub::start().await;
+    let (e, _, s) = make_engine(&hub.url);
+    let me = e.me().address();
+    let mut m = copy(A);
+    m["to"] = json!(me);
+    s.upsert_synced(&hub.url, &me, &serde_json::from_value(m).unwrap())
+        .unwrap();
+    assert!(s.routed_or_pending("m1").unwrap());
+    let poll = json!({"name":"legacy","messages":[{"id":"m1","from":THEM,"to":me,"received_at":"t","body":crate::link::LINK_MESSAGE_PREFIX}]});
+    hub.sync_batches.lock().unwrap().push_back(poll.to_string());
+    let client = HubClient::new(HubAddress::parse(&hub.url).unwrap());
+    let health = serde_json::from_value(json!({"ok":true,"name":"legacy"})).unwrap();
+    let _ = e
+        .mail_session(
+            &client,
+            &hub.url,
+            &CancelFlag::default(),
+            &Profile::default(),
+            &health,
+        )
+        .await;
+    assert_eq!(hub.calls("POST", "/api/ack").len(), 1);
+    assert!(hub.calls("POST", "/api/receipts").is_empty());
+}

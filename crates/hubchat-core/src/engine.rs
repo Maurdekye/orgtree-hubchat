@@ -1857,7 +1857,7 @@ impl Engine {
                 ids.push(m.id.clone());
                 // A sealed identity for a device being linked is no chat.
                 if m.body.starts_with(crate::link::LINK_MESSAGE_PREFIX) {
-                    if !self.store.routed(&m.id)? { delivered.push(m.id.clone()); }
+                    if !self.store.routed_or_pending(&m.id)? { delivered.push(m.id.clone()); }
                     continue;
                 }
                 // Persist first, then ack: the hub keeps it until we have it.
@@ -2227,7 +2227,10 @@ impl Engine {
                             latch_unread: !catching_up && !rr && cancel_send_hub,
                         };
                         let outcome = self.store.upsert_live_synced_at_outcome(url, &me, m, self.offset(url), delivery)?;
-                        if !outcome.accepted { continue; }
+                        if !outcome.accepted {
+                            if m.body_bytes.is_some() { self.body_changed.notify_one(); }
+                            continue;
+                        }
                         let fresh = outcome.fresh_unread;
                         if outcome.hub_added_to_existing {
                             filled_peers.insert(outcome.peer);
@@ -2291,7 +2294,7 @@ impl Engine {
                     crate::hub_v2::Change::Other => {}
                 }
             }
-            self.retry_inline_copies(client,url).await?;
+            self.retry_inline_copies(client,url)?;
             if read_closed {
                 self.clean_staging().await;
             }
@@ -4162,10 +4165,8 @@ impl Engine {
         Ok(())
     }
 
-    async fn retry_inline_copies(&self, client:&HubClient, url:&str) -> Result<()> {
+    fn retry_inline_copies(&self, client:&HubClient, url:&str) -> Result<()> {
         for pending in self.store.pending_copies(url,unix_ms())? {
-            let m=&pending.message;
-            if m.body_bytes.is_some() { continue; }
             self.store.postpone_copy(&pending.token,unix_ms()+1)?;
             self.finish_pending_copy(client,url,&pending)?;
         }
@@ -4176,6 +4177,9 @@ impl Engine {
         let Some(result)=client.session_commit(||self.store.retry_copy(url,&self.me.address(),p)) else {return Ok(())};
         let outcome=result?;
         if !outcome.accepted {return Ok(())}
+        if outcome.fresh_unread && p.live {
+            self.note_setup_reply(&p.message.env.from,&p.message.env.id,&p.message.env.body);
+        }
         if outcome.fresh_unread && p.live && p.notify {
             self.notice_incoming(url,&p.message,p.quiet);
         }
