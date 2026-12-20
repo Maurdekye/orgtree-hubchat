@@ -146,7 +146,7 @@ async fn routes_membership_deferred_newest_main_and_thread_lists() {
             e.take_chat_list(&client, url).await.unwrap();
         }
         assert!(s.message("m1").unwrap().is_none());
-        assert_eq!(s.pending_copies(url, i64::MAX as u64).unwrap().len(), 1);
+        assert_eq!(s.due_copies(url, i64::MAX as u64, true).unwrap().len(), 1);
         let row = s
             .chats()
             .unwrap()
