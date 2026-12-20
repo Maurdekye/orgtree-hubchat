@@ -45,6 +45,10 @@ pub(super) fn defer(
         ON CONFLICT(hub,id) DO UPDATE SET token=excluded.token,envelope=excluded.envelope,long_body=excluded.long_body,
         live=MAX(live,excluded.live),ack_at=COALESCE(ack_at,excluded.ack_at),
         public_reads=CASE WHEN ack_at IS NULL THEN excluded.public_reads ELSE public_reads END,
+        notify=CASE WHEN ack_at IS NULL THEN excluded.notify ELSE notify END,
+        quiet=CASE WHEN ack_at IS NULL THEN excluded.quiet ELSE quiet END,
+        thread_of=COALESCE(thread_of,excluded.thread_of),
+        uuid=CASE WHEN uuid='' THEN excluded.uuid ELSE uuid END,
         latch=MAX(latch,excluded.latch)
         WHERE route_pending.digest=excluded.digest AND (route_pending.uuid='' OR route_pending.uuid=excluded.uuid)",
         params![hub,m.env.id,key,token,m.content_digest,raw,offset,live,d.map(|d|d.at),
@@ -65,12 +69,105 @@ pub(super) fn defer(
     Ok(())
 }
 
+/// Retire only proved mismatches. Absence of catalog data remains retryable.
+/// The compact ID fence cannot confer authority over any other holder.
+pub(super) fn terminal(
+    c: &Connection,
+    hub: &str,
+    me: &str,
+    m: &SyncedMessage,
+) -> rusqlite::Result<bool> {
+    if m.body_bytes
+        .is_some_and(|n| n > crate::engine::LONG_BODY_FETCH_MAX)
+    {
+        return Ok(true);
+    }
+    let Some(name) = m.thread.as_deref() else {
+        return Ok(false);
+    };
+    let Some(reference) = m.thread_ref.as_deref() else {
+        return Ok(false);
+    };
+    let peer = if m.env.from == me {
+        &m.env.to
+    } else {
+        &m.env.from
+    };
+    let Some(of) = store_threads::of(c, peer, name)?.filter(|x| !x.is_empty()) else {
+        return Ok(false);
+    };
+    let mismatched:bool=c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM threads WHERE contact=?1 AND thread=?2 AND hub=?3 AND stale=0 AND id<>?4)
+         OR EXISTS(SELECT 1 FROM route_pending WHERE hub=?3 AND id=?5 AND thread_of IS NOT NULL AND thread_of<>'' AND thread_of<>?6)",
+        params![peer,name,hub,reference,m.env.id,of],|r|r.get(0))?;
+    if mismatched {
+        return Ok(true);
+    }
+    let saved:Option<(String,String,Option<String>)>=c.query_row(
+        "SELECT thread_of,holder_refs,(SELECT value FROM meta WHERE key='hub.hub_id.'||?2) FROM routed_mail WHERE id=?1",
+        params![m.env.id,hub],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
+    if let Some((original, refs, uuid)) = saved {
+        if original != of {
+            return Ok(true);
+        }
+        if let Some(uuid) = uuid {
+            let refs: serde_json::Value = serde_json::from_str(&refs).unwrap_or_default();
+            if refs[uuid].as_str().is_some_and(|r| r != reference) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+pub(super) fn retire(
+    c: &Connection,
+    hub: &str,
+    id: &str,
+    token: Option<&str>,
+) -> rusqlite::Result<()> {
+    if let Some(token) = token {
+        if c.execute(
+            "DELETE FROM route_pending WHERE hub=? AND id=? AND token=?",
+            params![hub, id, token],
+        )? == 0
+        {
+            return Ok(());
+        }
+    }
+    c.execute("INSERT OR IGNORE INTO route_retired VALUES(?)", [id])?;
+    Ok(())
+}
+
+/// Recheck the original token and occurrence under the upsert transaction.
+/// A verified history replacement inherits the first live privacy decision.
+pub(super) struct Waiting {
+    pub token: String,
+    pub digest: String,
+    pub uuid: String,
+    pub thread_ref: Option<String>,
+    pub live: bool,
+    pub at: Option<String>,
+    pub public_reads: bool,
+    pub latch: bool,
+    pub notify: bool,
+    pub quiet: bool,
+    pub long: bool,
+}
+pub(super) fn waiting(c: &Connection, hub: &str, id: &str) -> rusqlite::Result<Option<Waiting>> {
+    c.query_row("SELECT token,digest,uuid,json_extract(envelope,'$.thread_ref'),live,ack_at,public_reads,latch,notify,quiet,long_body
+        FROM route_pending WHERE hub=? AND id=?",[hub,id],|r|Ok(Waiting{
+            token:r.get(0)?,digest:r.get(1)?,uuid:r.get(2)?,thread_ref:r.get(3)?,live:r.get(4)?,
+            at:r.get(5)?,public_reads:r.get(6)?,latch:r.get(7)?,notify:r.get(8)?,quiet:r.get(9)?,long:r.get(10)?,
+        })).optional()
+}
+
 impl Store {
     pub(crate) fn routed_or_pending(&self, id: &str) -> Result<bool> {
         self.with(|c| {
             c.query_row(
                 "SELECT EXISTS(SELECT 1 FROM routed_mail WHERE id=?1
-            UNION ALL SELECT 1 FROM route_pending WHERE id=?1)",
+            UNION ALL SELECT 1 FROM route_pending WHERE id=?1 UNION ALL SELECT 1 FROM route_retired WHERE id=?1)",
                 [id],
                 |r| r.get(0),
             )
@@ -83,6 +180,19 @@ impl Store {
 
     pub(crate) fn due_copies(&self, hub: &str, now: u64, long: bool) -> Result<Vec<PendingCopy>> {
         self.with(|c| {
+            // A replacement UUID cannot process the former instance's jobs.
+            let tx = c.transaction()?;
+            let gone = "SELECT id FROM route_pending WHERE hub=?1 AND uuid<>'' AND uuid<>
+                (SELECT value FROM meta WHERE key='hub.hub_id.'||?1)";
+            tx.execute(
+                &format!("INSERT OR IGNORE INTO route_retired {gone}"),
+                [hub],
+            )?;
+            tx.execute(
+                &format!("DELETE FROM route_pending WHERE hub=?1 AND id IN ({gone})"),
+                [hub],
+            )?;
+            tx.commit()?;
             let mut st = c.prepare(
                 "SELECT token,envelope,received_offset,live,ack_at,public_reads,latch,notify,quiet
                 FROM route_pending p JOIN meta u ON u.key='hub.hub_id.'||p.hub
@@ -108,7 +218,15 @@ impl Store {
     }
 
     pub(crate) fn body_candidate(&self, hub: &str, me: &str, p: &PendingCopy) -> Result<bool> {
-        self.with(|c| store_routes::body_candidate(c, hub, me, p))
+        self.with(|c| {
+            let tx = c.transaction()?;
+            if terminal(&tx, hub, me, &p.message)? {
+                retire(&tx, hub, &p.message.env.id, Some(&p.token))?;
+                tx.commit()?;
+                return Ok(false);
+            }
+            store_routes::body_candidate(&tx, hub, me, p)
+        })
     }
 
     pub(crate) fn postpone_copy(&self, token: &str, until: u64) -> Result<()> {

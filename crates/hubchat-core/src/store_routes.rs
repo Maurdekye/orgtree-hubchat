@@ -159,12 +159,16 @@ fn thread_binding(
         let Some(key) = local_uuid(c, &url)? else {
             continue;
         };
-        if owner(c, &url, &e.from)?.as_deref() != Some(from)
-            || owner(c, &url, &e.to)?.as_deref() != Some(to)
-        {
+        // The catalog supplies candidates only. An empty sibling roster
+        // cannot disprove a reference. Require both owners for the actual
+        // incoming hub here and on every promotion from deferred custody.
+        let sender=owner(c,&url,&e.from)?;
+        let recipient=owner(c,&url,&e.to)?;
+        if sender.as_deref().is_some_and(|v| v!=from)
+            || recipient.as_deref().is_some_and(|v| v!=to) {
             continue;
         }
-        if url == hub && key == uuid && id == reference {
+        if url == hub && key == uuid && id == reference && sender.is_some() && recipient.is_some() {
             current = true
         }
         if map
@@ -245,7 +249,7 @@ pub(super) fn admit(
         .optional()?;
     if m.content_digest.is_none() && m.conversation.is_none() && m.route_facts.is_null() {
         let waiting: bool = c.query_row(
-            "SELECT EXISTS(SELECT 1 FROM route_pending WHERE id=?)",
+            "SELECT EXISTS(SELECT 1 FROM route_pending WHERE id=?1 UNION ALL SELECT 1 FROM route_retired WHERE id=?1)",
             [&e.id],
             |r| r.get(0),
         )?;

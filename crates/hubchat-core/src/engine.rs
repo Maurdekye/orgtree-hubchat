@@ -2254,9 +2254,10 @@ impl Engine {
                         if incoming && m.content_digest.is_none() && (m.delivered_at.is_none() || (fresh && !catching_up && !rr && !m.read_by_reader() && cancel_send_hub)) {
                             to_deliver.push((m.env.id.clone(), "delivered", t.clone(), Some(rr)));
                         }
-                        if fresh && !catching_up {
+                        let (notify,quiet)=outcome.deferred_live.unwrap_or((!catching_up,!r.active.is_empty()));
+                        if fresh && notify {
                             // now, or once its translation came (engine_translation)
-                            self.notice_incoming(url, m, !r.active.is_empty());
+                            self.notice_incoming(url, m, quiet);
                         } else if m.translation.as_ref().is_some_and(|t| t.status != "pending") {
                             self.translation_came();
                         }
@@ -2423,7 +2424,7 @@ impl Engine {
             let mut holder_filled = None;
             if let Some(m) = &c.last {
                 if !m.env.body.starts_with(crate::link::LINK_MESSAGE_PREFIX) {
-                    let outcome = self.store.upsert_synced_at_outcome(url, &me, m, offset)?;
+                    let outcome = self.history_copy(url, &me, m, offset)?;
                     if outcome.hub_added_to_existing {
                         holder_filled = Some(outcome.peer);
                     }
@@ -2903,7 +2904,7 @@ impl Engine {
                     continue;
                 }
                 let missing = self.store.message(&m.env.id)?.is_none();
-                let outcome = self.store.upsert_synced_at_outcome(url, &me, m, offset)?;
+                let outcome = self.history_copy(url, &me, m, offset)?;
                 if !outcome.accepted { continue; }
                 if missing {
                     added += 1;
@@ -2997,7 +2998,7 @@ impl Engine {
                 continue;
             }
             let missing = self.store.message(&m.env.id)?.is_none();
-            let outcome = self.store.upsert_synced_at_outcome(url, &me, m, offset)?;
+            let outcome = self.history_copy(url, &me, m, offset)?;
             if !outcome.accepted { continue; }
             if missing {
                 added += 1;
@@ -4163,6 +4164,21 @@ impl Engine {
         };
         self.read_unloaded(peer, &unloaded, &clients).await;
         Ok(())
+    }
+
+    /// History itself is quiet. If this evidence finishes a live copy,
+    /// the winning transaction returns its original notification decision.
+    fn history_copy(&self,url:&str,me:&str,m:&crate::hub_v2::SyncedMessage,offset:i64)->Result<crate::store::UpsertOutcome>{
+        let outcome=self.store.upsert_synced_at_outcome(url,me,m,offset)?;
+        if let Some((notify,quiet))=outcome.deferred_live {
+            self.status_wake.notify_waiters();
+            if outcome.fresh_unread {
+                self.note_setup_reply(&m.env.from,&m.env.id,&m.env.body);
+                if notify {self.notice_incoming(url,m,quiet)}
+                self.host.event(Event::Chat{peer:outcome.peer.clone()});
+            }
+        }
+        Ok(outcome)
     }
 
     fn retry_inline_copies(&self, client:&HubClient, url:&str) -> Result<()> {

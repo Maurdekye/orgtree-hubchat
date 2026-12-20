@@ -473,6 +473,8 @@ END;
      ALTER TABLE routed_mail ADD COLUMN holder_refs TEXT NOT NULL DEFAULT '';
      ALTER TABLE route_pending ADD COLUMN long_body INTEGER NOT NULL DEFAULT 0;
      ALTER TABLE route_pending ADD COLUMN thread_of TEXT;",
+    // 38: compact collision fences are independent of the active queue.
+    "CREATE TABLE route_retired(id TEXT PRIMARY KEY);",
 
 ];
 
@@ -576,6 +578,8 @@ pub(crate) struct Delivery<'a> {
 
 /// Result of inserting or updating a synced message (`upsert_*_outcome`).
 pub(crate) struct UpsertOutcome {
+    /// Original live (notify, quiet) when late evidence finished a pending copy.
+    pub(crate) deferred_live: Option<(bool,bool)>,
     /// True when this inserted a brand-new unread incoming message.
     pub(crate) fresh_unread: bool,
     pub(crate) accepted: bool,
@@ -1235,7 +1239,7 @@ impl Store {
         let (body, qa) = crate::questions::incoming(&env.body, env.kind.as_deref(), env.reply_to.as_deref(), env.meta.as_ref());
         self.with(|c| {
             let tx = c.transaction()?;
-            if tx.query_row("SELECT EXISTS(SELECT 1 FROM routed_mail WHERE id=?1 UNION ALL SELECT 1 FROM route_pending WHERE id=?1)",[&env.id],|r|r.get::<_,bool>(0))? {
+            if tx.query_row("SELECT EXISTS(SELECT 1 FROM routed_mail WHERE id=?1 UNION ALL SELECT 1 FROM route_pending WHERE id=?1 UNION ALL SELECT 1 FROM route_retired WHERE id=?1)",[&env.id],|r|r.get::<_,bool>(0))? {
                 return Ok(None);
             }
             let n = tx.execute(
@@ -1509,7 +1513,7 @@ impl Store {
             // threads, feeds or queued posts for the next one (lead m9cb2bf25144f)
             let tx = c.transaction()?;
             tx.execute_batch(
-                "DELETE FROM routed_mail; DELETE FROM route_removed;
+                "DELETE FROM routed_mail; DELETE FROM route_removed; DELETE FROM route_retired;
                  DELETE FROM pending_reactions; DELETE FROM message_reaction_hubs; DELETE FROM message_reactions;
                  DELETE FROM attachments; DELETE FROM messages; DELETE FROM roster; DELETE FROM hubs;
                  DELETE FROM drafts; DELETE FROM notification_replies; DELETE FROM meta; DELETE FROM closed_dms;
@@ -1582,22 +1586,35 @@ impl Store {
         };
         self.with(|c| {
             let tx = c.transaction()?;
-            let skipped = || UpsertOutcome {
+            let skipped = || UpsertOutcome { deferred_live:None,
                 accepted:false, fresh_unread:false, hub_added_to_existing:false, peer:peer.to_owned(),
             };
-            if let Some(token) = retry {
-                // A racing tombstone, new envelope or changed endpoint wins.
-                let incarnation=match m.thread.as_deref(){
-                    Some(name)=>store_threads::of(&tx,contact,name)?,
-                    None=>None,
-                };
-                if tx.execute("DELETE FROM route_pending WHERE hub=? AND id=? AND token=?
-                    AND (thread_of IS NULL OR thread_of=?) AND
-                    (uuid='' OR uuid=(SELECT value FROM meta WHERE key='hub.hub_id.'||route_pending.hub))",
-                    params![hub,env.id,token,incarnation])? == 0 {
+            let waiting=if m.content_digest.is_some(){
+                store_route_pending::waiting(&tx,hub,&env.id)?
+            }else{None};
+            if retry.is_some_and(|token|waiting.as_ref().is_none_or(|p|p.token!=token)){
+                return Ok(skipped());
+            }
+            if let Some(p)=&waiting {
+                if m.content_digest.as_deref()!=Some(p.digest.as_str()) || p.thread_ref!=m.thread_ref {
                     return Ok(skipped());
                 }
+                if !p.uuid.is_empty() && !tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM meta WHERE key='hub.hub_id.'||? AND value=?)",
+                    params![hub,p.uuid],|r|r.get::<_,bool>(0))? {return Ok(skipped())}
             }
+            if m.content_digest.is_some() && orgtree_mailhub_routing::wire::valid_route_id(&env.id)
+                && store_route_pending::terminal(&tx,hub,me,m)? {
+                store_route_pending::retire(&tx,hub,&env.id,waiting.as_ref().map(|p|p.token.as_str()))?;
+                tx.commit()?;
+                return Ok(skipped());
+            }
+            let prior=waiting.as_ref().filter(|p|p.live && p.at.is_some());
+            let live=live || prior.is_some();
+            let delivery=prior.map(|p|Delivery{
+                at:p.at.as_deref().unwrap(),public_reads:p.public_reads,latch_unread:p.latch,
+                notify:p.notify,quiet:p.quiet,
+            }).or(delivery);
             // deleted here, its delete still owed to some hub: not back
             let deleting: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM pending_deletes WHERE id=?1)
@@ -1605,14 +1622,7 @@ impl Store {
                 [&env.id],
                 |r| r.get(0),
             )?;
-            if deleting {
-                return Ok(UpsertOutcome {
-                    accepted: false,
-                    fresh_unread: false,
-                    hub_added_to_existing: false,
-                    peer: peer.to_owned(),
-                });
-            }
+            if deleting { return Ok(skipped()); }
             let existing: Option<(String, String, String)> = tx.query_row(
                 "SELECT state, created_at, peer FROM messages WHERE id=?", [&env.id],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
@@ -1627,11 +1637,19 @@ impl Store {
                     }
                     return Ok(skipped());
                 }
-                omitted @ (Admission::Skip | Admission::Hidden) => {
-                    if matches!(omitted, Admission::Hidden) || retry.is_some() { tx.commit()?; }
-                    return Ok(UpsertOutcome {
-                        accepted:false, fresh_unread:false, hub_added_to_existing:false, peer:peer.to_owned(),
-                    });
+                Admission::Hidden => {
+                    tx.execute("DELETE FROM route_pending WHERE hub=? AND id=?",params![hub,env.id])?;
+                    tx.commit()?;
+                    return Ok(skipped());
+                }
+                Admission::Skip => {
+                    // A bad GET must not consume the original long-body
+                    // envelope. The worker already delayed this token 30s.
+                    if let Some(p)=waiting.as_ref().filter(|p|retry.is_some() && !p.long) {
+                        store_route_pending::retire(&tx,hub,&env.id,Some(&p.token))?;
+                        tx.commit()?;
+                    }
+                    return Ok(skipped());
                 }
                 Admission::Copy{anchor,replay,seen} => {
                     tx.execute("DELETE FROM route_pending WHERE hub=? AND id=?",params![hub,env.id])?;
@@ -1746,6 +1764,7 @@ impl Store {
             tx.commit()?;
             Ok(UpsertOutcome {
                 accepted:true,
+                deferred_live:prior.map(|p|(p.notify,p.quiet)),
                 fresh_unread: fresh && !outgoing && !m.read_by_reader(),
                 hub_added_to_existing: !fresh && hub_added,
                 peer: final_peer,
