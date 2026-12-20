@@ -189,7 +189,7 @@ impl Store {
     }
 }
 
-pub(super) fn enrolled(c: &Connection, hub: &str, uuid: &str) -> Sql<bool> {
+pub(in crate::store) fn enrolled(c: &Connection, hub: &str, uuid: &str) -> Sql<bool> {
     c.query_row(
         "SELECT EXISTS(SELECT 1 FROM route_endpoints JOIN route_trust USING(uuid)
         WHERE hub=? AND uuid=? AND confirmed=1 AND suspended=0)",
