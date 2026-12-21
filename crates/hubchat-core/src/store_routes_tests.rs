@@ -72,9 +72,9 @@ pub(crate) fn copy(hub: &str) -> Value {
     let v: Value = serde_json::from_str(include_str!("../tests/routing-wire-v1.json")).unwrap();
     let i = &v["input"];
     let (uuid, at, file) = if hub == A {
-        (A_ID, "2026-12-20T00:00:08Z", "file-a")
+        (A_ID, "2026-12-20T00:00:08.000Z", "file-a")
     } else {
-        (B_ID, "2026-12-20T00:00:05Z", "file-b")
+        (B_ID, "2026-12-20T00:00:05.000Z", "file-b")
     };
     let mut m = json!({"from":THEM,"to":ME,"id":"m1","kind":i[5],"sent_at":i[6],"received_at":at,
     "reply_to":i[8],"meta":i[9],"body":v["body"],"conversation":"main",

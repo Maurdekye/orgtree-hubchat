@@ -1423,8 +1423,10 @@ async fn routes_2b_a3_two_hub_same_id_isolation_and_ordinary_progress_both_order
                 {"type": "message", "message": ord_b}
             ]
         });
-        // Hub A's /healthz now reflects unauthorized invite/no-token posture.
-        let unauth_a = secure_health_json(A_ID, &pk_a, "tok-a3-inv", "invite", true, &features);
+        // Hub A's /healthz reflects an unauthorized non-member invite posture
+        // without suspending its confirmed pin (`door_redacted=false`); sticky
+        // `door_redacted=true` pin suspension is verified separately below.
+        let unauth_a = secure_health_json(A_ID, &pk_a, "tok-a3-inv", "invite", false, &features);
         hub_a.set_health(unauth_a.clone());
         let h_a_unauth: Health = serde_json::from_value(unauth_a.clone()).unwrap();
 
@@ -1522,12 +1524,33 @@ async fn routes_2b_a3_two_hub_same_id_isolation_and_ordinary_progress_both_order
                 Event::ChatFilled { .. } | Event::UnreadRemoved { .. }
             )));
 
+        // Pure token revocation / non-member invite posture must keep Hub A's
+        // confirmed pin intact ("verified"), while still refusing ReadGrant
+        // even after a token is saved against an invite-kind `/healthz`.
+        assert_eq!(
+            e.route_verification(&hub_a.url).unwrap().status,
+            "verified",
+            "token revocation without door_redacted must not suspend Hub A's pin"
+        );
+        e.set_hub_token(&hub_a.url, Some(TOK_A.into())).unwrap();
+        assert!(
+            e.try_mint_read_grant(&hub_a.url, &stop_a, &h_a_unauth)
+                .await
+                .unwrap()
+                .is_none(),
+            "invite-kind /healthz must refuse ReadGrant even when a token is saved"
+        );
+        assert_eq!(
+            e.route_verification(&hub_a.url).unwrap().status,
+            "verified",
+            "invite-kind refusal without door_redacted must leave Hub A's pin confirmed"
+        );
+
         // Authorized Change::Deleted on Hub A for routed "m-shared" (held only on sibling Hub B,
         // so removed == 0) must return SiblingSurvived: commit route_removed for A_ID, emit
         // Event::ChatFilled for sibling refresh, and preserve Hub A's history_marks.old_unread
         // without emitting Event::UnreadRemoved or Event::Chat.
         s.set_old_unread(&hub_a.url, THEM, 2, None).unwrap();
-        e.set_hub_token(&hub_a.url, Some(TOK_A.into())).unwrap();
         hub_a.set_health(h_a_json.clone());
         events.0.lock().unwrap().clear();
         hub_a.push(
@@ -1585,6 +1608,94 @@ async fn routes_2b_a3_two_hub_same_id_isolation_and_ordinary_progress_both_order
             .unwrap()
             .iter()
             .all(|ev| !matches!(ev, Event::UnreadRemoved { .. } | Event::Chat { .. })));
+
+        // Separate sticky pin-suspension check: observing `door_redacted=true` on
+        // Hub A suspends A_ID's pin without affecting Hub B, and restoring a valid
+        // member token + healthy `/healthz` alone MUST NOT lift sticky suspension
+        // or admit/delete protected copies until explicit reconfirmation.
+        let redacted_a =
+            secure_health_json(A_ID, &pk_a, "tok-a3-inv", "invite", true, &features);
+        hub_a.set_health(redacted_a.clone());
+        let h_a_redacted: Health = serde_json::from_value(redacted_a).unwrap();
+        assert!(
+            e.try_mint_read_grant(&hub_a.url, &stop_a, &h_a_redacted)
+                .await
+                .unwrap()
+                .is_none(),
+            "door_redacted=true must refuse ReadGrant"
+        );
+        assert_eq!(
+            e.route_verification(&hub_a.url).unwrap().status,
+            "suspended",
+            "door_redacted=true must trigger sticky pin suspension on Hub A"
+        );
+        assert_eq!(
+            e.route_verification(&hub_b.url).unwrap().status,
+            "verified",
+            "Hub A sticky pin suspension must not affect sibling Hub B"
+        );
+        hub_a.set_health(h_a_json.clone());
+        e.set_hub_token(&hub_a.url, Some(TOK_A.into())).unwrap();
+        assert!(
+            e.try_mint_read_grant(&hub_a.url, &stop_a, &h_a)
+                .await
+                .unwrap()
+                .is_none(),
+            "restoring healthy member /healthz and token alone must not lift sticky pin suspension"
+        );
+        assert_eq!(
+            e.route_verification(&hub_a.url).unwrap().status,
+            "suspended"
+        );
+        let susp_prot =
+            signed_copy(A_ID, 41, "m-susp-prot", &me, "blocked by sticky suspension", None);
+        let susp_ord = ordinary_msg(
+            "m-ord-a-susp",
+            &me,
+            "ord while suspended",
+            "2026-12-20T00:00:09.000Z",
+        );
+        events.0.lock().unwrap().clear();
+        hub_a.push(
+            "POST",
+            "/api/sync",
+            200,
+            json!({
+                "name": "Auth2b",
+                "cursor": "5-0-0000000000000000",
+                "more": false,
+                "changes": [
+                    {"type": "message", "message": susp_prot},
+                    {"type": "message", "message": susp_ord},
+                    {"type": "deleted", "id": "m-susp-prot", "from": THEM}
+                ]
+            })
+            .to_string(),
+        );
+        hub_a.push("POST", "/api/sync", 200, "null");
+        let _ = e
+            .sync_session(&client_a, &hub_a.url, &stop_a, &Profile::default(), &h_a)
+            .await;
+        assert_eq!(
+            s.meta(&cursor_key(&hub_a.url)).unwrap().as_deref(),
+            Some("5-0-0000000000000000")
+        );
+        assert!(s.message("m-ord-a-susp").unwrap().is_some());
+        assert!(s.message("m-susp-prot").unwrap().is_none());
+        assert_eq!(
+            table_count(
+                &s,
+                "SELECT count(*) FROM route_pending WHERE id='m-susp-prot'"
+            ),
+            1
+        );
+        assert_eq!(
+            table_count(
+                &s,
+                "SELECT count(*) FROM route_removed WHERE id='m-susp-prot'"
+            ),
+            0
+        );
 
         // Re-revoke Hub A so it is strictly unauthorized before deterministic body_loop fallback.
         e.set_hub_token(&hub_a.url, None).unwrap();

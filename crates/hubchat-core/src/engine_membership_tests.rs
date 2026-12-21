@@ -214,13 +214,12 @@ async fn routes_membership_deferred_newest_main_and_thread_lists() {
             THEM.to_owned()
         };
         let pk = signed(A).1;
-        let (client, stop, health) = attach_open_route_hub(
-            &e,
-            &h,
-            A_ID,
-            &pk,
-            &["sync", "threads", RETAINED_COPY_READS_V1],
-        );
+        let features: &[&str] = if named {
+            &["sync", "threads", RETAINED_COPY_READS_V1]
+        } else {
+            &["sync", RETAINED_COPY_READS_V1]
+        };
+        let (client, stop, health) = attach_open_route_hub(&e, &h, A_ID, &pk, features);
         let grant = e
             .try_mint_read_grant(url, &stop, &health)
             .await

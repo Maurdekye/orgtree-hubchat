@@ -577,9 +577,31 @@ async fn routes_2a_default_false_shell_preserves_passive_keys_required_downgrade
         "latched unpinned hub must refuse direct admission rather than downgrading via !requires_pin"
     );
     assert!(s.message("m1").unwrap().is_none());
-    let pending = s.pending_copies(url, i64::MAX as u64).unwrap();
-    assert_eq!(pending.len(), 1);
-    assert_eq!(pending[0].message.env.id, "m1");
+    // Retry queues stay empty while the endpoint is unpinned (`!trust::enrolled`),
+    // while the signed copy itself remains durably parked in `route_pending`.
+    assert!(
+        s.pending_copies(url, i64::MAX as u64).unwrap().is_empty(),
+        "unpinned latched hub must not dequeue inline retries"
+    );
+    assert!(
+        s.due_copies(url, i64::MAX as u64, true).unwrap().is_empty(),
+        "unpinned latched hub must not dequeue long-body retries"
+    );
+    assert!(s.routed_or_pending("m1").unwrap());
+    let parked_ids: Vec<String> = s
+        .with_for_test(|c| {
+            let mut st = c.prepare("SELECT id FROM route_pending WHERE hub=? ORDER BY id")?;
+            let ids = st
+                .query_map([url], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(ids)
+        })
+        .unwrap();
+    assert_eq!(
+        parked_ids,
+        vec!["m1".to_owned()],
+        "latched unpinned signed copy must remain parked in route_pending"
+    );
 }
 
 #[tokio::test]
