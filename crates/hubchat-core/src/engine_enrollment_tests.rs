@@ -9,6 +9,7 @@ fn health(secure: bool, rotated: bool) -> Value {
     let one = json!({"version":"1","public_key":r["public_key"]});
     let two = json!({"version":"2","public_key":r["input"][4],"previous":"1","endorsement":r["signature"]});
     let mut h = json!({"ok":true,"name":"local","secure":secure,"hub_id":A_ID,
+        "features":[RETAINED_COPY_READS_V1],
         "route_key":one,"route_keys":[one]});
     if secure {
         h["token"] = json!({"kind":"member","valid":true});
@@ -29,7 +30,7 @@ fn attach(e: &Arc<Engine>, h: &FakeHub, secure: bool) {
     let url = &h.url;
     e.store.add_hub(url, "t").unwrap();
     e.store.set_hub_feeds(url, Some(A_ID), false, None).unwrap();
-    attach_hub(e, url, "local", HubState::Connected, &[]);
+    attach_hub(e, url, "local", HubState::Connected, &[RETAINED_COPY_READS_V1]);
     {
         let mut hubs = e.hubs.lock().unwrap();
         let r = hubs.get_mut(url).unwrap();
@@ -49,7 +50,7 @@ fn attach(e: &Arc<Engine>, h: &FakeHub, secure: bool) {
 }
 async fn fixture(secure: bool) -> (FakeHub, Arc<Engine>) {
     let h = FakeHub::start().await;
-    let (e, _, _) = make_engine(&h.url);
+    let (e, _, _) = make_route_engine(&h.url);
     e.set_device("device", "fixture");
     attach(&e, &h, secure);
     (h, e)

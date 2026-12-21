@@ -62,6 +62,9 @@ impl Engine {
     }
 
     pub(super) async fn refresh_membership(&self, client: &HubClient, url: &str, device: &str) {
+        if !self.route_enrollment_eligible() {
+            return;
+        }
         let Ok(Some(mut scan)) =
             self.store
                 .begin_membership(url, &self.me.address(), device, unix_ms())

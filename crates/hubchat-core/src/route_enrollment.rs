@@ -89,12 +89,21 @@ impl PinState {
     }
 
     pub fn offer(&self, h: &crate::hub::Health, has_token: bool) -> Option<Offer> {
-        if h.secure
-            && !(has_token
+        if !h.ok
+            || h.door_redacted
+            || !h.supports(crate::engine::RETAINED_COPY_READS_V1)
+        {
+            return None;
+        }
+        if h.secure {
+            if !(has_token
                 && h.token
                     .as_ref()
                     .is_some_and(|t| t.valid && t.kind.as_deref() == Some("member")))
-        {
+            {
+                return None;
+            }
+        } else if h.token.as_ref().is_some_and(|t| !t.valid) {
             return None;
         }
         let list = h.route_keys.as_array()?;

@@ -5,7 +5,7 @@ use crate::store::store_routes_tests::{held_manifest, manifest::signed};
 async fn routes_delete_reprobes_same_instance_signing_key() {
     let hub = FakeHub::start().await;
     let url = &hub.url;
-    let (e, _, s) = make_engine(url);
+    let (e, _, s) = make_route_engine(url);
     let me = e.me().address();
     let (mut m, pk) = signed(A);
     m["to"] = json!(me);
@@ -76,11 +76,12 @@ async fn recover(reset: bool) {
             .unwrap();
         roster(&s, url, &me);
         assert!(s.pin_route_key(url, A_ID, "1", &pk).unwrap());
-        let e = Engine::new(
+        let e = Engine::new_with_route_enrollment_for_test(
             s.clone(),
             identity.clone(),
             Profile::default(),
             events.clone(),
+            true,
         );
         let d = e.device().0;
         let page = || s.route_page(url, A_ID, &me, &d).unwrap().unwrap();
@@ -109,14 +110,20 @@ async fn recover(reset: bool) {
         assert!(s.message("m1").unwrap().is_none());
     }
     let s = Arc::new(Store::open(&db).unwrap());
-    let e = Engine::new(s.clone(), identity, Profile::default(), events.clone());
+    let e = Engine::new_with_route_enrollment_for_test(
+        s.clone(),
+        identity,
+        Profile::default(),
+        events.clone(),
+        true,
+    );
     let pending = s.due_copies(url, 0, true).unwrap().pop().unwrap();
     hub.sync_batches.lock().unwrap().push_back(body);
     e.fetch_route_body(url, client.clone(), CancelFlag::default(), pending)
         .await;
     assert_eq!(s.owed_deliveries(url).unwrap().len(), 1);
     let key = json!({"version":"1","public_key":pk});
-    let health=serde_json::from_value(json!({"ok":true,"name":"fake","hub_id":A_ID,"features":["sync","route_facts_v1"],"route_key":key,"route_keys":[key]})).unwrap();
+    let health=serde_json::from_value(json!({"ok":true,"name":"fake","hub_id":A_ID,"features":["sync",RETAINED_COPY_READS_V1],"route_key":key,"route_keys":[key]})).unwrap();
     hub.sync_batches.lock().unwrap().extend([
         json!({"route_facts":sealed}).to_string(),
         json!({"name":"fake","cursor":"2-0-0000000000000000","changes":[]}).to_string(),

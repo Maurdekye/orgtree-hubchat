@@ -5,7 +5,7 @@ use crate::store::store_routes_tests::manifest::signed;
 async fn routes_membership_counts_one_union_without_custody_or_receipts() {
     let a = FakeHub::start().await;
     let b = FakeHub::start().await;
-    let (e, events, s) = make_engine(&a.url);
+    let (e, events, s) = make_route_engine(&a.url);
     let me = e.me().address();
     let key = format!("{THEM}/review");
     let fixture: Value =
@@ -36,7 +36,7 @@ async fn routes_membership_counts_one_union_without_custody_or_receipts() {
         assert_eq!(m["route_facts"]["facts"][0]["hub_id"], uuid);
         let k = json!({"public_key":pk,"version":"1"});
         let health = serde_json::from_value(json!({"ok":true,"name":"fake","hub_id":uuid,
-            "route_key":k,"route_keys":[k],"features":["sync","threads","unread_membership_v1"]}))
+            "route_key":k,"route_keys":[k],"features":["sync","threads",RETAINED_COPY_READS_V1,"unread_membership_v1"]}))
         .unwrap();
         let cursor = &fixture["pages"][pages.start]["request"]["sync_cursor"];
         let batch = json!({"name":"fake","cursor":cursor,"changes":[],"more":false});
@@ -93,7 +93,7 @@ async fn routes_membership_counts_one_union_without_custody_or_receipts() {
     let k = json!({"public_key":pk,"version":"1"});
     let cursor = &fixture["pages"][0]["request"]["sync_cursor"];
     for (enabled, calls, total) in [(true, 4, 4), (false, 4, 2), (true, 6, 4)] {
-        let mut features = vec!["sync", "threads"];
+        let mut features = vec!["sync", "threads", RETAINED_COPY_READS_V1];
         if enabled {
             features.push("unread_membership_v1");
         }
@@ -176,7 +176,7 @@ async fn routes_membership_deferred_newest_main_and_thread_lists() {
     ] {
         let h = FakeHub::start().await;
         let url = &h.url;
-        let (e, events, s) = make_engine(url);
+        let (e, events, s) = make_route_engine(url);
         let me = e.me().address();
         let key = if named {
             format!("{THEM}/review")
@@ -303,7 +303,7 @@ async fn routes_composed_pair_one_notice_and_one_unread_union() {
     let a = FakeHub::start().await;
     let b = FakeHub::start().await;
     assert_ne!(a.url, b.url);
-    let (e, events, s) = make_engine(&a.url);
+    let (e, events, s) = make_route_engine(&a.url);
     e.set_device("pair", "fixture");
     let me = e.me().address();
     for snapshot in [false, true] {
@@ -313,7 +313,7 @@ async fn routes_composed_pair_one_notice_and_one_unread_union() {
             message["to"] = json!(me);
             let key = json!({"version":"1","public_key":public});
             let mut answer = json!({"ok":true,"name":"Test","hub_id":uuid,"secure":false,
-                "route_key":key,"route_keys":[key],"features":["sync"]});
+                "route_key":key,"route_keys":[key],"features":["sync",RETAINED_COPY_READS_V1]});
             let seq = if snapshot { "3" } else { "2" };
             let cursor = format!("{seq}-0-0000000000000000-0");
             if !snapshot {
@@ -321,7 +321,7 @@ async fn routes_composed_pair_one_notice_and_one_unread_union() {
                 s.set_hub_feeds(url, Some(uuid), false, None).unwrap();
                 s.set_meta(&cursor_key(url), "1-0-0000000000000000-0")
                     .unwrap();
-                attach_hub(&e, url, "Test", HubState::Connected, &["sync"]);
+                attach_hub(&e, url, "Test", HubState::Connected, &["sync", RETAINED_COPY_READS_V1]);
                 {
                     let mut hubs = e.hubs.lock().unwrap();
                     let rt = hubs.get_mut(url).unwrap();
@@ -351,7 +351,7 @@ async fn routes_composed_pair_one_notice_and_one_unread_union() {
             } else {
                 // Replay m1 and reconcile the same unloaded older ID from both hubs.
                 s.set_old_unread(url, THEM, 1, Some("m1")).unwrap();
-                answer["features"] = json!(["sync", "unread_membership_v1"]);
+                answer["features"] = json!(["sync", RETAINED_COPY_READS_V1, "unread_membership_v1"]);
             }
             let batch = json!({"name":"Test","cursor":cursor,"more":false,
                 "changes":[{"type":"message","message":message}],
@@ -433,7 +433,12 @@ async fn routes_composed_pair_one_notice_and_one_unread_union() {
                         assert!(
                             matches!(
                                 key.as_str(),
-                                "device_id" | "device_name" | "cursor" | "wait" | "client_kinds"
+                                "device_id"
+                                    | "device_name"
+                                    | "cursor"
+                                    | "wait"
+                                    | "client_kinds"
+                                    | "route_updates"
                             ),
                             "unexpected sync field {key}"
                         );

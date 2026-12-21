@@ -821,6 +821,37 @@ impl Store {
             // Re-fetch's places to go on from (`refetch.resume.<url> <peer>`)
             tx.execute("DELETE FROM meta WHERE substr(key, 1, length(?1)) = ?1", [format!("refetch.resume.{url} ")])?;
             relabel(&tx, url)?;
+            // Read bound UUID(s) before clearing sync meta or deleting the
+            // endpoint row so we remove exact `route.verified.<uuid>.<url>`
+            // keys without URL LIKE wildcards, while preserving UUID key
+            // history (`route_trust`, `route_keys`) and the per-URL downgrade
+            // latch (`route.keys_required.<url>`). `route_pending` cascades
+            // automatically when `hubs` deletes `url` (`ON DELETE CASCADE`).
+            let mut verified_uuids: Vec<String> = {
+                let mut st = tx.prepare("SELECT uuid FROM route_endpoints WHERE hub=?")?;
+                st.query_map([url], |r| r.get(0))?
+                    .collect::<std::result::Result<Vec<_>, _>>()?
+            };
+            if let Some(local) = tx
+                .query_row(
+                    "SELECT value FROM meta WHERE key=?",
+                    [store_feeds::hub_id_key(url)],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()?
+            {
+                if !verified_uuids.contains(&local) {
+                    verified_uuids.push(local);
+                }
+            }
+            tx.execute("DELETE FROM route_endpoints WHERE hub=?", [url])?;
+            tx.execute("DELETE FROM route_cursors WHERE hub=?", [url])?;
+            for uuid in &verified_uuids {
+                tx.execute(
+                    "DELETE FROM meta WHERE key=?",
+                    [format!("route.verified.{uuid}.{url}")],
+                )?;
+            }
             forget_hub_sync(&tx, url)?;
             let mut touched = store_threads::forget_hub(&tx, url)?;
             for p in store_reactions::forget_hub(&tx, url)? {

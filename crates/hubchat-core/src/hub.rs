@@ -742,20 +742,50 @@ impl HubClient {
                 resp.status()
             )));
         }
-        let text = resp.text().await?;
-        let h: Health = serde_json::from_str(&text)
-            .map_err(|_| Error::NotAHub("unexpected /healthz reply".into()))?;
-        // Keep ordinary legacy decoding, but never infer mode from a
-        // default or member admission from a role alias for enrollment.
+        // Keep ordinary legacy decoding, but for enrollment comparison use
+        // raw unique-key bytes and require explicit mode, strict R1 read
+        // capability, non-redacted metadata, and strict member/open token
+        // checks (never inferring mode from a default or member from a role alias).
         if comparison {
-            let raw: serde_json::Value = serde_json::from_str(&text)
+            let bytes = resp.bytes().await?;
+            let raw = orgtree_mailhub_routing::wire::parse_unique(&bytes)
                 .map_err(|_| Error::NotAHub("invalid verification health".into()))?;
-            if raw["secure"].as_bool() != Some(h.secure)
-                || (h.secure && raw["token"]["kind"] != "member")
+            let h: Health = serde_json::from_value(raw.clone())
+                .map_err(|_| Error::NotAHub("unexpected /healthz reply".into()))?;
+            if raw["ok"].as_bool() != Some(true)
+                || !h.ok
+                || raw["secure"].as_bool() != Some(h.secure)
+                || h.door_redacted
+                || raw
+                    .get("door_redacted")
+                    .is_some_and(|v| v.as_bool() != Some(false))
+                || !h.supports(crate::engine::RETAINED_COPY_READS_V1)
             {
                 return Err(Error::NotAHub("incomplete verification health".into()));
             }
+            if h.secure {
+                let Some(tok) = raw.get("token").and_then(serde_json::Value::as_object) else {
+                    return Err(Error::NotAHub("incomplete verification health".into()));
+                };
+                if tok.get("valid").and_then(serde_json::Value::as_bool) != Some(true)
+                    || tok.get("kind").and_then(serde_json::Value::as_str) != Some("member")
+                {
+                    return Err(Error::NotAHub("incomplete verification health".into()));
+                }
+            } else if let Some(tok) = raw.get("token").filter(|v| !v.is_null()) {
+                let valid = tok
+                    .as_object()
+                    .and_then(|o| o.get("valid"))
+                    .and_then(serde_json::Value::as_bool);
+                if valid != Some(true) {
+                    return Err(Error::NotAHub("incomplete verification health".into()));
+                }
+            }
+            return Ok(h);
         }
+        let text = resp.text().await?;
+        let h: Health = serde_json::from_str(&text)
+            .map_err(|_| Error::NotAHub("unexpected /healthz reply".into()))?;
         if !h.ok {
             return Err(Error::NotAHub("/healthz is not ok".into()));
         }

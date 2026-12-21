@@ -189,15 +189,15 @@ impl Store {
             } else {
                 false
             };
-            let row: Option<(String, String, String, bool)> = tx
+            let row: Option<(String, String, String)> = tx
                 .query_row(
-                    "SELECT uuid,active,public_key,confirmed<>0 FROM route_endpoints JOIN route_trust USING(uuid)
-                    JOIN route_keys USING(uuid) WHERE hub=? AND version=active AND suspended=0",
+                    "SELECT uuid,active,public_key FROM route_endpoints JOIN route_trust USING(uuid)
+                    JOIN route_keys USING(uuid) WHERE hub=? AND version=active AND confirmed=1 AND suspended=0",
                     [hub],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .optional()?;
-            let Some((uuid, v, k, was_confirmed)) = row else {
+            let Some((uuid, v, k)) = row else {
                 tx.commit()?;
                 return Ok(RouteKeyObservation {
                     verified: false,
@@ -238,14 +238,10 @@ impl Store {
                         [&next, &uuid],
                     )?;
                 }
-                tx.execute(
-                    "UPDATE route_endpoints SET confirmed=1 WHERE hub=? AND uuid=?",
-                    [hub, &uuid],
-                )?;
                 tx.commit()?;
                 Ok(RouteKeyObservation {
                     verified: true,
-                    trust_changed: rotated || !was_confirmed,
+                    trust_changed: rotated,
                 })
             } else {
                 tx.execute(

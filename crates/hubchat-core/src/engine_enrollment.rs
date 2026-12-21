@@ -4,8 +4,17 @@ use super::*;
 use crate::rt::Instant;
 use crate::store::{Comparison, Offer, PinState};
 
-const ENABLED: bool = cfg!(test);
+pub(crate) const RETAINED_COPY_READS_V1: &str = "retained_copy_reads_v1";
+pub(crate) const CORE_ROUTE_ENROLLMENT_COMPILED: bool =
+    cfg!(any(test, feature = "route-enrollment"));
 const TTL: Duration = Duration::from_secs(120);
+
+pub(crate) const fn route_enrollment_conjunction(
+    core_compiled: bool,
+    shell_opted_in: bool,
+) -> bool {
+    core_compiled && shell_opted_in
+}
 
 #[derive(Serialize)]
 pub struct Verification {
@@ -53,6 +62,15 @@ fn stale() -> Error {
 }
 
 impl Engine {
+    /// Both the core crate's opt-in build gate AND this Engine instance's
+    /// explicit shell opt-in must be enabled. `Engine::new` defaults shell
+    /// opt-in to `false`, so Cargo feature unification alone can never enable
+    /// enrollment, confirmation, existing pins, automatic grants, or retries on
+    /// a non-opted-in shell.
+    pub(crate) fn route_enrollment_eligible(&self) -> bool {
+        route_enrollment_conjunction(CORE_ROUTE_ENROLLMENT_COMPILED, self.shell_route_enrollment)
+    }
+
     pub(super) fn invalidate_comparison(&self, url: &str) {
         let mut gate = self.enrollment.lock().unwrap();
         if gate.pending.as_ref().is_some_and(|p| p.url == url) {
@@ -68,7 +86,7 @@ impl Engine {
     }
 
     pub fn route_verification(&self, url: &str) -> Result<Verification> {
-        if !ENABLED {
+        if !self.route_enrollment_eligible() {
             return Ok(Verification {
                 status: "inactive",
                 confirmed_ms: None,
@@ -78,9 +96,22 @@ impl Engine {
         let hubs = self.hubs.lock().unwrap();
         let status = match hubs.get(url) {
             Some(rt) if rt.status.state == HubState::TokenRequired => "admission_required",
-            Some(rt) if rt.status.state == HubState::Connected => {
-                saved.as_ref().map_or("unavailable", PinState::status)
-            }
+            Some(rt) if rt.status.state == HubState::Connected => match saved.as_ref() {
+                Some(pin) => match pin.status() {
+                    // Preserve persisted pin status even when R1 read capability is absent.
+                    s @ ("verified" | "suspended") => s,
+                    s if rt
+                        .status
+                        .features
+                        .iter()
+                        .any(|f| f == RETAINED_COPY_READS_V1) =>
+                    {
+                        s
+                    }
+                    _ => "unavailable",
+                },
+                None => "unavailable",
+            },
             _ => "unavailable",
         };
         Ok(Verification {
@@ -91,7 +122,7 @@ impl Engine {
 
     // Allocate before the first await so dismissal can also cancel that probe.
     pub fn begin_comparison(&self, url: &str) -> Result<String> {
-        if !ENABLED {
+        if !self.route_enrollment_eligible() {
             return Err(Error::Cancelled);
         }
         let mut gate = self.enrollment.lock().unwrap();
@@ -99,7 +130,14 @@ impl Engine {
         let hubs = self.hubs.lock().unwrap();
         let rt = hubs
             .get(url)
-            .filter(|h| h.status.state == HubState::Connected && !h.stop.is_cancelled())
+            .filter(|h| {
+                h.status.state == HubState::Connected
+                    && !h.stop.is_cancelled()
+                    && h.status
+                        .features
+                        .iter()
+                        .any(|f| f == RETAINED_COPY_READS_V1)
+            })
             .ok_or_else(stale)?;
         let account = self.me.address();
         let device = self.device().0;
@@ -149,6 +187,11 @@ impl Engine {
             && p.stop.same(&rt.stop)
             && rt.status.state == HubState::Connected
             && rt.status.secure == p.secure
+            && rt
+                .status
+                .features
+                .iter()
+                .any(|f| f == RETAINED_COPY_READS_V1)
             && rt.status.hub_id.as_deref() == Some(p.expected.uuid.as_str())
             && self.device().0 == p.device
             && self.me.address() == p.account
@@ -160,6 +203,9 @@ impl Engine {
         token: &str,
         choice: Option<&Comparison>,
     ) -> Result<(Attempt, HubClient)> {
+        if !self.route_enrollment_eligible() {
+            return Err(Error::Cancelled);
+        }
         let mut gate = self.enrollment.lock().unwrap();
         let p = gate
             .pending
@@ -205,9 +251,12 @@ impl Engine {
         token: &str,
         choice: Option<Comparison>,
     ) -> Result<Vec<Comparison>> {
+        if !self.route_enrollment_eligible() {
+            return Err(Error::Cancelled);
+        }
         let (p, client) = self.claim_comparison(token, choice.as_ref())?;
         let h = client.comparison_health().await.map_err(|_| stale())?;
-        if h.secure != p.secure {
+        if h.secure != p.secure || !h.supports(RETAINED_COPY_READS_V1) {
             return Err(stale());
         }
         let offer = p
@@ -222,6 +271,10 @@ impl Engine {
             // No network or event callback under these locks. Connection
             // replacement and admission edits serialize with the pin write.
             let mut gate = self.enrollment.lock().unwrap();
+            if !self.route_enrollment_eligible() {
+                gate.pending = None;
+                return Err(Error::Cancelled);
+            }
             if gate.admission != p.admission
                 || !gate
                     .pending

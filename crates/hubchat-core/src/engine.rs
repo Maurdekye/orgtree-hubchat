@@ -408,6 +408,11 @@ fn token_code_detail(code: Option<&str>) -> String {
 }
 
 pub struct Engine {
+    /// Explicit per-instance shell opt-in for route enrollment and read-grant
+    /// eligibility (defaults to `false` in `Engine::new`). Combined with
+    /// `CORE_ROUTE_ENROLLMENT_COMPILED` so workspace Cargo feature unification
+    /// alone never enables enrollment or grants on a non-opted-in shell.
+    shell_route_enrollment: bool,
     enrollment: Mutex<engine_enrollment::Gate>,
     store: Arc<Store>,
     me: Identity,
@@ -495,6 +500,7 @@ impl Drop for SendWriter<'_> {
 
 #[path="engine_enrollment.rs"]
 mod engine_enrollment;
+pub(crate) use engine_enrollment::RETAINED_COPY_READS_V1;
 pub use engine_enrollment::Verification;
 
 fn unix_ms() -> u64 {
@@ -511,8 +517,30 @@ impl Engine {
         profile: Profile,
         host: Arc<dyn Host>,
     ) -> Arc<Self> {
+        Self::new_inner(store, me, profile, host, false)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_with_route_enrollment_for_test(
+        store: Arc<Store>,
+        me: Identity,
+        profile: Profile,
+        host: Arc<dyn Host>,
+        shell_route_enrollment: bool,
+    ) -> Arc<Self> {
+        Self::new_inner(store, me, profile, host, shell_route_enrollment)
+    }
+
+    fn new_inner(
+        store: Arc<Store>,
+        me: Identity,
+        profile: Profile,
+        host: Arc<dyn Host>,
+        shell_route_enrollment: bool,
+    ) -> Arc<Self> {
         Arc::new_cyclic(|this| Self {
             this: this.clone(),
+            shell_route_enrollment,
             enrollment: Mutex::new(Default::default()),
             feed_pictures_fetching: Mutex::new(std::collections::HashSet::new()),
             feed_room: Mutex::new(Default::default()),
@@ -1949,15 +1977,24 @@ impl Engine {
         health: &crate::hub::Health,
     ) -> Result<SessionEnd> {
         let features = &health.features;
-        let key_obs = self.store.observe_route_keys_status(url, health)?;
-        if key_obs.trust_changed {
-            self.host.event(Event::Hub { url: url.to_owned() });
-        }
-        let verified = key_obs.verified;
-        self.store.membership_session(url,verified && health.supports("unread_membership_v1"))?;
-        let route_uuid = if verified && health.supports("route_facts_v1") {
+        let route_eligible = self.route_enrollment_eligible();
+        let verified = if route_eligible {
+            let key_obs = self.store.observe_route_keys_status(url, health)?;
+            if key_obs.trust_changed {
+                self.host.event(Event::Hub { url: url.to_owned() });
+            }
+            key_obs.verified
+        } else {
+            false
+        };
+        let r1_reads = route_eligible && verified && health.supports(RETAINED_COPY_READS_V1);
+        self.store
+            .membership_session(url, r1_reads && health.supports("unread_membership_v1"))?;
+        let route_uuid = if r1_reads {
             health.hub_id.as_deref()
-        } else { None };
+        } else {
+            None
+        };
         let mut route_more = false;
         let mut session_version = health.version.clone();
         let mut carrier_epoch = client.carrier_epoch().await;
@@ -2410,15 +2447,17 @@ impl Engine {
             if !to_deliver.is_empty() {
                 client.receipts_with_flags(&self.me, &to_deliver).await?;
             }
-            let owed = self.store.owed_deliveries(url)?;
-            if !owed.is_empty() {
-                client.receipts_with_flags(&self.me, &owed).await?;
-                self.store.finish_deliveries(url, &owed)?;
+            if route_eligible && (!verified || r1_reads) {
+                let owed = self.store.owed_deliveries(url)?;
+                if !owed.is_empty() {
+                    client.receipts_with_flags(&self.me, &owed).await?;
+                    self.store.finish_deliveries(url, &owed)?;
+                }
+                // Read failures leave durable per-holder debt, independent of
+                // delivery acknowledgements and the ordinary sync cursor.
+                let private = features.iter().any(|f| f == crate::hub_v2::PRIVATE_READ);
+                self.flush_route_reads(client, url, private).await?;
             }
-            // Read failures leave durable per-holder debt, independent of
-            // delivery acknowledgements and the ordinary sync cursor.
-            let private = features.iter().any(|f| f == crate::hub_v2::PRIVATE_READ);
-            self.flush_route_reads(client, url, private).await?;
             // Persist the cursor only after everything before it is stored.
             self.store.set_meta(&key, &r.cursor)?;
             cursor = Some(r.cursor);
@@ -2436,7 +2475,7 @@ impl Engine {
                 if self.store.meta(&chats_key(url))?.is_some() {
                     self.take_chat_list(client, url).await?;
                 }
-                if verified && health.supports("unread_membership_v1") {
+                if r1_reads && health.supports("unread_membership_v1") {
                     self.refresh_membership(client, url, &device_id).await;
                 }
                 if !caught_up {
@@ -4091,7 +4130,7 @@ impl Engine {
                 // new instance at the same URL nor missing health evidence
                 // can inherit a routed delete.
                 if let Some(expected) = self.store.delete_instance(url,&id)? {
-                    let same = if capable && !expected.is_empty() {
+                    let same = if self.route_enrollment_eligible() && capable && !expected.is_empty() {
                         match client.healthz().await {
                             Ok(h) => {
                                 let (ok, trust_changed) =
@@ -4282,6 +4321,9 @@ impl Engine {
     }
 
     fn retry_inline_copies(&self, client:&HubClient, url:&str) -> Result<()> {
+        if !self.route_enrollment_eligible() {
+            return Ok(());
+        }
         for pending in self.store.pending_copies(url,unix_ms())? {
             self.store.postpone_copy(&pending.token,unix_ms()+1)?;
             self.finish_pending_copy(client,url,&pending)?;
@@ -4290,6 +4332,9 @@ impl Engine {
     }
 
     fn finish_pending_copy(&self,client:&HubClient,url:&str,p:&crate::store::PendingCopy)->Result<()> {
+        if !self.route_enrollment_eligible() {
+            return Ok(());
+        }
         let Some(result)=client.session_commit(||self.store.retry_copy(url,&self.me.address(),p)) else {return Ok(())};
         let outcome=result?;
         if !outcome.accepted {return Ok(())}
@@ -4305,6 +4350,9 @@ impl Engine {
     }
 
     async fn flush_route_reads(&self, client: &HubClient, url: &str, private: bool) -> Result<()> {
+        if !self.route_enrollment_eligible() {
+            return Ok(());
+        }
         let items = self.store.owed_route_reads(url,private)?;
         if !items.is_empty() && client.receipts(&self.me,&items).await.is_ok() {
             self.store.finish_route_reads(url,&items)?;

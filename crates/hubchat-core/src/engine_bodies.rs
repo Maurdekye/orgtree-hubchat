@@ -83,6 +83,9 @@ impl Engine {
     fn next_route_body(
         &self,
     ) -> Option<(String, HubClient, CancelFlag, crate::store::PendingCopy)> {
+        if !self.route_enrollment_eligible() {
+            return None;
+        }
         let clients: Vec<_> = self
             .hubs
             .lock()
@@ -119,6 +122,9 @@ impl Engine {
         stop: CancelFlag,
         mut p: crate::store::PendingCopy,
     ) {
+        if !self.route_enrollment_eligible() {
+            return;
+        }
         let mut suspended = self.suspended.subscribe();
         if *suspended.borrow_and_update() || self.stopped.load(std::sync::atomic::Ordering::Relaxed)
         {
