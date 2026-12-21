@@ -381,7 +381,8 @@ fn attach_secure_hub(
 }
 
 fn table_count(s: &Store, sql: &str) -> i64 {
-    s.with(|c| c.query_row(sql, [], |r| r.get(0))).unwrap()
+    s.with_for_test(|c| c.query_row(sql, [], |r| r.get(0)))
+        .unwrap()
 }
 
 fn all_r1_features() -> Vec<&'static str> {
@@ -599,8 +600,8 @@ async fn routes_2b_a1_pre_pinned_boundary_refusal_tombstone_non_leak_and_ordinar
             .await;
         let unload_recs = hub.calls("POST", "/api/receipts");
         assert_eq!(unload_recs.len(), 1);
-        let unload_ids: Vec<&str> = serde_json::from_str::<Value>(&unload_recs[0].body).unwrap()
-            ["receipts"]
+        let unload_body: Value = serde_json::from_str(&unload_recs[0].body).unwrap();
+        let unload_ids: Vec<&str> = unload_body["receipts"]
             .as_array()
             .unwrap()
             .iter()
@@ -1557,7 +1558,7 @@ async fn routes_2b_a3_two_hub_same_id_isolation_and_ordinary_progress_both_order
             1
         );
         let a_old_unread: i64 = s
-            .with(|c| {
+            .with_for_test(|c| {
                 c.query_row(
                     "SELECT old_unread FROM history_marks WHERE hub=? AND peer=?",
                     rusqlite::params![&hub_a.url, THEM],
@@ -1596,7 +1597,7 @@ async fn routes_2b_a3_two_hub_same_id_isolation_and_ordinary_progress_both_order
             .await
             .unwrap()
             .unwrap();
-        s.with(|c| {
+        s.with_for_test(|c| {
             c.execute(
                 "INSERT OR IGNORE INTO message_hubs(id, hub) VALUES('m-shared', ?)",
                 [&hub_a.url],

@@ -498,6 +498,7 @@ mod store_routes;
 mod store_route_files;
 #[path = "store_route_info.rs"]
 mod store_route_info;
+#[cfg(test)]
 pub(crate) use store_route_files::{FileBinding, RouteFile};
 pub use store_route_info::{
     DeliveryOutcome, DeliveryRoute, DeliveryVerification, MessageDelivery,
@@ -508,9 +509,7 @@ pub(crate) use store_route_pending::PendingCopy;
 pub use store_routes::{RouteEvidence, SignedAcceptance};
 pub use store_routes::trust::enrollment::Comparison;
 pub(crate) use store_routes::trust::enrollment::{Offer,PinState};
-pub(crate) use store_routes::{
-    is_wire_protected, RemoveCopyOutcome, RemovedMsg, RouteKeyObservation, RoutePage, RouteReadAuth,
-};
+pub(crate) use store_routes::{is_wire_protected, RemoveCopyOutcome, RoutePage, RouteReadAuth};
 
 pub struct Store {
     con: Mutex<Connection>,
@@ -756,6 +755,14 @@ impl Store {
     fn with<T>(&self, f: impl FnOnce(&mut Connection) -> rusqlite::Result<T>) -> Result<T> {
         let mut con = self.con.lock().unwrap_or_else(|p| p.into_inner());
         f(&mut con).map_err(db)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_for_test<T>(
+        &self,
+        f: impl FnOnce(&mut Connection) -> rusqlite::Result<T>,
+    ) -> Result<T> {
+        self.with(f)
     }
 
     // ------------------------------------------------------------- meta
@@ -2714,7 +2721,7 @@ fn forward_authors(c: &Connection, msgs: &mut [Message]) -> rusqlite::Result<()>
 /// A locally accepted row is already part of this device's visible history.
 /// Commit its boundary with admission, so a later lazy-sync start or a clock
 /// rollback cannot hide it. Hub-synced historical outgoing rows do not call this.
-fn show_local_outgoing(tx: &rusqlite::Transaction<'_>, peer: &str, at: &str) -> rusqlite::Result<()> {
+fn show_local_outgoing(tx: &rusqlite::Connection, peer: &str, at: &str) -> rusqlite::Result<()> {
     let Some(ms) = history_ms(at) else { return Ok(()); };
     merge_history_floor(tx, peer, Some(ms))?;
     Ok(())
@@ -2728,7 +2735,7 @@ fn history_ms(at: &str) -> Option<i64> {
 
 /// Retiming an already visible row must preserve its admission atomically.
 /// Hidden historical rows never lower the floor, and `all` needs no change.
-fn preserve_visible_retime(tx: &rusqlite::Transaction<'_>, peer: &str, before: &str, after: &str) -> rusqlite::Result<()> {
+fn preserve_visible_retime(tx: &rusqlite::Connection, peer: &str, before: &str, after: &str) -> rusqlite::Result<()> {
     if after >= before { return Ok(()); }
     let key = format!("history.floor.{peer}");
     let value: Option<String> = tx.query_row("SELECT value FROM meta WHERE key=?", [&key], |r| r.get(0)).optional()?;
@@ -2739,7 +2746,7 @@ fn preserve_visible_retime(tx: &rusqlite::Transaction<'_>, peer: &str, before: &
     Ok(())
 }
 
-fn merge_history_floor(tx: &rusqlite::Transaction<'_>, peer: &str, candidate: Option<i64>) -> rusqlite::Result<Option<i64>> {
+fn merge_history_floor(tx: &rusqlite::Connection, peer: &str, candidate: Option<i64>) -> rusqlite::Result<Option<i64>> {
     let key = format!("history.floor.{peer}");
     let old: Option<String> = tx.query_row("SELECT value FROM meta WHERE key=?", [&key], |r| r.get(0)).optional()?;
     let winner = if old.as_deref() == Some("all") {
@@ -2769,7 +2776,7 @@ fn owe(tx: &rusqlite::Transaction, hubs: &[String], ids_sql: &str, arg: &str, no
 }
 
 /// Local ids of the attachments of the messages `cond` selects (?1 = `arg`).
-fn attachment_ids(tx: &rusqlite::Transaction, cond: &str, arg: &str) -> rusqlite::Result<Vec<String>> {
+fn attachment_ids(tx: &rusqlite::Connection, cond: &str, arg: &str) -> rusqlite::Result<Vec<String>> {
     let mut st = tx.prepare(&format!(
         "SELECT a.local_id FROM attachments a JOIN messages m ON m.id=a.message_id WHERE {cond}"
     ))?;
@@ -2965,7 +2972,7 @@ fn forget_hub_sync(tx: &rusqlite::Transaction, url: &str) -> rusqlite::Result<()
 /// A reply never sorts above the message it answers (hubs' clocks differ):
 /// it goes 1 ms after its parent, and the replies below it (to a bounded
 /// depth) after it in turn.
-fn after_its_parent(tx: &rusqlite::Transaction, id: &str) -> rusqlite::Result<()> {
+fn after_its_parent(tx: &rusqlite::Connection, id: &str) -> rusqlite::Result<()> {
     let Some((mut at, reply_to)) = tx
         .query_row(
             "SELECT created_at, reply_to FROM messages WHERE id=?",
@@ -3022,7 +3029,7 @@ pub(crate) fn shift_ms(t: &str, ms: i64) -> Option<String> {
 }
 
 /// Record that `hub` holds a copy of message `id`.
-fn held_by(tx: &rusqlite::Transaction, id: &str, hub: &str) -> rusqlite::Result<usize> {
+fn held_by(tx: &rusqlite::Connection, id: &str, hub: &str) -> rusqlite::Result<usize> {
     tx.execute(
         "INSERT OR IGNORE INTO message_hubs(id, hub) VALUES(?,?)",
         [id, hub],
@@ -3031,7 +3038,7 @@ fn held_by(tx: &rusqlite::Transaction, id: &str, hub: &str) -> rusqlite::Result<
 
 /// Every message a multi-reply answers, so `card_answers` finds a card's
 /// answers by index; a single reply's reply_to has its own.
-fn link_replies(tx: &rusqlite::Transaction, id: &str, replies: &[String]) -> rusqlite::Result<()> {
+fn link_replies(tx: &rusqlite::Connection, id: &str, replies: &[String]) -> rusqlite::Result<()> {
     for r in replies {
         tx.execute("INSERT OR IGNORE INTO reply_links(target, message_id) VALUES(?,?)", params![r, id])?;
     }
@@ -3039,7 +3046,7 @@ fn link_replies(tx: &rusqlite::Transaction, id: &str, replies: &[String]) -> rus
 }
 
 fn insert_remote_attachment(
-    tx: &rusqlite::Transaction,
+    tx: &rusqlite::Connection,
     hub: &str,
     msg: &str,
     i: usize,

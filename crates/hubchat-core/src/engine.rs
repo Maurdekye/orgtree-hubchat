@@ -2956,7 +2956,6 @@ impl Engine {
                     sync_grant = None;
                     grant_guard.grant_seq = None;
                     needs_reprobe = true;
-                    route = None;
                 }
                 None => {
                     route_more = false;
@@ -2988,7 +2987,6 @@ impl Engine {
                 sync_grant = None;
                 grant_guard.grant_seq = None;
                 needs_reprobe = true;
-                route = None;
             }
             if needs_reprobe || ver_changed || reconnected {
                 carrier_epoch = epoch_now;
@@ -5132,7 +5130,7 @@ impl Engine {
             return Ok(true);
         }
         match client.receipts(&self.me, &items).await {
-            Ok(()) => Ok(self
+            Ok(_) => Ok(self
                 .commit_authorized_read(grant, |tx| {
                     crate::store::Store::finish_route_reads_tx(tx, url, &grant.hub_id, &items)
                 })?

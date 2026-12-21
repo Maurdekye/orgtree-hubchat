@@ -142,7 +142,7 @@ pub(crate) fn hub_thread_pictures_key(url: &str) -> String {
 
 /// Whether each question of chat `key` still waits, by the taskbar's rule
 /// (taskbar_later_reply.sql): for after messages moved between chats.
-fn retime_attention(tx: &rusqlite::Transaction<'_>, key: &str) -> rusqlite::Result<()> {
+fn retime_attention(tx: &rusqlite::Connection, key: &str) -> rusqlite::Result<()> {
     tx.execute(
         "UPDATE taskbar_questions SET pending=NOT (
            EXISTS(SELECT 1 FROM messages a WHERE a.peer=taskbar_questions.peer AND a.outgoing=1
@@ -159,7 +159,7 @@ fn retime_attention(tx: &rusqlite::Transaction<'_>, key: &str) -> rusqlite::Resu
 /// A stored message belongs to chat `key` after all (a device that kept
 /// thread mail flat before it knew threads; a hub's word on where a message
 /// is): it moves there with its question mark. Nothing is notified again.
-pub(super) fn refile_one(tx: &rusqlite::Transaction<'_>, id: &str, from: &str, key: &str) -> rusqlite::Result<()> {
+pub(super) fn refile_one(tx: &rusqlite::Connection, id: &str, from: &str, key: &str) -> rusqlite::Result<()> {
     if from == key {
         return Ok(());
     }

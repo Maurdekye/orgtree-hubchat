@@ -2,7 +2,7 @@
 use super::Store;
 use crate::Result;
 
-pub(super) fn reopen(tx: &rusqlite::Transaction<'_>, peer: &str) -> rusqlite::Result<()> {
+pub(super) fn reopen(tx: &rusqlite::Connection, peer: &str) -> rusqlite::Result<()> {
     tx.execute("DELETE FROM closed_dms WHERE peer=?", [peer])?;
     Ok(())
 }
