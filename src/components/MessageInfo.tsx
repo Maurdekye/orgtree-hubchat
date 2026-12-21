@@ -5,9 +5,8 @@ import { dayLabel, ms, timeSec } from "../lib/format";
 import { displayName, isAgent, isOrg, kindBase, kindInfo, kindOf, preview } from "../lib/peers";
 import {
   DELIVERY_EXPLAIN_NOTE,
-  NO_HUB_ACCEPTED,
-  ROUTES_INCOMPLETE,
   deliveredStepNote,
+  deliverySectionState,
   outcomeLabel,
   resolveMessageDelivery,
   sentStepView,
@@ -135,11 +134,13 @@ function Forwarded({ m, H }: { m: Message; H: (p: { t: string }) => ReactNode })
 
 /** Shared "Sent through" route list for both incoming and outgoing Message Info. */
 function SentThrough({
+  m,
   delivery,
   H,
   when,
   padded,
 }: {
+  m: Message;
   delivery: ResolvedMessageDelivery;
   H: (p: { t: string }) => ReactNode;
   when: (s: string | null) => string | null;
@@ -147,6 +148,7 @@ function SentThrough({
 }) {
   const platform = usePlatform();
   const padCls = platform === "android" && !padded ? " pad" : "";
+  const section = deliverySectionState(m, delivery);
   return (
     <div
       data-delivery-routes="1"
@@ -156,7 +158,7 @@ function SentThrough({
       <H t="Sent through" />
       <div className={"route-info-list" + padCls}>
         {delivery.routes.length === 0 ? (
-          <div className="route-info-empty" data-delivery-empty="1">{NO_HUB_ACCEPTED}</div>
+          <div className="route-info-empty" data-delivery-empty="1">{section.emptyText}</div>
         ) : (
           delivery.routes.map((r) => {
             const ver = verificationLabel(r.verification);
@@ -197,11 +199,9 @@ function SentThrough({
             );
           })
         )}
-        {!delivery.complete && (delivery.routes.length > 0 || delivery.legacy) ? (
+        {section.incompleteText ? (
           <div className="route-info-incomplete" data-delivery-incomplete="1">
-            {delivery.legacy && delivery.routes.length > 0
-              ? ROUTES_INCOMPLETE + " (older message history)"
-              : ROUTES_INCOMPLETE}
+            {section.incompleteText}
           </div>
         ) : null}
         <div className="help route-info-explain" data-delivery-explain="1">
@@ -233,7 +233,7 @@ export function MessageInfoBody({ m, onShowReply }: { m: Message; onShowReply?: 
         {kv("Sent", (when(m.sent_at) || "—") + " (their clock)")}
         {kv("Hub has it", when(delivery.earliestAcceptedAt || m.received_at) || "—")}
         {kv("Read", when(m.read_at) || (m.seen ? "Yes (the time wasn't kept)" : "Not read yet"))}
-        <SentThrough delivery={delivery} H={H} when={when} padded />
+        <SentThrough m={m} delivery={delivery} H={H} when={when} padded />
         <Forwarded m={m} H={H} />
         {m.translation ? <Translation m={m} kv={kv} H={H} /> : null}
         <RepliesInfo m={m} H={H} when={when} onShow={onShowReply} />
@@ -271,7 +271,7 @@ export function MessageInfoBody({ m, onShowReply }: { m: Message; onShowReply?: 
       <div className={"help" + (platform === "android" ? " pad" : "")} style={{ fontSize: 12 }}>
         Ticks: <Icon name="schedule" style={{ display: "inline", width: 13, height: 13, verticalAlign: -2 }} /> waiting · <Icon name="check" style={{ display: "inline", width: 14, height: 14, verticalAlign: -3 }} /> sent · <Icon name="done_all" style={{ display: "inline", width: 14, height: 14, verticalAlign: -3 }} /> delivered · <span style={{ color: "var(--ok)" }}><Icon name="done_all" style={{ display: "inline", width: 14, height: 14, verticalAlign: -3 }} /> read</span>. Delivered covers both “fetched” and “delivered” at the account level.
       </div>
-      <SentThrough delivery={delivery} H={H} when={when} padded={false} />
+      <SentThrough m={m} delivery={delivery} H={H} when={when} padded={false} />
       <Forwarded m={m} H={H} />
       <RepliesInfo m={m} H={H} when={when} onShow={onShowReply} />
       <ReactionsInfo m={m} H={H} when={when} />

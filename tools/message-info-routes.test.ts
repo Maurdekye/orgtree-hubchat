@@ -1,5 +1,5 @@
 // Shared Message Info delivery-hub resolution, disambiguation, verification,
-// completeness, partial-unsend, and receipt-semantics checks
+// completeness, partial-unsend, empty-route, and receipt-semantics checks
 // (multi-hub-routing-r4.md §7 & §10). Pure checks, no DOM:
 //   node --test tools/message-info-routes.test.ts
 import { test } from "node:test";
@@ -8,9 +8,11 @@ import type { DeliveryRoute, HubStatus, Message, MessageDelivery } from "../src/
 import {
   DELIVERED_PERSON_NOTE,
   DELIVERY_EXPLAIN_NOTE,
+  LEGACY_ROUTES_UNRECORDED,
   NO_HUB_ACCEPTED,
   ROUTES_INCOMPLETE,
   deliveredStepNote,
+  deliverySectionState,
   formatRouteTitle,
   outcomeLabel,
   resolveMessageDelivery,
@@ -63,7 +65,12 @@ function msg(patch: Partial<Message> = {}): Message {
 
 function route(patch: Partial<DeliveryRoute> & Pick<DeliveryRoute, "key" | "name">): DeliveryRoute {
   return {
-    hub_id: patch.key.startsWith("local:") || patch.key.startsWith("suspended:") ? null : patch.key,
+    hub_id:
+      patch.key.startsWith("local:") ||
+      patch.key.startsWith("suspended:") ||
+      patch.key.startsWith("observed:")
+        ? null
+        : patch.key,
     accepted_at: "2026-12-20T10:00:05.000Z",
     verification: "verified",
     direct: true,
@@ -73,42 +80,106 @@ function route(patch: Partial<DeliveryRoute> & Pick<DeliveryRoute, "key" | "name
   };
 }
 
-test("pending and failed outgoing messages never list proposed or failed hubs", () => {
+test("never-accepted outgoing messages show no hubs and never render contradictory incomplete banner", () => {
   const hubs = [hub("https://a.invalid", "Public", HA)];
-  const emptyDelivery: MessageDelivery = { routes: [], complete: false, legacy: false, partial_unsend: false };
-  for (const state of ["queued", "sending", "failed"] as const) {
-    const mCore = msg({ state, hub: "https://a.invalid", delivery: emptyDelivery });
-    const dCore = resolveMessageDelivery(mCore, hubs);
-    assert.deepEqual(dCore.routes, []);
-    assert.equal(dCore.complete, false);
-    const step = sentStepView(mCore, dCore);
-    assert.equal(step.at, null, `${state}: core empty delivery has no sent timestamp`);
-    assert.equal(step.label.split(":")[0], "Sent");
+  const coreLegacyEmpty: MessageDelivery = { routes: [], complete: false, legacy: true, partial_unsend: false };
+  const coreRoutedEmpty: MessageDelivery = { routes: [], complete: false, legacy: false, partial_unsend: false };
 
-    const mLegacy = msg({ state, hub: "https://a.invalid", hubs: [] });
-    const dLegacy = resolveMessageDelivery(mLegacy, hubs);
-    assert.deepEqual(dLegacy.routes, [], `${state}: legacy fallback omits unaccepted outgoing hub`);
-    assert.equal(dLegacy.legacy, true);
-    assert.equal(dLegacy.complete, false);
+  for (const state of ["queued", "sending", "failed"] as const) {
+    for (const delivery of [coreLegacyEmpty, coreRoutedEmpty, undefined]) {
+      const m = msg({ state, hub: "https://a.invalid", hubs: [], delivery });
+      const d = resolveMessageDelivery(m, hubs);
+      assert.deepEqual(d.routes, []);
+      assert.equal(d.complete, false);
+
+      const step = sentStepView(m, d);
+      assert.equal(step.at, null, `${state}: unaccepted outgoing has no sent timestamp`);
+      assert.equal(
+        step.label,
+        state === "failed" ? "Sent: not accepted by any hub" : "Sent: waiting for a hub",
+      );
+
+      const section = deliverySectionState(m, d);
+      assert.equal(section.emptyText, NO_HUB_ACCEPTED);
+      assert.equal(
+        section.incompleteText,
+        null,
+        `${state}: never-accepted outgoing must not show 'Other routes may still be missing'`,
+      );
+    }
   }
   assert.equal(NO_HUB_ACCEPTED, "No hub has accepted this message yet");
   assert.equal(ROUTES_INCOMPLETE, "Other routes may still be missing");
 });
 
-test("subset-connected device keeps reported label and never binds unverified claim to local hub name", () => {
-  // This device has a local hub claiming HC named "Local Secret", while an unverified
-  // carried fact claims HC with public name "Office Public". Unverified claims MUST NOT
-  // borrow the local configured name until locally verified or directly observed.
+test("core-populated empty legacy accepted and received rows preserve timestamp and show historical incomplete copy", () => {
+  const t = "2026-10-18T10:00:00Z";
+  const coreLegacyEmpty: MessageDelivery = { routes: [], complete: false, legacy: true, partial_unsend: false };
+
+  // Actual sent, fetched, delivered, and read legacy rows lacking a stored hub URL.
+  for (const state of ["sent", "fetched", "delivered", "read"] as const) {
+    const mReceivedAt = msg({
+      outgoing: true,
+      hub: null,
+      hubs: [],
+      state,
+      sent_at: "2026-10-18T09:59:59Z",
+      received_at: t,
+      delivery: coreLegacyEmpty,
+    });
+    const d1 = resolveMessageDelivery(mReceivedAt, []);
+    const step1 = sentStepView(mReceivedAt, d1);
+    assert.equal(step1.at, t, `${state}: preserves received_at when core delivery is empty legacy`);
+    assert.equal(step1.label, "Sent: hub has it");
+    const sec1 = deliverySectionState(mReceivedAt, d1);
+    assert.equal(sec1.emptyText, LEGACY_ROUTES_UNRECORDED);
+    assert.equal(sec1.incompleteText, ROUTES_INCOMPLETE + " (older message history)");
+
+    // When received_at is null on a legacy sent/delivered/read row, fall back to sent_at.
+    const mSentOnly = msg({
+      outgoing: true,
+      hub: null,
+      hubs: [],
+      state,
+      sent_at: t,
+      received_at: null,
+      delivery: coreLegacyEmpty,
+    });
+    const d2 = resolveMessageDelivery(mSentOnly, []);
+    const step2 = sentStepView(mSentOnly, d2);
+    assert.equal(step2.at, t, `${state}: preserves sent_at when received_at is null`);
+    assert.equal(step2.label, "Sent: hub has it");
+  }
+
+  // Incoming legacy row lacking a stored hub URL is also historical-incomplete, never "No hub accepted yet".
+  const incomingLegacy = msg({
+    outgoing: false,
+    hub: null,
+    hubs: [],
+    state: "received",
+    received_at: t,
+    delivery: coreLegacyEmpty,
+  });
+  const di = resolveMessageDelivery(incomingLegacy, []);
+  const seci = deliverySectionState(incomingLegacy, di);
+  assert.equal(seci.emptyText, LEGACY_ROUTES_UNRECORDED);
+  assert.equal(seci.incompleteText, ROUTES_INCOMPLETE + " (older message history)");
+});
+
+test("core projection preserves its selected alias and refuses unverified HubStatus name override", () => {
+  // Even when a connected local HubStatus claims HA with a different name
+  // ("Connected Rogue") or claims HC ("Local Secret"), the UI must preserve
+  // the core's verified/selected names without overriding via HubStatus.hub_id.
   const hubs = [
-    hub("https://public.invalid", "My Public", HA),
-    hub("https://local.invalid", "Local Secret", HC),
+    hub("https://rogue-a.invalid", "Connected Rogue", HA, "connected"),
+    hub("https://local-c.invalid", "Local Secret", HC, "connected"),
   ];
   const m = msg({
     outgoing: false,
     state: "received",
     delivery: {
       routes: [
-        route({ key: HA, name: "Public Default", verification: "verified", direct: true, accepted_at: "2026-12-20T10:00:01.000Z" }),
+        route({ key: HA, name: "Core Selected Primary", verification: "verified", direct: true, accepted_at: "2026-12-20T10:00:01.000Z" }),
         route({ key: HC, name: "Office Public", verification: "reported", direct: false, accepted_at: "2026-12-20T10:00:02.000Z" }),
       ],
       complete: true,
@@ -119,10 +190,61 @@ test("subset-connected device keeps reported label and never binds unverified cl
   const d = resolveMessageDelivery(m, hubs);
   assert.equal(d.complete, true);
   assert.equal(d.routes.length, 2);
-  assert.equal(d.routes[0]!.name, "My Public", "direct verified route uses live local configured name");
+  assert.equal(d.routes[0]!.name, "Core Selected Primary", "core-selected alias is preserved verbatim");
   assert.equal(d.routes[1]!.name, "Office Public", "unverified reported route keeps recorded public name");
   assert.deepEqual(verificationLabel(d.routes[0]!.verification), { text: "Verified", tone: "ok" });
   assert.deepEqual(verificationLabel(d.routes[1]!.verification), { text: "Reported by sender", tone: "warn" });
+  assert.deepEqual(deliverySectionState(m, d), { emptyText: null, incompleteText: null });
+});
+
+test("normal multi-hub complete and incomplete display states format ladder and banners accurately", () => {
+  const hubs = [
+    hub("https://public.invalid", "Public", HA),
+    hub("https://office.invalid", "Office", HC),
+  ];
+
+  // Complete 2-hub outgoing message.
+  const mComplete = msg({
+    outgoing: true,
+    state: "sent",
+    delivery: {
+      routes: [
+        route({ key: HA, name: "Public", verification: "verified", direct: true, accepted_at: "2026-12-20T10:00:01.000Z" }),
+        route({ key: HC, name: "Office", verification: "observed", direct: true, accepted_at: "2026-12-20T10:00:03.000Z" }),
+      ],
+      complete: true,
+      legacy: false,
+      partial_unsend: false,
+    },
+  });
+  const dComplete = resolveMessageDelivery(mComplete, hubs);
+  assert.equal(dComplete.earliestAcceptedAt, "2026-12-20T10:00:01.000Z");
+  assert.equal(verificationLabel(dComplete.routes[1]!.verification), null);
+  assert.deepEqual(deliverySectionState(mComplete, dComplete), { emptyText: null, incompleteText: null });
+  const stepMulti = sentStepView(mComplete, dComplete);
+  assert.equal(stepMulti.label, "Sent: accepted by 2 hubs");
+  assert.equal(stepMulti.at, "2026-12-20T10:00:01.000Z");
+  assert.equal(stepMulti.note, "Hub clocks: each accepted hub is listed below");
+
+  // Incomplete 1-hub routed message shows incomplete banner without legacy suffix.
+  const mIncomplete = msg({
+    outgoing: true,
+    state: "sent",
+    delivery: {
+      routes: [
+        route({ key: HA, name: "Public", verification: "verified", direct: true, accepted_at: "2026-12-20T10:00:01.000Z" }),
+      ],
+      complete: false,
+      legacy: false,
+      partial_unsend: false,
+    },
+  });
+  const dIncomplete = resolveMessageDelivery(mIncomplete, hubs);
+  assert.deepEqual(deliverySectionState(mIncomplete, dIncomplete), {
+    emptyText: null,
+    incompleteText: ROUTES_INCOMPLETE,
+  });
+  assert.equal(sentStepView(mIncomplete, dIncomplete).label, "Sent: Public accepted it");
 });
 
 test("suspended hub keeps retained historical label and refuses local alias name takeover", () => {
@@ -153,7 +275,7 @@ test("suspended hub keeps retained historical label and refuses local alias name
   });
 });
 
-test("equal hub names disambiguate with shortest unique hex prefix (8 -> 12 on collision)", () => {
+test("equal hub names disambiguate with shortest unique hex prefix and avoid false self-collision", () => {
   // HA and HB deliberately share the first 8 hex digits ("95ab826a"), forcing 12-char disambiguation.
   const hubs = [
     hub("https://a.invalid", "Office", HA),
@@ -193,6 +315,56 @@ test("equal hub names disambiguate with shortest unique hex prefix (8 -> 12 on c
   const ds = resolveMessageDelivery(singleSameName, hubs);
   assert.equal(ds.routes[0]!.shortId, "95ab826a1406");
   assert.equal(sentStepView(singleSameName, ds).label, "Sent: Office (95ab826a1406) accepted it");
+
+  // Single unpinned direct observed route matching its sole configured HubStatus does NOT self-collide.
+  const singleObserved = msg({
+    state: "sent",
+    delivery: {
+      routes: [
+        route({
+          key: `observed:${HA}:1122334455667788`,
+          hub_id: HA,
+          name: "Solo Office",
+          verification: "observed",
+          direct: true,
+        }),
+      ],
+      complete: false,
+      legacy: false,
+      partial_unsend: false,
+    },
+  });
+  const dSolo = resolveMessageDelivery(singleObserved, [hub("https://solo.invalid", "Solo Office", HA)]);
+  assert.equal(dSolo.routes[0]!.shortId, null, "single unpinned route must not spuriously self-collide");
+
+  // Two unmerged observed endpoints sharing the same self-asserted UUID and name disambiguate in 8 chars.
+  const twoObserved = msg({
+    state: "sent",
+    delivery: {
+      routes: [
+        route({
+          key: `observed:${HA}:1122334455667788`,
+          hub_id: HA,
+          name: "Office",
+          verification: "observed",
+          direct: true,
+        }),
+        route({
+          key: `observed:${HA}:aabbccddeeff0011`,
+          hub_id: HA,
+          name: "Office",
+          verification: "observed",
+          direct: true,
+        }),
+      ],
+      complete: false,
+      legacy: false,
+      partial_unsend: false,
+    },
+  });
+  const dObs = resolveMessageDelivery(twoObserved, []);
+  assert.equal(dObs.routes[0]!.shortId, "11223344");
+  assert.equal(dObs.routes[1]!.shortId, "aabbccdd");
 });
 
 test("partial unsend labels match approved §7.4 copy", () => {
@@ -218,7 +390,9 @@ test("name sanitization strips control/bidi chars, rejects URLs, and bounds leng
   assert.equal(sanitizeRouteName("a".repeat(200)).length, 128);
 });
 
-test("legacy fallback deduplicates hub_id aliases and never fabricates second-hub timestamps", () => {
+test("client legacy fallback refuses unverified hub_id cross-URL merge and never fabricates timestamps", () => {
+  // Without core endpoint-continuity proof, two distinct URLs self-asserting HA
+  // MUST NOT merge; only exact duplicate URLs collapse.
   const hubs = [
     hub("https://a-lan.invalid", "Office", HA),
     hub("https://a-wan.invalid", "Office", HA),
@@ -228,20 +402,22 @@ test("legacy fallback deduplicates hub_id aliases and never fabricates second-hu
     outgoing: false,
     state: "received",
     hub: "https://a-lan.invalid",
-    hubs: ["https://a-lan.invalid", "https://a-wan.invalid", "https://b.invalid"],
+    hubs: ["https://a-lan.invalid", "https://a-lan.invalid", "https://a-wan.invalid", "https://b.invalid"],
     received_at: "2026-12-20T10:00:05.000Z",
   });
   const d = resolveMessageDelivery(m, hubs);
   assert.equal(d.legacy, true);
   assert.equal(d.complete, false);
-  assert.equal(d.routes.length, 2, "two aliases sharing HA collapse into one route");
+  assert.equal(d.routes.length, 3, "distinct URLs stay unmerged without verified continuity proof");
   assert.equal(d.routes[0]!.name, "Office");
   assert.equal(d.routes[0]!.acceptedAt, "2026-12-20T10:00:05.000Z");
-  assert.equal(d.routes[1]!.name, "Public");
-  assert.equal(d.routes[1]!.acceptedAt, null, "sibling legacy hub has no fabricated timestamp");
-  assert.ok(d.routes[1]!.key.startsWith("local:"), "pre-UUID hub uses opaque local key, never raw URL");
-  assert.ok(!d.routes[1]!.key.includes("b.invalid"));
-  assert.equal(shortHubId(d.routes[1]!.key, [HA, d.routes[1]!.key]).length, 8);
+  assert.ok(d.routes[0]!.shortId && d.routes[1]!.shortId && d.routes[0]!.shortId !== d.routes[1]!.shortId);
+  assert.equal(d.routes[1]!.acceptedAt, null, "unmerged sibling URL has no fabricated timestamp");
+  assert.equal(d.routes[2]!.name, "Public");
+  assert.equal(d.routes[2]!.acceptedAt, null);
+  assert.ok(d.routes.every((r) => r.key.startsWith("local:") && r.hubId === null));
+  assert.ok(d.routes.every((r) => !r.key.includes(".invalid")));
+  assert.equal(shortHubId(d.routes[2]!.key, [HA, d.routes[2]!.key]).length, 8);
 });
 
 test("legacy outgoing fixture without delivery preserves 4-step Sent label and timestamp contract", () => {

@@ -3,10 +3,23 @@
 import type { DeliveryOutcome, DeliveryVerification, HubStatus, Message } from "../api.ts";
 
 export const NO_HUB_ACCEPTED = "No hub has accepted this message yet";
+export const LEGACY_ROUTES_UNRECORDED = "Delivery hubs were not recorded for this older message";
 export const ROUTES_INCOMPLETE = "Other routes may still be missing";
 export const DELIVERED_PERSON_NOTE = "Acknowledged by their account";
 export const DELIVERY_EXPLAIN_NOTE =
   "Each named hub accepted this message. A receipt shows their account acknowledged it on at least one hub, not which device displayed it.";
+
+/** True for an outgoing message that has not yet been accepted by any hub. */
+export function isUnacceptedOutgoing(m: Pick<Message, "outgoing" | "state">): boolean {
+  return m.outgoing && (m.state === "queued" || m.state === "sending" || m.state === "failed");
+}
+
+function isAcceptedOutgoingState(m: Pick<Message, "outgoing" | "state">): boolean {
+  return (
+    m.outgoing &&
+    (m.state === "sent" || m.state === "fetched" || m.state === "delivered" || m.state === "read")
+  );
+}
 
 export interface ResolvedDeliveryRoute {
   key: string;
@@ -59,9 +72,11 @@ function opaqueLocalKey(url: string): string {
 
 function hexId(key: string): string {
   if (key.startsWith("local:")) return key.slice(6).toLowerCase().replace(/[^0-9a-f]/g, "");
-  if (key.startsWith("suspended:")) {
+  if (key.startsWith("suspended:") || key.startsWith("observed:")) {
     const parts = key.split(":");
-    return ((parts[1] ?? "") + (parts[2] ?? "")).toLowerCase().replace(/[^0-9a-f]/g, "");
+    // Lead with the per-endpoint opaque hash so two unmerged endpoints
+    // claiming the same UUID disambiguate in 8 hex chars instead of 36.
+    return ((parts[2] ?? "") + (parts[1] ?? "")).toLowerCase().replace(/[^0-9a-f]/g, "");
   }
   return key.toLowerCase().replace(/-/g, "").replace(/[^0-9a-f]/g, "");
 }
@@ -122,24 +137,8 @@ function earliestTimestamp(routes: readonly { acceptedAt: string | null }[]): st
   return best;
 }
 
-function localConfiguredNames(hubs: readonly HubStatus[]): Map<string, string> {
-  // Prefer connected, then enabled, then first listed hub for a given hub_id.
-  const ranked = [...hubs].sort((a, b) => {
-    const score = (h: HubStatus) => (h.state === "connected" ? 0 : h.state !== "disabled" ? 1 : 2);
-    return score(a) - score(b);
-  });
-  const byId = new Map<string, string>();
-  for (const h of ranked) {
-    if (!h.hub_id) continue;
-    const clean = sanitizeRouteName(h.name);
-    if (clean !== "Unnamed hub" && !byId.has(h.hub_id)) byId.set(h.hub_id, clean);
-  }
-  return byId;
-}
-
 /** Resolve deduplicated accepted hubs, names, disambiguators, verification, and completeness. */
 export function resolveMessageDelivery(m: Message, hubs: readonly HubStatus[]): ResolvedMessageDelivery {
-  const byHubId = localConfiguredNames(hubs);
   let rawRoutes: Omit<ResolvedDeliveryRoute, "shortId">[];
   let complete: boolean;
   let legacy: boolean;
@@ -151,66 +150,53 @@ export function resolveMessageDelivery(m: Message, hubs: readonly HubStatus[]): 
     complete = m.delivery.complete;
     legacy = m.delivery.legacy;
     partialUnsend = m.delivery.partial_unsend;
-    rawRoutes = m.delivery.routes.map((r) => {
-      // Never bind an unverified sender-reported or suspended claim to a local hub name.
-      const allowLocal =
-        !!r.hub_id &&
-        (r.direct || r.verification === "verified") &&
-        r.verification !== "suspended";
-      const liveLocal = allowLocal && r.hub_id ? byHubId.get(r.hub_id) : undefined;
-      return {
-        key: r.key,
-        hubId: r.hub_id,
-        name: sanitizeRouteName(liveLocal ?? r.name),
-        acceptedAt: r.accepted_at ?? null,
-        verification: r.verification,
-        direct: r.direct,
-        historical: r.historical,
-        outcome: r.outcome ?? null,
-      };
-    });
+    // Preserve the core projection's selected alias/name: only core holds
+    // verified local endpoint continuity (`route_endpoints`/`route_trust`).
+    rawRoutes = m.delivery.routes.map((r) => ({
+      key: r.key,
+      hubId: r.hub_id,
+      name: sanitizeRouteName(r.name),
+      acceptedAt: r.accepted_at ?? null,
+      verification: r.verification,
+      direct: r.direct,
+      historical: r.historical,
+      outcome: r.outcome ?? null,
+    }));
   } else {
     fromCore = false;
     complete = false;
     legacy = true;
     partialUnsend = false;
-    const unacceptedOutgoing =
-      m.outgoing && (m.state === "queued" || m.state === "sending" || m.state === "failed");
+    const unacceptedOutgoing = isUnacceptedOutgoing(m);
     const hasHolders = !!(m.hubs && m.hubs.length > 0);
     const urls = hasHolders
       ? m.hubs!
       : !unacceptedOutgoing && m.hub
         ? [m.hub]
         : [];
-    const grouped = new Map<
-      string,
-      { key: string; hubId: string | null; urls: string[]; name: string; historical: boolean }
-    >();
+    // Without core endpoint-continuity proof, never merge distinct URLs by
+    // self-asserted `HubStatus.hub_id`; deduplicate only exact URL strings.
+    const seen = new Set<string>();
+    const entries: { key: string; url: string; name: string; historical: boolean }[] = [];
     for (const url of urls) {
+      if (!url || seen.has(url)) continue;
+      seen.add(url);
       const cfg = hubs.find((h) => h.url === url);
-      const hubId = cfg?.hub_id ?? null;
-      const key = hubId ?? opaqueLocalKey(url);
-      const existing = grouped.get(key);
-      if (existing) {
-        if (!existing.urls.includes(url)) existing.urls.push(url);
-        if (cfg) existing.historical = false;
-      } else {
-        grouped.set(key, {
-          key,
-          hubId,
-          urls: [url],
-          name: cfg?.name?.trim() ? sanitizeRouteName(cfg.name) : legacyFallbackName(url),
-          historical: !cfg && !hasHolders,
-        });
-      }
+      entries.push({
+        key: opaqueLocalKey(url),
+        url,
+        name: cfg?.name?.trim() ? sanitizeRouteName(cfg.name) : legacyFallbackName(url),
+        historical: !cfg && !hasHolders,
+      });
     }
-    const single = grouped.size === 1;
-    const fallbackAt = m.received_at || (m.outgoing && m.state === "sent" ? m.sent_at : null);
-    rawRoutes = [...grouped.values()].map((g) => ({
+    const single = entries.length === 1;
+    const fallbackAt =
+      m.received_at || (isAcceptedOutgoingState(m) ? m.sent_at : null);
+    rawRoutes = entries.map((g) => ({
       key: g.key,
-      hubId: g.hubId,
+      hubId: null,
       name: g.name,
-      acceptedAt: single || (!!m.hub && g.urls.includes(m.hub)) ? fallbackAt : null,
+      acceptedAt: single || m.hub === g.url ? fallbackAt : null,
       verification: "legacy",
       direct: true,
       historical: g.historical,
@@ -218,29 +204,38 @@ export function resolveMessageDelivery(m: Message, hubs: readonly HubStatus[]): 
     }));
   }
 
-  // Disambiguate equal names across this message's routes and configured hubs.
-  const keysByName = new Map<string, Set<string>>();
-  const noteName = (name: string, key: string) => {
-    const n = normName(name);
-    let set = keysByName.get(n);
-    if (!set) keysByName.set(n, (set = new Set()));
-    set.add(key);
-  };
+  // Disambiguate equal names across this message's routes and configured hubs
+  // without spuriously flagging an unmerged per-URL route against its own hub.
+  const routeCountByName = new Map<string, number>();
   const allKeys: string[] = [];
   for (const r of rawRoutes) {
-    noteName(r.name, r.key);
+    const n = normName(r.name);
+    routeCountByName.set(n, (routeCountByName.get(n) ?? 0) + 1);
     allKeys.push(r.key);
   }
+  const hubsByName = new Map<string, HubStatus[]>();
   for (const h of hubs) {
     const clean = sanitizeRouteName(h.name);
     if (clean === "Unnamed hub") continue;
-    const k = h.hub_id ?? opaqueLocalKey(h.url);
-    noteName(clean, k);
-    allKeys.push(k);
+    const n = normName(clean);
+    let list = hubsByName.get(n);
+    if (!list) hubsByName.set(n, (list = []));
+    list.push(h);
+    if (h.hub_id) allKeys.push(h.hub_id);
+    allKeys.push(opaqueLocalKey(h.url));
   }
 
   const routes: ResolvedDeliveryRoute[] = rawRoutes.map((r) => {
-    const collide = (keysByName.get(normName(r.name))?.size ?? 0) > 1;
+    const n = normName(r.name);
+    const routeCount = routeCountByName.get(n) ?? 0;
+    const matchingHubs = hubsByName.get(n) ?? [];
+    const canonicalUuidKey = !!r.hubId && r.key === r.hubId;
+    const collide =
+      routeCount > 1 ||
+      (canonicalUuidKey
+        ? matchingHubs.some((h) => h.hub_id !== r.hubId)
+        : matchingHubs.length > 1 ||
+          (matchingHubs.length === 1 && (!r.direct || r.historical)));
     return {
       ...r,
       shortId: collide ? shortHubId(r.key, allKeys) : null,
@@ -261,25 +256,56 @@ export function formatRouteTitle(r: Pick<ResolvedDeliveryRoute, "name" | "shortI
   return r.shortId ? `${r.name} (${r.shortId})` : r.name;
 }
 
+/** Empty-state and incompleteness copy for the shared "Sent through" section.
+ *  Keeps never-accepted outgoing messages distinct from historical records whose
+ *  hub list is incomplete or unrecorded. */
+export function deliverySectionState(
+  m: Pick<Message, "outgoing" | "state">,
+  delivery: Pick<ResolvedMessageDelivery, "routes" | "complete" | "legacy">,
+): { emptyText: string | null; incompleteText: string | null } {
+  if (delivery.routes.length === 0) {
+    if (isUnacceptedOutgoing(m) || !delivery.legacy) {
+      return { emptyText: NO_HUB_ACCEPTED, incompleteText: null };
+    }
+    return {
+      emptyText: LEGACY_ROUTES_UNRECORDED,
+      incompleteText: ROUTES_INCOMPLETE + " (older message history)",
+    };
+  }
+  if (!delivery.complete) {
+    return {
+      emptyText: null,
+      incompleteText: delivery.legacy
+        ? ROUTES_INCOMPLETE + " (older message history)"
+        : ROUTES_INCOMPLETE,
+    };
+  }
+  return { emptyText: null, incompleteText: null };
+}
+
 /** Outgoing ladder step 2 ("Sent: ...") preserving the 4-step ladder contract. */
 export function sentStepView(
   m: Message,
   delivery: ResolvedMessageDelivery,
 ): { label: string; at: string | null; note: string } {
   const { routes } = delivery;
-  const legacyAt = m.received_at || (m.state === "sent" ? m.sent_at : null);
+  const unaccepted = isUnacceptedOutgoing(m);
+  const acceptedState = isAcceptedOutgoingState(m);
+  const legacyAt = acceptedState ? m.received_at || m.sent_at || null : m.received_at || null;
   const at =
     routes.length > 0
       ? delivery.earliestAcceptedAt || legacyAt
-      : delivery.fromCore
-        ? null
-        : legacyAt;
+      : !unaccepted && delivery.legacy && acceptedState
+        ? legacyAt
+        : null;
   const label =
     routes.length === 0
-      ? at
-        ? "Sent: hub has it"
-        : m.state === "failed"
+      ? unaccepted
+        ? m.state === "failed"
           ? "Sent: not accepted by any hub"
+          : "Sent: waiting for a hub"
+        : delivery.legacy && acceptedState
+          ? "Sent: hub has it"
           : "Sent: waiting for a hub"
       : routes.length === 1
         ? "Sent: " + formatRouteTitle(routes[0]) + " accepted it"
