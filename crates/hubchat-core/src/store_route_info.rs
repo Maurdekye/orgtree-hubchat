@@ -162,6 +162,26 @@ fn has_key_version(c: &Connection, uuid: &str, version: &str) -> Sql<bool> {
     )
 }
 
+fn hub_present(c: &Connection, url: &str) -> Sql<bool> {
+    c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM hubs WHERE url=?)",
+        [url],
+        |r| r.get(0),
+    )
+}
+
+fn fact_bound(fact: &Value, msg_id: &str, digest: &str, uuid: &str) -> bool {
+    fact["hub_id"].as_str() == Some(uuid)
+        && fact["id"].as_str() == Some(msg_id)
+        && fact["content_digest"].as_str() == Some(digest)
+        && fact["from_owner"]
+            .as_str()
+            .is_some_and(crate::pictures::valid_owner)
+        && fact["to_owner"]
+            .as_str()
+            .is_some_and(crate::pictures::valid_owner)
+}
+
 fn sig_shape_ok(f: &Value) -> bool {
     f["signature"].as_str().is_some_and(|s| {
         s.len() == 86
@@ -230,7 +250,8 @@ struct DirectGroup {
     fact: Value,
     fact_conflict: bool,
     accepted_at: String,
-    enrolled: bool,
+    has_enrolled: bool,
+    all_historical_verified: bool,
     verified: bool,
     suspended: bool,
 }
@@ -356,11 +377,17 @@ fn routed_delivery(c: &Connection, msg: &Message, digest: &str) -> Sql<MessageDe
             continue;
         };
         let suspended = trust_suspended(c, uuid)? == Some(true);
-        // Only verified local endpoint continuity (`route_endpoints.confirmed=1`
-        // and `route_trust.suspended=0`) may merge copies across distinct URLs.
+        // Active copies merge across distinct URLs only with verified local
+        // endpoint continuity (`route_endpoints.confirmed=1`, `suspended=0`).
+        // Absent (removed from `hubs`) URLs with locally retained, verified,
+        // unsuspended facts bound to this message and instance also group
+        // under their canonical hub UUID for Message Info display only, while
+        // active unconfirmed and suspended endpoints always stay isolated.
         let enrolled = !suspended && trust::enrolled(c, hub, uuid)?;
-        let verified = !suspended && trust::verified(c, &fact)?;
-        let group_key = if enrolled {
+        let verified =
+            !suspended && fact_bound(&fact, &msg.id, digest, uuid) && trust::verified(c, &fact)?;
+        let historical_verified = !enrolled && !hub_present(c, hub)? && verified;
+        let group_key = if enrolled || historical_verified {
             uuid.clone()
         } else if suspended {
             format!("suspended:{uuid}:{}", &local_opaque_key(hub)[6..])
@@ -368,6 +395,11 @@ fn routed_delivery(c: &Connection, msg: &Message, digest: &str) -> Sql<MessageDe
             format!("observed:{uuid}:{}", &local_opaque_key(hub)[6..])
         };
         direct_uuids.insert(uuid.clone());
+        let at = if !accepted.is_empty() {
+            accepted.clone()
+        } else {
+            fact["accepted_at"].as_str().unwrap_or_default().to_owned()
+        };
         match direct_groups.get_mut(&group_key) {
             Some(g) => {
                 if !g.urls.contains(hub) {
@@ -376,17 +408,14 @@ fn routed_delivery(c: &Connection, msg: &Message, digest: &str) -> Sql<MessageDe
                 if g.fact != fact {
                     g.fact_conflict = true;
                 }
+                g.has_enrolled = g.has_enrolled || enrolled;
+                g.all_historical_verified = g.all_historical_verified && historical_verified;
                 g.verified = g.verified && verified;
-                if !accepted.is_empty() && (g.accepted_at.is_empty() || accepted < &g.accepted_at) {
-                    g.accepted_at = accepted.clone();
+                if !at.is_empty() && (g.accepted_at.is_empty() || at < g.accepted_at) {
+                    g.accepted_at = at;
                 }
             }
             None => {
-                let at = if !accepted.is_empty() {
-                    accepted.clone()
-                } else {
-                    fact["accepted_at"].as_str().unwrap_or_default().to_owned()
-                };
                 direct_groups.insert(
                     group_key.clone(),
                     DirectGroup {
@@ -396,7 +425,8 @@ fn routed_delivery(c: &Connection, msg: &Message, digest: &str) -> Sql<MessageDe
                         fact,
                         fact_conflict: false,
                         accepted_at: at,
-                        enrolled,
+                        has_enrolled: enrolled,
+                        all_historical_verified: historical_verified,
                         verified,
                         suspended,
                     },
@@ -567,16 +597,20 @@ fn routed_delivery(c: &Connection, msg: &Message, digest: &str) -> Sql<MessageDe
         } else {
             DeliveryVerification::Observed
         };
-        // Suspended endpoints and unconfirmed endpoints claiming a pinned UUID
-        // keep only their recorded public name; unpinned direct copies may use
-        // only their own exact configured URL (never cross-URL alias reuse);
-        // enrolled endpoints resolve strictly from verified enrolled aliases by
-        // configured hub priority, independent of incidental route fact order.
+        // Suspended endpoints and active unconfirmed endpoints claiming a
+        // pinned UUID keep only their recorded public name; unpinned direct
+        // copies may use only their own exact configured URL (never cross-URL
+        // alias reuse); canonical enrolled or verified-historical groups
+        // resolve strictly from currently active verified enrolled aliases
+        // (`enrolled_hub_name`, never removed or unconfirmed hubs), falling
+        // back to the recorded public name when no enrolled alias remains.
         let pin_known = trust_suspended(c, &g.uuid)?.is_some();
-        let name = if g.suspended || (!g.enrolled && pin_known) {
+        let name = if g.suspended {
             sanitize_name(g.fact["name"].as_str())
-        } else if g.enrolled {
+        } else if g.has_enrolled || (g.all_historical_verified && g.verified && !g.fact_conflict) {
             enrolled_hub_name(c, &g.uuid)?.unwrap_or_else(|| sanitize_name(g.fact["name"].as_str()))
+        } else if pin_known {
+            sanitize_name(g.fact["name"].as_str())
         } else {
             g.urls
                 .first()

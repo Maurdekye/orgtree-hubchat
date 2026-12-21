@@ -1555,3 +1555,377 @@ fn routes_info_alias_name_priority_equal_time_unconfirmed_and_order_independence
         Some(DeliveryOutcome::Cancelled)
     );
 }
+
+#[test]
+fn routes_info_removed_alias_display_grouping_preserves_isolation_provenance_and_reconfirmation() {
+    let (mut env_unsettled, fact_a, pk_a) =
+        signed_envelope(A, A_ID, "Office Public", "2026-12-20T00:00:01.000Z", 151);
+    env_unsettled["route_facts"] = json!({
+        "generation": "1",
+        "settled": false,
+        "facts": [fact_a.clone()]
+    });
+    let (fact_b, pk_b) = signed_fact(B_ID, "Office B Public", "2026-12-20T00:00:02.000Z", 152);
+    let (fact_c, _) = signed_fact(C_ID, "Reported Sibling", "2026-12-20T00:00:03.000Z", 153);
+    let mut env_rich = env_unsettled.clone();
+    env_rich["route_facts"] = json!({
+        "generation": "2",
+        "settled": true,
+        "facts": [fact_a, fact_b, fact_c],
+        "outcomes": [{"hub_id": B_ID, "state": "cancelled"}]
+    });
+    let bad_health_a: crate::hub::Health = serde_json::from_value(json!({
+        "ok": true,
+        "name": "Office Public",
+        "hub_id": A_ID,
+        "route_keys": [{"version": "1", "public_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}],
+        "route_key": {"version": "1", "public_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}
+    }))
+    .unwrap();
+
+    // Exercise all combinations of observation order (A then A_ALIAS vs A_ALIAS
+    // then A) and which alias is removed first (lexically second A vs lexically
+    // first A_ALIAS, which is visited first in `route_copies` ORDER BY).
+    for (admit_first, admit_second, remove_first, keep_live, removed_name, live_name) in [
+        (A, A_ALIAS, A, A_ALIAS, "Primary Fresh", "Alias Live"),
+        (A_ALIAS, A, A, A_ALIAS, "Primary Fresh", "Alias Live"),
+        (A, A_ALIAS, A_ALIAS, A, "Alias Fresh", "Primary Live"),
+        (A_ALIAS, A, A_ALIAS, A, "Alias Fresh", "Primary Live"),
+    ] {
+        let s = Store::open_in_memory().unwrap();
+        add_routed_hub(&s, A, A_ID, "2026-12-20T00:00:01Z");
+        add_routed_hub(&s, A_ALIAS, A_ID, "2026-12-20T00:00:02Z");
+        add_routed_hub(&s, B, B_ID, "2026-12-20T00:00:03Z");
+        // Give `remove_first` a fresher local name so only active enrollment can win.
+        s.hub_ok(keep_live, live_name, None, "2026-12-20T00:00:04Z")
+            .unwrap();
+        s.hub_ok(remove_first, removed_name, None, "2026-12-20T00:00:05Z")
+            .unwrap();
+        s.hub_ok(B, "Office B", None, "2026-12-20T00:00:03Z")
+            .unwrap();
+        assert!(s.pin_route_key(A, A_ID, "1", &pk_a).unwrap());
+        assert!(s.pin_route_key(A_ALIAS, A_ID, "1", &pk_a).unwrap());
+        assert!(s.pin_route_key(B, B_ID, "1", &pk_b).unwrap());
+
+        let env_for = |u: &str| {
+            if u == remove_first {
+                env_rich.clone()
+            } else {
+                env_unsettled.clone()
+            }
+        };
+        assert!(admit(&s, admit_first, env_for(admit_first)));
+        assert!(!admit(&s, admit_second, env_for(admit_second)));
+
+        // Baseline: both aliases enrolled; richer manifest is active and continuous.
+        let d_base = s.message("m1").unwrap().unwrap().delivery.unwrap();
+        assert!(d_base.complete);
+        assert!(d_base.partial_unsend);
+        assert_eq!(d_base.routes.len(), 3);
+        assert_eq!(d_base.routes[0].key, A_ID);
+        assert_eq!(d_base.routes[0].name, removed_name);
+        assert_eq!(d_base.routes[1].outcome, Some(DeliveryOutcome::Cancelled));
+
+        // 1. Remove `remove_first`: display-only grouping merges absent
+        //    `remove_first` with enrolled `keep_live` under canonical `A_ID`,
+        //    resolves strictly `keep_live`'s local name, and strips removed
+        //    manifest authority (no completeness, outcome, unverified sibling,
+        //    endpoint trust, or dispatch).
+        s.remove_hub(remove_first).unwrap();
+        let d_one_removed = s.message("m1").unwrap().unwrap().delivery.unwrap();
+        assert!(
+            !d_one_removed.complete,
+            "removed alias manifest must not certify completeness"
+        );
+        assert!(
+            !d_one_removed.partial_unsend,
+            "removed alias manifest must not supply outcomes"
+        );
+        assert_eq!(
+            d_one_removed.routes.len(),
+            2,
+            "absent verified alias groups with enrolled alias; unverified sibling dropped"
+        );
+        assert_eq!(d_one_removed.routes[0].key, A_ID);
+        assert_eq!(d_one_removed.routes[0].hub_id.as_deref(), Some(A_ID));
+        assert_eq!(d_one_removed.routes[0].name, live_name);
+        assert_eq!(
+            d_one_removed.routes[0].verification,
+            DeliveryVerification::Verified
+        );
+        assert!(d_one_removed.routes[0].direct);
+        assert!(!d_one_removed.routes[0].historical);
+        assert_eq!(d_one_removed.routes[0].outcome, None);
+        assert_eq!(d_one_removed.routes[1].hub_id.as_deref(), Some(B_ID));
+        assert_eq!(d_one_removed.routes[1].name, "Office B");
+        assert_eq!(d_one_removed.routes[1].outcome, None);
+        assert!(!s
+            .with(|c| store_routes::trust::enrolled(c, remove_first, A_ID))
+            .unwrap());
+        assert!(!s
+            .with(|c| store_routes::trust::continuous(c, remove_first, A_ID))
+            .unwrap());
+        assert_eq!(
+            s.delete_instance(remove_first, "m1").unwrap().as_deref(),
+            Some("")
+        );
+        assert!(s.owed_deliveries(remove_first).unwrap().is_empty());
+        assert!(s
+            .route_page(remove_first, A_ID, ME, "dev1")
+            .unwrap()
+            .is_none());
+
+        // 2. Re-add `remove_first` UNCONFIRMED with a fresher local name:
+        //    it is now active unconfirmed, so it MUST split out as `observed:`,
+        //    keep its recorded public name, and supply no name/outcome/complete.
+        add_routed_hub(&s, remove_first, A_ID, "2026-12-20T00:00:06Z");
+        s.hub_ok(
+            remove_first,
+            "Readded Unconfirmed Fresh",
+            None,
+            "2026-12-20T00:00:07Z",
+        )
+        .unwrap();
+        let d_readded_unconf = s.message("m1").unwrap().unwrap().delivery.unwrap();
+        assert!(!d_readded_unconf.complete);
+        assert!(!d_readded_unconf.partial_unsend);
+        assert_eq!(
+            d_readded_unconf.routes.len(),
+            3,
+            "re-added unconfirmed alias must isolate from enrolled alias"
+        );
+        assert_eq!(d_readded_unconf.routes[0].key, A_ID);
+        assert_eq!(d_readded_unconf.routes[0].name, live_name);
+        assert!(!d_readded_unconf.routes[0].historical);
+        assert!(d_readded_unconf.routes[1].key.starts_with("observed:"));
+        assert_eq!(d_readded_unconf.routes[1].hub_id.as_deref(), Some(A_ID));
+        assert_eq!(d_readded_unconf.routes[1].name, "Office Public");
+        assert_eq!(
+            d_readded_unconf.routes[1].verification,
+            DeliveryVerification::Verified
+        );
+        assert!(d_readded_unconf.routes[1].direct);
+        assert!(d_readded_unconf.routes[1].historical);
+        assert_eq!(d_readded_unconf.routes[2].hub_id.as_deref(), Some(B_ID));
+        assert_eq!(d_readded_unconf.routes[2].outcome, None);
+        assert!(!s
+            .with(|c| store_routes::trust::enrolled(c, remove_first, A_ID))
+            .unwrap());
+        assert_eq!(
+            s.delete_instance(remove_first, "m1").unwrap().as_deref(),
+            Some("")
+        );
+
+        // 3. Explicit reconfirmation restores canonical grouping, name priority,
+        //    and source continuity.
+        assert!(s.pin_route_key(remove_first, A_ID, "1", &pk_a).unwrap());
+        let d_reconfirmed = s.message("m1").unwrap().unwrap().delivery.unwrap();
+        assert!(d_reconfirmed.complete);
+        assert!(d_reconfirmed.partial_unsend);
+        assert_eq!(d_reconfirmed.routes.len(), 3);
+        assert_eq!(d_reconfirmed.routes[0].key, A_ID);
+        assert_eq!(d_reconfirmed.routes[0].name, "Readded Unconfirmed Fresh");
+        assert!(!d_reconfirmed.routes[0].historical);
+        assert_eq!(
+            d_reconfirmed.routes[1].outcome,
+            Some(DeliveryOutcome::Cancelled)
+        );
+
+        // 4. All aliases removed: both absent URLs merge to one canonical
+        //    historical Verified route with public fallback name, incomplete,
+        //    no removed-manifest outcome or unverified sibling.
+        s.remove_hub(keep_live).unwrap();
+        s.remove_hub(remove_first).unwrap();
+        let d_all_removed = s.message("m1").unwrap().unwrap().delivery.unwrap();
+        assert!(!d_all_removed.complete);
+        assert!(!d_all_removed.partial_unsend);
+        assert_eq!(d_all_removed.routes.len(), 2);
+        assert_eq!(d_all_removed.routes[0].key, A_ID);
+        assert_eq!(d_all_removed.routes[0].hub_id.as_deref(), Some(A_ID));
+        assert_eq!(d_all_removed.routes[0].name, "Office Public");
+        assert_eq!(
+            d_all_removed.routes[0].verification,
+            DeliveryVerification::Verified
+        );
+        assert!(d_all_removed.routes[0].direct);
+        assert!(d_all_removed.routes[0].historical);
+        assert_eq!(d_all_removed.routes[0].outcome, None);
+        assert_eq!(d_all_removed.routes[1].hub_id.as_deref(), Some(B_ID));
+        assert_eq!(d_all_removed.routes[1].outcome, None);
+
+        // 5. From all-removed: re-add `remove_first` unconfirmed -> splits from
+        //    absent `keep_live` and cannot supply a live name, outcome, or completeness.
+        add_routed_hub(&s, remove_first, A_ID, "2026-12-20T00:00:08Z");
+        s.hub_ok(
+            remove_first,
+            "Readded After All Removed",
+            None,
+            "2026-12-20T00:00:09Z",
+        )
+        .unwrap();
+        let d_all_then_unconf = s.message("m1").unwrap().unwrap().delivery.unwrap();
+        assert!(!d_all_then_unconf.complete);
+        assert!(!d_all_then_unconf.partial_unsend);
+        assert_eq!(d_all_then_unconf.routes.len(), 3);
+        assert_eq!(d_all_then_unconf.routes[0].key, A_ID);
+        assert_eq!(d_all_then_unconf.routes[0].name, "Office Public");
+        assert!(d_all_then_unconf.routes[0].historical);
+        assert!(d_all_then_unconf.routes[1].key.starts_with("observed:"));
+        assert_eq!(d_all_then_unconf.routes[1].name, "Office Public");
+        assert!(d_all_then_unconf.routes[1].historical);
+
+        // 6. Explicit reconfirmation merges re-added `remove_first` back with
+        //    still-absent `keep_live` and restores `remove_first`'s continuity.
+        assert!(s.pin_route_key(remove_first, A_ID, "1", &pk_a).unwrap());
+        let d_all_then_reconf = s.message("m1").unwrap().unwrap().delivery.unwrap();
+        assert!(d_all_then_reconf.complete);
+        assert!(d_all_then_reconf.partial_unsend);
+        assert_eq!(d_all_then_reconf.routes.len(), 3);
+        assert_eq!(d_all_then_reconf.routes[0].key, A_ID);
+        assert_eq!(
+            d_all_then_reconf.routes[0].name,
+            "Readded After All Removed"
+        );
+        assert!(d_all_then_reconf.routes[0].historical);
+        assert_eq!(
+            d_all_then_reconf.routes[1].outcome,
+            Some(DeliveryOutcome::Cancelled)
+        );
+
+        // 7. Suspension immediately halts grouping even for absent URLs.
+        assert!(!s.observe_route_keys(remove_first, &bad_health_a).unwrap());
+        let d_susp = s.message("m1").unwrap().unwrap().delivery.unwrap();
+        assert!(!d_susp.complete);
+        assert!(!d_susp.partial_unsend);
+        assert_eq!(d_susp.routes.len(), 3);
+        assert!(d_susp.routes[0].key.starts_with("suspended:"));
+        assert!(d_susp.routes[1].key.starts_with("suspended:"));
+        assert_eq!(d_susp.routes[0].name, "Office Public");
+        assert_eq!(d_susp.routes[1].name, "Office Public");
+        assert_eq!(d_susp.routes[2].hub_id.as_deref(), Some(B_ID));
+        assert_eq!(d_susp.routes[2].outcome, None);
+    }
+}
+
+#[test]
+fn routes_info_absent_url_rejects_unbound_or_unverified_fact_grouping() {
+    let s = Store::open_in_memory().unwrap();
+    add_routed_hub(&s, A, A_ID, "2026-12-20T00:00:01Z");
+    add_routed_hub(&s, A_ALIAS, A_ID, "2026-12-20T00:00:02Z");
+    add_routed_hub(&s, B, B_ID, "2026-12-20T00:00:03Z");
+    s.hub_ok(A, "Primary Live", None, "2026-12-20T00:00:04Z")
+        .unwrap();
+    s.hub_ok(A_ALIAS, "Alias Removed", None, "2026-12-20T00:00:04Z")
+        .unwrap();
+
+    let (mut env_a, fact_a, pk_a) =
+        signed_envelope(A, A_ID, "Office Public", "2026-12-20T00:00:01.000Z", 161);
+    env_a["route_facts"]["settled"] = json!(true);
+    let (fact_b, pk_b) = signed_fact(B_ID, "Other Hub", "2026-12-20T00:00:01.000Z", 162);
+    assert!(s.pin_route_key(A, A_ID, "1", &pk_a).unwrap());
+    assert!(s.pin_route_key(A_ALIAS, A_ID, "1", &pk_a).unwrap());
+    assert!(s.pin_route_key(B, B_ID, "1", &pk_b).unwrap());
+
+    assert!(admit(&s, A, env_a.clone()));
+    assert!(!admit(&s, A_ALIAS, env_a));
+    s.remove_hub(A_ALIAS).unwrap();
+
+    // Control: matching verified fact on absent A_ALIAS groups cleanly with enrolled A.
+    let d_ok = s.message("m1").unwrap().unwrap().delivery.unwrap();
+    assert!(d_ok.complete);
+    assert_eq!(d_ok.routes.len(), 1);
+    assert_eq!(d_ok.routes[0].key, A_ID);
+
+    // 1. Validly signed fact for a DIFFERENT instance (B_ID) stored in A_ALIAS's
+    //    `route_copies` row (uuid = A_ID) MUST NOT group into A_ID.
+    s.with(|c| {
+        c.execute(
+            "UPDATE route_copies SET fact=? WHERE id='m1' AND hub=?",
+            params![fact_b.to_string(), A_ALIAS],
+        )
+    })
+    .unwrap();
+    let d_wrong_inst = s.message("m1").unwrap().unwrap().delivery.unwrap();
+    assert!(!d_wrong_inst.complete);
+    assert_eq!(d_wrong_inst.routes.len(), 2);
+    assert_eq!(d_wrong_inst.routes[0].key, A_ID);
+    assert_eq!(d_wrong_inst.routes[0].name, "Primary Live");
+    assert!(d_wrong_inst.routes[1].key.starts_with("observed:"));
+    assert_eq!(
+        d_wrong_inst.routes[1].verification,
+        DeliveryVerification::Observed
+    );
+
+    // 2. Validly signed fact by A_ID's own key for a DIFFERENT message ID ("m2")
+    //    MUST NOT group into m1's canonical A_ID row.
+    let pair_a = Ed25519KeyPair::from_seed_unchecked(&[161; 32]).unwrap();
+    let mut fact_other_msg = fact_a.clone();
+    fact_other_msg["id"] = json!("m2");
+    let input_other_msg = json!([
+        "mailhub/fact/v1",
+        fact_other_msg["hub_id"],
+        fact_other_msg["name"],
+        fact_other_msg["id"],
+        fact_other_msg["from_owner"],
+        fact_other_msg["to_owner"],
+        fact_other_msg["content_digest"],
+        fact_other_msg["accepted_at"],
+        "1"
+    ]);
+    fact_other_msg["signature"] = json!(URL_SAFE_NO_PAD.encode(
+        pair_a
+            .sign(&orgtree_mailhub_routing::wire::canonical(&input_other_msg).unwrap())
+            .as_ref()
+    ));
+    s.with(|c| {
+        c.execute(
+            "UPDATE route_copies SET fact=? WHERE id='m1' AND hub=?",
+            params![fact_other_msg.to_string(), A_ALIAS],
+        )
+    })
+    .unwrap();
+    let d_wrong_msg = s.message("m1").unwrap().unwrap().delivery.unwrap();
+    assert!(!d_wrong_msg.complete);
+    assert_eq!(d_wrong_msg.routes.len(), 2);
+    assert!(d_wrong_msg.routes[1].key.starts_with("observed:"));
+    assert_eq!(
+        d_wrong_msg.routes[1].verification,
+        DeliveryVerification::Observed
+    );
+
+    // 3. Validly signed fact by A_ID's own key for m1 with a DIFFERENT digest
+    //    MUST NOT group into m1's canonical A_ID row.
+    let mut fact_other_digest = fact_a;
+    fact_other_digest["content_digest"] = json!("0".repeat(64));
+    let input_other_digest = json!([
+        "mailhub/fact/v1",
+        fact_other_digest["hub_id"],
+        fact_other_digest["name"],
+        fact_other_digest["id"],
+        fact_other_digest["from_owner"],
+        fact_other_digest["to_owner"],
+        fact_other_digest["content_digest"],
+        fact_other_digest["accepted_at"],
+        "1"
+    ]);
+    fact_other_digest["signature"] = json!(URL_SAFE_NO_PAD.encode(
+        pair_a
+            .sign(&orgtree_mailhub_routing::wire::canonical(&input_other_digest).unwrap())
+            .as_ref()
+    ));
+    s.with(|c| {
+        c.execute(
+            "UPDATE route_copies SET fact=? WHERE id='m1' AND hub=?",
+            params![fact_other_digest.to_string(), A_ALIAS],
+        )
+    })
+    .unwrap();
+    let d_wrong_digest = s.message("m1").unwrap().unwrap().delivery.unwrap();
+    assert!(!d_wrong_digest.complete);
+    assert_eq!(d_wrong_digest.routes.len(), 2);
+    assert!(d_wrong_digest.routes[1].key.starts_with("observed:"));
+    assert_eq!(
+        d_wrong_digest.routes[1].verification,
+        DeliveryVerification::Observed
+    );
+}

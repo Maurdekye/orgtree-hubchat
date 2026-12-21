@@ -736,6 +736,7 @@ async fn routes_2a_remove_hub_cleans_exact_endpoint_cursor_pending_and_verified_
         );
         e.set_device("dev-1", "fixture");
         attach_r1(&e, &hub, A_ID, false, &r1_features);
+        seed_roster(&s, &url, &me);
         assert!(!s.observe_route_keys(&url, &health).unwrap());
 
         // Enroll live hub through the real 120s two-probe operator comparison.
@@ -775,6 +776,7 @@ async fn routes_2a_remove_hub_cleans_exact_endpoint_cursor_pending_and_verified_
         ] {
             s.add_hub(u, "t0").unwrap();
             s.set_hub_feeds(u, Some(A_ID), false, None).unwrap();
+            seed_roster(&s, u, &me);
             assert!(s.pin_route_key(u, A_ID, "1", &pk).unwrap());
             s.set_meta(&format!("route.verified.{A_ID}.{u}"), "1700000000999")
                 .unwrap();
