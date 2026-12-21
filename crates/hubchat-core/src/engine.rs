@@ -364,6 +364,8 @@ struct HubRuntime {
     /// Run a fill-in pass (`fill_loop`).
     fill: Arc<Notify>,
     stop: CancelFlag,
+    /// Per-hub live read authorization grant for protected (routed) mail.
+    read_grant: Option<engine_enrollment::ReadGrant>,
 }
 
 /// A request the hub hasn't answered for this long is parked: the hub
@@ -393,6 +395,8 @@ fn health_changed(prev: &crate::hub::Health, next: &crate::hub::Health) -> bool 
         || prev.max_attachment_bytes != next.max_attachment_bytes
         || prev.translation_state() != next.translation_state()
         || prev.secure != next.secure
+        || prev.token != next.token
+        || prev.door_redacted != next.door_redacted
 }
 
 const DEFAULT_TOKEN_RECHECK: Duration = Duration::from_secs(300);
@@ -420,6 +424,8 @@ pub struct Engine {
     #[cfg(test)]
     allow_open_comparison_fixture: bool,
     enrollment: Mutex<engine_enrollment::Gate>,
+    /// Monotonic sequence identifying each freshly minted per-hub `ReadGrant`.
+    next_read_grant_seq: std::sync::atomic::AtomicU64,
     store: Arc<Store>,
     me: Identity,
     profile: Mutex<Profile>,
@@ -504,6 +510,19 @@ impl Drop for SendWriter<'_> {
     }
 }
 
+struct ReadGrantGuard<'a> {
+    engine: &'a Engine,
+    url: &'a str,
+    grant_seq: Option<u64>,
+}
+impl Drop for ReadGrantGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(seq) = self.grant_seq {
+            self.engine.clear_read_grant(self.url, seq);
+        }
+    }
+}
+
 #[path="engine_enrollment.rs"]
 mod engine_enrollment;
 pub(crate) use engine_enrollment::RETAINED_COPY_READS_V1;
@@ -570,6 +589,7 @@ impl Engine {
             #[cfg(test)]
             allow_open_comparison_fixture,
             enrollment: Mutex::new(Default::default()),
+            next_read_grant_seq: std::sync::atomic::AtomicU64::new(1),
             feed_pictures_fetching: Mutex::new(std::collections::HashSet::new()),
             feed_room: Mutex::new(Default::default()),
             room_wake: tokio::sync::watch::channel(0).0,
@@ -622,24 +642,36 @@ impl Engine {
 
     /// Seed per-hub access tokens from the platform secret store before `start()`.
     pub fn load_hub_tokens(&self, map: HashMap<String, String>) {
-        let mut admission = self.enrollment.lock().unwrap();
-        admission.credentials_changed();
-        let mut tokens = self.tokens.lock().unwrap();
+        if map.is_empty() {
+            return;
+        }
+        let mut updated = Vec::with_capacity(map.len());
         for (raw_url, raw_tok) in map {
             let url = HubAddress::parse(&raw_url)
                 .map(|a| a.to_string())
                 .unwrap_or(raw_url);
-            if let Some(tok) = crate::hub::SecretToken::new(raw_tok) {
-                tokens.insert(url, tok);
-            }
+            updated.push((url, crate::hub::SecretToken::new(raw_tok)));
         }
-        drop(tokens);
-        // Propagate into any already-spawned hub runtimes.
-        let hubs = self.hubs.lock().unwrap();
-        let tokens = self.tokens.lock().unwrap();
-        for (url, rt) in hubs.iter() {
-            let tok = tokens.get(url).map(|t| t.expose().to_owned());
-            rt.client.set_saved_token(tok);
+        let mut admission = self.enrollment.lock().unwrap();
+        admission.credentials_changed();
+        let mut hubs = self.hubs.lock().unwrap();
+        let mut tokens = self.tokens.lock().unwrap();
+        for (url, secret) in updated {
+            let has_token = secret.is_some();
+            let hint = secret.as_ref().map(crate::hub::SecretToken::hint);
+            let raw_opt = secret.as_ref().map(|t| t.expose().to_owned());
+            if let Some(tok) = secret {
+                tokens.insert(url.clone(), tok);
+            }
+            if let Some(rt) = hubs.get_mut(&url) {
+                let tok = raw_opt.or_else(|| tokens.get(&url).map(|t| t.expose().to_owned()));
+                rt.client.set_saved_token(tok);
+                rt.read_grant = None;
+                if has_token {
+                    rt.status.has_token = true;
+                    rt.status.token_hint = hint;
+                }
+            }
         }
     }
 
@@ -663,26 +695,24 @@ impl Engine {
         let has_token = secret.is_some();
         let hint = secret.as_ref().map(crate::hub::SecretToken::hint);
         let raw_opt = secret.as_ref().map(|t| t.expose().to_owned());
-        let mut admission = self.enrollment.lock().unwrap();
-        admission.credentials_changed();
-        {
-            let mut tokens = self.tokens.lock().unwrap();
-            match secret {
-                Some(t) => {
-                    tokens.insert(norm.clone(), t);
-                }
-                None => {
-                    tokens.remove(&norm);
+        let wake = {
+            let mut admission = self.enrollment.lock().unwrap();
+            admission.credentials_changed();
+            let mut hubs = self.hubs.lock().unwrap();
+            {
+                let mut tokens = self.tokens.lock().unwrap();
+                match secret {
+                    Some(t) => {
+                        tokens.insert(norm.clone(), t);
+                    }
+                    None => {
+                        tokens.remove(&norm);
+                    }
                 }
             }
-        }
-        // P1: force Web Push re-registration on this hub when a token is stored or changed
-        // so Mail hub updates `admitted_by_token_id` on its push subscription row.
-        let _ = self.store.delete_meta(&format!("webpush.said.{norm}"));
-        let wake = {
-            let mut hubs = self.hubs.lock().unwrap();
             if let Some(rt) = hubs.get_mut(&norm) {
                 rt.client.set_saved_token(raw_opt);
+                rt.read_grant = None;
                 rt.status.has_token = has_token;
                 rt.status.token_hint = hint;
                 if has_token {
@@ -693,7 +723,9 @@ impl Engine {
                 None
             }
         };
-        drop(admission);
+        // P1: force Web Push re-registration on this hub when a token is stored or changed
+        // so Mail hub updates `admitted_by_token_id` on its push subscription row.
+        let _ = self.store.delete_meta(&format!("webpush.said.{norm}"));
         if let Some((retry_now, kick)) = wake {
             retry_now.notify_one();
             kick.notify_one();
@@ -707,9 +739,11 @@ impl Engine {
     pub fn clear_all_hub_tokens(&self) {
         let mut admission = self.enrollment.lock().unwrap();
         admission.credentials_changed();
+        let mut hubs = self.hubs.lock().unwrap();
         self.tokens.lock().unwrap().clear();
-        for rt in self.hubs.lock().unwrap().values_mut() {
+        for rt in hubs.values_mut() {
             rt.client.set_saved_token(None);
+            rt.read_grant = None;
             rt.status.has_token = false;
             rt.status.token_hint = None;
         }
@@ -730,6 +764,7 @@ impl Engine {
             let Some(rt) = hubs.get_mut(url) else {
                 return;
             };
+            rt.read_grant = None;
             rt.status.state = HubState::TokenRequired;
             rt.status.secure = true;
             rt.status.error = Some(err.to_string());
@@ -871,8 +906,12 @@ impl Engine {
     /// Name this installation for v2 hubs (stable id, shown name). Call
     /// before start().
     pub fn set_device(&self, id: &str, name: &str) {
-        let mut gate=self.enrollment.lock().unwrap();
-        gate.pending=None;
+        let mut gate = self.enrollment.lock().unwrap();
+        gate.pending = None;
+        let mut hubs = self.hubs.lock().unwrap();
+        for rt in hubs.values_mut() {
+            rt.read_grant = None;
+        }
         *self.device.lock().unwrap() = (id.to_owned(), name.to_owned());
     }
 
@@ -1101,7 +1140,7 @@ impl Engine {
             // deletes it still owes go now or never (best effort)
             if rt.status.state == HubState::Connected {
                 let _ = self
-                    .send_queued_deletes(&rt.client, url, &rt.status.features, u64::MAX)
+                    .send_queued_deletes(&rt.client, url, &rt.status.features, u64::MAX, None)
                     .await;
             }
             if unregister {
@@ -1528,6 +1567,7 @@ impl Engine {
             kick: Arc::new(Notify::new()),
             fill: Arc::new(Notify::new()),
             stop,
+            read_grant: None,
         };
         let (client, retry, kick, fill, stop) = (
             rt.client.clone(),
@@ -1583,6 +1623,7 @@ impl Engine {
                 continue;
             }
             self.invalidate_comparison(&url);
+            self.clear_read_grant_for_stop(&url, &stop);
             let initial = prefetched.take();
             let outcome = tokio::select! {
                 r = stop.run(self.session(&client, &url, &stop, initial)) => Some(r),
@@ -1592,6 +1633,7 @@ impl Engine {
                 _ = kick.notified() => None,
             };
             self.invalidate_comparison(&url);
+            self.clear_read_grant_for_stop(&url, &stop);
             let Some(outcome) = outcome else {
                 failures = 0;
                 prefetched = None;
@@ -1826,14 +1868,16 @@ impl Engine {
         }
     }
 
-    /// Re-read `/healthz` after a version change or stream reconnect, returning
-    /// `Some(fresh)` only when capabilities/version/metadata actually changed.
+    /// Re-read `/healthz` after a version change, stream reconnect, or
+    /// mid-session read-grant invalidation. Returns `Some(fresh)` whenever
+    /// `force_reprobe` is true or capabilities/version/metadata changed.
     async fn reprobe_health(
         &self,
         client: &HubClient,
         url: &str,
         stop: &CancelFlag,
         current: &crate::hub::Health,
+        force_reprobe: bool,
     ) -> Result<Option<crate::hub::Health>> {
         let asked = unix_ms();
         let fresh = client.healthz().await?;
@@ -1842,7 +1886,7 @@ impl Engine {
             return Ok(None);
         }
         client.note_health(&fresh).await;
-        if health_changed(current, &fresh) {
+        if force_reprobe || health_changed(current, &fresh) {
             Ok(Some(fresh))
         } else {
             Ok(None)
@@ -1883,7 +1927,7 @@ impl Engine {
         let mut session_version = health.version.clone();
         let mut registered_again = false;
         while !stop.is_cancelled() {
-            self.send_queued_deletes(client, url, &health.features, unix_ms())
+            self.send_queued_deletes(client, url, &health.features, unix_ms(), None)
                 .await?;
             self.mark_for(url, stop, |s| s.waiting_since_ms = Some(unix_ms()));
             let p = match client.poll(&self.me, crate::hub::POLL_WAIT_SECS).await {
@@ -1922,7 +1966,7 @@ impl Engine {
             if p.messages.is_empty() {
                 self.answered(url, stop);
                 if ver_changed {
-                    if let Some(fresh) = self.reprobe_health(client, url, stop, health).await? {
+                    if let Some(fresh) = self.reprobe_health(client, url, stop, health, false).await? {
                         return Ok(SessionEnd::Reprobe(Some(fresh)));
                     }
                     session_version = p.version.clone();
@@ -1974,7 +2018,7 @@ impl Engine {
             if !rec.is_empty() { client.receipts_with_flags(&self.me, &rec).await?; }
             self.answered(url, stop);
             if ver_changed {
-                if let Some(fresh) = self.reprobe_health(client, url, stop, health).await? {
+                if let Some(fresh) = self.reprobe_health(client, url, stop, health, false).await? {
                     return Ok(SessionEnd::Reprobe(Some(fresh)));
                 }
                 session_version = p.version.clone();
@@ -2005,25 +2049,24 @@ impl Engine {
         health: &crate::hub::Health,
     ) -> Result<SessionEnd> {
         let features = &health.features;
-        let route_eligible = self.route_enrollment_eligible();
-        // Always observe `/healthz` route signing keys so the passive
-        // `route.keys_required.<url>` anti-downgrade latch and existing-pin
-        // trust checks run independently of per-instance grant eligibility.
-        // Protected sync/history custody and automatic R1 grants remain held
-        // for 2B; ordinary sync parsing and cursor behavior stay unchanged.
-        let key_obs = self.store.observe_route_keys_status(url, health)?;
-        if key_obs.trust_changed {
-            self.host.event(Event::Hub { url: url.to_owned() });
+        // Always observe `/healthz` route signing keys inside `try_mint_read_grant`
+        // so passive `route.keys_required.<url>` latching and existing-pin
+        // suspension run even when default-off or unauthorized. Protected
+        // reads require a freshly minted per-hub `ReadGrant`.
+        let mut grant = self.try_mint_read_grant(url, stop, health).await?;
+        if stop.is_cancelled() {
+            return Ok(SessionEnd::Stopped);
         }
-        let verified = key_obs.verified;
-        let r1_reads = route_eligible && verified && health.supports(RETAINED_COPY_READS_V1);
-        self.store
-            .membership_session(url, r1_reads && health.supports("unread_membership_v1"))?;
-        let route_uuid = if r1_reads {
-            health.hub_id.as_deref()
-        } else {
-            None
+        let mut grant_guard = ReadGrantGuard {
+            engine: self,
+            url,
+            grant_seq: grant.as_ref().map(|g| g.grant_seq),
         };
+        self.store.membership_session(
+            url,
+            grant.as_ref().is_some_and(|g| g.features.unread_membership),
+        )?;
+        let mut needs_reprobe = false;
         let mut route_more = false;
         let mut session_version = health.version.clone();
         let mut carrier_epoch = client.carrier_epoch().await;
@@ -2079,7 +2122,17 @@ impl Engine {
         let mut room = self.room_watch();
         let mut early_at: Option<u64> = None;
         while !stop.is_cancelled() {
-            self.send_queued_deletes(client, url, features, unix_ms())
+            if let Some(seq) = grant
+                .as_ref()
+                .filter(|g| !self.grant_still_valid(g).unwrap_or(false))
+                .map(|g| g.grant_seq)
+            {
+                self.clear_read_grant(url, seq);
+                grant = None;
+                grant_guard.grant_seq = None;
+                needs_reprobe = true;
+            }
+            self.send_queued_deletes(client, url, features, unix_ms(), grant.as_ref())
                 .await?;
             // our status, when this hub is owed it (engine_status); a pick
             // made while the sync below is parked brings it back here
@@ -2109,44 +2162,159 @@ impl Engine {
             let first_page = cursor.is_none();
             // the feed on screen, when this connection follows it (V5.1)
             room.borrow_and_update();
-            let mut route = match route_uuid {
-                Some(uuid) => self.store.route_page(url, uuid, &me, &device_id)?,
+            if let Some(seq) = grant
+                .as_ref()
+                .filter(|g| !self.grant_still_valid(g).unwrap_or(false))
+                .map(|g| g.grant_seq)
+            {
+                self.clear_read_grant(url, seq);
+                grant = None;
+                grant_guard.grant_seq = None;
+                needs_reprobe = true;
+            }
+            let mut route = match grant.as_ref() {
+                Some(g) => self.store.route_page(url, &g.hub_id, &me, &device_id)?,
                 None => None,
             };
-            if let (Some(uuid),Some(page)) = (route_uuid, route.as_ref().filter(|p|p.resetting())) {
+            if let (Some(g), Some(page)) = (grant.clone(), route.as_ref().filter(|p| p.resetting()))
+            {
                 // Bound reset work between ordinary mail requests. A failed
                 // GET leaves the saved high water untouched for a later retry.
                 route_more = false;
                 let ids = self.store.reset_ids(page)?;
                 if ids.is_empty() {
-                    route_more = self.store.finish_reset_id(page,None,None)?;
+                    match self.commit_authorized_read(&g, |tx| {
+                        crate::store::Store::finish_reset_id_with_peer_tx(tx, page, None, None)
+                    })? {
+                        Some((ok, _)) => route_more = ok,
+                        None => {
+                            self.clear_read_grant(url, g.grant_seq);
+                            grant = None;
+                            grant_guard.grant_seq = None;
+                            needs_reprobe = true;
+                            route = None;
+                        }
+                    }
                 }
                 for id in ids {
                     let Some(current) = route.as_ref() else { break };
-                    if stop.is_cancelled() { return Ok(SessionEnd::Stopped) }
-                    let result = match client.route_manifest(&self.me,&id).await {
+                    if stop.is_cancelled() {
+                        return Ok(SessionEnd::Stopped);
+                    }
+                    if !self.grant_still_valid(&g)? {
+                        self.clear_read_grant(url, g.grant_seq);
+                        grant = None;
+                        grant_guard.grant_seq = None;
+                        needs_reprobe = true;
+                        route = None;
+                        break;
+                    }
+                    let result = match client.route_manifest(&self.me, &id).await {
                         Ok(value) => value,
-                        Err(_) => {route_more=false;break}
+                        Err(e) if e.is_hub_token() => {
+                            self.note_hub_token_failure(url, &e);
+                            return Err(e);
+                        }
+                        Err(_) => {
+                            route_more = false;
+                            break;
+                        }
                     };
-                    let (ok, changed_peer) = self.store.finish_reset_id_with_peer(current, Some(&id), result.as_ref())?;
-                    if !ok { break }
+                    let Some((ok, changed_peer)) = self.commit_authorized_read(&g, |tx| {
+                        crate::store::Store::finish_reset_id_with_peer_tx(
+                            tx,
+                            current,
+                            Some(&id),
+                            result.as_ref(),
+                        )
+                    })?
+                    else {
+                        self.clear_read_grant(url, g.grant_seq);
+                        grant = None;
+                        grant_guard.grant_seq = None;
+                        needs_reprobe = true;
+                        route = None;
+                        break;
+                    };
+                    if !ok {
+                        break;
+                    }
                     if let Some(peer) = changed_peer {
                         self.host.event(Event::Chat { peer });
                     }
                     route_more = true;
-                    route = self.store.route_page(url, uuid, &me, &device_id)?;
+                    route = self.store.route_page(url, &g.hub_id, &me, &device_id)?;
                 }
-                route = self.store.route_page(url, uuid, &me, &device_id)?;
-            } else if let Some(page) = route.as_ref() {
+                if grant.is_some() {
+                    route = self.store.route_page(url, &g.hub_id, &me, &device_id)?;
+                }
+            } else if let (Some(g), Some(page)) = (grant.clone(), route.as_ref()) {
                 let now = unix_ms();
-                if let Some(id) = self.store.due_route_refresh(page, now)? {
-                    if stop.is_cancelled() { return Ok(SessionEnd::Stopped) }
-                    if let Ok(Some(manifest)) = client.route_manifest(&self.me, &id).await {
-                        if let Some(peer) = self.store.finish_route_refresh_with_peer(page, &id, now, &manifest)? {
-                            self.host.event(Event::Chat { peer });
+                match self.commit_authorized_read(&g, |tx| {
+                    crate::store::Store::due_route_refresh_tx(tx, page, now)
+                })? {
+                    Some(Some(id)) => {
+                        if stop.is_cancelled() {
+                            return Ok(SessionEnd::Stopped);
+                        }
+                        if self.grant_still_valid(&g)? {
+                            match client.route_manifest(&self.me, &id).await {
+                                Ok(Some(manifest)) => {
+                                    match self.commit_authorized_read(&g, |tx| {
+                                        crate::store::Store::finish_route_refresh_with_peer_tx(
+                                            tx, page, &id, now, &manifest,
+                                        )
+                                    })? {
+                                        Some(Some(peer)) => {
+                                            self.host.event(Event::Chat { peer });
+                                        }
+                                        Some(None) => {}
+                                        None => {
+                                            self.clear_read_grant(url, g.grant_seq);
+                                            grant = None;
+                                            grant_guard.grant_seq = None;
+                                            needs_reprobe = true;
+                                            route = None;
+                                        }
+                                    }
+                                }
+                                Ok(None) => {}
+                                Err(e) if e.is_hub_token() => {
+                                    self.note_hub_token_failure(url, &e);
+                                    return Err(e);
+                                }
+                                Err(_) => {}
+                            }
+                        } else {
+                            self.clear_read_grant(url, g.grant_seq);
+                            grant = None;
+                            grant_guard.grant_seq = None;
+                            needs_reprobe = true;
+                            route = None;
                         }
                     }
+                    Some(None) => {}
+                    None => {
+                        self.clear_read_grant(url, g.grant_seq);
+                        grant = None;
+                        grant_guard.grant_seq = None;
+                        needs_reprobe = true;
+                        route = None;
+                    }
                 }
+            }
+            let mut sync_grant = grant.clone();
+            if let Some(seq) = sync_grant
+                .as_ref()
+                .filter(|g| !self.grant_still_valid(g).unwrap_or(false))
+                .map(|g| g.grant_seq)
+            {
+                self.clear_read_grant(url, seq);
+                grant = None;
+                sync_grant = None;
+                grant_guard.grant_seq = None;
+                needs_reprobe = true;
+                route = None;
             }
             let view = self.feeds_view_for(url, features);
             self.mark_for(url, stop, |s| s.waiting_since_ms = Some(unix_ms()));
@@ -2170,7 +2338,11 @@ impl Engine {
                     reaction_cursor.as_deref(),
                     feeds_cursor.as_deref(),
                     view.as_ref(),
-                    route.as_ref().and_then(crate::store::RoutePage::request),
+                    if sync_grant.is_some() {
+                        route.as_ref().and_then(crate::store::RoutePage::request)
+                    } else {
+                        None
+                    },
                 );
             let r = tokio::select! {
                 r = sync => r,
@@ -2188,8 +2360,15 @@ impl Engine {
             let r = match r {
                 Ok(r) => r,
                 // registering again helps only once: a device signed out on
-                // this hub stays refused (no spinning against the hub)
+                // this hub stays refused (no spinning against the hub).
+                // Clear any active ReadGrant and require reprobe once sync recovers;
+                // a second consecutive 401 returns Err(401) to hub_loop for backoff.
                 Err(e) if e.status() == Some(401) && !registered_again => {
+                    if let Some(g) = grant.take() {
+                        self.clear_read_grant(url, g.grant_seq);
+                        grant_guard.grant_seq = None;
+                        needs_reprobe = true;
+                    }
                     client.register(&self.me, profile).await?;
                     registered_again = true;
                     continue;
@@ -2201,13 +2380,24 @@ impl Engine {
                 }
                 Err(e) if e.status() == Some(422) && cursor.is_some() => {
                     // "cursor is not a sync cursor from this hub": start over.
+                    // `forget_hub_messages` preserves previously admitted
+                    // `routed_mail` custody while resetting ordinary rows.
+                    let had_grant = grant.is_some();
+                    if let Some(g) = grant.take() {
+                        self.clear_read_grant(url, g.grant_seq);
+                        grant_guard.grant_seq = None;
+                    }
                     self.store.forget_hub_messages(url)?;
+                    self.store.delete_meta(&key)?;
                     cursor = None;
                     catching_up = true;
                     if reactions_wanted {
                         reaction_cursor = Some(String::new());
                         reactions_catching_up = true;
                         reactions_more = false;
+                    }
+                    if had_grant {
+                        return Ok(SessionEnd::Reprobe(None));
                     }
                     continue;
                 }
@@ -2220,6 +2410,23 @@ impl Engine {
             let epoch_now = client.carrier_epoch().await;
             let reconnected = epoch_now != carrier_epoch;
             let ver_changed = version_differs(r.version.as_deref(), session_version.as_deref());
+            if let Some(seq) = sync_grant
+                .as_ref()
+                .filter(|g| {
+                    reconnected
+                        || ver_changed
+                        || r.reset
+                        || !self.grant_still_valid(g).unwrap_or(false)
+                })
+                .map(|g| g.grant_seq)
+            {
+                self.clear_read_grant(url, seq);
+                grant = None;
+                sync_grant = None;
+                grant_guard.grant_seq = None;
+                needs_reprobe = true;
+                route = None;
+            }
             // thread news first (engine_threads): the threads this answer's
             // mail is in are known before it is stored
             if let Some(news) = &r.threads {
@@ -2255,16 +2462,19 @@ impl Engine {
             }
             // nothing but typing heartbeats (the hub answered from memory):
             // tell the window and sync again after PACE, storing nothing;
-            // check for hub upgrade/reconnect BEFORE sleeping/continuing so a
-            // typing_only answer carrying a new version still triggers reprobe.
+            // check for hub upgrade/reconnect/invalidation BEFORE sleeping so
+            // a typing_only answer triggers unconditional reprobe when needed.
             if r.typing_only {
                 if let Some(rows) = &r.typing {
                     self.typing_beats(rows, &std::collections::BTreeSet::new());
                 }
                 typing_seen = r.typing_seq.or(typing_seen);
-                if ver_changed || reconnected {
+                if needs_reprobe || ver_changed || reconnected {
                     carrier_epoch = epoch_now;
-                    if let Some(fresh) = self.reprobe_health(client, url, stop, health).await? {
+                    if let Some(fresh) = self
+                        .reprobe_health(client, url, stop, health, needs_reprobe)
+                        .await?
+                    {
                         return Ok(SessionEnd::Reprobe(Some(fresh)));
                     }
                     if ver_changed {
@@ -2356,7 +2566,9 @@ impl Engine {
                             if hub_ms(&m.env.received_at).is_some_and(|t| t <= start)
                                 && self.store.message(&m.env.id)?.is_none()
                             {
-                                if let Some(key) = self.read_elsewhere(url, &me, m)? {
+                                if let Some(key) =
+                                    self.read_elsewhere(url, &me, m, sync_grant.as_ref())?
+                                {
                                     peers.insert(key);
                                 }
                                 continue;
@@ -2369,9 +2581,65 @@ impl Engine {
                             quiet: !r.active.is_empty(),
                             latch_unread: !catching_up && !rr && cancel_send_hub,
                         };
-                        let outcome = self.store.upsert_live_synced_at_outcome(url, &me, m, self.offset(url), delivery)?;
+                        let protected = crate::store::is_wire_protected(m);
+                        let offset = self.offset(url);
+                        let auth_out = if protected {
+                            if let Some(g) = sync_grant.as_ref() {
+                                Some((
+                                    g.grant_seq,
+                                    self.commit_authorized_read(g, |tx| {
+                                        crate::store::Store::upsert_synced_with_visibility_outcome_tx(
+                                            tx,
+                                            url,
+                                            &me,
+                                            m,
+                                            offset,
+                                            true,
+                                            Some(delivery),
+                                            None,
+                                            crate::store::RouteReadAuth::Authorized {
+                                                uuid: &g.hub_id,
+                                            },
+                                        )
+                                    })?,
+                                ))
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        };
+                        let outcome = match auth_out {
+                            Some((_, Some(outcome))) => outcome,
+                            Some((seq, None)) => {
+                                self.clear_read_grant(url, seq);
+                                grant = None;
+                                sync_grant = None;
+                                grant_guard.grant_seq = None;
+                                needs_reprobe = true;
+                                route = None;
+                                self.store.upsert_live_synced_at_outcome_with_auth(
+                                    url,
+                                    &me,
+                                    m,
+                                    offset,
+                                    delivery,
+                                    crate::store::RouteReadAuth::Unauthorized,
+                                )?
+                            }
+                            None => self.store.upsert_live_synced_at_outcome_with_auth(
+                                url,
+                                &me,
+                                m,
+                                offset,
+                                delivery,
+                                crate::store::RouteReadAuth::Unauthorized,
+                            )?,
+                        };
                         if !outcome.accepted {
-                            if m.body_bytes.is_some() { self.body_changed.notify_one(); }
+                            if m.body_bytes.is_some() && (!protected || sync_grant.is_some()) {
+                                self.body_changed.notify_one();
+                            }
                             continue;
                         }
                         let fresh = outcome.fresh_unread;
@@ -2397,8 +2665,16 @@ impl Engine {
                         if incoming && m.content_digest.is_none() && (m.delivered_at.is_none() || (fresh && !catching_up && !rr && !m.read_by_reader() && cancel_send_hub)) {
                             to_deliver.push((m.env.id.clone(), "delivered", t.clone(), Some(rr)));
                         }
-                        let (notify,quiet)=outcome.deferred_live.unwrap_or((!catching_up,!r.active.is_empty()));
-                        if fresh && notify {
+                        let (notify, quiet) = outcome
+                            .deferred_live
+                            .unwrap_or((!catching_up, !r.active.is_empty()));
+                        if fresh
+                            && notify
+                            && (!protected
+                                || sync_grant
+                                    .as_ref()
+                                    .is_some_and(|g| self.grant_still_valid(g).unwrap_or(false)))
+                        {
                             // now, or once its translation came (engine_translation)
                             self.notice_incoming(url, m, quiet);
                         } else if m.translation.as_ref().is_some_and(|t| t.status != "pending") {
@@ -2408,37 +2684,136 @@ impl Engine {
                     }
                     crate::hub_v2::Change::Deleted { id, from, thread } => {
                         to_deliver.retain(|(mid, _, _, _)| mid != id);
-                        let prior = self.store.message(id)?;
-                        let Some(lids) = self.store.remove_synced_copy(url,id)? else {
-                            if let Some(m) = prior { filled_peers.insert(m.peer); }
-                            continue;
+                        // Option B: protected withdrawals on an unauthorized hub
+                        // are refused without tombstones, custody mutations, UI
+                        // event leaks, or speculative withdrawal-replay metadata;
+                        // ordinary sync cursor advances independently (protected
+                        // paths stay dormant in production until Mail hub supplies
+                        // an authoritative withdrawal/reset reconciliation contract).
+                        let auth_res = if let Some(g) = sync_grant.as_ref() {
+                            Some((
+                                g.grant_seq,
+                                self.commit_authorized_read(g, |tx| {
+                                    crate::store::Store::remove_synced_copy_tx(
+                                        tx,
+                                        url,
+                                        id,
+                                        crate::store::RouteReadAuth::Authorized {
+                                            uuid: &g.hub_id,
+                                        },
+                                    )
+                                })?,
+                            ))
+                        } else {
+                            None
                         };
-                        self.drop_held(id);
-                        if let Some(m) = prior {
-                            self.cancel_transfers(&lids);
-                            if !m.attachments.is_empty() || m.body.len() as u64 > BODY_INLINE_MAX {
-                                self.host.file_work_changed();
+                        let outcome = match auth_res {
+                            Some((_, Some(out))) => out,
+                            Some((seq, None)) => {
+                                self.clear_read_grant(url, seq);
+                                grant = None;
+                                sync_grant = None;
+                                grant_guard.grant_seq = None;
+                                needs_reprobe = true;
+                                route = None;
+                                self.store.remove_synced_copy_with_auth(
+                                    url,
+                                    id,
+                                    crate::store::RouteReadAuth::Unauthorized,
+                                )?
                             }
-                            if !m.outgoing && !m.seen {
-                                unread_removed.insert(m.peer.clone());
+                            None => self.store.remove_synced_copy_with_auth(
+                                url,
+                                id,
+                                crate::store::RouteReadAuth::Unauthorized,
+                            )?,
+                        };
+                        match outcome {
+                            crate::store::RemoveCopyOutcome::UnauthorizedRefused => {}
+                            crate::store::RemoveCopyOutcome::SiblingSurvived { peer } => {
+                                if let Some(peer) = peer {
+                                    filled_peers.insert(peer);
+                                }
                             }
-                            filled_peers.insert(m.peer.clone());
-                            peers.insert(m.peer);
-                        } else if let Some(sender) = from.as_deref().filter(|s| *s != me) {
-                            let key = crate::chat::key(
-                                sender,
-                                thread.as_deref().filter(|t| crate::chat::valid_thread(t)),
-                            );
-                            if self.store.uncount_member(url, &key, id, true)? {
-                                unread_removed.insert(key.clone());
-                                peers.insert(key);
+                            crate::store::RemoveCopyOutcome::Removed {
+                                local_attachment_ids,
+                                removed_row,
+                                ..
+                            } => {
+                                self.drop_held(id);
+                                if let Some(m) = removed_row {
+                                    self.cancel_transfers(&local_attachment_ids);
+                                    if m.has_heavy_work {
+                                        self.host.file_work_changed();
+                                    }
+                                    if !m.outgoing && !m.seen {
+                                        unread_removed.insert(m.peer.clone());
+                                    }
+                                    filled_peers.insert(m.peer.clone());
+                                    peers.insert(m.peer);
+                                }
+                            }
+                            crate::store::RemoveCopyOutcome::NoOp => {
+                                if let Some(sender) = from.as_deref().filter(|s| *s != me) {
+                                    let key = crate::chat::key(
+                                        sender,
+                                        thread
+                                            .as_deref()
+                                            .filter(|t| crate::chat::valid_thread(t)),
+                                    );
+                                    let uncounted = if let Some(g) = sync_grant.as_ref() {
+                                        self.commit_authorized_read(g, |tx| {
+                                            crate::store::Store::uncount_change_tx(
+                                                tx,
+                                                url,
+                                                &key,
+                                                id,
+                                                true,
+                                                None,
+                                                crate::store::RouteReadAuth::Authorized {
+                                                    uuid: &g.hub_id,
+                                                },
+                                            )
+                                        })?
+                                        .unwrap_or(false)
+                                    } else {
+                                        self.store.uncount_change_with_auth(
+                                            url,
+                                            &key,
+                                            id,
+                                            true,
+                                            None,
+                                            crate::store::RouteReadAuth::Unauthorized,
+                                        )?
+                                    };
+                                    if uncounted {
+                                        unread_removed.insert(key.clone());
+                                        peers.insert(key);
+                                    }
+                                }
                             }
                         }
                     }
                     crate::hub_v2::Change::Other => {}
                 }
             }
-            self.retry_inline_copies(client,url)?;
+            let retry_invalid = if let Some(g) = sync_grant.as_ref() {
+                if !self.retry_inline_copies(url, g)? {
+                    Some(g.grant_seq)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            if let Some(seq) = retry_invalid {
+                self.clear_read_grant(url, seq);
+                grant = None;
+                sync_grant = None;
+                grant_guard.grant_seq = None;
+                needs_reprobe = true;
+                route = None;
+            }
             if read_closed {
                 self.clean_staging().await;
             }
@@ -2476,36 +2851,125 @@ impl Engine {
             if !to_deliver.is_empty() {
                 client.receipts_with_flags(&self.me, &to_deliver).await?;
             }
-            if route_eligible && (!verified || r1_reads) {
-                let owed = self.store.owed_deliveries(url)?;
-                if !owed.is_empty() {
-                    client.receipts_with_flags(&self.me, &owed).await?;
-                    self.store.finish_deliveries(url, &owed)?;
+            if let Some(g) = sync_grant.clone() {
+                if !self.grant_still_valid(&g)? {
+                    self.clear_read_grant(url, g.grant_seq);
+                    grant = None;
+                    sync_grant = None;
+                    grant_guard.grant_seq = None;
+                    needs_reprobe = true;
+                    route = None;
+                } else {
+                    let owed = self.commit_authorized_read(&g, |tx| {
+                        crate::store::Store::owed_deliveries_tx(
+                            tx,
+                            url,
+                            crate::store::RouteReadAuth::Authorized { uuid: &g.hub_id },
+                        )
+                    })?;
+                    match owed {
+                        Some(owed) => {
+                            if !owed.is_empty() {
+                                if let Err(e) = client.receipts_with_flags(&self.me, &owed).await {
+                                    if e.is_hub_token() {
+                                        self.note_hub_token_failure(url, &e);
+                                    }
+                                    return Err(e);
+                                }
+                                if self
+                                    .commit_authorized_read(&g, |tx| {
+                                        crate::store::Store::finish_deliveries_tx(
+                                            tx,
+                                            url,
+                                            &g.hub_id,
+                                            &owed,
+                                        )
+                                    })?
+                                    .is_none()
+                                {
+                                    self.clear_read_grant(url, g.grant_seq);
+                                    grant = None;
+                                    sync_grant = None;
+                                    grant_guard.grant_seq = None;
+                                    needs_reprobe = true;
+                                    route = None;
+                                }
+                            }
+                        }
+                        None => {
+                            self.clear_read_grant(url, g.grant_seq);
+                            grant = None;
+                            sync_grant = None;
+                            grant_guard.grant_seq = None;
+                            needs_reprobe = true;
+                            route = None;
+                        }
+                    }
+                    if let Some(g2) = sync_grant.clone() {
+                        // Read failures leave durable per-holder debt, independent of
+                        // delivery acknowledgements and the ordinary sync cursor.
+                        if !self
+                            .flush_route_reads(client, url, g2.features.private_read, &g2)
+                            .await?
+                        {
+                            self.clear_read_grant(url, g2.grant_seq);
+                            grant = None;
+                            sync_grant = None;
+                            grant_guard.grant_seq = None;
+                            needs_reprobe = true;
+                            route = None;
+                        }
+                    }
                 }
-                // Read failures leave durable per-holder debt, independent of
-                // delivery acknowledgements and the ordinary sync cursor.
-                let private = features.iter().any(|f| f == crate::hub_v2::PRIVATE_READ);
-                self.flush_route_reads(client, url, private).await?;
             }
             // Persist the cursor only after everything before it is stored.
             self.store.set_meta(&key, &r.cursor)?;
             cursor = Some(r.cursor);
-            if let Some(page) = route.as_ref().filter(|p| !p.resetting()) {
-                let (more, route_peers) = self.store.apply_route_page_with_peers(page, &r.route_updates)?;
-                route_more = more;
-                for peer in route_peers {
-                    self.host.event(Event::Chat { peer });
+            let route_apply = if let (Some(g), Some(page)) = (
+                sync_grant.as_ref(),
+                route.as_ref().filter(|p| !p.resetting()),
+            ) {
+                Some((
+                    g.grant_seq,
+                    self.commit_authorized_read(g, |tx| {
+                        crate::store::Store::apply_route_page_with_peers_tx(
+                            tx,
+                            page,
+                            &r.route_updates,
+                        )
+                    })?,
+                ))
+            } else {
+                None
+            };
+            match route_apply {
+                Some((_, Some((more, route_peers)))) => {
+                    route_more = more;
+                    for peer in route_peers {
+                        self.host.event(Event::Chat { peer });
+                    }
                 }
-            } else if route.is_none() {
-                route_more = false;
+                Some((seq, None)) => {
+                    route_more = false;
+                    self.clear_read_grant(url, seq);
+                    grant = None;
+                    sync_grant = None;
+                    grant_guard.grant_seq = None;
+                    needs_reprobe = true;
+                    route = None;
+                }
+                None => {
+                    route_more = false;
+                }
             }
             if !r.more {
                 catching_up = false;
                 if self.store.meta(&chats_key(url))?.is_some() {
-                    self.take_chat_list(client, url).await?;
+                    self.take_chat_list(client, url, sync_grant.as_ref())
+                        .await?;
                 }
-                if r1_reads && health.supports("unread_membership_v1") {
-                    self.refresh_membership(client, url, &device_id).await;
+                if let Some(g) = sync_grant.as_ref() {
+                    self.refresh_membership(client, url, Some(g)).await?;
                 }
                 if !caught_up {
                     caught_up = true;
@@ -2513,9 +2977,12 @@ impl Engine {
                 }
                 self.answered(url, stop);
             }
-            if ver_changed || reconnected {
+            if needs_reprobe || ver_changed || reconnected {
                 carrier_epoch = epoch_now;
-                if let Some(fresh) = self.reprobe_health(client, url, stop, health).await? {
+                if let Some(fresh) = self
+                    .reprobe_health(client, url, stop, health, needs_reprobe)
+                    .await?
+                {
                     return Ok(SessionEnd::Reprobe(Some(fresh)));
                 }
                 if ver_changed {
@@ -2569,7 +3036,12 @@ impl Engine {
     /// chat list brings each chat's newest message and unread count (the
     /// rest pages in as the user scrolls back). Once per start: what comes
     /// after it comes through sync.
-    async fn take_chat_list(&self, client: &HubClient, url: &str) -> Result<()> {
+    async fn take_chat_list(
+        &self,
+        client: &HubClient,
+        url: &str,
+        grant: Option<&engine_enrollment::ReadGrant>,
+    ) -> Result<()> {
         // a hub with threads lists each contact's main conversation here and
         // its threads apart, each with its own newest message and count
         let threads = self.has_threads(url);
@@ -2578,36 +3050,76 @@ impl Engine {
         let offset = self.offset(url);
         for c in &list {
             let mut listed = None;
+            let mut preview: Option<&str> = None;
             let mut holder_filled = None;
+            let mut rejected_protected = false;
             if let Some(m) = &c.last {
                 if !m.env.body.starts_with(crate::link::LINK_MESSAGE_PREFIX) {
-                    let outcome = self.history_copy(url, &me, m, offset)?;
-                    if outcome.hub_added_to_existing {
-                        holder_filled = Some(outcome.peer);
+                    let protected = crate::store::is_wire_protected(m);
+                    let outcome = self.history_copy(url, &me, m, offset, grant)?;
+                    if outcome.accepted {
+                        if outcome.hub_added_to_existing {
+                            holder_filled = Some(outcome.peer);
+                        }
+                        self.body_changed.notify_one();
+                        listed = Some(m.env.id.as_str());
+                    } else if protected {
+                        if grant.is_some_and(|g| self.grant_still_valid(g).unwrap_or(false)) {
+                            if m.body_bytes.is_some() {
+                                self.body_changed.notify_one();
+                            }
+                            listed = Some(m.env.id.as_str());
+                            preview = m.content_digest.as_deref();
+                        } else {
+                            rejected_protected = true;
+                        }
+                    } else {
+                        listed = Some(m.env.id.as_str());
                     }
-                    self.body_changed.notify_one();
-                    listed = Some(m.env.id.as_str());
                 }
             }
-            // the newest one counts here already when it is unread
-            let listed_unread = c
-                .last
-                .as_ref()
-                .is_some_and(|m| listed.is_some() && m.env.from != me && !m.read_by_reader());
-            self.store.set_list_unread(
-                url,
-                &c.with,
-                c.unread - i64::from(listed_unread),
-                listed,
-                c.last.as_ref().filter(|_| listed_unread).and_then(|m| m.content_digest.as_deref()),
-            )?;
-            if let Some(peer) = holder_filled {
-                self.host.event(Event::ChatFilled { peer });
+            if !rejected_protected {
+                // the newest one counts here already when it is unread
+                let listed_unread = c
+                    .last
+                    .as_ref()
+                    .is_some_and(|m| listed.is_some() && m.env.from != me && !m.read_by_reader());
+                let unread = c.unread - i64::from(listed_unread);
+                let preview_digest = if listed_unread { preview } else { None };
+                let recorded = if let Some(g) = grant.filter(|_| preview_digest.is_some()) {
+                    self.commit_authorized_read(g, |tx| {
+                        crate::store::Store::set_list_unread_tx(
+                            tx,
+                            url,
+                            &c.with,
+                            unread,
+                            listed,
+                            preview_digest,
+                            crate::store::RouteReadAuth::Authorized { uuid: &g.hub_id },
+                        )
+                    })?
+                    .is_some()
+                } else {
+                    self.store.set_list_unread_with_auth(
+                        url,
+                        &c.with,
+                        unread,
+                        listed,
+                        None,
+                        crate::store::RouteReadAuth::Unauthorized,
+                    )?;
+                    true
+                };
+                if let Some(peer) = holder_filled {
+                    self.host.event(Event::ChatFilled { peer });
+                }
+                if recorded {
+                    self.host.event(Event::Chat { peer: c.with.clone() });
+                }
             }
-            self.host.event(Event::Chat { peer: c.with.clone() });
         }
         if threads {
-            self.take_thread_list(client, url).await?;
+            self.take_thread_list(client, url, grant).await?;
         }
         // the chats this device already has fill in after the catch-up
         // (`fill_loop`), as on every connect
@@ -3042,6 +3554,7 @@ impl Engine {
         let (pages, per_page) = *self.refetch_limits.lock().unwrap();
         let with_reactions = self.has_reactions(url);
         for _ in 0..pages {
+            let grant = self.snapshot_read_grant(url);
             let page = match client.history_in_with_reactions(&self.me, crate::chat::contact(peer), scope, &before, per_page, with_reactions).await {
                 Ok(p) => p,
                 Err(e) if e.status().is_some() => {
@@ -3062,7 +3575,7 @@ impl Engine {
                     continue;
                 }
                 let missing = self.store.message(&m.env.id)?.is_none();
-                let outcome = self.history_copy(url, &me, m, offset)?;
+                let outcome = self.history_copy(url, &me, m, offset, grant.as_ref())?;
                 if !outcome.accepted { continue; }
                 if missing {
                     added += 1;
@@ -3136,6 +3649,7 @@ impl Engine {
             None => crate::hub_v2::Before::Time(start + 1),
         };
         let with_reactions = self.has_reactions(url);
+        let grant = self.snapshot_read_grant(url);
         let page = match client.history_in_with_reactions(&self.me, crate::chat::contact(peer), scope, &before, limit, with_reactions).await {
             Ok(p) => p,
             Err(e) if e.status().is_some() => return Err(e),
@@ -3156,7 +3670,7 @@ impl Engine {
                 continue;
             }
             let missing = self.store.message(&m.env.id)?.is_none();
-            let outcome = self.history_copy(url, &me, m, offset)?;
+            let outcome = self.history_copy(url, &me, m, offset, grant.as_ref())?;
             if !outcome.accepted { continue; }
             if missing {
                 added += 1;
@@ -4109,13 +4623,23 @@ impl Engine {
     async fn send_deletes_now(&self, urls: &[String]) {
         for url in urls {
             let rt = self.hubs.lock().unwrap().get(url).and_then(|h| {
-                (h.status.state == HubState::Connected)
-                    .then(|| (h.client.clone(), h.status.features.clone()))
+                (h.status.state == HubState::Connected).then(|| {
+                    (
+                        h.client.clone(),
+                        h.status.features.clone(),
+                        h.read_grant.clone(),
+                    )
+                })
             });
-            if let Some((client, features)) = rt {
-                let _ = self
-                    .send_queued_deletes(&client, url, &features, unix_ms())
-                    .await;
+            if let Some((client, features, grant)) = rt {
+                if let Err(e) = self
+                    .send_queued_deletes(&client, url, &features, unix_ms(), grant.as_ref())
+                    .await
+                {
+                    if e.is_hub_token() {
+                        self.note_hub_token_failure(url, &e);
+                    }
+                }
             }
         }
     }
@@ -4132,12 +4656,14 @@ impl Engine {
         url: &str,
         features: &[String],
         due_ms: u64,
+        grant: Option<&engine_enrollment::ReadGrant>,
     ) -> Result<()> {
         let capable = features.iter().any(|f| f == "delete");
         let lazy = features.iter().any(|f| f == "lazy_history");
         for (peer, before) in self.store.chat_deletes(url)? {
             if capable && lazy {
-                self.send_chat_delete(client, url, &peer, before).await?;
+                self.send_chat_delete(client, url, &peer, before, grant)
+                    .await?;
             } else {
                 // no history by time: the per-message deletes are all it gets
                 self.store.chat_delete_done(url, &peer)?;
@@ -4158,35 +4684,93 @@ impl Engine {
                 // route_copies is independent of the visible row. Neither a
                 // new instance at the same URL nor missing health evidence
                 // can inherit a routed delete.
-                if let Some(expected) = self.store.delete_instance(url,&id)? {
-                    let same = if self.route_enrollment_eligible() && capable && !expected.is_empty() {
-                        match client.healthz().await {
-                            Ok(h) => {
-                                let (ok, trust_changed) =
-                                    self.store.confirm_delete_status(url, &id, &expected, &h)?;
-                                if trust_changed {
-                                    self.host.event(Event::Hub { url: url.to_owned() });
+                let routed_delete = self.store.delete_instance(url, &id)?;
+                let active_grant = if let Some(expected) = routed_delete.as_deref() {
+                    let confirmed = if let Some(g) = grant.filter(|g| {
+                        self.route_enrollment_eligible()
+                            && capable
+                            && g.features.delete
+                            && !expected.is_empty()
+                            && g.hub_id == expected
+                    }) {
+                        if self.grant_still_valid(g)? {
+                            match self.probe_strict_health(client).await {
+                                Ok(h) => {
+                                    let token_ok = if g.secure {
+                                        h.token.as_ref().and_then(|t| t.id.as_deref())
+                                            == g.member_token_id.as_deref()
+                                    } else {
+                                        true
+                                    };
+                                    let (ok, obs) = self
+                                        .store
+                                        .confirm_delete_status(url, &id, expected, &h)?;
+                                    if !obs.verified {
+                                        self.clear_read_grants_for_uuid(
+                                            url,
+                                            obs.suspended_uuid
+                                                .as_deref()
+                                                .or(Some(expected)),
+                                        );
+                                    }
+                                    if obs.trust_changed {
+                                        self.host.event(Event::Hub { url: url.to_owned() });
+                                    }
+                                    ok
+                                        && h.secure == g.secure
+                                        && token_ok
+                                        && self.grant_still_valid(g)?
                                 }
-                                ok
+                                Err(e) => {
+                                    if e.is_hub_token() {
+                                        self.note_hub_token_failure(url, &e);
+                                        return Err(e);
+                                    }
+                                    false
+                                }
                             }
-                            Err(_) => false,
+                        } else {
+                            false
                         }
-                    } else { false };
-                    if !same {
-                        self.store.delete_later(url,&id,unix_ms())?;
+                    } else {
+                        false
+                    };
+                    if !confirmed {
+                        self.store.delete_later(url, &id, unix_ms())?;
                         tried.insert(id);
                         continue;
                     }
-                }
+                    grant
+                } else {
+                    None
+                };
                 let r = if capable {
                     client.delete_message(&self.me, &id).await.map(|_| ())
                 } else {
                     Ok(())
                 };
                 match r.as_ref().map_err(drain_outcome) {
-                    Ok(()) | Err(Drain::Drop) => self.store.delete_done(url, &id)?,
+                    Ok(()) | Err(Drain::Drop) => {
+                        if let Some(g) = active_grant {
+                            if self
+                                .commit_authorized_read(g, |tx| {
+                                    crate::store::Store::delete_done_tx(tx, url, &id)
+                                })?
+                                .is_none()
+                            {
+                                self.store.delete_later(url, &id, unix_ms())?;
+                            }
+                        } else {
+                            self.store.delete_done(url, &id)?;
+                        }
+                    }
                     Err(Drain::Later) => self.store.delete_later(url, &id, unix_ms())?,
                     Err(Drain::Stop) => {
+                        if let Err(ref e) = r {
+                            if e.is_hub_token() {
+                                self.note_hub_token_failure(url, e);
+                            }
+                        }
                         self.store.delete_later(url, &id, unix_ms())?;
                         return r;
                     }
@@ -4206,6 +4790,7 @@ impl Engine {
         url: &str,
         peer: &str,
         mut before: String,
+        grant: Option<&engine_enrollment::ReadGrant>,
     ) -> Result<()> {
         loop {
             let at = match before.parse::<i64>() {
@@ -4219,15 +4804,35 @@ impl Engine {
                 Err(e) => match drain_outcome(&e) {
                     Drain::Drop => return self.store.chat_delete_done(url, peer),
                     Drain::Later => return Ok(()),
-                    Drain::Stop => return Err(e),
+                    Drain::Stop => {
+                        if e.is_hub_token() {
+                            self.note_hub_token_failure(url, &e);
+                        }
+                        return Err(e);
+                    }
                 },
             };
             for m in &page.messages {
+                let protected = crate::store::is_wire_protected(m)
+                    || self.store.is_any_route_table_id(&m.env.id)?;
+                if protected {
+                    let authorized = grant
+                        .filter(|g| g.features.delete)
+                        .is_some_and(|g| self.grant_still_valid(g).unwrap_or(false));
+                    if !authorized {
+                        continue;
+                    }
+                }
                 if let Err(e) = client.delete_message(&self.me, &m.env.id).await {
                     match drain_outcome(&e) {
                         Drain::Drop => {}
                         Drain::Later => return Ok(()),
-                        Drain::Stop => return Err(e),
+                        Drain::Stop => {
+                            if e.is_hub_token() {
+                                self.note_hub_token_failure(url, &e);
+                            }
+                            return Err(e);
+                        }
                     }
                 }
             }
@@ -4282,13 +4887,21 @@ impl Engine {
         let t = now();
         // with Read receipts off, a hub that keeps the private mark still
         // tells our other devices, and the sender nothing (engine_read_sync)
-        let clients: HashMap<String, HubClient> = self
-            .hubs
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|(u, h)| (u.clone(), h.client.clone()))
-            .collect();
+        let (clients, hub_grants): (
+            HashMap<String, HubClient>,
+            HashMap<String, Option<engine_enrollment::ReadGrant>>,
+        ) = {
+            let hubs = self.hubs.lock().unwrap();
+            let clients = hubs
+                .iter()
+                .map(|(u, h)| (u.clone(), h.client.clone()))
+                .collect();
+            let grants = hubs
+                .iter()
+                .map(|(u, h)| (u.clone(), h.read_grant.clone()))
+                .collect();
+            (clients, grants)
+        };
         let pinned = self.store.send_hub(peer)?;
         let mut by_hub: HashMap<String, Vec<(String, &str, String)>> = HashMap::new();
         let mut routed = false;
@@ -4312,10 +4925,15 @@ impl Engine {
             }
         }
         if routed {
-            for (url,client) in &clients {
-                let private = self.hubs.lock().unwrap().get(url).is_some_and(|h|
-                    h.status.features.iter().any(|f| f == crate::hub_v2::PRIVATE_READ));
-                self.flush_route_reads(client,url,private).await?;
+            for (url, client) in &clients {
+                if let Some(Some(g)) = hub_grants.get(url) {
+                    // Flush only under a pre-await snapshotted ReadGrant.
+                    // A hub_token_* failure still trips TokenRequired on that hub
+                    // without blocking unrelated hubs' reads.
+                    let _ = self
+                        .flush_route_reads(client, url, g.features.private_read, g)
+                        .await;
+                }
             }
         }
         for (hub, items) in by_hub {
@@ -4336,57 +4954,181 @@ impl Engine {
 
     /// History itself is quiet. If this evidence finishes a live copy,
     /// the winning transaction returns its original notification decision.
-    fn history_copy(&self,url:&str,me:&str,m:&crate::hub_v2::SyncedMessage,offset:i64)->Result<crate::store::UpsertOutcome>{
-        let outcome=self.store.upsert_synced_at_outcome(url,me,m,offset)?;
-        if let Some((notify,quiet))=outcome.deferred_live {
+    fn history_copy(
+        &self,
+        url: &str,
+        me: &str,
+        m: &crate::hub_v2::SyncedMessage,
+        offset: i64,
+        grant: Option<&engine_enrollment::ReadGrant>,
+    ) -> Result<crate::store::UpsertOutcome> {
+        let protected = crate::store::is_wire_protected(m);
+        let outcome = if let Some(g) = grant.filter(|_| protected) {
+            match self.commit_authorized_read(g, |tx| {
+                crate::store::Store::upsert_synced_with_visibility_outcome_tx(
+                    tx,
+                    url,
+                    me,
+                    m,
+                    offset,
+                    false,
+                    None,
+                    None,
+                    crate::store::RouteReadAuth::Authorized { uuid: &g.hub_id },
+                )
+            })? {
+                Some(outcome) => outcome,
+                None => self.store.upsert_synced_at_outcome_with_auth(
+                    url,
+                    me,
+                    m,
+                    offset,
+                    crate::store::RouteReadAuth::Unauthorized,
+                )?,
+            }
+        } else {
+            self.store.upsert_synced_at_outcome_with_auth(
+                url,
+                me,
+                m,
+                offset,
+                crate::store::RouteReadAuth::Unauthorized,
+            )?
+        };
+        if let Some((notify, quiet)) = outcome.deferred_live {
             self.status_wake.notify_waiters();
             if outcome.fresh_unread {
-                self.note_setup_reply(&m.env.from,&m.env.id,&m.env.body);
-                if notify {self.notice_incoming(url,m,quiet)}
-                self.host.event(Event::Chat{peer:outcome.peer.clone()});
+                self.note_setup_reply(&m.env.from, &m.env.id, &m.env.body);
+                if notify {
+                    self.notice_incoming(url, m, quiet);
+                }
+                self.host.event(Event::Chat {
+                    peer: outcome.peer.clone(),
+                });
             }
         }
         Ok(outcome)
     }
 
-    fn retry_inline_copies(&self, client:&HubClient, url:&str) -> Result<()> {
-        if !self.route_enrollment_eligible() {
-            return Ok(());
+    fn retry_inline_copies(
+        &self,
+        url: &str,
+        grant: &engine_enrollment::ReadGrant,
+    ) -> Result<bool> {
+        if !self.route_enrollment_eligible() || !self.grant_still_valid(grant)? {
+            return Ok(false);
         }
-        for pending in self.store.pending_copies(url,unix_ms())? {
-            self.store.postpone_copy(&pending.token,unix_ms()+1)?;
-            self.finish_pending_copy(client,url,&pending)?;
+        let now = unix_ms();
+        let Some(rows) = self.commit_authorized_read(grant, |tx| {
+            crate::store::Store::due_copies_tx(
+                tx,
+                url,
+                now,
+                false,
+                crate::store::RouteReadAuth::Authorized {
+                    uuid: &grant.hub_id,
+                },
+            )
+        })?
+        else {
+            return Ok(false);
+        };
+        for pending in rows {
+            if self
+                .commit_authorized_read(grant, |tx| {
+                    crate::store::Store::postpone_copy_tx(tx, &pending.token, unix_ms() + 1)
+                })?
+                .is_none()
+            {
+                return Ok(false);
+            }
+            if !self.finish_pending_copy(url, grant, &pending)? {
+                if !self.grant_still_valid(grant)? {
+                    return Ok(false);
+                }
+            }
         }
-        Ok(())
+        Ok(true)
     }
 
-    fn finish_pending_copy(&self,client:&HubClient,url:&str,p:&crate::store::PendingCopy)->Result<()> {
+    fn finish_pending_copy(
+        &self,
+        url: &str,
+        grant: &engine_enrollment::ReadGrant,
+        p: &crate::store::PendingCopy,
+    ) -> Result<bool> {
         if !self.route_enrollment_eligible() {
-            return Ok(());
+            return Ok(false);
         }
-        let Some(result)=client.session_commit(||self.store.retry_copy(url,&self.me.address(),p)) else {return Ok(())};
-        let outcome=result?;
-        if !outcome.accepted {return Ok(())}
+        let me = self.me.address();
+        let Some(outcome) = self.commit_authorized_read(grant, |tx| {
+            crate::store::Store::retry_copy_tx(
+                tx,
+                url,
+                &me,
+                p,
+                crate::store::RouteReadAuth::Authorized {
+                    uuid: &grant.hub_id,
+                },
+            )
+        })?
+        else {
+            return Ok(false);
+        };
+        if !outcome.accepted {
+            return Ok(false);
+        }
         if outcome.fresh_unread && p.live {
-            self.note_setup_reply(&p.message.env.from,&p.message.env.id,&p.message.env.body);
+            self.note_setup_reply(&p.message.env.from, &p.message.env.id, &p.message.env.body);
         }
         if outcome.fresh_unread && p.live && p.notify {
-            self.notice_incoming(url,&p.message,p.quiet);
+            self.notice_incoming(url, &p.message, p.quiet);
         }
-        self.host.event(Event::ChatFilled{peer:outcome.peer.clone()});
-        self.host.event(Event::Chat{peer:outcome.peer});
-        Ok(())
+        self.host.event(Event::ChatFilled {
+            peer: outcome.peer.clone(),
+        });
+        self.host.event(Event::Chat { peer: outcome.peer });
+        Ok(true)
     }
 
-    async fn flush_route_reads(&self, client: &HubClient, url: &str, private: bool) -> Result<()> {
-        if !self.route_enrollment_eligible() {
-            return Ok(());
+    async fn flush_route_reads(
+        &self,
+        client: &HubClient,
+        url: &str,
+        private: bool,
+        grant: &engine_enrollment::ReadGrant,
+    ) -> Result<bool> {
+        if !self.route_enrollment_eligible() || !self.grant_still_valid(grant)? {
+            return Ok(false);
         }
-        let items = self.store.owed_route_reads(url,private)?;
-        if !items.is_empty() && client.receipts(&self.me,&items).await.is_ok() {
-            self.store.finish_route_reads(url,&items)?;
+        let Some(items) = self.commit_authorized_read(grant, |tx| {
+            crate::store::Store::owed_route_reads_tx(
+                tx,
+                url,
+                private,
+                crate::store::RouteReadAuth::Authorized {
+                    uuid: &grant.hub_id,
+                },
+            )
+        })?
+        else {
+            return Ok(false);
+        };
+        if items.is_empty() {
+            return Ok(true);
         }
-        Ok(())
+        match client.receipts(&self.me, &items).await {
+            Ok(()) => Ok(self
+                .commit_authorized_read(grant, |tx| {
+                    crate::store::Store::finish_route_reads_tx(tx, url, &grant.hub_id, &items)
+                })?
+                .is_some()),
+            Err(e) if e.is_hub_token() => {
+                self.note_hub_token_failure(url, &e);
+                Err(e)
+            }
+            Err(_) => Ok(true),
+        }
     }
 
     /// Fetch an incoming attachment to `dest` for showing it in the chat (an

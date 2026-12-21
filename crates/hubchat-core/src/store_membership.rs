@@ -154,7 +154,15 @@ pub(super) fn restore_preview_scopes(c: &Connection) -> Sql<()> {
         rows.collect::<Sql<Vec<_>>>()?
     };
     for (hub, peer, id, digest) in rows {
-        let scope = store_routes::preview_scope(c, &hub, &peer, &id, &digest)?;
+        // Migration/startup fails closed without a live ReadGrant.
+        let scope = store_routes::preview_scope(
+            c,
+            &hub,
+            &peer,
+            &id,
+            &digest,
+            store_routes::RouteReadAuth::Unauthorized,
+        )?;
         c.execute(
             "UPDATE history_marks SET preview_scope=? WHERE hub=? AND peer=?",
             params![scope, hub, peer],
@@ -218,6 +226,74 @@ impl Store {
         })
     }
 
+    pub(crate) fn begin_membership_tx(
+        tx: &mut rusqlite::Transaction<'_>,
+        hub: &str,
+        me: &str,
+        device: &str,
+        now: u64,
+    ) -> Sql<Option<Membership>> {
+        let peer: Option<String> = tx
+            .query_row(
+                "SELECT peer FROM history_marks
+            WHERE hub=? AND (old_unread>0 OR member_preview IS NOT NULL) AND member_due<=? ORDER BY member_due,peer LIMIT 1",
+                params![hub, now],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(peer) = peer else { return Ok(None) };
+        let ticket = uuid::Uuid::new_v4().to_string();
+        tx.execute(
+            "UPDATE history_marks SET member_ticket=?,member_due=?,member_status=CASE WHEN member_status='detached' THEN 'detached' ELSE 'incomplete' END
+            WHERE hub=? AND peer=?",
+            params![ticket, now + 120_000, hub, peer],
+        )?;
+        let binding = scope(tx, hub, me, &peer)?;
+        // Retain the estimate across a new cursor, never across a
+        // replacement account, hub instance or thread occurrence.
+        let previous: Option<String> = tx.query_row(
+            "SELECT member_scope FROM history_marks WHERE hub=? AND peer=?",
+            [hub, &peer],
+            |r| r.get(0),
+        )?;
+        if previous.is_some() && binding.is_none() {
+            tx.execute(
+                "UPDATE history_marks SET member_status='detached',member_preview=NULL WHERE hub=? AND peer=?",
+                [hub, &peer],
+            )?;
+        }
+        if let (Some(raw), Some((scope, identity))) = (previous, binding.as_ref()) {
+            let old: Value = serde_json::from_str(&raw).unwrap_or_default();
+            if old["identity"] != *identity
+                || old["hub_id"] != scope["hub_id"]
+                || old["thread_ref"] != scope["thread_ref"]
+            {
+                tx.execute(
+                    "UPDATE history_marks SET member_status='detached',member_preview=NULL WHERE hub=? AND peer=?",
+                    [hub, &peer],
+                )?;
+                tx.execute(
+                    "UPDATE history_marks SET member_ticket=?,member_due=? WHERE hub=? AND peer=?",
+                    params![ticket, now + 120_000, hub, peer],
+                )?;
+            }
+        }
+        Ok(binding.map(|(scope, identity)| Membership {
+            peer,
+            scope,
+            identity,
+            ticket,
+            device: device.into(),
+            water: None,
+            after: None,
+            cursors: HashSet::new(),
+            rows: BTreeMap::new(),
+            pages: 0,
+            complete: false,
+        }))
+    }
+
+    #[cfg(test)]
     pub(crate) fn begin_membership(
         &self,
         hub: &str,
@@ -226,53 +302,10 @@ impl Store {
         now: u64,
     ) -> Result<Option<Membership>> {
         self.with(|c| {
-            let tx = c.transaction()?;
-            let peer: Option<String> = tx
-                .query_row(
-                    "SELECT peer FROM history_marks
-                WHERE hub=? AND (old_unread>0 OR member_preview IS NOT NULL) AND member_due<=? ORDER BY member_due,peer LIMIT 1",
-                    params![hub, now],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            let Some(peer) = peer else { return Ok(None) };
-            let ticket = uuid::Uuid::new_v4().to_string();
-            tx.execute(
-                "UPDATE history_marks SET member_ticket=?,member_due=?,member_status=CASE WHEN member_status='detached' THEN 'detached' ELSE 'incomplete' END
-                WHERE hub=? AND peer=?",
-                params![ticket, now + 120_000, hub, peer],
-            )?;
-            let binding = scope(&tx, hub, me, &peer)?;
-            // Retain the estimate across a new cursor, never across a
-            // replacement account, hub instance or thread occurrence.
-            let previous: Option<String> = tx.query_row(
-                "SELECT member_scope FROM history_marks WHERE hub=? AND peer=?",
-                [hub,&peer], |r|r.get(0))?;
-            if previous.is_some() && binding.is_none() {
-                tx.execute("UPDATE history_marks SET member_status='detached',member_preview=NULL WHERE hub=? AND peer=?",[hub,&peer])?;
-            }
-            if let (Some(raw),Some((scope,identity)))=(previous,binding.as_ref()) {
-                let old:Value=serde_json::from_str(&raw).unwrap_or_default();
-                if old["identity"]!=*identity || old["hub_id"]!=scope["hub_id"]
-                    || old["thread_ref"]!=scope["thread_ref"] {
-                    tx.execute("UPDATE history_marks SET member_status='detached',member_preview=NULL WHERE hub=? AND peer=?",[hub,&peer])?;
-                    tx.execute("UPDATE history_marks SET member_ticket=?,member_due=? WHERE hub=? AND peer=?",params![ticket,now+120_000,hub,peer])?;
-                }
-            }
+            let mut tx = c.transaction()?;
+            let out = Self::begin_membership_tx(&mut tx, hub, me, device, now)?;
             tx.commit()?;
-            Ok(binding.map(|(scope, identity)| Membership {
-                peer,
-                scope,
-                identity,
-                ticket,
-                device: device.into(),
-                water: None,
-                after: None,
-                cursors: HashSet::new(),
-                rows: BTreeMap::new(),
-                pages: 0,
-                complete: false,
-            }))
+            Ok(out)
         })
     }
 
@@ -286,6 +319,136 @@ impl Store {
         self.with(|c| current(c, hub, me, device, scan))
     }
 
+    pub(crate) fn publish_membership_tx(
+        tx: &mut rusqlite::Transaction<'_>,
+        hub: &str,
+        me: &str,
+        device: &str,
+        scan: &Membership,
+        auth_uuid: &str,
+    ) -> Sql<bool> {
+        let sp = tx.savepoint()?;
+        if !scan.complete
+            || scan.scope["hub_id"].as_str() != Some(auth_uuid)
+            || !current(&sp, hub, me, device, scan)?
+        {
+            return Ok(false);
+        }
+        let Some((seq, epoch)) = scan.water else {
+            return Ok(false);
+        };
+        let peer = &scan.peer;
+        let mut legacy = false;
+        for (id, digest) in &scan.rows {
+            if let Some(d) = digest {
+                // Keep the original on collision, never convert a disputed
+                // digest to an ordinary legacy contribution.
+                let conflict: bool = sp.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM unread_members
+                    WHERE id=?2 AND (peer<>?1 OR digest IS NULL OR digest<>?3 OR identity_key<>?4))
+                    OR EXISTS(SELECT 1 FROM routed_mail WHERE id=?2 AND (digest<>?3 OR sender<>?5 OR recipient<>?6
+                        OR thread_of<>coalesce(json_extract(?4,'$[4]'),'')))
+                    OR EXISTS(SELECT 1 FROM messages WHERE id=?2 AND NOT EXISTS(SELECT 1 FROM routed_mail WHERE id=?2))",
+                    params![peer, id, d, scan.identity, crate::chat::contact(peer), me],
+                    |r| r.get(0),
+                )?;
+                if conflict {
+                    return Ok(false);
+                }
+            } else {
+                legacy = true;
+                if sp.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM routed_mail WHERE id=?1) OR EXISTS(
+                    SELECT 1 FROM unread_members WHERE id=?1 AND digest IS NOT NULL)",
+                    [id],
+                    |r| r.get::<_, bool>(0),
+                )? {
+                    return Ok(false);
+                }
+            }
+        }
+        // Refresh an estimate's original evidence after a late pin or
+        // roster. Omission at this watermark removes only that estimate.
+        // It is neither a read nor proof that anyone else withdrew it.
+        let preview: Option<(String, String)> = sp
+            .query_row(
+                "SELECT listed_id,member_preview FROM history_marks
+                 WHERE hub=? AND peer=? AND member_preview IS NOT NULL",
+                [hub, peer],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if let Some((id, digest)) = preview {
+            match scan.rows.get(&id) {
+                Some(Some(d)) if d == &digest => {
+                    let binding = store_routes::preview_scope(
+                        &sp,
+                        hub,
+                        peer,
+                        &id,
+                        &digest,
+                        store_routes::RouteReadAuth::Authorized { uuid: auth_uuid },
+                    )?;
+                    sp.execute(
+                        "UPDATE history_marks SET preview_scope=? WHERE hub=? AND peer=?",
+                        params![binding, hub, peer],
+                    )?;
+                }
+                Some(_) => return Ok(false), // the same ID with contradictory evidence
+                None => {
+                    sp.execute(
+                        "UPDATE history_marks SET member_preview=NULL WHERE hub=? AND peer=?",
+                        [hub, peer],
+                    )?;
+                }
+            }
+        }
+        let mut cleared = HashSet::new();
+        {
+            let mut st = sp.prepare(
+                "SELECT id,identity_key FROM unread_members WHERE hub=? AND peer=? AND cleared=1",
+            )?;
+            for pair in st.query_map([hub, peer], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })? {
+                cleared.insert(pair?);
+            }
+        }
+        sp.execute(
+            "DELETE FROM unread_members WHERE hub=? AND peer=?",
+            [hub, peer],
+        )?;
+        {
+            let mut insert = sp.prepare(
+                "INSERT INTO unread_members(hub,peer,id,identity_key,digest,cleared) VALUES(?,?,?,?,?,?)",
+            )?;
+            for (id, digest) in &scan.rows {
+                let key = if digest.is_some() {
+                    scan.identity.clone()
+                } else {
+                    json!([hub, scan.scope["hub_id"], scan.identity]).to_string()
+                };
+                let seen = cleared.contains(&(id.clone(), key.clone()));
+                insert.execute(params![hub, peer, id, key, digest, seen])?;
+            }
+        }
+        let status = if legacy { "provisional" } else { "exact" };
+        sp.execute(
+            "UPDATE history_marks SET member_ticket=NULL,member_scope=?,member_status=?,member_water=?
+            WHERE hub=? AND peer=?",
+            params![
+                json!({"identity":scan.identity,"hub_id":scan.scope["hub_id"],"thread_ref":scan.scope["thread_ref"]}).to_string(),
+                status,
+                json!([seq, epoch]).to_string(),
+                hub,
+                peer
+            ],
+        )?;
+        sp.commit()?;
+        Ok(true)
+    }
+
+    #[cfg(test)]
     pub(crate) fn publish_membership(
         &self,
         hub: &str,
@@ -293,71 +456,14 @@ impl Store {
         device: &str,
         scan: &Membership,
     ) -> Result<bool> {
-        self.with(|c|{
-            let tx=c.transaction()?;
-            if !scan.complete || !current(&tx,hub,me,device,scan)? {return Ok(false)}
-            let Some((seq,epoch))=scan.water else{return Ok(false)};
-            let peer=&scan.peer;
-            let mut legacy=false;
-            for (id,digest) in &scan.rows {
-                if let Some(d)=digest {
-                    // Keep the original on collision, never convert a disputed
-                    // digest to an ordinary legacy contribution.
-                    let conflict:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM unread_members
-                        WHERE id=?2 AND (peer<>?1 OR digest IS NULL OR digest<>?3 OR identity_key<>?4))
-                        OR EXISTS(SELECT 1 FROM routed_mail WHERE id=?2 AND (digest<>?3 OR sender<>?5 OR recipient<>?6
-                            OR thread_of<>coalesce(json_extract(?4,'$[4]'),'')))
-                        OR EXISTS(SELECT 1 FROM messages WHERE id=?2 AND NOT EXISTS(SELECT 1 FROM routed_mail WHERE id=?2))",
-                        params![peer,id,d,scan.identity,crate::chat::contact(peer),me],|r|r.get(0))?;
-                    if conflict {return Ok(false)}
-                } else {
-                    legacy=true;
-                    if tx.query_row("SELECT EXISTS(SELECT 1 FROM routed_mail WHERE id=?1) OR EXISTS(
-                        SELECT 1 FROM unread_members WHERE id=?1 AND digest IS NOT NULL)",[id],|r|r.get::<_,bool>(0))? {return Ok(false)}
-                }
-            }
-            // Refresh an estimate's original evidence after a late pin or
-            // roster. Omission at this watermark removes only that estimate.
-            // It is neither a read nor proof that anyone else withdrew it.
-            let preview:Option<(String,String)>=tx.query_row(
-                "SELECT listed_id,member_preview FROM history_marks
-                 WHERE hub=? AND peer=? AND member_preview IS NOT NULL",
-                [hub,peer], |r|Ok((r.get(0)?,r.get(1)?))).optional()?;
-            if let Some((id,digest))=preview {
-                match scan.rows.get(&id) {
-                    Some(Some(d)) if d==&digest => {
-                        let binding=store_routes::preview_scope(&tx,hub,peer,&id,&digest)?;
-                        tx.execute("UPDATE history_marks SET preview_scope=? WHERE hub=? AND peer=?",
-                            params![binding,hub,peer])?;
-                    }
-                    Some(_) => return Ok(false), // the same ID with contradictory evidence
-                    None => {
-                        tx.execute("UPDATE history_marks SET member_preview=NULL WHERE hub=? AND peer=?",
-                            [hub,peer])?;
-                    }
-                }
-            }
-            let mut cleared = HashSet::new();
-            {
-                let mut st = tx.prepare("SELECT id,identity_key FROM unread_members WHERE hub=? AND peer=? AND cleared=1")?;
-                for pair in st.query_map([hub,peer],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))? {
-                    cleared.insert(pair?);
-                }
-            }
-            tx.execute("DELETE FROM unread_members WHERE hub=? AND peer=?",[hub,peer])?;
-            {
-                let mut insert=tx.prepare("INSERT INTO unread_members(hub,peer,id,identity_key,digest,cleared) VALUES(?,?,?,?,?,?)")?;
-                for (id,digest) in &scan.rows {
-                    let key=if digest.is_some(){scan.identity.clone()}else{json!([hub,scan.scope["hub_id"],scan.identity]).to_string()};
-                    let seen = cleared.contains(&(id.clone(),key.clone()));
-                    insert.execute(params![hub,peer,id,key,digest,seen])?;
-                }
-            }
-            let status=if legacy{"provisional"}else{"exact"};
-            tx.execute("UPDATE history_marks SET member_ticket=NULL,member_scope=?,member_status=?,member_water=?
-                WHERE hub=? AND peer=?",params![json!({"identity":scan.identity,"hub_id":scan.scope["hub_id"],"thread_ref":scan.scope["thread_ref"]}).to_string(),status,json!([seq,epoch]).to_string(),hub,peer])?;
+        self.with(|c| {
+            let mut tx = c.transaction()?;
+            let Some(uuid) = store_routes::local_uuid(&tx, hub)? else {
+                return Ok(false);
+            };
+            let ok = Self::publish_membership_tx(&mut tx, hub, me, device, scan, &uuid)?;
             tx.commit()?;
-            Ok(true)
+            Ok(ok)
         })
     }
 

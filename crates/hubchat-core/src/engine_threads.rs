@@ -537,7 +537,12 @@ impl Engine {
     /// The hub's thread list for a device that starts from now on it
     /// (`take_chat_list`): each thread, its newest message and how many of
     /// its messages are unread and not loaded here.
-    pub(super) async fn take_thread_list(&self, client: &HubClient, url: &str) -> Result<()> {
+    pub(super) async fn take_thread_list(
+        &self,
+        client: &HubClient,
+        url: &str,
+        grant: Option<&super::engine_enrollment::ReadGrant>,
+    ) -> Result<()> {
         let me = self.me.address();
         let offset = self.offset(url);
         let mut after: Option<String> = None;
@@ -550,23 +555,70 @@ impl Engine {
                 self.store.put_thread(url, &row.thread)?;
                 let key = chat::key(&row.thread.with, Some(&row.thread.thread));
                 let mut listed = None;
-                if let Some(m) = &row.last {
-                    if !m.env.body.starts_with(crate::link::LINK_MESSAGE_PREFIX) {
-                        let m = placed(m, Scope::Thread(&row.thread.thread));
+                let mut preview: Option<&str> = None;
+                let mut rejected_protected = false;
+                if let Some(raw_m) = &row.last {
+                    if !raw_m.env.body.starts_with(crate::link::LINK_MESSAGE_PREFIX) {
+                        let m = placed(raw_m, Scope::Thread(&row.thread.thread));
+                        let protected = crate::store::is_wire_protected(&m);
                         // A reconnect can finish a pending live delivery here.
                         // Preserve its saved alert decision and wake the receipt drain.
-                        let outcome = self.history_copy(url, &me, &m, offset)?;
-                        if outcome.hub_added_to_existing {
-                            self.host.event(Event::ChatFilled { peer: outcome.peer });
+                        let outcome = self.history_copy(url, &me, &m, offset, grant)?;
+                        if outcome.accepted {
+                            if outcome.hub_added_to_existing {
+                                self.host.event(Event::ChatFilled { peer: outcome.peer });
+                            }
+                            self.body_changed.notify_one();
+                            listed = Some(raw_m.env.id.clone());
+                        } else if protected {
+                            if grant.is_some_and(|g| self.grant_still_valid(g).unwrap_or(false)) {
+                                if raw_m.body_bytes.is_some() {
+                                    self.body_changed.notify_one();
+                                }
+                                listed = Some(raw_m.env.id.clone());
+                                preview = raw_m.content_digest.as_deref();
+                            } else {
+                                rejected_protected = true;
+                            }
+                        } else {
+                            listed = Some(raw_m.env.id.clone());
                         }
-                        self.body_changed.notify_one();
-                        listed = Some(m.env.id.clone());
                     }
                 }
-                let listed_unread = row.last.as_ref().is_some_and(|m| listed.is_some() && m.env.from != me && !m.read_by_reader());
-                self.store.set_list_unread(url, &key, row.unread - i64::from(listed_unread), listed.as_deref(),
-                    row.last.as_ref().filter(|_| listed_unread).and_then(|m| m.content_digest.as_deref()))?;
-                self.host.event(Event::Chat { peer: key });
+                if !rejected_protected {
+                    let listed_unread = row.last.as_ref().is_some_and(|m| {
+                        listed.is_some() && m.env.from != me && !m.read_by_reader()
+                    });
+                    let unread = row.unread - i64::from(listed_unread);
+                    let preview_digest = if listed_unread { preview } else { None };
+                    let recorded = if let Some(g) = grant.filter(|_| preview_digest.is_some()) {
+                        self.commit_authorized_read(g, |tx| {
+                            crate::store::Store::set_list_unread_tx(
+                                tx,
+                                url,
+                                &key,
+                                unread,
+                                listed.as_deref(),
+                                preview_digest,
+                                crate::store::RouteReadAuth::Authorized { uuid: &g.hub_id },
+                            )
+                        })?
+                        .is_some()
+                    } else {
+                        self.store.set_list_unread_with_auth(
+                            url,
+                            &key,
+                            unread,
+                            listed.as_deref(),
+                            None,
+                            crate::store::RouteReadAuth::Unauthorized,
+                        )?;
+                        true
+                    };
+                    if recorded {
+                        self.host.event(Event::Chat { peer: key });
+                    }
+                }
             }
             match next {
                 Some(n) if !rows.is_empty() => after = Some(n),
@@ -840,6 +892,7 @@ mod tests {
             crate::engine::HubRuntime {
                 client: client.clone(),
                 stop,
+                read_grant: None,
                 retry_now: std::sync::Arc::new(tokio::sync::Notify::new()),
                 kick: std::sync::Arc::new(tokio::sync::Notify::new()),
                 fill: std::sync::Arc::new(tokio::sync::Notify::new()),

@@ -178,6 +178,7 @@ fn attach_hub(e: &Engine, url: &str, name: &str, state: HubState, features: &[&s
         url.to_owned(),
         HubRuntime {
             client,
+            read_grant: None,
             status: HubStatus { hub_id: None, max_feed_history: None,
                 url: url.to_owned(),
                 name: name.to_owned(),

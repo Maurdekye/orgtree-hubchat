@@ -161,7 +161,9 @@ fn routes_membership_loaded_main_read_and_digest_conflict() {
         }
     }
     let row = serde_json::from_value(m).unwrap();
-    assert!(s.upsert_synced_at(A, ME, &row, 0).unwrap());
+    assert!(s
+        .upsert_synced_authorized_for_test(A, ME, &row, 0, false)
+        .unwrap());
     assert_eq!(s.unread(THEM).unwrap(), 1);
     assert_eq!(
         s.chats()
@@ -209,7 +211,7 @@ fn load_one(s: &Store, h: &str) {
     let mut m = signed(h).0;
     m["to"] = json!(ME);
     assert!(s
-        .upsert_synced_at(h, ME, &serde_json::from_value(m).unwrap(), 0)
+        .upsert_synced_authorized_for_test(h, ME, &serde_json::from_value(m).unwrap(), 0, false)
         .unwrap());
 }
 fn legacy(s: &Store, h: &str, id: &str, from: &str) {
@@ -251,7 +253,7 @@ fn routes_membership_read_precedes_late_holder_and_restart() {
     let s = Store::open(&path).unwrap();
     main_store(&s);
     assert!(main_page(&s, A, 2, None, &["m1", "msg_y"], &[]));
-    assert!(s.uncount_read_elsewhere(A, THEM, "m1").unwrap());
+    assert!(s.uncount_member(A, THEM, "m1", false).unwrap());
     assert!(main_page(&s, A, 1, None, &["msg_y"], &[]));
     drop(s);
     let s = Store::open(&path).unwrap();
@@ -263,7 +265,7 @@ fn routes_membership_read_precedes_late_holder_and_restart() {
     let mut m = signed(B).0;
     m["to"] = json!(ME);
     assert!(!s
-        .upsert_synced_at(B, ME, &serde_json::from_value(m).unwrap(), 0)
+        .upsert_synced_authorized_for_test(B, ME, &serde_json::from_value(m).unwrap(), 0, false)
         .unwrap());
     assert!(s.message("m1").unwrap().unwrap().seen);
 }
@@ -346,7 +348,7 @@ fn routes_membership_preview_after_published_snapshot_loses_capability() {
     m["body_bytes"] = json!(full["body"].as_str().unwrap().len());
     m["body"] = json!("Hello ");
     assert!(!s
-        .upsert_synced_at(A, ME, &serde_json::from_value(m).unwrap(), 0)
+        .upsert_synced_authorized_for_test(A, ME, &serde_json::from_value(m).unwrap(), 0, false)
         .unwrap());
     s.set_list_unread(A, THEM, 0, Some("m1"), full["content_digest"].as_str())
         .unwrap();
@@ -378,7 +380,7 @@ fn list_preview(s: &Store, h: &str) {
     m["body_bytes"] = json!(m["body"].as_str().unwrap().len());
     m["body"] = json!("Hello ");
     assert!(!s
-        .upsert_synced_at(h, ME, &serde_json::from_value(m.clone()).unwrap(), 0)
+        .upsert_synced_authorized_for_test(h, ME, &serde_json::from_value(m.clone()).unwrap(), 0, false)
         .unwrap());
     s.set_list_unread(h, THEM, 0, Some("m1"), m["content_digest"].as_str())
         .unwrap();
@@ -414,7 +416,7 @@ fn routes_preview_read_before_publish_survives_restart_and_admission() {
         let mut m = signed(A).0;
         m["to"] = json!(ME);
         assert!(!s
-            .upsert_synced_at(A, ME, &serde_json::from_value(m).unwrap(), 0)
+            .upsert_synced_authorized_for_test(A, ME, &serde_json::from_value(m).unwrap(), 0, false)
             .unwrap());
         assert!(s.message("m1").unwrap().unwrap().seen);
         assert_eq!(s.unread(THEM).unwrap(), 0);
@@ -429,7 +431,7 @@ fn routes_preview_remote_read_and_late_holder() {
         main_store(&s);
         if late {
             assert!(main_page(&s, A, 2, None, &["msg_y", "m1"], &[]));
-            assert!(s.uncount_read_elsewhere(A, THEM, "m1").unwrap());
+            assert!(s.uncount_member(A, THEM, "m1", false).unwrap());
         }
         assert!(main_page(&s, A, 1, None, &["msg_y"], &[]));
         list_preview(&s, B);
@@ -450,7 +452,7 @@ fn routes_preview_remote_read_and_late_holder() {
         let mut m = signed(B).0;
         m["to"] = json!(ME);
         assert!(!s
-            .upsert_synced_at(B, ME, &serde_json::from_value(m).unwrap(), 0)
+            .upsert_synced_authorized_for_test(B, ME, &serde_json::from_value(m).unwrap(), 0, false)
             .unwrap());
         assert_eq!(s.unread(THEM).unwrap(), 1);
         assert!(s.owed_route_reads(B, false).unwrap().is_empty());
@@ -541,7 +543,7 @@ fn routes_preview_snapshot_late_proof_honors_read_on_other_holder() {
     let s = Store::open_in_memory().unwrap();
     main_store(&s);
     assert!(main_page(&s, B, 1, None, &["m1"], &[]));
-    assert!(s.uncount_read_elsewhere(B, THEM, "m1").unwrap());
+    assert!(s.uncount_member(B, THEM, "m1", false).unwrap());
     s.set_roster(A, &[]).unwrap();
     list_preview(&s, A);
     restore_roster(&s, A);
@@ -651,7 +653,7 @@ fn routes_preview_snapshot_seen_unscoped_merges_into_existing_unseen() {
     let mut m = signed(B).0;
     m["to"] = json!(ME);
     assert!(!s
-        .upsert_synced_at(B, ME, &serde_json::from_value(m).unwrap(), 0)
+        .upsert_synced_authorized_for_test(B, ME, &serde_json::from_value(m).unwrap(), 0, false)
         .unwrap());
     assert!(s.message("m1").unwrap().unwrap().seen);
     assert_eq!(s.unread(THEM).unwrap(), 0);

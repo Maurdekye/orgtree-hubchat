@@ -5,7 +5,7 @@ use crate::store::store_routes_tests::manifest::signed;
 async fn routes_membership_counts_one_union_without_custody_or_receipts() {
     let a = FakeHub::start().await;
     let b = FakeHub::start().await;
-    let (e, events, s) = make_route_engine(&a.url);
+    let (e, events, s) = make_route_engine_open_fixture(&a.url);
     let me = e.me().address();
     let key = format!("{THEM}/review");
     let fixture: Value =
@@ -14,9 +14,19 @@ async fn routes_membership_counts_one_union_without_custody_or_receipts() {
         [(&a, A_ID, "42", A, 0..2, 3), (&b, B_ID, "91", B, 2..3, 2)]
     {
         let url = &hub.url;
-        s.add_hub(url, "fake").unwrap();
-        s.set_hub_feeds(url, Some(uuid), false, None).unwrap();
         let (m, pk) = signed(template);
+        let (client, stop, health) = attach_open_route_hub(
+            &e,
+            hub,
+            uuid,
+            &pk,
+            &[
+                "sync",
+                "threads",
+                RETAINED_COPY_READS_V1,
+                "unread_membership_v1",
+            ],
+        );
         s.set_roster(
             url,
             &[(THEM, "b"), (me.as_str(), "a")].map(|(slug, c)| {
@@ -32,12 +42,7 @@ async fn routes_membership_counts_one_union_without_custody_or_receipts() {
         s.set_old_unread(url, &key, count, None).unwrap();
         s.set_meta(&cursor_key(url), "1-0-0000000000000000")
             .unwrap();
-        assert!(s.pin_route_key(url, uuid, "1", &pk).unwrap());
         assert_eq!(m["route_facts"]["facts"][0]["hub_id"], uuid);
-        let k = json!({"public_key":pk,"version":"1"});
-        let health = serde_json::from_value(json!({"ok":true,"name":"fake","hub_id":uuid,
-            "route_key":k,"route_keys":[k],"features":["sync","threads",RETAINED_COPY_READS_V1,"unread_membership_v1"]}))
-        .unwrap();
         let cursor = &fixture["pages"][pages.start]["request"]["sync_cursor"];
         let batch = json!({"name":"fake","cursor":cursor,"changes":[],"more":false});
         hub.sync_batches
@@ -53,16 +58,9 @@ async fn routes_membership_counts_one_union_without_custody_or_receipts() {
                 .push_back(answer.to_string());
         }
         hub.sync_batches.lock().unwrap().push_back("null".into());
-        let client = HubClient::new(HubAddress::parse(url).unwrap());
         let _ = tokio::time::timeout(
             Duration::from_secs(5),
-            e.sync_session(
-                &client,
-                url,
-                &CancelFlag::default(),
-                &Profile::default(),
-                &health,
-            ),
+            e.sync_session(&client, url, &stop, &Profile::default(), &health),
         )
         .await
         .unwrap();
@@ -88,18 +86,35 @@ async fn routes_membership_counts_one_union_without_custody_or_receipts() {
     // Reconnect before the 120-second timer, lose the feature without
     // a reset, then recover on the same cursor. No metadata-only receipt.
     let url = &a.url;
-    let client = HubClient::new(HubAddress::parse(url).unwrap());
+    let (client, stop) = {
+        let hubs = e.hubs.lock().unwrap();
+        (hubs[url].client.clone(), hubs[url].stop.clone())
+    };
     let pk = signed(A).1;
     let k = json!({"public_key":pk,"version":"1"});
     let cursor = &fixture["pages"][0]["request"]["sync_cursor"];
+    let mut last_health = None;
     for (enabled, calls, total) in [(true, 4, 4), (false, 4, 2), (true, 6, 4)] {
         let mut features = vec!["sync", "threads", RETAINED_COPY_READS_V1];
         if enabled {
             features.push("unread_membership_v1");
         }
-        let health = serde_json::from_value(json!({"ok":true,"name":"fake","hub_id":A_ID,
-            "route_key":k,"route_keys":[k],"features":features}))
-        .unwrap();
+        let health_json = json!({
+            "ok": true,
+            "name": "fake",
+            "hub_id": A_ID,
+            "secure": false,
+            "route_key": k,
+            "route_keys": [k],
+            "features": features
+        });
+        a.cancel_status
+            .lock()
+            .unwrap()
+            .insert("/healthz".into(), (200, health_json.to_string()));
+        e.hubs.lock().unwrap().get_mut(url).unwrap().status.features =
+            features.iter().map(|s| (*s).to_owned()).collect();
+        let health: crate::hub::Health = serde_json::from_value(health_json).unwrap();
         {
             let mut batches = a.sync_batches.lock().unwrap();
             batches.push_back(
@@ -116,13 +131,7 @@ async fn routes_membership_counts_one_union_without_custody_or_receipts() {
         }
         let _ = tokio::time::timeout(
             Duration::from_secs(5),
-            e.sync_session(
-                &client,
-                url,
-                &CancelFlag::default(),
-                &Profile::default(),
-                &health,
-            ),
+            e.sync_session(&client, url, &stop, &Profile::default(), &health),
         )
         .await
         .unwrap();
@@ -133,27 +142,48 @@ async fn routes_membership_counts_one_union_without_custody_or_receipts() {
             assert!(!s.uncount_read_elsewhere(url, &key, "msg_b").unwrap());
         }
         assert!(a.calls("POST", "/api/receipts").is_empty());
+        last_health = Some(health);
     }
+    let grant = e
+        .try_mint_read_grant(url, &stop, last_health.as_ref().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
     let mut stale = crate::store::store_routes_tests::named(A, "42");
     stale["to"] = json!(me);
     stale["id"] = json!("msg_b");
     stale["read_at"] = json!("2026-12-20T00:00:01Z");
     stale["content_digest"] = json!("f".repeat(64));
     assert!(e
-        .read_elsewhere(url, &me, &serde_json::from_value(stale.clone()).unwrap())
+        .read_elsewhere(
+            url,
+            &me,
+            &serde_json::from_value(stale.clone()).unwrap(),
+            Some(&grant)
+        )
         .unwrap()
         .is_none());
     assert_eq!(s.unread(&key).unwrap(), 4);
     stale["content_digest"] = json!("2".repeat(64));
     stale["thread_ref"] = json!("94");
     assert!(e
-        .read_elsewhere(url, &me, &serde_json::from_value(stale.clone()).unwrap())
+        .read_elsewhere(
+            url,
+            &me,
+            &serde_json::from_value(stale.clone()).unwrap(),
+            Some(&grant)
+        )
         .unwrap()
         .is_none());
     stale["thread_ref"] = json!("42");
     assert_eq!(
-        e.read_elsewhere(url, &me, &serde_json::from_value(stale).unwrap())
-            .unwrap(),
+        e.read_elsewhere(
+            url,
+            &me,
+            &serde_json::from_value(stale).unwrap(),
+            Some(&grant)
+        )
+        .unwrap(),
         Some(key.clone())
     );
     assert_eq!(s.unread(&key).unwrap(), 3);
@@ -176,15 +206,26 @@ async fn routes_membership_deferred_newest_main_and_thread_lists() {
     ] {
         let h = FakeHub::start().await;
         let url = &h.url;
-        let (e, events, s) = make_route_engine(url);
+        let (e, events, s) = make_route_engine_open_fixture(url);
         let me = e.me().address();
         let key = if named {
             format!("{THEM}/review")
         } else {
             THEM.to_owned()
         };
-        s.add_hub(url, "fake").unwrap();
-        s.set_hub_feeds(url, Some(A_ID), false, None).unwrap();
+        let pk = signed(A).1;
+        let (client, stop, health) = attach_open_route_hub(
+            &e,
+            &h,
+            A_ID,
+            &pk,
+            &["sync", "threads", RETAINED_COPY_READS_V1],
+        );
+        let grant = e
+            .try_mint_read_grant(url, &stop, &health)
+            .await
+            .unwrap()
+            .unwrap();
         s.set_roster(
             url,
             &[(THEM, "b"), (&me, "a")].map(|(slug, c)| {
@@ -197,7 +238,6 @@ async fn routes_membership_deferred_newest_main_and_thread_lists() {
         .unwrap();
         s.set_meta(&cursor_key(url), "1-0-0000000000000000")
             .unwrap();
-        let client = HubClient::new(HubAddress::parse(url).unwrap());
         let mut full = if named {
             crate::store::store_routes_tests::named(A, "42")
         } else {
@@ -221,9 +261,9 @@ async fn routes_membership_deferred_newest_main_and_thread_lists() {
         };
         h.sync_batches.lock().unwrap().push_back(list.to_string());
         if named {
-            e.take_thread_list(&client, url).await.unwrap();
+            e.take_thread_list(&client, url, Some(&grant)).await.unwrap();
         } else {
-            e.take_chat_list(&client, url).await.unwrap();
+            e.take_chat_list(&client, url, Some(&grant)).await.unwrap();
         }
         assert!(s.message("m1").unwrap().is_none());
         assert_eq!(s.due_copies(url, i64::MAX as u64, true).unwrap().len(), 1);
@@ -255,25 +295,33 @@ async fn routes_membership_deferred_newest_main_and_thread_lists() {
                 let mut bad = remote.clone();
                 bad[field] = value;
                 assert_eq!(
-                    e.read_elsewhere(url, &me, &serde_json::from_value(bad).unwrap())
-                        .unwrap(),
+                    e.read_elsewhere(
+                        url,
+                        &me,
+                        &serde_json::from_value(bad).unwrap(),
+                        Some(&grant)
+                    )
+                    .unwrap(),
                     None
                 );
                 assert_eq!(s.unread(&key).unwrap(), 1);
             }
             let change = serde_json::from_value(remote).unwrap();
             assert_eq!(
-                e.read_elsewhere(url, &me, &change).unwrap(),
+                e.read_elsewhere(url, &me, &change, Some(&grant)).unwrap(),
                 Some(key.clone())
             );
-            assert_eq!(e.read_elsewhere(url, &me, &change).unwrap(), None);
+            assert_eq!(
+                e.read_elsewhere(url, &me, &change, Some(&grant)).unwrap(),
+                None
+            );
         }
         assert_eq!(s.unread(&key).unwrap(), u64::from(read == 0));
         assert!(s.message("m1").unwrap().is_none());
         assert!(s.owed_route_reads(url, false).unwrap().is_empty());
         let row = serde_json::from_value(full).unwrap();
-        e.history_copy(url, &me, &row, 0).unwrap();
-        e.history_copy(url, &me, &row, 0).unwrap();
+        e.history_copy(url, &me, &row, 0, Some(&grant)).unwrap();
+        e.history_copy(url, &me, &row, 0, Some(&grant)).unwrap();
         assert_eq!(
             s.unread(&key).unwrap(),
             u64::from(read == 0),
@@ -351,7 +399,17 @@ async fn routes_composed_pair_one_notice_and_one_unread_union() {
             } else {
                 // Replay m1 and reconcile the same unloaded older ID from both hubs.
                 s.set_old_unread(url, THEM, 1, Some("m1")).unwrap();
-                answer["features"] = json!(["sync", RETAINED_COPY_READS_V1, "unread_membership_v1"]);
+                answer["features"] =
+                    json!(["sync", RETAINED_COPY_READS_V1, "unread_membership_v1"]);
+                hub.cancel_status
+                    .lock()
+                    .unwrap()
+                    .insert("/healthz".into(), (200, answer.to_string()));
+                e.hubs.lock().unwrap().get_mut(url).unwrap().status.features = vec![
+                    "sync".into(),
+                    RETAINED_COPY_READS_V1.into(),
+                    "unread_membership_v1".into(),
+                ];
             }
             let batch = json!({"name":"Test","cursor":cursor,"more":false,
                 "changes":[{"type":"message","message":message}],

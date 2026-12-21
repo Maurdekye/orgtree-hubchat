@@ -133,10 +133,96 @@ fn write_pin(tx: &Connection, hub: &str, uuid: &str, version: &str, public: &str
 }
 
 /// Outcome of observing `/healthz` route signing keys for a hub endpoint.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RouteKeyObservation {
     pub verified: bool,
     pub trust_changed: bool,
+    /// Set to the canonical hub UUID when this observation suspended local trust
+    /// so callers can immediately clear sibling-alias read grants too.
+    pub suspended_uuid: Option<String>,
+}
+
+pub(super) fn observe_route_keys_in_tx(
+    tx: &Connection,
+    hub: &str,
+    h: &crate::hub::Health,
+) -> Sql<RouteKeyObservation> {
+    // Once the endpoint presents signing material, even a later
+    // response without keys cannot downgrade it to direct-only mode.
+    let locked_keys = if !h.route_key.is_null() || !h.route_keys.is_null() {
+        tx.execute(
+            "INSERT OR IGNORE INTO meta(key,value) VALUES(?, '1')",
+            [format!("route.keys_required.{hub}")],
+        )? == 1
+    } else {
+        false
+    };
+    let row: Option<(String, String, String)> = tx
+        .query_row(
+            "SELECT uuid,active,public_key FROM route_endpoints JOIN route_trust USING(uuid)
+            JOIN route_keys USING(uuid) WHERE hub=? AND version=active AND confirmed=1 AND suspended=0",
+            [hub],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((uuid, v, k)) = row else {
+        return Ok(RouteKeyObservation {
+            verified: false,
+            trust_changed: locked_keys,
+            suspended_uuid: None,
+        });
+    };
+    let history_ok = {
+        let mut st = tx.prepare("SELECT version,public_key FROM route_keys WHERE uuid=?")?;
+        let known = st
+            .query_map([&uuid], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?
+            .collect::<Sql<BTreeMap<_, _>>>()?;
+        let matches = h
+            .route_keys
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|entry| {
+                entry["version"]
+                    .as_str()
+                    .and_then(|v| known.get(v))
+                    .is_some_and(|k| entry["public_key"] == k.as_str())
+            })
+            .count();
+        matches == known.len()
+    };
+    if let Some(keys) = rotation(h, &uuid, &v, &k).filter(|_| history_ok) {
+        let rotated = !keys.is_empty();
+        for (next, public) in keys {
+            tx.execute(
+                "INSERT INTO route_keys VALUES(?,?,?)",
+                [&uuid, &next, &public],
+            )?;
+            tx.execute(
+                "UPDATE route_trust SET active=? WHERE uuid=?",
+                [&next, &uuid],
+            )?;
+        }
+        Ok(RouteKeyObservation {
+            verified: true,
+            trust_changed: rotated,
+            suspended_uuid: None,
+        })
+    } else {
+        tx.execute(
+            "UPDATE route_endpoints SET confirmed=0 WHERE uuid=?",
+            [&uuid],
+        )?;
+        tx.execute("UPDATE route_trust SET suspended=1 WHERE uuid=?", [&uuid])?;
+        tracing::warn!("Delivery hub identity needs local confirmation");
+        Ok(RouteKeyObservation {
+            verified: false,
+            trust_changed: true,
+            suspended_uuid: Some(uuid),
+        })
+    }
 }
 
 impl Store {
@@ -179,83 +265,9 @@ impl Store {
     ) -> Result<RouteKeyObservation> {
         self.with(|c| {
             let tx = c.transaction()?;
-            // Once the endpoint presents signing material, even a later
-            // response without keys cannot downgrade it to direct-only mode.
-            let locked_keys = if !h.route_key.is_null() || !h.route_keys.is_null() {
-                tx.execute(
-                    "INSERT OR IGNORE INTO meta(key,value) VALUES(?, '1')",
-                    [format!("route.keys_required.{hub}")],
-                )? == 1
-            } else {
-                false
-            };
-            let row: Option<(String, String, String)> = tx
-                .query_row(
-                    "SELECT uuid,active,public_key FROM route_endpoints JOIN route_trust USING(uuid)
-                    JOIN route_keys USING(uuid) WHERE hub=? AND version=active AND confirmed=1 AND suspended=0",
-                    [hub],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-                )
-                .optional()?;
-            let Some((uuid, v, k)) = row else {
-                tx.commit()?;
-                return Ok(RouteKeyObservation {
-                    verified: false,
-                    trust_changed: locked_keys,
-                });
-            };
-            let history_ok = {
-                let mut st =
-                    tx.prepare("SELECT version,public_key FROM route_keys WHERE uuid=?")?;
-                let known = st
-                    .query_map([&uuid], |r| {
-                        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-                    })?
-                    .collect::<Sql<BTreeMap<_, _>>>()?;
-                let matches = h
-                    .route_keys
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter(|entry| {
-                        entry["version"]
-                            .as_str()
-                            .and_then(|v| known.get(v))
-                            .is_some_and(|k| entry["public_key"] == k.as_str())
-                    })
-                    .count();
-                matches == known.len()
-            };
-            if let Some(keys) = rotation(h, &uuid, &v, &k).filter(|_| history_ok) {
-                let rotated = !keys.is_empty();
-                for (next, public) in keys {
-                    tx.execute(
-                        "INSERT INTO route_keys VALUES(?,?,?)",
-                        [&uuid, &next, &public],
-                    )?;
-                    tx.execute(
-                        "UPDATE route_trust SET active=? WHERE uuid=?",
-                        [&next, &uuid],
-                    )?;
-                }
-                tx.commit()?;
-                Ok(RouteKeyObservation {
-                    verified: true,
-                    trust_changed: rotated,
-                })
-            } else {
-                tx.execute(
-                    "UPDATE route_endpoints SET confirmed=0 WHERE uuid=?",
-                    [&uuid],
-                )?;
-                tx.execute("UPDATE route_trust SET suspended=1 WHERE uuid=?", [uuid])?;
-                tx.commit()?;
-                tracing::warn!("Delivery hub identity needs local confirmation");
-                Ok(RouteKeyObservation {
-                    verified: false,
-                    trust_changed: true,
-                })
-            }
+            let obs = observe_route_keys_in_tx(&tx, hub, h)?;
+            tx.commit()?;
+            Ok(obs)
         })
     }
 }
@@ -279,19 +291,12 @@ pub(super) fn requires_pin(c: &Connection, hub: &str, uuid: &str) -> Sql<bool> {
     )
 }
 
-pub(in crate::store) fn continuous(c: &Connection, hub: &str, uuid: &str) -> Sql<bool> {
-    Ok(!requires_pin(c, hub, uuid)? || enrolled(c, hub, uuid)?)
-}
-
 pub(super) fn direct_rejection(
     c: &Connection,
     hub: &str,
     uuid: &str,
     f: &Value,
 ) -> Sql<Option<Admission>> {
-    if !requires_pin(c, hub, uuid)? {
-        return Ok(None);
-    }
     let Some(version) = f["key_version"].as_str() else {
         return Ok(Some(Admission::Skip));
     };

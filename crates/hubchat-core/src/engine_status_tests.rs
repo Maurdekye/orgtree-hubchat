@@ -497,6 +497,7 @@ async fn report_active_sends_per_hub_thread_ref_and_skips_unheld_or_replaced_thr
         let addr = HubAddress::parse(url).unwrap();
         let rt = HubRuntime {
             client: HubClient::new(addr),
+            read_grant: None,
             status: HubStatus { hub_id: None, max_feed_history: None,
                 url: url.to_string(),
                 name: "cap".into(),

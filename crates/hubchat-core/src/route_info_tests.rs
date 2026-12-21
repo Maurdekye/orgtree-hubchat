@@ -575,9 +575,10 @@ fn routes_info_rejects_forged_and_conflicting_carried_fact_for_directly_observed
     s2.hub_ok(B, "Office Real", None, "t").unwrap();
     let (mut env_a2, fact_a2, pk_a2) =
         signed_envelope(A, A_ID, "Public", "2026-12-20T00:00:01.000Z", 94);
-    let (env_b2, fact_b2, _) =
+    let (env_b2, fact_b2, pk_b2) =
         signed_envelope(B, B_ID, "Office Real", "2026-12-20T00:00:02.000Z", 95);
     assert!(s2.pin_route_key(A, A_ID, "1", &pk_a2).unwrap());
+    assert!(s2.pin_route_key(B, B_ID, "1", &pk_b2).unwrap());
 
     let mut conflicting_b = fact_b2;
     conflicting_b["name"] = json!("Office Tampered");
@@ -588,6 +589,14 @@ fn routes_info_rejects_forged_and_conflicting_carried_fact_for_directly_observed
         "outcomes": [{"hub_id": B_ID, "state": "cancelled"}]
     });
     assert!(admit(&s2, B, env_b2));
+    // Drop B's pin so Hub B stands as a pre-existing unpinned Observed direct holder.
+    s2.with(|c| {
+        c.execute("DELETE FROM route_endpoints WHERE hub=?", [B])?;
+        c.execute("DELETE FROM route_trust WHERE uuid=?", [B_ID])?;
+        c.execute("DELETE FROM route_keys WHERE uuid=?", [B_ID])?;
+        Ok(())
+    })
+    .unwrap();
     assert!(!admit(&s2, A, env_a2));
 
     let d2 = s2.message("m1").unwrap().unwrap().delivery.unwrap();
@@ -625,10 +634,19 @@ fn routes_info_requires_verified_endpoint_continuity_for_merge_and_name_reuse() 
     s.hub_ok(A, "Unpinned One", None, "t").unwrap();
     s.hub_ok(A_ALIAS, "Unpinned Two", None, "t").unwrap();
 
-    let (mut env_a, _, _) = signed_envelope(A, A_ID, "Public A", "2026-12-20T00:00:01.000Z", 101);
+    let (mut env_a, _, pk_a) = signed_envelope(A, A_ID, "Public A", "2026-12-20T00:00:01.000Z", 101);
     env_a["route_facts"]["settled"] = json!(true);
+    assert!(s.pin_route_key(A, A_ID, "1", &pk_a).unwrap());
+    assert!(s.pin_route_key(A_ALIAS, A_ID, "1", &pk_a).unwrap());
     assert!(admit(&s, A, env_a.clone()));
     assert!(!admit(&s, A_ALIAS, env_a));
+    // Drop pins to simulate pre-existing unpinned historical copies from two URLs.
+    s.with(|c| {
+        c.execute_batch(
+            "DELETE FROM route_endpoints; DELETE FROM route_trust; DELETE FROM route_keys;",
+        )
+    })
+    .unwrap();
 
     let d1 = s.message("m1").unwrap().unwrap().delivery.unwrap();
     assert!(
@@ -1016,7 +1034,16 @@ fn routes_info_enforces_source_continuity_while_preserving_verified_and_healthy_
         "facts": [fact_a.clone(), fact_b.clone(), fact_c.clone()],
         "outcomes": [{"hub_id": B_ID, "state": "cancelled"}]
     });
+    assert!(s3.pin_route_key(A, A_ID, "1", &pk_a).unwrap());
     assert!(admit(&s3, A, env_a3));
+    // Clear A's pin to represent a historical copy admitted before key advertisement.
+    s3.with(|c| {
+        c.execute("DELETE FROM route_endpoints WHERE hub=?", [A])?;
+        c.execute("DELETE FROM route_trust WHERE uuid=?", [A_ID])?;
+        c.execute("DELETE FROM route_keys WHERE uuid=?", [A_ID])?;
+        Ok(())
+    })
+    .unwrap();
 
     let h_keys_a: crate::hub::Health = serde_json::from_value(json!({
         "ok": true,
@@ -1068,18 +1095,36 @@ fn routes_info_enforces_source_continuity_while_preserving_verified_and_healthy_
     s4.hub_ok(B, "Office", None, "t").unwrap();
     assert!(s4.pin_route_key(B, B_ID, "1", &pk_b).unwrap());
 
-    let mut fact_a_v99 = fact_a;
+    let mut fact_a_v99 = fact_a.clone();
     fact_a_v99["key_version"] = json!("99");
-    let mut env_a_v99 = copy(A);
-    env_a_v99["received_at"] = json!("2026-12-20T00:00:01.000Z");
-    env_a_v99["route_facts"] = json!({
+    let mut env_a_valid = copy(A);
+    env_a_valid["received_at"] = json!("2026-12-20T00:00:01.000Z");
+    env_a_valid["route_facts"] = json!({
+        "generation": "2",
+        "settled": true,
+        "facts": [fact_a, fact_b.clone(), fact_c.clone()],
+        "outcomes": [{"hub_id": B_ID, "state": "cancelled"}]
+    });
+    assert!(s4.pin_route_key(A, A_ID, "1", &pk_a).unwrap());
+    assert!(admit(&s4, A, env_a_valid));
+    // Rewrite stored own_fact/manifest to an unverified historical key_version "99".
+    let manifest_v99 = json!({
         "generation": "2",
         "settled": true,
         "facts": [fact_a_v99, fact_b, fact_c],
         "outcomes": [{"hub_id": B_ID, "state": "cancelled"}]
     });
-    assert!(admit(&s4, A, env_a_v99));
-    assert!(s4.pin_route_key(A, A_ID, "1", &pk_a).unwrap());
+    s4.with(|c| {
+        c.execute(
+            "UPDATE route_copies SET fact=?, manifest=? WHERE id='m1' AND hub=?",
+            params![
+                manifest_v99["facts"][0].to_string(),
+                manifest_v99.to_string(),
+                A
+            ],
+        )
+    })
+    .unwrap();
 
     let d_v99 = s4.message("m1").unwrap().unwrap().delivery.unwrap();
     assert!(!d_v99.complete);
@@ -1661,9 +1706,6 @@ fn routes_info_removed_alias_display_grouping_preserves_isolation_provenance_and
         assert_eq!(d_one_removed.routes[1].outcome, None);
         assert!(!s
             .with(|c| store_routes::trust::enrolled(c, remove_first, A_ID))
-            .unwrap());
-        assert!(!s
-            .with(|c| store_routes::trust::continuous(c, remove_first, A_ID))
             .unwrap());
         assert_eq!(
             s.delete_instance(remove_first, "m1").unwrap().as_deref(),

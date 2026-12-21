@@ -442,8 +442,8 @@ fn routed_delivery(c: &Connection, msg: &Message, digest: &str) -> Sql<MessageDe
             let Ok(own_fact) = serde_json::from_str::<Value>(raw_fact) else {
                 continue;
             };
-            let source_continuous = trust::continuous(c, hub, uuid)?
-                && (!trust::enrolled(c, hub, uuid)? || trust::verified(c, &own_fact)?);
+            let source_continuous =
+                trust::enrolled(c, hub, uuid)? && trust::verified(c, &own_fact)?;
             if let Some(pm) = parse_manifest(
                 raw_manifest,
                 &msg.id,

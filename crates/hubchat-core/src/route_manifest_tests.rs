@@ -243,7 +243,7 @@ fn routes_named_server_envelope_projects_only_the_opaque_digest_slot() {
 #[test]
 fn routes_main_opaque_id_is_still_hashed() {
     let s = Store::open_in_memory().unwrap();
-    setup(&s);
+    setup_pinned(&s);
     let mut m = copy(A);
     m["thread_id"] = json!("topic");
     assert!(!admit(&s, A, m));

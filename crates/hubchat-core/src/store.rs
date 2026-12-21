@@ -508,7 +508,9 @@ pub(crate) use store_route_pending::PendingCopy;
 pub use store_routes::{RouteEvidence, SignedAcceptance};
 pub use store_routes::trust::enrollment::Comparison;
 pub(crate) use store_routes::trust::enrollment::{Offer,PinState};
-pub(crate) use store_routes::RoutePage;
+pub(crate) use store_routes::{
+    is_wire_protected, RemoveCopyOutcome, RemovedMsg, RouteKeyObservation, RoutePage, RouteReadAuth,
+};
 
 pub struct Store {
     con: Mutex<Connection>,
@@ -596,6 +598,7 @@ pub struct Message {
     pub delivery: Option<MessageDelivery>,
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct Delivery<'a> {
     pub at: &'a str,
     pub public_reads: bool,
@@ -1306,7 +1309,14 @@ impl Store {
         let (body, qa) = crate::questions::incoming(&env.body, env.kind.as_deref(), env.reply_to.as_deref(), env.meta.as_ref());
         self.with(|c| {
             let tx = c.transaction()?;
-            if tx.query_row("SELECT EXISTS(SELECT 1 FROM routed_mail WHERE id=?1 UNION ALL SELECT 1 FROM route_pending WHERE id=?1 UNION ALL SELECT 1 FROM route_retired WHERE id=?1)",[&env.id],|r|r.get::<_,bool>(0))? {
+            if tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM routed_mail WHERE id=?1
+                    UNION ALL SELECT 1 FROM route_pending WHERE id=?1
+                    UNION ALL SELECT 1 FROM route_retired WHERE id=?1
+                    UNION ALL SELECT 1 FROM route_removed WHERE id=?1)",
+                [&env.id],
+                |r| r.get::<_, bool>(0),
+            )? {
                 return Ok(None);
             }
             let n = tx.execute(
@@ -1601,6 +1611,7 @@ impl Store {
     /// Store a message as a v2 hub's sync reports it: ours (sent from any of
     /// our devices) or theirs, with its receipts as they stand now. Returns
     /// whether this is a new incoming message nobody has read yet.
+    /// Public entry is strictly `Unauthorized` for protected mail.
     pub fn upsert_synced(&self, hub: &str, me: &str, m: &SyncedMessage) -> Result<bool> {
         self.upsert_synced_at(hub, me, m, 0)
     }
@@ -1608,28 +1619,185 @@ impl Store {
     /// `upsert_synced` with the hub's clock offset (its clock minus ours,
     /// ms): a message sorts by when the hub received it, on our clock, and
     /// one held on several hubs by the earliest of those times.
+    /// Public entry is strictly `Unauthorized` for protected mail.
     pub fn upsert_synced_at(&self, hub: &str, me: &str, m: &SyncedMessage, offset_ms: i64) -> Result<bool> {
-        Ok(self.upsert_synced_with_visibility_outcome(hub, me, m, offset_ms, false, None, None)?.fresh_unread)
+        Ok(self
+            .upsert_synced_at_outcome_with_auth(hub, me, m, offset_ms, RouteReadAuth::Unauthorized)?
+            .fresh_unread)
     }
 
     /// Like `upsert_synced_at`, also reporting whether an existing message gained a new hub copy.
-    pub(crate) fn upsert_synced_at_outcome(&self, hub: &str, me: &str, m: &SyncedMessage, offset_ms: i64) -> Result<UpsertOutcome> {
-        self.upsert_synced_with_visibility_outcome(hub, me, m, offset_ms, false, None, None)
+    pub(crate) fn upsert_synced_at_outcome_with_auth(
+        &self,
+        hub: &str,
+        me: &str,
+        m: &SyncedMessage,
+        offset_ms: i64,
+        auth: RouteReadAuth<'_>,
+    ) -> Result<UpsertOutcome> {
+        self.with(|c| {
+            let mut tx = c.transaction()?;
+            let out = Self::upsert_synced_with_visibility_outcome_tx(
+                &mut tx, hub, me, m, offset_ms, false, None, None, auth,
+            )?;
+            tx.commit()?;
+            Ok(out)
+        })
+    }
+
+    pub(crate) fn upsert_synced_at_outcome_tx(
+        tx: &mut rusqlite::Transaction<'_>,
+        hub: &str,
+        me: &str,
+        m: &SyncedMessage,
+        offset_ms: i64,
+        auth: RouteReadAuth<'_>,
+    ) -> rusqlite::Result<UpsertOutcome> {
+        Self::upsert_synced_with_visibility_outcome_tx(
+            tx, hub, me, m, offset_ms, false, None, None, auth,
+        )
     }
 
     /// Forward sync admits new incoming mail, including mail already read on
     /// another device. Historical pages and duplicate/receipt updates stay closed.
+    /// Public entry is strictly `Unauthorized` for protected mail.
     pub fn upsert_live_synced_at(&self, hub: &str, me: &str, m: &SyncedMessage, offset_ms: i64) -> Result<bool> {
-        Ok(self.upsert_synced_with_visibility_outcome(hub, me, m, offset_ms, true, None, None)?.fresh_unread)
+        self.with(|c| {
+            let mut tx = c.transaction()?;
+            let out = Self::upsert_synced_with_visibility_outcome_tx(
+                &mut tx,
+                hub,
+                me,
+                m,
+                offset_ms,
+                true,
+                None,
+                None,
+                RouteReadAuth::Unauthorized,
+            )?;
+            tx.commit()?;
+            Ok(out.fresh_unread)
+        })
     }
 
     /// Like `upsert_live_synced_at`, also reporting whether an existing message gained a new hub copy.
-    pub(crate) fn upsert_live_synced_at_outcome(&self, hub: &str, me: &str, m: &SyncedMessage, offset_ms: i64,
-        delivery: Delivery<'_>) -> Result<UpsertOutcome> {
-        self.upsert_synced_with_visibility_outcome(hub, me, m, offset_ms, true, Some(delivery), None)
+    pub(crate) fn upsert_live_synced_at_outcome_with_auth(
+        &self,
+        hub: &str,
+        me: &str,
+        m: &SyncedMessage,
+        offset_ms: i64,
+        delivery: Delivery<'_>,
+        auth: RouteReadAuth<'_>,
+    ) -> Result<UpsertOutcome> {
+        self.with(|c| {
+            let mut tx = c.transaction()?;
+            let out = Self::upsert_synced_with_visibility_outcome_tx(
+                &mut tx,
+                hub,
+                me,
+                m,
+                offset_ms,
+                true,
+                Some(delivery),
+                None,
+                auth,
+            )?;
+            tx.commit()?;
+            Ok(out)
+        })
     }
 
-    fn upsert_synced_with_visibility_outcome(&self, hub: &str, me: &str, m: &SyncedMessage, offset_ms: i64, live: bool, delivery: Option<Delivery<'_>>, retry: Option<&str>) -> Result<UpsertOutcome> {
+    pub(crate) fn upsert_live_synced_at_outcome_tx(
+        tx: &mut rusqlite::Transaction<'_>,
+        hub: &str,
+        me: &str,
+        m: &SyncedMessage,
+        offset_ms: i64,
+        delivery: Delivery<'_>,
+        auth: RouteReadAuth<'_>,
+    ) -> rusqlite::Result<UpsertOutcome> {
+        Self::upsert_synced_with_visibility_outcome_tx(
+            tx,
+            hub,
+            me,
+            m,
+            offset_ms,
+            true,
+            Some(delivery),
+            None,
+            auth,
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn upsert_live_synced_at_outcome(
+        &self,
+        hub: &str,
+        me: &str,
+        m: &SyncedMessage,
+        offset_ms: i64,
+        delivery: Delivery<'_>,
+    ) -> Result<UpsertOutcome> {
+        self.with(|c| {
+            let mut tx = c.transaction()?;
+            let uuid = store_routes::local_uuid(&tx, hub)?;
+            let auth = match uuid.as_deref() {
+                Some(u) => RouteReadAuth::Authorized { uuid: u },
+                None => RouteReadAuth::Unauthorized,
+            };
+            let out = Self::upsert_synced_with_visibility_outcome_tx(
+                &mut tx,
+                hub,
+                me,
+                m,
+                offset_ms,
+                true,
+                Some(delivery),
+                None,
+                auth,
+            )?;
+            tx.commit()?;
+            Ok(out)
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn upsert_synced_authorized_for_test(
+        &self,
+        hub: &str,
+        me: &str,
+        m: &SyncedMessage,
+        offset_ms: i64,
+        live: bool,
+    ) -> Result<bool> {
+        self.with(|c| {
+            let mut tx = c.transaction()?;
+            let uuid = store_routes::local_uuid(&tx, hub)?;
+            let auth = match uuid.as_deref() {
+                Some(u) => RouteReadAuth::Authorized { uuid: u },
+                None => RouteReadAuth::Unauthorized,
+            };
+            let out = Self::upsert_synced_with_visibility_outcome_tx(
+                &mut tx, hub, me, m, offset_ms, live, None, None, auth,
+            )?;
+            tx.commit()?;
+            Ok(out.fresh_unread)
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn upsert_synced_with_visibility_outcome_tx(
+        tx: &mut rusqlite::Transaction<'_>,
+        hub: &str,
+        me: &str,
+        m: &SyncedMessage,
+        offset_ms: i64,
+        live: bool,
+        delivery: Option<Delivery<'_>>,
+        retry: Option<&str>,
+        auth: RouteReadAuth<'_>,
+    ) -> rusqlite::Result<UpsertOutcome> {
         let env = &m.env;
         let at = shift_ms(&env.received_at, -offset_ms).unwrap_or_else(|| env.received_at.clone());
         let outgoing = env.from == me;
@@ -1656,201 +1824,265 @@ impl Store {
         } else {
             "sent"
         };
-        self.with(|c| {
-            let tx = c.transaction()?;
-            let skipped = || UpsertOutcome { deferred_live:None,
-                accepted:false, fresh_unread:false, hub_added_to_existing:false, peer:peer.to_owned(),
-            };
-            let waiting=if m.content_digest.is_some(){
-                store_route_pending::waiting(&tx,hub,&env.id)?
-            }else{None};
-            if retry.is_some_and(|token|waiting.as_ref().is_none_or(|p|p.token!=token)){
+        let sp = tx.savepoint()?;
+        let skipped = || UpsertOutcome {
+            deferred_live: None,
+            accepted: false,
+            fresh_unread: false,
+            hub_added_to_existing: false,
+            peer: peer.to_owned(),
+        };
+        let waiting = if m.content_digest.is_some() {
+            store_route_pending::waiting(&sp, hub, &env.id)?
+        } else {
+            None
+        };
+        if retry.is_some_and(|token| waiting.as_ref().is_none_or(|p| p.token != token)) {
+            return Ok(skipped());
+        }
+        if let Some(p) = &waiting {
+            if m.content_digest.as_deref() != Some(p.digest.as_str()) || p.thread_ref != m.thread_ref {
                 return Ok(skipped());
             }
-            if let Some(p)=&waiting {
-                if m.content_digest.as_deref()!=Some(p.digest.as_str()) || p.thread_ref!=m.thread_ref {
-                    return Ok(skipped());
-                }
-                if !p.uuid.is_empty() && !tx.query_row(
+            if !p.uuid.is_empty()
+                && !sp.query_row(
                     "SELECT EXISTS(SELECT 1 FROM meta WHERE key='hub.hub_id.'||? AND value=?)",
-                    params![hub,p.uuid],|r|r.get::<_,bool>(0))? {return Ok(skipped())}
-            }
-            if m.content_digest.is_some() && orgtree_mailhub_routing::wire::valid_route_id(&env.id)
-                && store_route_pending::terminal(&tx,hub,me,m)? {
-                store_route_pending::retire(&tx,hub,&env.id,waiting.as_ref().map(|p|p.token.as_str()))?;
-                tx.commit()?;
+                    params![hub, p.uuid],
+                    |r| r.get::<_, bool>(0),
+                )?
+            {
                 return Ok(skipped());
             }
-            let prior=waiting.as_ref().filter(|p|p.live && p.at.is_some());
-            let live=live || prior.is_some();
-            let delivery=prior.map(|p|Delivery{
-                at:p.at.as_deref().unwrap(),public_reads:p.public_reads,latch_unread:p.latch,
-                notify:p.notify,quiet:p.quiet,
-            }).or(delivery);
-            // deleted here, its delete still owed to some hub: not back
-            let deleting: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM pending_deletes WHERE id=?1)
-                   AND NOT EXISTS(SELECT 1 FROM routed_mail WHERE id=?1 AND hidden=1)",
+        }
+        let existing: Option<(String, String, String)> = sp
+            .query_row(
+                "SELECT state, created_at, peer FROM messages WHERE id=?",
                 [&env.id],
-                |r| r.get(0),
-            )?;
-            if deleting { return Ok(skipped()); }
-            let existing: Option<(String, String, String)> = tx.query_row(
-                "SELECT state, created_at, peer FROM messages WHERE id=?", [&env.id],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            ).optional()?;
-            use store_routes::Admission;
-            let (at,replay,already_seen) = match store_routes::admit(&tx,hub,me,m,&at,existing.is_some())? {
-                Admission::Legacy => (at,false,false),
+            )
+            .optional()?;
+        let routed_exists: bool = sp.query_row(
+            "SELECT EXISTS(SELECT 1 FROM routed_mail WHERE id=?)",
+            [&env.id],
+            |r| r.get(0),
+        )?;
+        // Never run terminal()/retire() when Unauthorized or when an existing
+        // ordinary (non-routed) message already owns this ID.
+        if let RouteReadAuth::Authorized { uuid } = auth {
+            if !(existing.is_some() && !routed_exists)
+                && m.content_digest.is_some()
+                && orgtree_mailhub_routing::wire::valid_route_id(&env.id)
+                && store_routes::local_uuid(&sp, hub)?.as_deref() == Some(uuid)
+                && store_routes::trust::enrolled(&sp, hub, uuid)?
+                && store_route_pending::terminal(&sp, hub, me, m)?
+            {
+                store_route_pending::retire(
+                    &sp,
+                    hub,
+                    &env.id,
+                    waiting.as_ref().map(|p| p.token.as_str()),
+                )?;
+                sp.commit()?;
+                return Ok(skipped());
+            }
+        }
+        let prior = waiting.as_ref().filter(|p| p.live && p.at.is_some());
+        let live = live || prior.is_some();
+        let delivery = prior
+            .map(|p| Delivery {
+                at: p.at.as_deref().unwrap(),
+                public_reads: p.public_reads,
+                latch_unread: p.latch,
+                notify: p.notify,
+                quiet: p.quiet,
+            })
+            .or(delivery);
+        // deleted here, its delete still owed to some hub: not back
+        let deleting: bool = sp.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pending_deletes WHERE id=?1)
+               AND NOT EXISTS(SELECT 1 FROM routed_mail WHERE id=?1 AND hidden=1)",
+            [&env.id],
+            |r| r.get(0),
+        )?;
+        if deleting {
+            return Ok(skipped());
+        }
+        use store_routes::Admission;
+        let (at, replay, already_seen) =
+            match store_routes::admit(&sp, hub, me, m, &at, existing.is_some(), auth)? {
+                Admission::Legacy => (at, false, false),
                 Admission::Pending => {
                     if retry.is_none() {
-                        store_route_pending::defer(&tx,hub,me,m,offset_ms,live,delivery.as_ref())?;
-                        tx.commit()?;
+                        store_route_pending::defer(&sp, hub, me, m, offset_ms, live, delivery.as_ref())?;
+                        sp.commit()?;
                     }
                     return Ok(skipped());
                 }
                 Admission::Hidden => {
-                    tx.execute("DELETE FROM route_pending WHERE hub=? AND id=?",params![hub,env.id])?;
-                    tx.commit()?;
+                    sp.execute("DELETE FROM route_pending WHERE hub=? AND id=?", params![hub, env.id])?;
+                    sp.commit()?;
                     return Ok(skipped());
                 }
                 Admission::Skip => {
                     // A bad GET must not consume the original long-body
                     // envelope. The worker already delayed this token 30s.
-                    if let Some(p)=waiting.as_ref().filter(|p|retry.is_some() && !p.long) {
-                        store_route_pending::retire(&tx,hub,&env.id,Some(&p.token))?;
-                        tx.commit()?;
+                    if matches!(auth, RouteReadAuth::Authorized { .. }) {
+                        if let Some(p) = waiting.as_ref().filter(|p| retry.is_some() && !p.long) {
+                            store_route_pending::retire(&sp, hub, &env.id, Some(&p.token))?;
+                            sp.commit()?;
+                        }
                     }
                     return Ok(skipped());
                 }
-                Admission::Copy{anchor,replay,seen} => {
+                Admission::Copy {
+                    anchor,
+                    replay,
+                    seen,
+                } => {
                     // An update or reset may already have passed this ID while
                     // its preview was waiting. Reconcile the proven holder once
                     // even if no more metadata changes arrive.
                     if waiting.is_some() {
-                        tx.execute("UPDATE route_copies SET refresh_due=0 WHERE id=? AND hub=?",
-                            params![env.id,hub])?;
+                        sp.execute(
+                            "UPDATE route_copies SET refresh_due=0 WHERE id=? AND hub=?",
+                            params![env.id, hub],
+                        )?;
                     }
-                    tx.execute("DELETE FROM route_pending WHERE hub=? AND id=?",params![hub,env.id])?;
-                    (anchor,replay,seen || waiting.as_ref().is_some_and(|p|p.preview_seen))
+                    sp.execute("DELETE FROM route_pending WHERE hub=? AND id=?", params![hub, env.id])?;
+                    (
+                        anchor,
+                        replay,
+                        seen || waiting.as_ref().is_some_and(|p| p.preview_seen),
+                    )
                 }
             };
-            if !outgoing && m.content_digest.is_some() {
-                if let Some(d) = delivery {
-                    if m.delivered_at.is_none() || (d.latch_unread && !m.read_by_reader()) {
-                        tx.execute("UPDATE route_copies SET ack_at=?,ack_rr=?
-                            WHERE id=? AND hub=? AND ack_at IS NULL",
-                            params![d.at,d.public_reads,env.id,hub])?;
-                    }
-                }
-            }
-            let fresh = existing.is_none() && !replay;
-            if live && fresh && !outgoing {
-                // mail in a thread brings its contact back too
-                close_dm::reopen(&tx, contact)?;
-            }
-            let final_peer = match existing {
-                None => {
-                    tx.execute(
-                        "INSERT INTO messages(id, peer, outgoing, hub, body, kind, reply_to, sent_at, received_at,
-                           created_at, state, fetched_at, delivered_at, read_at, seen, meta)
-                         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                        params![
-                            env.id,
-                            peer,
-                            outgoing,
-                            hub,
-                            body,
-                            env.kind,
-                            env.reply_to,
-                            env.sent_at,
-                            env.received_at,
-                            // history sorts by the hub's clock, made ours
-                            at,
-                            hub_state,
-                            m.fetched_at,
-                            m.delivered_at,
-                            m.read_at,
-                            !outgoing && (already_seen || m.read_by_reader()),
-                            qa.stored(),
-                        ],
+        if !outgoing && m.content_digest.is_some() {
+            if let Some(d) = delivery {
+                if m.delivered_at.is_none() || (d.latch_unread && !m.read_by_reader()) {
+                    sp.execute(
+                        "UPDATE route_copies SET ack_at=?,ack_rr=?
+                        WHERE id=? AND hub=? AND ack_at IS NULL",
+                        params![d.at, d.public_reads, env.id, hub],
                     )?;
-                    link_replies(&tx, &env.id, &qa.replies)?;
-                    for (i, a) in env.attachments.iter().enumerate() {
-                        insert_remote_attachment(&tx, hub, &env.id, i, a)?;
-                    }
-                    peer.to_owned()
                 }
-                Some((state, created_at, mut existing_peer)) => {
-                    // kept flat by a build before threads, or before this
-                    // hub said where it is: into its thread (never back out
-                    // of one: only a thread's removal does that)
-                    if existing_peer != peer && crate::chat::thread(peer).is_some() && crate::chat::thread(&existing_peer).is_none() {
-                        store_threads::refile_one(&tx, &env.id, &existing_peer, peer)?;
-                        existing_peer = peer.to_owned();
-                    }
-                    preserve_visible_retime(&tx, &existing_peer, &created_at, &at)?;
-                    let state = if rank(hub_state) > rank(&state) { hub_state.to_owned() } else { state };
-                    // the label stays the hub it first came through;
-                    // message_hubs keeps every hub that holds it
-                    tx.execute(
-                        "UPDATE messages SET hub=COALESCE(hub, ?), received_at=COALESCE(received_at, ?),
-                           created_at=MIN(created_at, ?),
-                           fetched_at=COALESCE(?, fetched_at), delivered_at=COALESCE(?, delivered_at),
-                           read_at=COALESCE(?, read_at), state=?, error=CASE WHEN ?='failed' THEN error ELSE NULL END,
-                           seen = seen OR ?
-                         WHERE id=?",
-                        params![
-                            hub,
-                            env.received_at,
-                            at,
-                            m.fetched_at,
-                            m.delivered_at,
-                            m.read_at,
-                            state,
-                            state,
-                            !outgoing && (already_seen || m.read_by_reader()),
-                            env.id
-                        ],
-                    )?;
-                    existing_peer
-                }
-            };
-            // its translation, when the hub told one (an answer without it keeps the last)
-            if let Some(t) = &translation {
-                tx.execute("UPDATE messages SET translation=? WHERE id=?", params![t, env.id])?;
             }
-            if m.body_bytes.is_some() {
-                // Keep a completion marker so receipt updates never redownload
-                // an already expanded body. Admission and message custody commit together.
-                tx.execute("INSERT OR IGNORE INTO body_fetches(id) VALUES(?)", [&env.id])?;
-                // A newly discovered copy may still have a body whose other
-                // copies expired. Oversized bodies remain terminal everywhere.
-                tx.execute("UPDATE body_fetches SET done=0,retry_at=0,unavailable=NULL WHERE id=?1 AND unavailable=?3 AND NOT EXISTS(SELECT 1 FROM body_missing WHERE id=?1 AND hub=?2)",params![env.id,hub,body_store::BODY_MISSING])?;
-            }
-            let hub_added = held_by(&tx, &env.id, hub)? > 0;
-            if m.content_digest.is_some() && !env.attachments.is_empty() {
-                store_route_files::remember(&tx, hub, me, m)?;
-            }
-            after_its_parent(&tx, &env.id)?;
-            // attachment ids are per hub: ids of a hub that no longer holds
-            // the message (it started over, or was removed) become this one's
-            for (i, a) in env.attachments.iter().enumerate() {
-                tx.execute(
-                    "UPDATE attachments SET hub_id=?, hub=? WHERE message_id=? AND position=?
-                       AND state NOT IN ('pending','uploading')
-                       AND (hub IS NULL OR hub NOT IN (SELECT o.hub FROM message_hubs o WHERE o.id=?))",
-                    params![a.id, hub, env.id, i as i64, env.id],
+        }
+        let fresh = existing.is_none() && !replay;
+        if live && fresh && !outgoing {
+            // mail in a thread brings its contact back too
+            close_dm::reopen(&sp, contact)?;
+        }
+        let final_peer = match existing {
+            None => {
+                sp.execute(
+                    "INSERT INTO messages(id, peer, outgoing, hub, body, kind, reply_to, sent_at, received_at,
+                       created_at, state, fetched_at, delivered_at, read_at, seen, meta)
+                     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    params![
+                        env.id,
+                        peer,
+                        outgoing,
+                        hub,
+                        body,
+                        env.kind,
+                        env.reply_to,
+                        env.sent_at,
+                        env.received_at,
+                        // history sorts by the hub's clock, made ours
+                        at,
+                        hub_state,
+                        m.fetched_at,
+                        m.delivered_at,
+                        m.read_at,
+                        !outgoing && (already_seen || m.read_by_reader()),
+                        qa.stored(),
+                    ],
                 )?;
+                link_replies(&sp, &env.id, &qa.replies)?;
+                for (i, a) in env.attachments.iter().enumerate() {
+                    insert_remote_attachment(&sp, hub, &env.id, i, a)?;
+                }
+                peer.to_owned()
             }
-            tx.commit()?;
-            Ok(UpsertOutcome {
-                accepted:true,
-                deferred_live:prior.map(|p|(p.notify,p.quiet)),
-                fresh_unread: fresh && !outgoing && !already_seen && !m.read_by_reader(),
-                hub_added_to_existing: !fresh && hub_added,
-                peer: final_peer,
-            })
+            Some((state, created_at, mut existing_peer)) => {
+                // kept flat by a build before threads, or before this
+                // hub said where it is: into its thread (never back out
+                // of one: only a thread's removal does that)
+                if existing_peer != peer
+                    && crate::chat::thread(peer).is_some()
+                    && crate::chat::thread(&existing_peer).is_none()
+                {
+                    store_threads::refile_one(&sp, &env.id, &existing_peer, peer)?;
+                    existing_peer = peer.to_owned();
+                }
+                preserve_visible_retime(&sp, &existing_peer, &created_at, &at)?;
+                let state = if rank(hub_state) > rank(&state) {
+                    hub_state.to_owned()
+                } else {
+                    state
+                };
+                // the label stays the hub it first came through;
+                // message_hubs keeps every hub that holds it
+                sp.execute(
+                    "UPDATE messages SET hub=COALESCE(hub, ?), received_at=COALESCE(received_at, ?),
+                       created_at=MIN(created_at, ?),
+                       fetched_at=COALESCE(?, fetched_at), delivered_at=COALESCE(?, delivered_at),
+                       read_at=COALESCE(?, read_at), state=?, error=CASE WHEN ?='failed' THEN error ELSE NULL END,
+                       seen = seen OR ?
+                     WHERE id=?",
+                    params![
+                        hub,
+                        env.received_at,
+                        at,
+                        m.fetched_at,
+                        m.delivered_at,
+                        m.read_at,
+                        state,
+                        state,
+                        !outgoing && (already_seen || m.read_by_reader()),
+                        env.id
+                    ],
+                )?;
+                existing_peer
+            }
+        };
+        // its translation, when the hub told one (an answer without it keeps the last)
+        if let Some(t) = &translation {
+            sp.execute("UPDATE messages SET translation=? WHERE id=?", params![t, env.id])?;
+        }
+        if m.body_bytes.is_some() {
+            // Keep a completion marker so receipt updates never redownload
+            // an already expanded body. Admission and message custody commit together.
+            sp.execute("INSERT OR IGNORE INTO body_fetches(id) VALUES(?)", [&env.id])?;
+            // A newly discovered copy may still have a body whose other
+            // copies expired. Oversized bodies remain terminal everywhere.
+            sp.execute(
+                "UPDATE body_fetches SET done=0,retry_at=0,unavailable=NULL WHERE id=?1 AND unavailable=?3 AND NOT EXISTS(SELECT 1 FROM body_missing WHERE id=?1 AND hub=?2)",
+                params![env.id, hub, body_store::BODY_MISSING],
+            )?;
+        }
+        let hub_added = held_by(&sp, &env.id, hub)? > 0;
+        if m.content_digest.is_some() && !env.attachments.is_empty() {
+            store_route_files::remember(&sp, hub, me, m)?;
+        }
+        after_its_parent(&sp, &env.id)?;
+        // attachment ids are per hub: ids of a hub that no longer holds
+        // the message (it started over, or was removed) become this one's
+        for (i, a) in env.attachments.iter().enumerate() {
+            sp.execute(
+                "UPDATE attachments SET hub_id=?, hub=? WHERE message_id=? AND position=?
+                   AND state NOT IN ('pending','uploading')
+                   AND (hub IS NULL OR hub NOT IN (SELECT o.hub FROM message_hubs o WHERE o.id=?))",
+                params![a.id, hub, env.id, i as i64, env.id],
+            )?;
+        }
+        sp.commit()?;
+        Ok(UpsertOutcome {
+            accepted: true,
+            deferred_live: prior.map(|p| (p.notify, p.quiet)),
+            fresh_unread: fresh && !outgoing && !already_seen && !m.read_by_reader(),
+            hub_added_to_existing: !fresh && hub_added,
+            peer: final_peer,
         })
     }
 
@@ -1980,11 +2212,13 @@ impl Store {
         self.due_deletes(hub, u64::MAX)
     }
 
+    pub(crate) fn delete_done_tx(tx: &Connection, hub: &str, id: &str) -> rusqlite::Result<()> {
+        tx.execute("DELETE FROM pending_deletes WHERE hub=? AND id=?", [hub, id])
+            .map(|_| ())
+    }
+
     pub fn delete_done(&self, hub: &str, id: &str) -> Result<()> {
-        self.with(|c| {
-            c.execute("DELETE FROM pending_deletes WHERE hub=? AND id=?", [hub, id])
-                .map(|_| ())
-        })
+        self.with(|c| Self::delete_done_tx(c, hub, id))
     }
 
     /// A delete the hub could not take now: try again later, waiting longer
@@ -2009,19 +2243,26 @@ impl Store {
         })
     }
 
-    /// A v2 hub says its sync cursor is not ours any more: forget what came
-    /// from it so the device rebuilds its copy. A message another hub still
-    /// holds stays (B3); queued outgoing messages always stay.
+    /// A v2 hub says its sync cursor is not ours any more: forget ordinary
+    /// messages that came from it so the device rebuilds its copy. A message
+    /// another hub still holds stays (B3); queued outgoing messages always
+    /// stay; routed custody (`routed_mail`) and its `message_hubs`/`route_file_proofs`
+    /// rows stay preserved until an authoritative Mail hub reset contract exists.
     pub fn forget_hub_messages(&self, hub: &str) -> Result<()> {
         self.with(|c| {
             let tx = c.transaction()?;
             tx.execute(
                 "DELETE FROM messages WHERE state<>'queued'
                    AND id IN (SELECT id FROM message_hubs WHERE hub=?1)
-                   AND NOT EXISTS (SELECT 1 FROM message_hubs o WHERE o.id=messages.id AND o.hub<>?1)",
+                   AND NOT EXISTS (SELECT 1 FROM message_hubs o WHERE o.id=messages.id AND o.hub<>?1)
+                   AND NOT EXISTS (SELECT 1 FROM routed_mail r WHERE r.id=messages.id)",
                 [hub],
             )?;
-            tx.execute("DELETE FROM message_hubs WHERE hub=?", [hub])?;
+            tx.execute(
+                "DELETE FROM message_hubs WHERE hub=?1
+                   AND NOT EXISTS (SELECT 1 FROM routed_mail r WHERE r.id=message_hubs.id)",
+                [hub],
+            )?;
             // what was paged back from it is gone too: page again
             tx.execute("DELETE FROM history_marks WHERE hub=?", [hub])?;
             store_reactions::forget_hub(&tx, hub)?;
@@ -2036,27 +2277,79 @@ impl Store {
     /// A hub's chat list says `n` of the chat's messages, not loaded here,
     /// are unread; `listed_id` is its newest message, stored with the list.
     pub fn set_old_unread(&self, hub: &str, peer: &str, n: i64, listed_id: Option<&str>) -> Result<()> {
-        self.set_list_unread(hub, peer, n, listed_id, None)
+        self.set_list_unread_with_auth(hub, peer, n, listed_id, None, RouteReadAuth::Unauthorized)
     }
 
-    pub(crate) fn set_list_unread(&self, hub: &str, peer: &str, n: i64, listed_id: Option<&str>, preview: Option<&str>) -> Result<()> {
+    pub(crate) fn set_list_unread_tx(
+        tx: &Connection,
+        hub: &str,
+        peer: &str,
+        n: i64,
+        listed_id: Option<&str>,
+        preview: Option<&str>,
+        auth: RouteReadAuth<'_>,
+    ) -> rusqlite::Result<()> {
+        let preview_allowed = match auth {
+            RouteReadAuth::Authorized { uuid } => {
+                store_routes::local_uuid(tx, hub)?.as_deref() == Some(uuid)
+                    && store_routes::trust::enrolled(tx, hub, uuid)?
+            }
+            RouteReadAuth::Unauthorized => false,
+        };
+        let effective_preview = preview.filter(|_| preview_allowed);
+        // Promotion can win between list ingestion and this statement.
+        // Keep a separate estimate only while this exact preview waits under
+        // an authorized enrolled hub.
+        let binding = match (listed_id, effective_preview) {
+            (Some(id), Some(d)) => store_routes::preview_scope(tx, hub, peer, id, d, auth)?,
+            _ => None,
+        };
+        tx.execute(
+            "INSERT INTO history_marks(hub, peer, old_unread, listed_id,member_preview,preview_scope)
+             VALUES(?1,?2,?3,?4,(SELECT digest FROM route_pending WHERE hub=?1 AND id=?4 AND digest=?5 AND preview_seen=0),?6)
+             ON CONFLICT(hub, peer) DO UPDATE SET old_unread=excluded.old_unread, listed_id=excluded.listed_id,
+             member_preview=excluded.member_preview,preview_scope=excluded.preview_scope,member_due=0,
+             member_status=CASE WHEN member_scope IS NOT NULL THEN 'incomplete' ELSE NULL END",
+            params![hub, peer, n.max(0), listed_id, effective_preview, binding],
+        )?;
+        // a new count: what was taken off the old one counts again
+        store_read_sync::forget_uncounted(tx, Some(hub), Some(peer)).map(|_| ())
+    }
+
+    pub(crate) fn set_list_unread_with_auth(
+        &self,
+        hub: &str,
+        peer: &str,
+        n: i64,
+        listed_id: Option<&str>,
+        preview: Option<&str>,
+        auth: RouteReadAuth<'_>,
+    ) -> Result<()> {
         self.with(|c| {
-            // Promotion can win between list ingestion and this statement.
-            // Keep a separate estimate only while this exact preview waits.
-            let binding = match (listed_id,preview) {
-                (Some(id),Some(d)) => store_routes::preview_scope(c,hub,peer,id,d)?,
-                _ => None,
+            let tx = c.transaction()?;
+            Self::set_list_unread_tx(&tx, hub, peer, n, listed_id, preview, auth)?;
+            tx.commit()
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_list_unread(
+        &self,
+        hub: &str,
+        peer: &str,
+        n: i64,
+        listed_id: Option<&str>,
+        preview: Option<&str>,
+    ) -> Result<()> {
+        self.with(|c| {
+            let tx = c.transaction()?;
+            let uuid = store_routes::local_uuid(&tx, hub)?;
+            let auth = match uuid.as_deref() {
+                Some(u) => RouteReadAuth::Authorized { uuid: u },
+                None => RouteReadAuth::Unauthorized,
             };
-            c.execute(
-                "INSERT INTO history_marks(hub, peer, old_unread, listed_id,member_preview,preview_scope)
-                 VALUES(?1,?2,?3,?4,(SELECT digest FROM route_pending WHERE hub=?1 AND id=?4 AND digest=?5 AND preview_seen=0),?6)
-                 ON CONFLICT(hub, peer) DO UPDATE SET old_unread=excluded.old_unread, listed_id=excluded.listed_id,
-                 member_preview=excluded.member_preview,preview_scope=excluded.preview_scope,member_due=0,
-                 member_status=CASE WHEN member_scope IS NOT NULL THEN 'incomplete' ELSE NULL END",
-                params![hub, peer, n.max(0), listed_id,preview,binding],
-            )?;
-            // a new count: what was taken off the old one counts again
-            store_read_sync::forget_uncounted(c, Some(hub), Some(peer)).map(|_| ())
+            Self::set_list_unread_tx(&tx, hub, peer, n, listed_id, preview, auth)?;
+            tx.commit()
         })
     }
 
@@ -2588,7 +2881,9 @@ fn rank(state: &str) -> u8 {
 fn relabel(tx: &rusqlite::Transaction, hub: &str) -> rusqlite::Result<usize> {
     tx.execute(
         "UPDATE messages SET hub=(SELECT o.hub FROM message_hubs o WHERE o.id=messages.id ORDER BY o.hub LIMIT 1)
-         WHERE hub=?1 AND EXISTS (SELECT 1 FROM message_hubs o WHERE o.id=messages.id)",
+         WHERE hub=?1
+           AND NOT EXISTS (SELECT 1 FROM message_hubs s WHERE s.id=messages.id AND s.hub=?1)
+           AND EXISTS (SELECT 1 FROM message_hubs o WHERE o.id=messages.id)",
         [hub],
     )
 }

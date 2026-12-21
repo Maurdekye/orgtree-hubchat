@@ -781,10 +781,32 @@ async fn routes_f1_n1_default_off_engine_on_secure_r1_hub_keeps_inactive_parks_s
 
     // Direct retry/flush helpers remain inert on default-off Engine::new.
     let client = e.hub_client(url).unwrap();
-    e.retry_inline_copies(&client, url).unwrap();
+    let forged_grant = engine_enrollment::ReadGrant {
+        grant_seq: 999,
+        url: url.to_owned(),
+        hub_id: A_ID.to_owned(),
+        account: me.clone(),
+        device: "f1-n1-dev".to_owned(),
+        binding: (0, 0),
+        stop: CancelFlag::default(),
+        secure: true,
+        member_token_id: Some("tok-f1-n1".to_owned()),
+        features: engine_enrollment::ReadGrantFeatures {
+            unread_membership: true,
+            private_read: true,
+            delete: true,
+        },
+    };
+    assert!(!e.retry_inline_copies(url, &forged_grant).unwrap());
     assert!(e.next_route_body().is_none());
-    e.flush_route_reads(&client, url, true).await.unwrap();
-    e.refresh_membership(&client, url, "f1-n1-dev").await;
+    assert!(!e
+        .flush_route_reads(&client, url, true, &forged_grant)
+        .await
+        .unwrap());
+    e.refresh_membership(&client, url, None).await.unwrap();
+    e.refresh_membership(&client, url, Some(&forged_grant))
+        .await
+        .unwrap();
     assert_eq!(hub.calls("POST", "/api/receipts").len(), 1);
     assert!(hub.calls("POST", "/api/unread-membership").is_empty());
     hub.assert_all_requests_authenticated();

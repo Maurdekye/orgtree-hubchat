@@ -273,6 +273,7 @@ fn attach_hub(e: &Engine, url: &str, name: &str, state: HubState, features: &[&s
         HubRuntime {
             client,
             stop,
+            read_grant: None,
             retry_now: Arc::new(tokio::sync::Notify::new()),
             kick: Arc::new(tokio::sync::Notify::new()),
             fill: Arc::new(tokio::sync::Notify::new()),

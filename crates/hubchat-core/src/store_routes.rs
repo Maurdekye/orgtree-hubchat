@@ -6,11 +6,56 @@ pub(super) mod trust;
 #[path = "route_updates.rs"]
 pub(super) mod updates;
 pub use trust::SignedAcceptance;
+pub(crate) use trust::RouteKeyObservation;
 pub(crate) use updates::RoutePage;
 use super::*;
 use orgtree_mailhub_routing::wire::{sha256, Content, FileDigest};
 use rusqlite::Result as Sql;
 use serde_json::Value;
+
+/// Explicit authorization proof passed into SQLite route-custody operations.
+/// Public Store methods pass `Unauthorized` so no external caller can bypass 2B.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RouteReadAuth<'a> {
+    Authorized { uuid: &'a str },
+    Unauthorized,
+}
+
+/// Wire classifier for protected (routed) envelopes. Strictly aligned with
+/// `store_routes::admit` (deliberately omits `thread_ref` so ordinary thread
+/// envelopes without `content_digest` stay on the legacy path).
+pub(crate) fn is_wire_protected(m: &SyncedMessage) -> bool {
+    m.content_digest.is_some() || m.conversation.is_some() || !m.route_facts.is_null()
+}
+
+/// Minimal metadata of a locally removed message row returned atomically from
+/// `remove_synced_copy_tx` (eliminates pre-TX TOCTOU reads).
+#[derive(Debug, Clone)]
+pub(crate) struct RemovedMsg {
+    pub peer: String,
+    pub outgoing: bool,
+    pub seen: bool,
+    pub has_heavy_work: bool,
+}
+
+/// Explicit 4-way outcome for `Change::Deleted` custody removal (Option B:
+/// unit `UnauthorizedRefused` with zero speculative withdrawal replay metadata;
+/// protected paths remain dormant in production until Mail hub supplies an
+/// authoritative withdrawal/reset reconciliation contract).
+#[derive(Debug)]
+pub(crate) enum RemoveCopyOutcome {
+    UnauthorizedRefused,
+    SiblingSurvived {
+        peer: Option<String>,
+    },
+    Removed {
+        local_attachment_ids: Vec<String>,
+        removed_row: Option<RemovedMsg>,
+        #[allow(dead_code)]
+        was_routed: bool,
+    },
+    NoOp,
+}
 
 type Logical = (String, String, String, String, bool, Option<String>);
 pub(super) enum Admission {
@@ -214,26 +259,79 @@ fn thread_binding(
 /// authority. The holder, owner pair and occurrence must already agree
 /// before a local read can suppress an estimate from another endpoint.
 pub(super) fn preview_scope(
-    c: &Connection, hub: &str, peer: &str, id: &str, digest: &str,
+    c: &Connection,
+    hub: &str,
+    peer: &str,
+    id: &str,
+    digest: &str,
+    auth: RouteReadAuth<'_>,
 ) -> Sql<Option<String>> {
-    let raw: Option<(String,String,Option<String>)> = c.query_row(
-        "SELECT envelope,uuid,thread_of FROM route_pending WHERE hub=? AND id=? AND digest=? AND preview_seen=0",
-        params![hub,id,digest], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
-    let Some((raw, recorded, original))=raw else {return Ok(None)};
-    let Ok(m) = serde_json::from_str::<SyncedMessage>(&raw) else {return Ok(None)};
-    let e=&m.env;
-    if e.id!=id || e.from!=crate::chat::contact(peer) || m.chat_key(&e.to)!=peer
-        || m.content_digest.as_deref()!=Some(digest) {return Ok(None)}
-    let (Some(uuid),Some(from),Some(to))=(local_uuid(c,hub)?,owner(c,hub,&e.from)?,owner(c,hub,&e.to)?) else {return Ok(None)};
-    let Some((fact,_))=validate(&m,&uuid,&from,&to) else {return Ok(None)};
-    if (!recorded.is_empty() && recorded!=uuid) || trust::direct_rejection(c,hub,&uuid,fact)?.is_some() {return Ok(None)}
-    let Some((of,_))=thread_binding(c,hub,&uuid,&e.to,&m,&from,&to)? else {return Ok(None)};
-    if original.as_ref().is_some_and(|v|v!=&of) {return Ok(None)}
-    let identity = serde_json::json!([e.to,to,from,peer,m.thread.as_ref().map(|_| &of)]).to_string();
-    Ok(Some(serde_json::json!({"identity":identity,"hub_id":uuid,"thread_ref":m.thread_ref}).to_string()))
+    let RouteReadAuth::Authorized { uuid: auth_uuid } = auth else {
+        return Ok(None);
+    };
+    let raw: Option<(String, String, Option<String>)> = c
+        .query_row(
+            "SELECT envelope,uuid,thread_of FROM route_pending WHERE hub=? AND id=? AND digest=? AND preview_seen=0",
+            params![hub, id, digest],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((raw, recorded, original)) = raw else {
+        return Ok(None);
+    };
+    let Ok(m) = serde_json::from_str::<SyncedMessage>(&raw) else {
+        return Ok(None);
+    };
+    let e = &m.env;
+    if e.id != id
+        || e.from != crate::chat::contact(peer)
+        || m.chat_key(&e.to) != peer
+        || m.content_digest.as_deref() != Some(digest)
+    {
+        return Ok(None);
+    }
+    let (Some(uuid), Some(from), Some(to)) = (
+        local_uuid(c, hub)?,
+        owner(c, hub, &e.from)?,
+        owner(c, hub, &e.to)?,
+    ) else {
+        return Ok(None);
+    };
+    if uuid != auth_uuid || !trust::enrolled(c, hub, &uuid)? {
+        return Ok(None);
+    }
+    let Some((fact, _)) = validate(&m, &uuid, &from, &to) else {
+        return Ok(None);
+    };
+    if (!recorded.is_empty() && recorded != uuid)
+        || trust::direct_rejection(c, hub, &uuid, fact)?.is_some()
+    {
+        return Ok(None);
+    }
+    let Some((of, _)) = thread_binding(c, hub, &uuid, &e.to, &m, &from, &to)? else {
+        return Ok(None);
+    };
+    if original.as_ref().is_some_and(|v| v != &of) {
+        return Ok(None);
+    }
+    let identity =
+        serde_json::json!([e.to, to, from, peer, m.thread.as_ref().map(|_| &of)]).to_string();
+    Ok(Some(
+        serde_json::json!({"identity":identity,"hub_id":uuid,"thread_ref":m.thread_ref})
+            .to_string(),
+    ))
 }
 
-pub(super) fn body_candidate(c: &Connection, hub: &str, me: &str, p: &PendingCopy) -> Sql<bool> {
+pub(super) fn body_candidate(
+    c: &Connection,
+    hub: &str,
+    me: &str,
+    p: &PendingCopy,
+    auth: RouteReadAuth<'_>,
+) -> Sql<bool> {
+    let RouteReadAuth::Authorized { uuid: auth_uuid } = auth else {
+        return Ok(false);
+    };
     let m = &p.message;
     let e = &m.env;
     let (Some(uuid), Some(from), Some(to)) = (
@@ -243,7 +341,16 @@ pub(super) fn body_candidate(c: &Connection, hub: &str, me: &str, p: &PendingCop
     ) else {
         return Ok(false);
     };
-    if (me != e.from && me != e.to) || validate(m, &uuid, &from, &to).is_none() {
+    if uuid != auth_uuid || !trust::enrolled(c, hub, &uuid)? {
+        return Ok(false);
+    }
+    if me != e.from && me != e.to {
+        return Ok(false);
+    }
+    let Some((fact, _)) = validate(m, &uuid, &from, &to) else {
+        return Ok(false);
+    };
+    if trust::direct_rejection(c, hub, &uuid, fact)?.is_some() {
         return Ok(false);
     }
     let Some((of, _)) = thread_binding(c, hub, &uuid, me, m, &from, &to)? else {
@@ -265,6 +372,7 @@ pub(super) fn admit(
     m: &SyncedMessage,
     at: &str,
     exists: bool,
+    auth: RouteReadAuth<'_>,
 ) -> Sql<Admission> {
     let e = &m.env;
     let old: Option<Logical> = c
@@ -283,9 +391,11 @@ pub(super) fn admit(
             },
         )
         .optional()?;
-    if m.content_digest.is_none() && m.conversation.is_none() && m.route_facts.is_null() {
+    if !is_wire_protected(m) {
         let waiting: bool = c.query_row(
-            "SELECT EXISTS(SELECT 1 FROM route_pending WHERE id=?1 UNION ALL SELECT 1 FROM route_retired WHERE id=?1)",
+            "SELECT EXISTS(SELECT 1 FROM route_pending WHERE id=?1
+                UNION ALL SELECT 1 FROM route_retired WHERE id=?1
+                UNION ALL SELECT 1 FROM route_removed WHERE id=?1)",
             [&e.id],
             |r| r.get(0),
         )?;
@@ -295,6 +405,8 @@ pub(super) fn admit(
             Admission::Skip
         });
     }
+    // Run structural, collision, and tombstone checks BEFORE authorization or
+    // deferral so malformed/colliding/removed envelopes never park in route_pending.
     if (exists && old.is_none()) || (e.from != me && e.to != me) || e.from == e.to {
         return Ok(Admission::Skip);
     }
@@ -306,20 +418,38 @@ pub(super) fn admit(
     {
         return Ok(Admission::Skip);
     }
-    let (Some(uuid), Some(from), Some(to)) = (
-        local_uuid(c, hub)?,
-        owner(c, hub, &e.from)?,
-        owner(c, hub, &e.to)?,
-    ) else {
-        return Ok(Admission::Pending);
-    };
-    if c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM route_removed WHERE id=? AND uuid=? AND hub IN ('',?))",
-        params![e.id, uuid, hub],
-        |r| r.get::<_, bool>(0),
-    )? {
+    let digest = m.content_digest.as_deref().unwrap();
+    if old
+        .as_ref()
+        .is_some_and(|(sender, recipient, hash, _, _, _)| {
+            sender != &e.from || recipient != &e.to || hash != digest
+        })
+    {
         return Ok(Admission::Skip);
     }
+    let local = local_uuid(c, hub)?;
+    if let Some(u) = local.as_deref() {
+        if c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM route_removed WHERE id=? AND uuid=? AND hub IN ('',?))",
+            params![e.id, u, hub],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return Ok(Admission::Skip);
+        }
+    }
+    // Authorization gate: zero production `!requires_pin` bypass.
+    let RouteReadAuth::Authorized { uuid: auth_uuid } = auth else {
+        return Ok(Admission::Pending);
+    };
+    let Some(uuid) = local.filter(|u| u == auth_uuid) else {
+        return Ok(Admission::Pending);
+    };
+    if !trust::enrolled(c, hub, &uuid)? {
+        return Ok(Admission::Pending);
+    }
+    let (Some(from), Some(to)) = (owner(c, hub, &e.from)?, owner(c, hub, &e.to)?) else {
+        return Ok(Admission::Pending);
+    };
     // A replay can supply missing file digests or local evidence. Keep
     // custody deferred without treating a carried report as our holder.
     if m.route_facts["facts"]
@@ -334,15 +464,6 @@ pub(super) fn admit(
     };
     if let Some(rejected) = trust::direct_rejection(c, hub, &uuid, fact)? {
         return Ok(rejected);
-    }
-    let digest = m.content_digest.as_deref().unwrap();
-    if old
-        .as_ref()
-        .is_some_and(|(sender, recipient, hash, _, _, _)| {
-            sender != &e.from || recipient != &e.to || hash != digest
-        })
-    {
-        return Ok(Admission::Skip);
     }
     let Some((thread_of, holder_refs)) = thread_binding(c, hub, &uuid, me, m, &from, &to)? else {
         return Ok(Admission::Pending);
@@ -429,40 +550,117 @@ pub struct RouteEvidence {
 
 type Ack = (String, &'static str, String, Option<bool>);
 
+pub(super) fn read_grant_db_valid_tx(
+    c: &Connection,
+    hub: &str,
+    uuid: &str,
+    account: &str,
+) -> Sql<bool> {
+    let saved: bool = c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM hubs WHERE url=?1)
+            AND EXISTS(SELECT 1 FROM meta WHERE key='identity.address' AND value=?2)
+            AND NOT EXISTS(SELECT 1 FROM meta WHERE key=?3 AND value='yes')",
+        params![hub, account, store_hub_enabled::disabled_key(hub)],
+        |r| r.get(0),
+    )?;
+    if !saved {
+        return Ok(false);
+    }
+    if local_uuid(c, hub)?.as_deref() != Some(uuid) {
+        return Ok(false);
+    }
+    trust::enrolled(c, hub, uuid)
+}
+
 impl Store {
+    pub(crate) fn read_grant_db_valid(
+        &self,
+        hub: &str,
+        uuid: &str,
+        account: &str,
+    ) -> Result<bool> {
+        self.with(|c| read_grant_db_valid_tx(c, hub, uuid, account))
+    }
+
+    /// Atomically observe `/healthz` signing keys (persisting rotations or
+    /// suspensions) and verify DB-side `ReadGrant` eligibility in one TX.
+    pub(crate) fn observe_and_verify_read_grant(
+        &self,
+        hub: &str,
+        uuid: &str,
+        account: &str,
+        health: &crate::hub::Health,
+    ) -> Result<(RouteKeyObservation, bool)> {
+        self.with(|c| {
+            let tx = c.transaction()?;
+            let obs = trust::observe_route_keys_in_tx(&tx, hub, health)?;
+            let valid = obs.verified && read_grant_db_valid_tx(&tx, hub, uuid, account)?;
+            tx.commit()?;
+            Ok((obs, valid))
+        })
+    }
+
+    /// Execute `f` inside one SQLite transaction ONLY if the hub is saved,
+    /// enabled, matches `account` and `uuid`, and is currently enrolled
+    /// (`confirmed=1 AND suspended=0`). Returns `Ok(None)` without committing
+    /// when DB-side authorization fails.
+    pub(crate) fn commit_authorized_tx<T>(
+        &self,
+        hub: &str,
+        uuid: &str,
+        account: &str,
+        f: impl FnOnce(&mut rusqlite::Transaction<'_>) -> Sql<T>,
+    ) -> Result<Option<T>> {
+        self.with(|c| {
+            let mut tx = c.transaction()?;
+            if !read_grant_db_valid_tx(&tx, hub, uuid, account)? {
+                return Ok(None);
+            }
+            let out = f(&mut tx)?;
+            tx.commit()?;
+            Ok(Some(out))
+        })
+    }
+
     /// Confirm the freshly probed signing history before dispatching a
     /// routed deletion. An observed key must never enable an unpinned hub.
-    /// Also reports whether local key trust changed (rotation/suspension) so
-    /// the caller can emit a hub refresh event.
+    /// Returns `(ok, observation)` so callers can clear cross-alias grants on
+    /// suspension and emit a hub refresh event on trust change.
     pub(crate) fn confirm_delete_status(
         &self,
         hub: &str,
         id: &str,
         expected: &str,
         health: &crate::hub::Health,
-    ) -> Result<(bool, bool)> {
+    ) -> Result<(bool, RouteKeyObservation)> {
         let obs = self.observe_route_keys_status(hub, health)?;
-        let ok = health.ok
+        let ok = obs.verified
+            && health.ok
+            && !health.door_redacted
             && health.supports("delete")
+            && health.supports(crate::engine::RETAINED_COPY_READS_V1)
             && health.hub_id.as_deref() == Some(expected)
             && self.delete_instance(hub, id)?.as_deref() == Some(expected);
-        Ok((ok, obs.trust_changed))
+        Ok((ok, obs))
     }
 
     /// None is ordinary legacy mail. Empty means routed without proof.
     pub(crate) fn delete_instance(&self, hub: &str, id: &str) -> Result<Option<String>> {
         self.with(|c| {
-            let instance: Option<String> = c.query_row(
-                "SELECT COALESCE(c.uuid,'') FROM routed_mail r
+            let instance: Option<String> = c
+                .query_row(
+                    "SELECT COALESCE(c.uuid,'') FROM routed_mail r
              LEFT JOIN route_copies c ON c.id=r.id AND c.hub=? AND c.uuid=
                 (SELECT value FROM meta WHERE key='hub.hub_id.' || c.hub)
              WHERE r.id=?",
-                [hub, id],
-                |r| r.get(0),
-            )
-            .optional()?;
+                    [hub, id],
+                    |r| r.get(0),
+                )
+                .optional()?;
             if let Some(uuid) = instance.as_deref() {
-                if !trust::continuous(c,hub,uuid)? { return Ok(Some(String::new())) }
+                if !trust::enrolled(c, hub, uuid)? {
+                    return Ok(Some(String::new()));
+                }
             }
             Ok(instance)
         })
@@ -489,75 +687,254 @@ impl Store {
         })
     }
 
+    pub(crate) fn owed_deliveries_tx(
+        c: &Connection,
+        hub: &str,
+        auth: RouteReadAuth<'_>,
+    ) -> Sql<Vec<Ack>> {
+        let RouteReadAuth::Authorized { uuid } = auth else {
+            return Ok(vec![]);
+        };
+        if local_uuid(c, hub)?.as_deref() != Some(uuid) || !trust::enrolled(c, hub, uuid)? {
+            return Ok(vec![]);
+        }
+        let mut st = c.prepare(
+            "SELECT c.id,c.ack_at,c.ack_rr FROM route_copies c
+            JOIN message_hubs h USING(id,hub)
+            JOIN meta u ON u.key='hub.hub_id.'||c.hub AND u.value=c.uuid
+            WHERE c.hub=?1 AND c.uuid=?2 AND c.ack_at IS NOT NULL AND c.ack_sent=0 ORDER BY c.id LIMIT 64",
+        )?;
+        let rows = st.query_map(params![hub, uuid], |r| {
+            Ok((r.get(0)?, "delivered", r.get(1)?, r.get(2)?))
+        })?;
+        rows.collect()
+    }
+
+    #[cfg(test)]
     pub(crate) fn owed_deliveries(&self, hub: &str) -> Result<Vec<Ack>> {
         self.with(|c| {
-            let Some(uuid) = local_uuid(c,hub)? else { return Ok(vec![]) };
-            if !trust::continuous(c,hub,&uuid)? { return Ok(vec![]) }
-            let mut st = c.prepare(
-                "SELECT c.id,c.ack_at,c.ack_rr FROM route_copies c
-                JOIN message_hubs h USING(id,hub)
-                JOIN meta u ON u.key='hub.hub_id.'||c.hub AND u.value=c.uuid
-                WHERE c.hub=? AND c.ack_at IS NOT NULL AND c.ack_sent=0 ORDER BY c.id LIMIT 64",
-            )?;
-            let rows = st.query_map([hub], |r| {
-                Ok((r.get(0)?, "delivered", r.get(1)?, r.get(2)?))
-            })?;
-            rows.collect()
+            let Some(uuid) = local_uuid(c, hub)? else {
+                return Ok(vec![]);
+            };
+            Self::owed_deliveries_tx(c, hub, RouteReadAuth::Authorized { uuid: &uuid })
         })
     }
 
+    pub(crate) fn finish_deliveries_tx(
+        tx: &Connection,
+        hub: &str,
+        uuid: &str,
+        items: &[Ack],
+    ) -> Sql<()> {
+        for (id, _, at, _) in items {
+            tx.execute(
+                "UPDATE route_copies SET ack_sent=1 WHERE id=? AND hub=? AND uuid=? AND ack_at=?",
+                params![id, hub, uuid, at],
+            )?;
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
     pub(crate) fn finish_deliveries(&self, hub: &str, items: &[Ack]) -> Result<()> {
         self.with(|c| {
             let tx = c.transaction()?;
-            for (id, _, at, _) in items {
-                tx.execute(
-                    "UPDATE route_copies SET ack_sent=1 WHERE id=? AND hub=? AND ack_at=?",
-                    params![id, hub, at],
-                )?;
+            let Some(uuid) = local_uuid(&tx, hub)? else {
+                return Ok(());
+            };
+            if !trust::enrolled(&tx, hub, &uuid)? {
+                return Ok(());
             }
+            Self::finish_deliveries_tx(&tx, hub, &uuid, items)?;
             tx.commit()
         })
     }
 
-    /// None means a sibling survived or this hub had no authority over
-    /// the visible row. Do not dismiss the notification in either case.
-    pub(crate) fn remove_synced_copy(&self, hub: &str, id: &str) -> Result<Option<Vec<String>>> {
-        self.with(|c|{
-            let tx=c.transaction()?;
-            let routed:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM routed_mail WHERE id=?)",[id],|r|r.get(0))?;
-            let uuid=local_uuid(&tx,hub)?;
-            let instance=uuid.as_deref().unwrap_or_default();
-            let enrolled=trust::enrolled(&tx,hub,instance)?;
-            let allowed=enrolled || !trust::requires_pin(&tx,hub,instance)?;
-            if allowed {
-                tx.execute("DELETE FROM route_pending WHERE id=? AND hub=? AND (uuid='' OR uuid=?)",[id,hub,instance])?;
-                if uuid.is_some() {
-                    tx.execute("INSERT OR IGNORE INTO route_removed(id,uuid,hub) VALUES(?,?,?)",[id,instance,if enrolled {""} else {hub}])?;
+    /// Atomically inspect message/route provenance and remove one synced copy.
+    /// Under `Unauthorized`, never mutates `route_pending`, `route_removed`,
+    /// `routed_mail`, `route_copies`, or protected `unread_members`; refuses any
+    /// protected/route-table ID or unknown ID on a pin-required hub without
+    /// writing tombstones or leaking UI events (Option B: no replay metadata).
+    pub(crate) fn remove_synced_copy_tx(
+        tx: &mut rusqlite::Transaction<'_>,
+        hub: &str,
+        id: &str,
+        auth: RouteReadAuth<'_>,
+    ) -> Sql<RemoveCopyOutcome> {
+        let sp = tx.savepoint()?;
+        let routed: bool = sp.query_row(
+            "SELECT EXISTS(SELECT 1 FROM routed_mail WHERE id=?)",
+            [id],
+            |r| r.get(0),
+        )?;
+        let pending: bool = sp.query_row(
+            "SELECT EXISTS(SELECT 1 FROM route_pending WHERE id=?)",
+            [id],
+            |r| r.get(0),
+        )?;
+        let retired: bool = sp.query_row(
+            "SELECT EXISTS(SELECT 1 FROM route_retired WHERE id=?)",
+            [id],
+            |r| r.get(0),
+        )?;
+        let removed_tbl: bool = sp.query_row(
+            "SELECT EXISTS(SELECT 1 FROM route_removed WHERE id=?)",
+            [id],
+            |r| r.get(0),
+        )?;
+        let protected_unread: bool = sp.query_row(
+            "SELECT EXISTS(SELECT 1 FROM unread_members WHERE id=?1 AND digest IS NOT NULL)
+                OR EXISTS(SELECT 1 FROM history_marks WHERE listed_id=?1 AND member_preview IS NOT NULL)",
+            [id],
+            |r| r.get(0),
+        )?;
+        let msg_row: Option<RemovedMsg> = sp
+            .query_row(
+                "SELECT peer, outgoing, seen, length(CAST(body AS BLOB)),
+                    EXISTS(SELECT 1 FROM attachments WHERE message_id=messages.id)
+                 FROM messages WHERE id=?",
+                [id],
+                |r| {
+                    let body_len: i64 = r.get(3)?;
+                    let has_att: bool = r.get(4)?;
+                    Ok(RemovedMsg {
+                        peer: r.get(0)?,
+                        outgoing: r.get(1)?,
+                        seen: r.get(2)?,
+                        has_heavy_work: has_att
+                            || (body_len.max(0) as u64) > crate::engine::BODY_INLINE_MAX,
+                    })
+                },
+            )
+            .optional()?;
+        let uuid = local_uuid(&sp, hub)?;
+
+        match auth {
+            RouteReadAuth::Unauthorized => {
+                if routed || pending || retired || removed_tbl || protected_unread {
+                    return Ok(RemoveCopyOutcome::UnauthorizedRefused);
                 }
-            } else if routed || store_route_pending::waiting(&tx,hub,id)?.is_some() {
-                return Ok(None)
+                if let Some(removed_row) = msg_row {
+                    let lids = attachment_ids(&sp, "a.message_id=?", id)?;
+                    sp.execute("DELETE FROM messages WHERE id=?", [id])?;
+                    sp.commit()?;
+                    return Ok(RemoveCopyOutcome::Removed {
+                        local_attachment_ids: lids,
+                        removed_row: Some(removed_row),
+                        was_routed: false,
+                    });
+                }
+                let instance = uuid.as_deref().unwrap_or_default();
+                if trust::requires_pin(&sp, hub, instance)? {
+                    return Ok(RemoveCopyOutcome::UnauthorizedRefused);
+                }
+                Ok(RemoveCopyOutcome::NoOp)
             }
-            if routed {
-                let Some(uuid)=uuid else {return Ok(None)};
-                let removed=tx.execute("DELETE FROM message_hubs WHERE id=?1 AND hub IN (SELECT hub FROM route_copies WHERE id=?1 AND uuid=?2 AND (?3 OR hub=?4))",params![id,uuid,enrolled,hub])?;
-                let other:Option<(String,String)>=tx.query_row("SELECT h.hub,c.locators FROM message_hubs h JOIN route_copies c USING(id,hub)
-                    WHERE h.id=? ORDER BY h.hub LIMIT 1",[id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
-                if let Some((next,files))=other {
-                    tx.execute("UPDATE messages SET hub=? WHERE id=? AND hub NOT IN (SELECT hub FROM message_hubs WHERE id=?)",params![next,id,id])?;
-                    let files:Vec<AttachmentMeta>=serde_json::from_str(&files).map_err(|_|rusqlite::Error::InvalidQuery)?;
-                    for (i,a) in files.iter().enumerate() {
-                        tx.execute("UPDATE attachments SET hub=?,hub_id=? WHERE message_id=? AND position=?
-                            AND hub NOT IN (SELECT hub FROM message_hubs WHERE id=?)",params![next,a.id,id,i as i64,id])?;
+            RouteReadAuth::Authorized { uuid: auth_uuid } => {
+                if uuid.as_deref() != Some(auth_uuid) || !trust::enrolled(&sp, hub, auth_uuid)? {
+                    return Ok(RemoveCopyOutcome::UnauthorizedRefused);
+                }
+                if !routed && msg_row.is_some() {
+                    let lids = attachment_ids(&sp, "a.message_id=?", id)?;
+                    sp.execute("DELETE FROM messages WHERE id=?", [id])?;
+                    sp.commit()?;
+                    return Ok(RemoveCopyOutcome::Removed {
+                        local_attachment_ids: lids,
+                        removed_row: msg_row,
+                        was_routed: false,
+                    });
+                }
+                sp.execute(
+                    "DELETE FROM route_pending WHERE id=? AND hub=? AND (uuid='' OR uuid=?)",
+                    [id, hub, auth_uuid],
+                )?;
+                sp.execute(
+                    "INSERT OR IGNORE INTO route_removed(id,uuid,hub) VALUES(?,?,?)",
+                    [id, auth_uuid, ""],
+                )?;
+                if routed {
+                    let removed = sp.execute(
+                        "DELETE FROM message_hubs WHERE id=?1 AND hub IN (SELECT hub FROM route_copies WHERE id=?1 AND uuid=?2)",
+                        params![id, auth_uuid],
+                    )?;
+                    if removed == 0 {
+                        sp.commit()?;
+                        return Ok(RemoveCopyOutcome::NoOp);
                     }
-                    tx.commit()?;
-                    return Ok(None)
+                    let other: Option<(String, String)> = sp
+                        .query_row(
+                            "SELECT h.hub,c.locators FROM message_hubs h JOIN route_copies c USING(id,hub)
+                             WHERE h.id=? ORDER BY h.hub LIMIT 1",
+                            [id],
+                            |r| Ok((r.get(0)?, r.get(1)?)),
+                        )
+                        .optional()?;
+                    if let Some((next, files)) = other {
+                        sp.execute(
+                            "UPDATE messages SET hub=? WHERE id=? AND hub NOT IN (SELECT hub FROM message_hubs WHERE id=?)",
+                            params![next, id, id],
+                        )?;
+                        let files: Vec<AttachmentMeta> =
+                            serde_json::from_str(&files).map_err(|_| rusqlite::Error::InvalidQuery)?;
+                        for (i, a) in files.iter().enumerate() {
+                            sp.execute(
+                                "UPDATE attachments SET hub=?,hub_id=? WHERE message_id=? AND position=?
+                                 AND hub NOT IN (SELECT hub FROM message_hubs WHERE id=?)",
+                                params![next, a.id, id, i as i64, id],
+                            )?;
+                        }
+                        sp.commit()?;
+                        return Ok(RemoveCopyOutcome::SiblingSurvived {
+                            peer: msg_row.map(|m| m.peer),
+                        });
+                    }
+                    let lids = attachment_ids(&sp, "a.message_id=?", id)?;
+                    sp.execute("DELETE FROM messages WHERE id=?", [id])?;
+                    sp.commit()?;
+                    return Ok(RemoveCopyOutcome::Removed {
+                        local_attachment_ids: lids,
+                        removed_row: msg_row,
+                        was_routed: true,
+                    });
                 }
-                if removed==0 {tx.commit()?;return Ok(None)}
+                sp.commit()?;
+                Ok(RemoveCopyOutcome::NoOp)
             }
-            let lids=attachment_ids(&tx,"a.message_id=?",id)?;
-            tx.execute("DELETE FROM messages WHERE id=?",[id])?;
+        }
+    }
+
+    pub(crate) fn remove_synced_copy_with_auth(
+        &self,
+        hub: &str,
+        id: &str,
+        auth: RouteReadAuth<'_>,
+    ) -> Result<RemoveCopyOutcome> {
+        self.with(|c| {
+            let mut tx = c.transaction()?;
+            let out = Self::remove_synced_copy_tx(&mut tx, hub, id, auth)?;
             tx.commit()?;
-            Ok(Some(lids))
+            Ok(out)
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn remove_synced_copy(&self, hub: &str, id: &str) -> Result<Option<Vec<String>>> {
+        self.with(|c| {
+            let mut tx = c.transaction()?;
+            let uuid = local_uuid(&tx, hub)?;
+            let auth = match uuid.as_deref() {
+                Some(u) => RouteReadAuth::Authorized { uuid: u },
+                None => RouteReadAuth::Unauthorized,
+            };
+            let out = Self::remove_synced_copy_tx(&mut tx, hub, id, auth)?;
+            tx.commit()?;
+            Ok(match out {
+                RemoveCopyOutcome::Removed {
+                    local_attachment_ids,
+                    ..
+                } => Some(local_attachment_ids),
+                _ => None,
+            })
         })
     }
 
@@ -571,36 +948,69 @@ impl Store {
         })
     }
 
+    pub(crate) fn owed_route_reads_tx(
+        c: &Connection,
+        hub: &str,
+        private: bool,
+        auth: RouteReadAuth<'_>,
+    ) -> Sql<Vec<(String, &'static str, String)>> {
+        let RouteReadAuth::Authorized { uuid } = auth else {
+            return Ok(vec![]);
+        };
+        if local_uuid(c, hub)?.as_deref() != Some(uuid) || !trust::enrolled(c, hub, uuid)? {
+            return Ok(vec![]);
+        }
+        let mut st = c.prepare(
+            "SELECT c.id,r.read_kind,r.read_time FROM route_copies c
+            JOIN routed_mail r USING(id) JOIN message_hubs h USING(id,hub)
+            JOIN meta u ON u.key='hub.hub_id.'||c.hub AND u.value=c.uuid
+            WHERE c.hub=?1 AND c.uuid=?2 AND c.read_sent=0 AND c.public_read IS NULL AND c.private_seen IS NULL
+            AND (r.read_kind='read' OR (?3 AND r.read_kind='seen')) ORDER BY c.id LIMIT 64",
+        )?;
+        let rows = st.query_map(params![hub, uuid, private], |r| {
+            Ok((
+                r.get(0)?,
+                if r.get::<_, String>(1)? == "seen" {
+                    "seen"
+                } else {
+                    "read"
+                },
+                r.get(2)?,
+            ))
+        })?;
+        rows.collect()
+    }
+
+    #[cfg(test)]
     pub(crate) fn owed_route_reads(
         &self,
         hub: &str,
         private: bool,
     ) -> Result<Vec<(String, &'static str, String)>> {
         self.with(|c| {
-            let Some(uuid) = local_uuid(c,hub)? else { return Ok(vec![]) };
-            if !trust::continuous(c,hub,&uuid)? { return Ok(vec![]) }
-            let mut st = c.prepare(
-                "SELECT c.id,r.read_kind,r.read_time FROM route_copies c
-                JOIN routed_mail r USING(id) JOIN message_hubs h USING(id,hub)
-                JOIN meta u ON u.key='hub.hub_id.'||c.hub AND u.value=c.uuid
-                WHERE c.hub=? AND c.read_sent=0 AND c.public_read IS NULL AND c.private_seen IS NULL
-                AND (r.read_kind='read' OR (? AND r.read_kind='seen')) ORDER BY c.id LIMIT 64",
-            )?;
-            let rows = st.query_map(params![hub, private], |r| {
-                Ok((
-                    r.get(0)?,
-                    if r.get::<_, String>(1)? == "seen" {
-                        "seen"
-                    } else {
-                        "read"
-                    },
-                    r.get(2)?,
-                ))
-            })?;
-            rows.collect()
+            let Some(uuid) = local_uuid(c, hub)? else {
+                return Ok(vec![]);
+            };
+            Self::owed_route_reads_tx(c, hub, private, RouteReadAuth::Authorized { uuid: &uuid })
         })
     }
 
+    pub(crate) fn finish_route_reads_tx(
+        tx: &Connection,
+        hub: &str,
+        uuid: &str,
+        items: &[(String, &str, String)],
+    ) -> Sql<()> {
+        for (id, _, _) in items {
+            tx.execute(
+                "UPDATE route_copies SET read_sent=1 WHERE id=? AND hub=? AND uuid=?",
+                params![id, hub, uuid],
+            )?;
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
     pub(crate) fn finish_route_reads(
         &self,
         hub: &str,
@@ -608,12 +1018,13 @@ impl Store {
     ) -> Result<()> {
         self.with(|c| {
             let tx = c.transaction()?;
-            for (id, _, _) in items {
-                tx.execute(
-                    "UPDATE route_copies SET read_sent=1 WHERE id=? AND hub=?",
-                    [id, hub],
-                )?;
+            let Some(uuid) = local_uuid(&tx, hub)? else {
+                return Ok(());
+            };
+            if !trust::enrolled(&tx, hub, &uuid)? {
+                return Ok(());
             }
+            Self::finish_route_reads_tx(&tx, hub, &uuid, items)?;
             tx.commit()
         })
     }

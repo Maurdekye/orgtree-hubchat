@@ -194,20 +194,12 @@ impl Store {
     ) -> Result<Option<RoutePage>> {
         self.with(|c| read(c, hub, uuid, me, device))
     }
-    /// Return true only when the next page should be requested immediately.
-    #[cfg(test)]
-    pub(crate) fn apply_route_page(&self, p: &RoutePage, page: &Value) -> Result<bool> {
-        self.apply_route_page_with_peers(p, page)
-            .map(|(more, _)| more)
-    }
 
-    /// Like `apply_route_page`, also returning distinct chat peers whose stored
-    /// route manifest changed so open Message Info panels refresh without alerting.
-    pub(crate) fn apply_route_page_with_peers(
-        &self,
+    pub(crate) fn apply_route_page_with_peers_tx(
+        tx: &mut rusqlite::Transaction<'_>,
         p: &RoutePage,
         page: &Value,
-    ) -> Result<(bool, Vec<String>)> {
+    ) -> Sql<(bool, Vec<String>)> {
         let (Some(cursor), Some(more), Some(reset), Some(changes)) = (
             page["cursor"].as_str(),
             page["more"].as_bool(),
@@ -224,56 +216,122 @@ impl Store {
         {
             return Ok((false, Vec::new()));
         }
-        self.with(|c| {
-            let tx = c.transaction()?;
-            if !p.current(&tx)? {
+        let sp = tx.savepoint()?;
+        if !p.current(&sp)? {
+            return Ok((false, Vec::new()));
+        }
+        let mut peers = std::collections::BTreeSet::new();
+        for change in changes {
+            let Some(id) = change["id"].as_str() else {
                 return Ok((false, Vec::new()));
+            };
+            let Some(changed_peer) = p.apply(&sp, id, &change["route_facts"])? else {
+                return Ok((false, Vec::new()));
+            };
+            if let Some(peer) = changed_peer {
+                peers.insert(peer);
             }
-            let mut peers = std::collections::BTreeSet::new();
-            for change in changes {
-                let Some(id) = change["id"].as_str() else {
-                    return Ok((false, Vec::new()));
-                };
-                let Some(changed_peer) = p.apply(&tx, id, &change["route_facts"])? else {
-                    return Ok((false, Vec::new()));
-                };
-                if let Some(peer) = changed_peer {
-                    peers.insert(peer);
-                }
-            }
-            if reset {
-                p.save(&tx, &p.cursor, Some(cursor), "")?
-            } else {
-                p.save(&tx, cursor, None, "")?
-            }
+        }
+        if reset {
+            p.save(&sp, &p.cursor, Some(cursor), "")?
+        } else {
+            p.save(&sp, cursor, None, "")?
+        }
+        sp.commit()?;
+        Ok((more || reset, peers.into_iter().collect()))
+    }
+
+    /// Return true only when the next page should be requested immediately.
+    #[cfg(test)]
+    pub(crate) fn apply_route_page(&self, p: &RoutePage, page: &Value) -> Result<bool> {
+        self.apply_route_page_with_peers(p, page)
+            .map(|(more, _)| more)
+    }
+
+    /// Like `apply_route_page`, also returning distinct chat peers whose stored
+    /// route manifest changed so open Message Info panels refresh without alerting.
+    #[cfg(test)]
+    pub(crate) fn apply_route_page_with_peers(
+        &self,
+        p: &RoutePage,
+        page: &Value,
+    ) -> Result<(bool, Vec<String>)> {
+        self.with(|c| {
+            let mut tx = c.transaction()?;
+            let out = Self::apply_route_page_with_peers_tx(&mut tx, p, page)?;
             tx.commit()?;
-            Ok((more || reset, peers.into_iter().collect()))
+            Ok(out)
         })
     }
 
-    /// Lease one late admission per ordinary page. A lost reply, stale
-    /// request or restart leaves the job eligible after the retry delay.
-    pub(crate) fn due_route_refresh(&self, p:&RoutePage, now:u64) -> Result<Option<String>> {
-        self.with(|c| {
-            let tx=c.transaction()?;
-            if p.resetting() || !p.current(&tx)? { return Ok(None) }
-            let id:Option<String> = tx.query_row(
+    pub(crate) fn due_route_refresh_tx(
+        tx: &mut rusqlite::Transaction<'_>,
+        p: &RoutePage,
+        now: u64,
+    ) -> Sql<Option<String>> {
+        if p.resetting() || !p.current(tx)? {
+            return Ok(None);
+        }
+        let id: Option<String> = tx
+            .query_row(
                 "SELECT id FROM route_copies c JOIN routed_mail r USING(id)
                  JOIN message_hubs h USING(id,hub)
                  WHERE c.hub=?1 AND c.uuid=?2 AND c.refresh_due<=?3 AND r.hidden=0
                  AND ((r.sender=?4 AND json_extract(c.fact,'$.from_owner')=?5)
                    OR (r.recipient=?4 AND json_extract(c.fact,'$.to_owner')=?5))
                  ORDER BY c.refresh_due,c.id LIMIT 1",
-                 params![p.hub,p.uuid,now,p.me,p.token], |r|r.get(0)).optional()?;
-            if let Some(id)=&id {
-                tx.execute("UPDATE route_copies SET refresh_due=? WHERE hub=? AND id=?",
-                    params![now.saturating_add(30_000),p.hub,id])?;
-            }
+                params![p.hub, p.uuid, now, p.me, p.token],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(id) = &id {
+            tx.execute(
+                "UPDATE route_copies SET refresh_due=? WHERE hub=? AND id=?",
+                params![now.saturating_add(30_000), p.hub, id],
+            )?;
+        }
+        Ok(id)
+    }
+
+    /// Lease one late admission per ordinary page. A lost reply, stale
+    /// request or restart leaves the job eligible after the retry delay.
+    #[cfg(test)]
+    pub(crate) fn due_route_refresh(&self, p: &RoutePage, now: u64) -> Result<Option<String>> {
+        self.with(|c| {
+            let mut tx = c.transaction()?;
+            let id = Self::due_route_refresh_tx(&mut tx, p, now)?;
             tx.commit()?;
             Ok(id)
         })
     }
 
+    pub(crate) fn finish_route_refresh_with_peer_tx(
+        tx: &mut rusqlite::Transaction<'_>,
+        p: &RoutePage,
+        id: &str,
+        now: u64,
+        m: &Value,
+    ) -> Sql<Option<String>> {
+        let sp = tx.savepoint()?;
+        if !p.current(&sp)? {
+            return Ok(None);
+        }
+        // Compare the lease as well as the holder. A replay that made
+        // the ID pending again must not lose its newer refresh.
+        let won = sp.execute(
+            "UPDATE route_copies SET refresh_due=NULL WHERE hub=? AND uuid=? AND id=? AND refresh_due=?",
+            params![p.hub, p.uuid, id, now.saturating_add(30_000)],
+        )?;
+        if won == 1 {
+            if let Some(changed_peer) = p.apply(&sp, id, m)? {
+                sp.commit()?;
+                return Ok(changed_peer);
+            }
+        }
+        Ok(None)
+    }
+
+    #[cfg(test)]
     pub(crate) fn finish_route_refresh_with_peer(
         &self,
         p: &RoutePage,
@@ -282,23 +340,10 @@ impl Store {
         m: &Value,
     ) -> Result<Option<String>> {
         self.with(|c| {
-            let tx = c.transaction()?;
-            if !p.current(&tx)? {
-                return Ok(None);
-            }
-            // Compare the lease as well as the holder. A replay that made
-            // the ID pending again must not lose its newer refresh.
-            let won = tx.execute(
-                "UPDATE route_copies SET refresh_due=NULL WHERE hub=? AND uuid=? AND id=? AND refresh_due=?",
-                params![p.hub, p.uuid, id, now.saturating_add(30_000)],
-            )?;
-            if won == 1 {
-                if let Some(changed_peer) = p.apply(&tx, id, m)? {
-                    tx.commit()?;
-                    return Ok(changed_peer);
-                }
-            }
-            Ok(None)
+            let mut tx = c.transaction()?;
+            let peer = Self::finish_route_refresh_with_peer_tx(&mut tx, p, id, now, m)?;
+            tx.commit()?;
+            Ok(peer)
         })
     }
 
@@ -322,6 +367,51 @@ impl Store {
             rows.collect()
         })
     }
+
+    pub(crate) fn finish_reset_id_with_peer_tx(
+        tx: &mut rusqlite::Transaction<'_>,
+        p: &RoutePage,
+        id: Option<&str>,
+        manifest: Option<&Value>,
+    ) -> Sql<(bool, Option<String>)> {
+        let Some(high) = p.high.as_deref() else {
+            return Ok((false, None));
+        };
+        let sp = tx.savepoint()?;
+        if !p.current(&sp)? {
+            return Ok((false, None));
+        }
+        let next: Option<String> = sp
+            .query_row(
+                "SELECT id FROM route_copies JOIN routed_mail USING(id)
+           WHERE hub=?1 AND uuid=?2 AND id>?3 AND hidden=0
+             AND ((sender=?4 AND json_extract(fact,'$.from_owner')=?5)
+               OR (recipient=?4 AND json_extract(fact,'$.to_owner')=?5))
+           ORDER BY id LIMIT 1",
+                params![p.hub, p.uuid, p.through, p.me, p.token],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if id != next.as_deref() {
+            return Ok((false, None));
+        }
+        let mut changed_peer = None;
+        if let Some(id) = id {
+            if let Some(m) = manifest {
+                let Some(peer) = p.apply(&sp, id, m)? else {
+                    return Ok((false, None));
+                };
+                changed_peer = peer;
+            }
+            p.save(&sp, &p.cursor, Some(high), id)?;
+        } else {
+            p.save(&sp, high, None, "")?
+        }
+        sp.commit()?;
+        Ok((true, changed_peer))
+    }
+
+    #[cfg(test)]
     pub(crate) fn finish_reset_id(
         &self,
         p: &RoutePage,
@@ -332,6 +422,7 @@ impl Store {
             .map(|(ok, _)| ok)
     }
 
+    #[cfg(test)]
     pub(crate) fn finish_reset_id_with_peer(
         &self,
         p: &RoutePage,
@@ -339,41 +430,10 @@ impl Store {
         manifest: Option<&Value>,
     ) -> Result<(bool, Option<String>)> {
         self.with(|c| {
-            let tx = c.transaction()?;
-            let Some(high) = p.high.as_deref() else {
-                return Ok((false, None));
-            };
-            if !p.current(&tx)? {
-                return Ok((false, None));
-            }
-            let next: Option<String> = tx
-                .query_row(
-                    "SELECT id FROM route_copies JOIN routed_mail USING(id)
-               WHERE hub=?1 AND uuid=?2 AND id>?3 AND hidden=0
-                 AND ((sender=?4 AND json_extract(fact,'$.from_owner')=?5)
-                   OR (recipient=?4 AND json_extract(fact,'$.to_owner')=?5))
-               ORDER BY id LIMIT 1",
-                    params![p.hub, p.uuid, p.through, p.me, p.token],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            if id != next.as_deref() {
-                return Ok((false, None));
-            }
-            let mut changed_peer = None;
-            if let Some(id) = id {
-                if let Some(m) = manifest {
-                    let Some(peer) = p.apply(&tx, id, m)? else {
-                        return Ok((false, None));
-                    };
-                    changed_peer = peer;
-                }
-                p.save(&tx, &p.cursor, Some(high), id)?;
-            } else {
-                p.save(&tx, high, None, "")?
-            }
+            let mut tx = c.transaction()?;
+            let out = Self::finish_reset_id_with_peer_tx(&mut tx, p, id, manifest)?;
             tx.commit()?;
-            Ok((true, changed_peer))
+            Ok(out)
         })
     }
 }

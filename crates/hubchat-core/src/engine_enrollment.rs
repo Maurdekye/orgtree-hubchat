@@ -16,6 +16,27 @@ pub(crate) const fn route_enrollment_conjunction(
     core_compiled && shell_opted_in
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ReadGrantFeatures {
+    pub(super) unread_membership: bool,
+    pub(super) private_read: bool,
+    pub(super) delete: bool,
+}
+
+#[derive(Clone)]
+pub(super) struct ReadGrant {
+    pub(super) grant_seq: u64,
+    pub(super) url: String,
+    pub(super) hub_id: String,
+    pub(super) account: String,
+    pub(super) device: String,
+    pub(super) binding: (u64, u64),
+    pub(super) stop: CancelFlag,
+    pub(super) secure: bool,
+    pub(super) member_token_id: Option<String>,
+    pub(super) features: ReadGrantFeatures,
+}
+
 #[derive(Serialize)]
 pub struct Verification {
     pub status: &'static str,
@@ -80,6 +101,308 @@ impl Engine {
         {
             false
         }
+    }
+
+    pub(super) fn clear_read_grant(&self, url: &str, grant_seq: u64) {
+        let mut hubs = self.hubs.lock().unwrap();
+        if let Some(rt) = hubs.get_mut(url) {
+            if rt
+                .read_grant
+                .as_ref()
+                .is_some_and(|g| g.grant_seq == grant_seq)
+            {
+                rt.read_grant = None;
+            }
+        }
+    }
+
+    pub(super) fn clear_read_grant_for_stop(&self, url: &str, stop: &CancelFlag) {
+        let mut hubs = self.hubs.lock().unwrap();
+        if let Some(rt) = hubs.get_mut(url).filter(|h| h.stop.same(stop)) {
+            rt.read_grant = None;
+        }
+    }
+
+    pub(super) fn clear_read_grants_for_uuid(&self, url: &str, uuid: Option<&str>) {
+        let mut hubs = self.hubs.lock().unwrap();
+        for (hub_url, rt) in hubs.iter_mut() {
+            if hub_url == url
+                || uuid.is_some_and(|u| {
+                    !u.is_empty()
+                        && (rt.status.hub_id.as_deref() == Some(u)
+                            || rt.read_grant.as_ref().is_some_and(|g| g.hub_id == u))
+                })
+            {
+                rt.read_grant = None;
+            }
+        }
+    }
+
+    pub(super) fn snapshot_read_grant(&self, url: &str) -> Option<ReadGrant> {
+        self.hubs
+            .lock()
+            .unwrap()
+            .get(url)
+            .and_then(|rt| rt.read_grant.clone())
+    }
+
+    pub(super) async fn probe_strict_health(
+        &self,
+        client: &HubClient,
+    ) -> Result<crate::hub::Health> {
+        #[cfg(test)]
+        if self.allow_open_comparison_fixture {
+            return client.comparison_health_open_fixture_for_test().await;
+        }
+        client.comparison_health().await
+    }
+
+    /// Verify all runtime/credential/connection invariants of `grant` under
+    /// `self.hubs` (canonical lock order — NEVER acquires `self.enrollment`).
+    fn read_grant_guard_locked<'a>(
+        &self,
+        grant: &ReadGrant,
+        hubs: &'a HashMap<String, HubRuntime>,
+    ) -> Option<(&'a HubRuntime, crate::hub::ComparisonGuard<'a>)> {
+        if !self.route_enrollment_eligible()
+            || self.stopped.load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return None;
+        }
+        let rt = hubs.get(&grant.url)?;
+        if !rt.stop.same(&grant.stop)
+            || rt.stop.is_cancelled()
+            || rt.status.state != HubState::Connected
+            || (!rt.status.secure && !self.allow_open_comparison())
+            || rt.status.secure != grant.secure
+            || rt.status.hub_id.as_deref() != Some(grant.hub_id.as_str())
+            || !rt
+                .status
+                .features
+                .iter()
+                .any(|f| f == RETAINED_COPY_READS_V1)
+            || rt.read_grant.as_ref().map(|g| g.grant_seq) != Some(grant.grant_seq)
+            || self.me.address() != grant.account
+            || self.device().0 != grant.device
+        {
+            return None;
+        }
+        let guard = self.comparison_guard(&grant.url, rt).ok()?;
+        if guard.stamp() != grant.binding {
+            return None;
+        }
+        Some((rt, guard))
+    }
+
+    /// Read-only runtime + DB-backed freshness check for `grant`.
+    /// Canonical lock order: `hubs -> (device dropped) -> (tokens dropped) ->
+    /// access_token -> carrier.connection -> rt.stop.while_active -> Store.con`.
+    /// Never acquires `self.enrollment` and never awaits or emits events.
+    pub(super) fn grant_still_valid(&self, grant: &ReadGrant) -> Result<bool> {
+        let hubs = self.hubs.lock().unwrap();
+        let Some((rt, _guard)) = self.read_grant_guard_locked(grant, &hubs) else {
+            return Ok(false);
+        };
+        match rt.stop.while_active(|| {
+            self.store
+                .read_grant_db_valid(&grant.url, &grant.hub_id, &grant.account)
+        }) {
+            Some(res) => res,
+            None => Ok(false),
+        }
+    }
+
+    /// Execute one SQLite write transaction iff `grant` is still valid across
+    /// runtime, credential, connection, stop-flag, and SQLite pin invariants.
+    /// Never acquires `self.enrollment` and never awaits or emits events.
+    pub(super) fn commit_authorized_read<T>(
+        &self,
+        grant: &ReadGrant,
+        f: impl FnOnce(&mut rusqlite::Transaction<'_>) -> rusqlite::Result<T>,
+    ) -> Result<Option<T>> {
+        let hubs = self.hubs.lock().unwrap();
+        let Some((rt, _guard)) = self.read_grant_guard_locked(grant, &hubs) else {
+            return Ok(None);
+        };
+        match rt.stop.while_active(|| {
+            self.store
+                .commit_authorized_tx(&grant.url, &grant.hub_id, &grant.account, f)
+        }) {
+            Some(res) => res,
+            None => Ok(None),
+        }
+    }
+
+    /// Observe `/healthz` route signing keys unconditionally (passive
+    /// anti-downgrade latch + existing-pin suspension), then mint a fresh
+    /// per-hub `ReadGrant` via one bounded strict `/healthz` probe only when
+    /// eligible, verified, and R1-capable. Fails closed to `Ok(None)` without
+    /// disrupting ordinary sync.
+    pub(super) async fn try_mint_read_grant(
+        &self,
+        url: &str,
+        stop: &CancelFlag,
+        health: &crate::hub::Health,
+    ) -> Result<Option<ReadGrant>> {
+        let key_obs = self.store.observe_route_keys_status(url, health)?;
+        if !key_obs.verified {
+            self.clear_read_grants_for_uuid(
+                url,
+                key_obs
+                    .suspended_uuid
+                    .as_deref()
+                    .or(health.hub_id.as_deref()),
+            );
+        }
+        if key_obs.trust_changed {
+            self.host.event(Event::Hub { url: url.to_owned() });
+        }
+        if !self.route_enrollment_eligible()
+            || !key_obs.verified
+            || !health.supports(RETAINED_COPY_READS_V1)
+        {
+            return Ok(None);
+        }
+        let Some(health_hub_id) = health.hub_id.as_deref().filter(|s| !s.is_empty()) else {
+            return Ok(None);
+        };
+        let pre = {
+            let hubs = self.hubs.lock().unwrap();
+            let Some(rt) = hubs.get(url) else {
+                return Ok(None);
+            };
+            if !self.route_enrollment_eligible()
+                || self.stopped.load(std::sync::atomic::Ordering::Relaxed)
+                || !rt.stop.same(stop)
+                || stop.is_cancelled()
+                || rt.status.state != HubState::Connected
+                || (!rt.status.secure && !self.allow_open_comparison())
+                || rt.status.hub_id.as_deref() != Some(health_hub_id)
+                || !rt
+                    .status
+                    .features
+                    .iter()
+                    .any(|f| f == RETAINED_COPY_READS_V1)
+            {
+                return Ok(None);
+            }
+            let account = self.me.address();
+            let device = self.device().0;
+            if device.is_empty() {
+                return Ok(None);
+            }
+            let Ok(guard) = self.comparison_guard(url, rt) else {
+                return Ok(None);
+            };
+            let binding = guard.stamp();
+            let db_ok = rt
+                .stop
+                .while_active(|| self.store.read_grant_db_valid(url, health_hub_id, &account))
+                .transpose()?
+                .unwrap_or(false);
+            if !db_ok {
+                return Ok(None);
+            }
+            (rt.client.clone(), rt.status.secure, account, device, binding)
+        };
+        let (client, pre_secure, account, device, pre_binding) = pre;
+        let Ok(strict_health) = stop.run(self.probe_strict_health(&client)).await else {
+            return Ok(None);
+        };
+        if (!self.allow_open_comparison() && !strict_health.secure)
+            || strict_health.secure != pre_secure
+            || strict_health.hub_id.as_deref() != Some(health_hub_id)
+            || !strict_health.supports(RETAINED_COPY_READS_V1)
+        {
+            return Ok(None);
+        }
+        let (grant, trust_changed) = {
+            let mut hubs = self.hubs.lock().unwrap();
+            let db_check = {
+                let Some(rt) = hubs.get(url) else {
+                    return Ok(None);
+                };
+                if !self.route_enrollment_eligible()
+                    || self.stopped.load(std::sync::atomic::Ordering::Relaxed)
+                    || !rt.stop.same(stop)
+                    || stop.is_cancelled()
+                    || rt.status.state != HubState::Connected
+                    || (!rt.status.secure && !self.allow_open_comparison())
+                    || rt.status.secure != strict_health.secure
+                    || rt.status.hub_id.as_deref() != Some(health_hub_id)
+                    || !rt
+                        .status
+                        .features
+                        .iter()
+                        .any(|f| f == RETAINED_COPY_READS_V1)
+                    || self.me.address() != account
+                    || self.device().0 != device
+                {
+                    return Ok(None);
+                }
+                let Ok(guard) = self.comparison_guard(url, rt) else {
+                    return Ok(None);
+                };
+                if guard.stamp() != pre_binding {
+                    return Ok(None);
+                }
+                rt.stop.while_active(|| {
+                    self.store.observe_and_verify_read_grant(
+                        url,
+                        health_hub_id,
+                        &account,
+                        &strict_health,
+                    )
+                })
+            };
+            let Some(db_res) = db_check else {
+                return Ok(None);
+            };
+            let (obs2, db_valid) = db_res?;
+            if !db_valid {
+                let target_uuid = obs2.suspended_uuid.as_deref().or(Some(health_hub_id));
+                for (hub_url, hrt) in hubs.iter_mut() {
+                    if hub_url == url
+                        || target_uuid.is_some_and(|u| {
+                            !u.is_empty()
+                                && (hrt.status.hub_id.as_deref() == Some(u)
+                                    || hrt.read_grant.as_ref().is_some_and(|g| g.hub_id == u))
+                        })
+                    {
+                        hrt.read_grant = None;
+                    }
+                }
+                (None, obs2.trust_changed)
+            } else {
+                let grant_seq = self
+                    .next_read_grant_seq
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let grant = ReadGrant {
+                    grant_seq,
+                    url: url.to_owned(),
+                    hub_id: health_hub_id.to_owned(),
+                    account,
+                    device,
+                    binding: pre_binding,
+                    stop: stop.clone(),
+                    secure: strict_health.secure,
+                    member_token_id: strict_health.token.as_ref().and_then(|t| t.id.clone()),
+                    features: ReadGrantFeatures {
+                        unread_membership: strict_health.supports("unread_membership_v1"),
+                        private_read: strict_health.supports(crate::hub_v2::PRIVATE_READ),
+                        delete: strict_health.supports("delete"),
+                    },
+                };
+                if let Some(rt) = hubs.get_mut(url) {
+                    rt.read_grant = Some(grant.clone());
+                }
+                (Some(grant), obs2.trust_changed)
+            }
+        };
+        if trust_changed {
+            self.host.event(Event::Hub { url: url.to_owned() });
+        }
+        Ok(grant)
     }
 
     pub(super) fn invalidate_comparison(&self, url: &str) {
@@ -277,15 +600,7 @@ impl Engine {
             return Err(Error::Cancelled);
         }
         let (p, client) = self.claim_comparison(token, choice.as_ref())?;
-        #[cfg(test)]
-        let h = if self.allow_open_comparison_fixture {
-            client.comparison_health_open_fixture_for_test().await
-        } else {
-            client.comparison_health().await
-        }
-        .map_err(|_| stale())?;
-        #[cfg(not(test))]
-        let h = client.comparison_health().await.map_err(|_| stale())?;
+        let h = self.probe_strict_health(&client).await.map_err(|_| stale())?;
         if (!self.allow_open_comparison() && !h.secure)
             || h.secure != p.secure
             || !h.supports(RETAINED_COPY_READS_V1)

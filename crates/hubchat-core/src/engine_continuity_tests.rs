@@ -5,28 +5,50 @@ use crate::store::store_routes_tests::{held_manifest, manifest::signed};
 async fn routes_delete_reprobes_same_instance_signing_key() {
     let hub = FakeHub::start().await;
     let url = &hub.url;
-    let (e, _, s) = make_route_engine(url);
+    let (e, _, s) = make_route_engine_open_fixture(url);
     let me = e.me().address();
     let (mut m, pk) = signed(A);
     m["to"] = json!(me);
-    s.set_hub_feeds(url, Some(A_ID), false, None).unwrap();
+    let features = ["delete", "route_facts_v1", RETAINED_COPY_READS_V1];
+    let (client, stop, health) = attach_open_route_hub(&e, &hub, A_ID, &pk, &features);
     roster(&s, url, &me);
-    assert!(s.pin_route_key(url, A_ID, "1", &pk).unwrap());
     assert!(s
-        .upsert_synced_at(url, &me, &serde_json::from_value(m).unwrap(), 0)
+        .upsert_synced_authorized_for_test(url, &me, &serde_json::from_value(m).unwrap(), 0, false)
         .unwrap());
     s.forget_message("m1", &[], "later").unwrap();
-    let client = HubClient::new(HubAddress::parse(url).unwrap());
+    let mut grant = e
+        .try_mint_read_grant(url, &stop, &health)
+        .await
+        .unwrap()
+        .unwrap();
     for (i, key) in [signed(B).1, pk.clone(), pk.clone()]
         .into_iter()
         .enumerate()
     {
+        let k = json!({"version":"1","public_key":key});
+        let h_json = json!({
+            "ok": true,
+            "name": "fake",
+            "secure": false,
+            "features": features,
+            "hub_id": A_ID,
+            "route_keys": [k],
+            "route_key": k
+        });
+        hub.cancel_status
+            .lock()
+            .unwrap()
+            .insert("/healthz".into(), (200, h_json.to_string()));
         if i == 2 {
             assert!(s.pin_route_key(url, A_ID, "1", &pk).unwrap());
+            let h_parsed: crate::hub::Health = serde_json::from_value(h_json).unwrap();
+            grant = e
+                .try_mint_read_grant(url, &stop, &h_parsed)
+                .await
+                .unwrap()
+                .unwrap();
         }
-        let k = json!({"version":"1","public_key":key});
-        hub.cancel_status.lock().unwrap().insert("/healthz".into(),(200,json!({"ok":true,"name":"fake","features":["delete","route_facts_v1"],"hub_id":A_ID,"route_keys":[k],"route_key":k}).to_string()));
-        e.send_queued_deletes(&client, url, &["delete".into()], u64::MAX)
+        e.send_queued_deletes(&client, url, &["delete".into()], u64::MAX, Some(&grant))
             .await
             .unwrap();
         assert_eq!(
@@ -53,7 +75,6 @@ fn roster(s: &Store, url: &str, me: &str) {
 async fn recover(reset: bool) {
     let hub = FakeHub::start().await;
     let url = &hub.url;
-    let client = HubClient::new(HubAddress::parse(url).unwrap());
     let identity = Identity::generate("pending").unwrap();
     let me = identity.address();
     let tmp = tempfile::tempdir().unwrap();
@@ -110,20 +131,25 @@ async fn recover(reset: bool) {
         assert!(s.message("m1").unwrap().is_none());
     }
     let s = Arc::new(Store::open(&db).unwrap());
-    let e = Engine::new_with_route_enrollment_for_test(
+    let e = Engine::new_with_route_enrollment_open_fixture_for_test(
         s.clone(),
         identity,
         Profile::default(),
         events.clone(),
         true,
     );
+    let (client, stop, health) =
+        attach_open_route_hub(&e, &hub, A_ID, &pk, &["sync", RETAINED_COPY_READS_V1]);
+    let grant = e
+        .try_mint_read_grant(url, &stop, &health)
+        .await
+        .unwrap()
+        .unwrap();
     let pending = s.due_copies(url, 0, true).unwrap().pop().unwrap();
     hub.sync_batches.lock().unwrap().push_back(body);
-    e.fetch_route_body(url, client.clone(), CancelFlag::default(), pending)
+    e.fetch_route_body(url, client.clone(), stop.clone(), grant, pending)
         .await;
     assert_eq!(s.owed_deliveries(url).unwrap().len(), 1);
-    let key = json!({"version":"1","public_key":pk});
-    let health=serde_json::from_value(json!({"ok":true,"name":"fake","hub_id":A_ID,"features":["sync",RETAINED_COPY_READS_V1],"route_key":key,"route_keys":[key]})).unwrap();
     hub.sync_batches.lock().unwrap().extend([
         json!({"route_facts":sealed}).to_string(),
         json!({"name":"fake","cursor":"2-0-0000000000000000","changes":[]}).to_string(),
@@ -131,13 +157,7 @@ async fn recover(reset: bool) {
     ]);
     let _ = tokio::time::timeout(
         Duration::from_secs(5),
-        e.sync_session(
-            &client,
-            url,
-            &CancelFlag::default(),
-            &Profile::default(),
-            &health,
-        ),
+        e.sync_session(&client, url, &stop, &Profile::default(), &health),
     )
     .await
     .unwrap();

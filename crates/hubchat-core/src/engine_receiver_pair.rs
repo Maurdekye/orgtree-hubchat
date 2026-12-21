@@ -294,10 +294,18 @@ impl Holder {
 
     async fn list(&self, e: &Engine, peer: &str) {
         assert!(e.has_threads(self.url()));
-        e.take_chat_list(&self.client, self.url())
+        let grant = e
+            .try_mint_read_grant(self.url(), &self.stop, &self.health)
+            .await
+            .ok()
+            .flatten();
+        e.take_chat_list(&self.client, self.url(), grant.as_ref())
             .await
             .ok()
             .expect("take list");
+        if let Some(g) = grant {
+            e.clear_read_grant(self.url(), g.grant_seq);
+        }
         let mark = e
             .store
             .history_mark(self.url(), peer)
@@ -457,7 +465,13 @@ async fn run(metadata: bool) {
         blurb: String::new(),
     };
     let events = Arc::new(Events(Mutex::new(Vec::new())));
-    let e = Engine::new(store.clone(), id, profile, events.clone());
+    let e = Engine::new_with_route_enrollment_open_fixture_for_test(
+        store.clone(),
+        id,
+        profile,
+        events.clone(),
+        true,
+    );
     e.set_device("pair", "fixture");
     e.set_read_receipts(true);
     let holders = [bootstrap(&e, a, peer).await, bootstrap(&e, b, peer).await];
@@ -503,7 +517,17 @@ async fn run(metadata: bool) {
             )
             .unwrap();
         assert_eq!(staged, 0);
-        e.refresh_membership(&h.client, h.url(), "pair").await;
+        let grant = e
+            .try_mint_read_grant(h.url(), &h.stop, &h.health)
+            .await
+            .ok()
+            .flatten();
+        e.refresh_membership(&h.client, h.url(), grant.as_ref())
+            .await
+            .unwrap();
+        if let Some(g) = grant {
+            e.clear_read_grant(h.url(), g.grant_seq);
+        }
         if !h.published(&db, peer) {
             // Only the server's observed reset of the real request permits
             // another barrier. Retake the list to clear the failed scan's due time.
@@ -517,7 +541,17 @@ async fn run(metadata: bool) {
             );
             *echo = next;
             h.list(&e, peer).await;
-            e.refresh_membership(&h.client, h.url(), "pair").await;
+            let grant = e
+                .try_mint_read_grant(h.url(), &h.stop, &h.health)
+                .await
+                .ok()
+                .flatten();
+            e.refresh_membership(&h.client, h.url(), grant.as_ref())
+                .await
+                .unwrap();
+            if let Some(g) = grant {
+                e.clear_read_grant(h.url(), g.grant_seq);
+            }
         }
         h.check_snapshot(&db, &e, peer, echo);
     }

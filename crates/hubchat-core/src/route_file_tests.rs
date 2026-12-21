@@ -91,7 +91,8 @@ fn prepare(s: &Store, me: &str) {
 
 fn admit_copy(s: &Store, me: &str, hub: &str, v: Value) {
     let m = serde_json::from_value(v).unwrap();
-    s.upsert_synced(hub, me, &m).unwrap();
+    s.upsert_synced_authorized_for_test(hub, me, &m, 0, false)
+        .unwrap();
     assert!(s.message_hubs(ID).unwrap().contains(&hub.to_owned()));
 }
 
@@ -178,7 +179,22 @@ fn routes_files_replay_refreshes_stale_handles_only_from_verified_full_copy() {
     setup(&s);
     s.set_meta("identity.address", ME).unwrap();
     let m = message(A, false);
-    admit_copy(&s, ME, A, m.clone()); // unpinned custody has no file authority
+    // Unpinned hub defers into route_pending and cannot obtain custody.
+    assert!(!s
+        .upsert_synced(A, ME, &serde_json::from_value(m.clone()).unwrap())
+        .unwrap());
+    assert!(s.message(ID).unwrap().is_none());
+    // Simulate a pre-existing unproved custody row before enrollment.
+    s.with(|c| c.execute("DELETE FROM route_pending", []))
+        .unwrap();
+    enroll(&s, A);
+    admit_copy(&s, ME, A, m.clone());
+    s.with(|c| {
+        c.execute_batch(
+            "DELETE FROM route_file_proofs; DELETE FROM route_endpoints; DELETE FROM route_trust; DELETE FROM route_keys;",
+        )
+    })
+    .unwrap();
     let local = &ids(&s)[0];
     unavailable(&s, A, local);
     enroll(&s, A);
@@ -186,7 +202,7 @@ fn routes_files_replay_refreshes_stale_handles_only_from_verified_full_copy() {
     let mut preview = m.clone();
     preview["body_bytes"] = json!(18);
     preview["body"] = json!("full");
-    s.upsert_synced(A, ME, &serde_json::from_value(preview).unwrap())
+    s.upsert_synced_authorized_for_test(A, ME, &serde_json::from_value(preview).unwrap(), 0, false)
         .unwrap();
     unavailable(&s, A, local);
     admit_copy(&s, ME, A, m.clone());
@@ -206,7 +222,7 @@ fn routes_files_replay_refreshes_stale_handles_only_from_verified_full_copy() {
     unavailable(&s, A, local);
     let mut wrong = changed.clone();
     wrong["attachments"].as_array_mut().unwrap().swap(0, 1);
-    s.upsert_synced(A, ME, &serde_json::from_value(wrong).unwrap())
+    s.upsert_synced_authorized_for_test(A, ME, &serde_json::from_value(wrong).unwrap(), 0, false)
         .unwrap();
     unavailable(&s, A, local);
     admit_copy(&s, ME, A, changed.clone());
@@ -227,20 +243,40 @@ fn routes_files_withdraw_forget_and_remove_release_only_one_holder() {
             admit_copy(&s, ME, hub, message(hub, false))
         }
         let local = &ids(&s)[0];
-        match remove {
-            0 => {
-                s.remove_synced_copy(A, ID).unwrap();
+        if remove == 2 {
+            // Option B: forget_hub_messages forgets ordinary messages on A
+            // while preserving previously admitted routed_mail custody and proofs.
+            let ord: SyncedMessage = serde_json::from_value(json!({
+                "id": "ord-a",
+                "from": THEM,
+                "to": ME,
+                "body": "ordinary",
+                "sent_at": "2026-12-20T00:00:01Z",
+                "received_at": "2026-12-20T00:00:01Z"
+            }))
+            .unwrap();
+            assert!(s.upsert_synced(A, ME, &ord).unwrap());
+            s.forget_hub_messages(A).unwrap();
+            assert!(s.message("ord-a").unwrap().is_none());
+            assert_eq!(count(&s), 2);
+            assert_eq!(bound(&s, ME, A, local).handle, "1".repeat(32));
+            assert_eq!(bound(&s, ME, B, local).handle, "3".repeat(32));
+        } else {
+            match remove {
+                0 => {
+                    s.remove_synced_copy(A, ID).unwrap();
+                }
+                _ => {
+                    s.remove_hub(A).unwrap();
+                }
             }
-            1 => {
-                s.remove_hub(A).unwrap();
-            }
-            _ => s.forget_hub_messages(A).unwrap(),
+            unavailable(&s, A, local);
+            assert_eq!(count(&s), 1);
+            assert_eq!(bound(&s, ME, B, local).handle, "3".repeat(32));
         }
-        unavailable(&s, A, local);
-        assert_eq!(count(&s), 1);
-        assert_eq!(bound(&s, ME, B, local).handle, "3".repeat(32));
         s.forget_message(ID, &[], "now").unwrap();
         assert_eq!(count(&s), 0);
+        unavailable(&s, A, local);
         unavailable(&s, B, local);
         assert!(!admit(&s, B, message(B, false)));
         assert_eq!(count(&s), 0);
@@ -340,7 +376,7 @@ fn routes_files_rollback_legacy_and_query_error_are_distinct() {
     })
     .unwrap();
     let m: SyncedMessage = serde_json::from_value(message(A, false)).unwrap();
-    assert!(s.upsert_synced(A, ME, &m).is_err());
+    assert!(s.upsert_synced_authorized_for_test(A, ME, &m, 0, false).is_err());
     assert!(s.message(ID).unwrap().is_none() && s.route_evidence(ID).unwrap().is_empty());
     assert!(s.message_hubs(ID).unwrap().is_empty() && count(&s) == 0);
     let mut legacy = m;

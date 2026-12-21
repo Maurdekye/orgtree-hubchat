@@ -48,12 +48,49 @@ impl Engine {
     /// Sync told of a change to message `m`, from before this device's start
     /// on `url` and not held here: when it is theirs and read, one fewer
     /// unread in its chat (once). The chat's key when that changed.
-    pub(super) fn read_elsewhere(&self, url: &str, me: &str, m: &SyncedMessage) -> Result<Option<String>> {
+    pub(super) fn read_elsewhere(
+        &self,
+        url: &str,
+        me: &str,
+        m: &SyncedMessage,
+        grant: Option<&super::engine_enrollment::ReadGrant>,
+    ) -> Result<Option<String>> {
         if m.env.from == me || !m.read_by_reader() {
             return Ok(None);
         }
         let key = m.chat_key(me);
-        Ok(self.store.uncount_change(url, &key, &m.env.id, false, Some(m))?.then_some(key))
+        let protected =
+            crate::store::is_wire_protected(m) || self.store.is_any_route_table_id(&m.env.id)?;
+        if protected {
+            let Some(g) = grant else {
+                return Ok(None);
+            };
+            let changed = self
+                .commit_authorized_read(g, |tx| {
+                    crate::store::Store::uncount_change_tx(
+                        tx,
+                        url,
+                        &key,
+                        &m.env.id,
+                        false,
+                        Some(m),
+                        crate::store::RouteReadAuth::Authorized { uuid: &g.hub_id },
+                    )
+                })?
+                .unwrap_or(false);
+            return Ok(changed.then_some(key));
+        }
+        Ok(self
+            .store
+            .uncount_change_with_auth(
+                url,
+                &key,
+                &m.env.id,
+                false,
+                Some(m),
+                crate::store::RouteReadAuth::Unauthorized,
+            )?
+            .then_some(key))
     }
 
     /// Chat `peer` was read here while `unloaded` of it was unread on those
@@ -86,6 +123,11 @@ impl Engine {
                 let mut items = Vec::new();
                 for m in &page.messages {
                     if m.env.from == me || m.read_by_reader() || u.listed_id.as_deref() == Some(m.env.id.as_str()) {
+                        continue;
+                    }
+                    if crate::store::is_wire_protected(m)
+                        || self.store.is_any_route_table_id(&m.env.id).unwrap_or(true)
+                    {
                         continue;
                     }
                     // one that came since is held here and was told already

@@ -463,6 +463,7 @@ fn attach(e: &Engine, base: HubClient) -> HubClient {
         super::super::HubRuntime {
             client: client.clone(),
             stop,
+            read_grant: None,
             retry_now: Arc::new(tokio::sync::Notify::new()),
             kick: Arc::new(tokio::sync::Notify::new()),
             fill: Arc::new(tokio::sync::Notify::new()),

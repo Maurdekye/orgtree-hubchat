@@ -7,6 +7,8 @@ mod enrollment;
 mod enrollment_2a;
 #[path = "route_enrollment_f1_neg_tests.rs"]
 mod enrollment_f1_neg;
+#[path = "route_auth_2b_tests.rs"]
+mod auth_2b;
 #[path = "engine_membership_tests.rs"]
 mod membership;
 use crate::store::store_routes_tests::{copy, A, A_ID, B, B_ID, THEM};
@@ -46,11 +48,55 @@ pub(super) fn make_route_engine_open_fixture(
     (e, events, store)
 }
 
+pub(super) fn attach_open_route_hub(
+    e: &Arc<Engine>,
+    hub: &FakeHub,
+    uuid: &str,
+    pk: &str,
+    features: &[&str],
+) -> (HubClient, CancelFlag, crate::hub::Health) {
+    let url = &hub.url;
+    let _ = e.store.add_hub(url, "fake");
+    e.store.set_hub_feeds(url, Some(uuid), false, None).unwrap();
+    let _ = e.store.pin_route_key(url, uuid, "1", pk).unwrap();
+    let k = json!({"version": "1", "public_key": pk});
+    let health_json = json!({
+        "ok": true,
+        "name": "fake",
+        "hub_id": uuid,
+        "secure": false,
+        "route_key": k,
+        "route_keys": [k],
+        "features": features,
+    });
+    hub.cancel_status
+        .lock()
+        .unwrap()
+        .insert("/healthz".into(), (200, health_json.to_string()));
+    attach_hub(e, url, "fake", HubState::Connected, features);
+    let (client, stop) = {
+        let mut hubs = e.hubs.lock().unwrap();
+        let rt = hubs.get_mut(url).unwrap();
+        rt.status.hub_id = Some(uuid.into());
+        rt.client = rt.client.clone().bind_stop(rt.stop.clone());
+        (rt.client.clone(), rt.stop.clone())
+    };
+    let health = serde_json::from_value(health_json).unwrap();
+    (client, stop, health)
+}
+
 async fn page(e: &Arc<Engine>, hub: &FakeHub, template: &str, uuid: &str) {
     let url = &hub.url;
     let me = e.me().address();
-    e.store.add_hub(url, "t").unwrap();
-    e.store.set_hub_feeds(url, Some(uuid), false, None).unwrap();
+    let pk = crate::store::store_routes_tests::manifest::signed(template).1;
+    let features = [
+        "sync",
+        "message_copies_v1",
+        "device_routes_v1",
+        "route_facts_v1",
+        RETAINED_COPY_READS_V1,
+    ];
+    let (client, stop, health) = attach_open_route_hub(e, hub, uuid, &pk, &features);
     e.store
         .set_meta(&cursor_key(url), "1-0-0000000000000000")
         .unwrap();
@@ -67,19 +113,9 @@ async fn page(e: &Arc<Engine>, hub: &FakeHub, template: &str, uuid: &str) {
         .lock()
         .unwrap()
         .extend([batch.to_string(), "null".into()]);
-    let client = HubClient::new(HubAddress::parse(url).unwrap());
-    let health = serde_json::from_value(json!({"ok":true,"name":"fake","hub_id":uuid,
-        "features":["sync","message_copies_v1","device_routes_v1","route_facts_v1"]}))
-    .unwrap();
     let _ = tokio::time::timeout(
         Duration::from_secs(5),
-        e.sync_session(
-            &client,
-            url,
-            &CancelFlag::default(),
-            &Profile::default(),
-            &health,
-        ),
+        e.sync_session(&client, url, &stop, &Profile::default(), &health),
     )
     .await
     .unwrap();
@@ -91,7 +127,7 @@ async fn page(e: &Arc<Engine>, hub: &FakeHub, template: &str, uuid: &str) {
     assert_eq!(requests.len(), 2);
     for (_, body) in requests {
         let body: Value = serde_json::from_str(&body).unwrap();
-        for key in ["receiver_dedup_v1", "routes", "push_dedup", "route_updates"] {
+        for key in ["receiver_dedup_v1", "routes", "push_dedup"] {
             assert!(body.get(key).is_none());
         }
     }
@@ -108,7 +144,7 @@ async fn routes_two_live_syncs_one_notice_two_receipts() {
         let a = FakeHub::start().await;
         let b = FakeHub::start().await;
         assert_ne!(a.url, b.url);
-        let (e, events, s) = make_route_engine(&a.url);
+        let (e, events, s) = make_route_engine_open_fixture(&a.url);
         let first = page(&e, &a, A, A_ID);
         let second = page(&e, &b, B, B_ID);
         match order {
@@ -144,7 +180,7 @@ async fn routes_two_live_syncs_one_notice_two_receipts() {
 async fn routes_poll_collision_ack_only_and_replacement_holds_delete() {
     let a = FakeHub::start().await;
     let b = FakeHub::start().await;
-    let (e, events, s) = make_route_engine(&a.url);
+    let (e, events, s) = make_route_engine_open_fixture(&a.url);
     page(&e, &a, A, A_ID).await;
     s.add_hub(&b.url, "t").unwrap();
     let client = HubClient::new(HubAddress::parse(&b.url).unwrap());
@@ -193,13 +229,13 @@ async fn routes_poll_collision_ack_only_and_replacement_holds_delete() {
         Some(A_ID)
     );
     // A fresh health response without identity holds the obligation.
-    e.send_queued_deletes(&client, &a.url, &["delete".into()], u64::MAX)
+    e.send_queued_deletes(&client, &a.url, &["delete".into()], u64::MAX, None)
         .await
         .unwrap();
     s.set_hub_feeds(&a.url, Some(B_ID), false, None).unwrap();
     s.queue_deletes(&a.url, &["legacy".into()], "later")
         .unwrap();
-    e.send_queued_deletes(&client, &a.url, &["delete".into()], u64::MAX)
+    e.send_queued_deletes(&client, &a.url, &["delete".into()], u64::MAX, None)
         .await
         .unwrap();
     assert_eq!(s.pending_deletes(&a.url).unwrap(), ["m1"]);
@@ -211,9 +247,11 @@ async fn routes_poll_collision_ack_only_and_replacement_holds_delete() {
 async fn routes_late_roster_replays_once_after_cursor_advance() {
     let a = FakeHub::start().await;
     let url = &a.url;
-    let (e, events, s) = make_route_engine(url);
+    let (e, events, s) = make_route_engine_open_fixture(url);
     let me = e.me().address();
-    s.set_hub_feeds(url, Some(A_ID), false, None).unwrap();
+    let pk = crate::store::store_routes_tests::manifest::signed(A).1;
+    let (client, stop, health) =
+        attach_open_route_hub(&e, &a, A_ID, &pk, &["sync", RETAINED_COPY_READS_V1]);
     s.set_meta(&cursor_key(url), "1-0-0000000000000000")
         .unwrap();
     let mut m = copy(A);
@@ -222,23 +260,13 @@ async fn routes_late_roster_replays_once_after_cursor_advance() {
         "roster":[{"slug":me,"kind":"person","picture_owner":"a".repeat(64)}],"more":false});
     let later = json!({"name":"fake","cursor":"3-0-0000000000000000","changes":[],
         "roster":[{"slug":THEM,"kind":"person","picture_owner":"b".repeat(64)}],"more":false});
-    let client = HubClient::new(HubAddress::parse(url).unwrap());
-    let health =
-        serde_json::from_value(json!({"ok":true,"name":"fake","hub_id":A_ID,"features":["sync"]}))
-            .unwrap();
     for (i, batch) in [first, later.clone(), later].iter().enumerate() {
         a.sync_batches
             .lock()
             .unwrap()
             .extend([batch.to_string(), "null".into()]);
         let _ = e
-            .sync_session(
-                &client,
-                url,
-                &CancelFlag::default(),
-                &Profile::default(),
-                &health,
-            )
+            .sync_session(&client, url, &stop, &Profile::default(), &health)
             .await;
         assert_eq!(
             s.meta(&cursor_key(url)).unwrap().as_deref(),
@@ -267,17 +295,23 @@ async fn routes_late_roster_replays_once_after_cursor_advance() {
 #[tokio::test]
 async fn routes_full_body_requires_exact_bytes_before_notice_and_ack() {
     let a = FakeHub::start().await;
-    let (e, events, s) = make_route_engine(&a.url);
+    let (e, events, s) = make_route_engine_open_fixture(&a.url);
     let me = e.me().address();
     let url = &a.url;
-    let client = HubClient::new(HubAddress::parse(url).unwrap());
+    let pk = crate::store::store_routes_tests::manifest::signed(A).1;
+    let (client, stop, health) =
+        attach_open_route_hub(&e, &a, A_ID, &pk, &["sync", RETAINED_COPY_READS_V1]);
+    let grant = e
+        .try_mint_read_grant(url, &stop, &health)
+        .await
+        .unwrap()
+        .unwrap();
     let mut m = copy(A);
     m["to"] = json!(me);
     let body = m["body"].as_str().unwrap().to_owned();
     m["body_bytes"] = json!(body.len());
     m["body"] = json!("Hello ");
     let m = serde_json::from_value(m).unwrap();
-    s.set_hub_feeds(url, Some(A_ID), false, None).unwrap();
     s.set_roster(
         url,
         &[(THEM, "b"), (&me, "a")].map(|(slug, c)| {
@@ -314,7 +348,7 @@ async fn routes_full_body_requires_exact_bytes_before_notice_and_ack() {
         assert_eq!(pending.token, original);
         assert!(s.body_candidate(url, &me, &pending).unwrap());
         a.sync_batches.lock().unwrap().push_back(response);
-        e.fetch_route_body(url, client.clone(), CancelFlag::default(), pending)
+        e.fetch_route_body(url, client.clone(), stop.clone(), grant.clone(), pending)
             .await;
         assert_eq!(
             events
@@ -362,12 +396,17 @@ async fn routes_sealed_link_collision_with_pending_id_is_ack_only() {
 
 #[tokio::test]
 async fn routes_worker_verifies_a_body_larger_than_the_preview() {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
     use orgtree_mailhub_routing::wire::{canonical, sha256};
+    use ring::signature::{Ed25519KeyPair, KeyPair};
     let hub = FakeHub::start().await;
     let url = &hub.url;
-    let (e, events, s) = make_route_engine(url);
+    let (e, events, s) = make_route_engine_open_fixture(url);
     let me = e.me().address();
-    s.set_hub_feeds(url, Some(A_ID), false, None).unwrap();
+    let pair = Ed25519KeyPair::from_seed_unchecked(&[11; 32]).unwrap();
+    let pk = URL_SAFE_NO_PAD.encode(pair.public_key().as_ref());
+    let (_, stop, health) =
+        attach_open_route_hub(&e, &hub, A_ID, &pk, &["sync", RETAINED_COPY_READS_V1]);
     s.set_roster(
         url,
         &[(THEM, "b"), (&me, "a")].map(|(slug, c)| {
@@ -378,7 +417,11 @@ async fn routes_worker_verifies_a_body_larger_than_the_preview() {
         }),
     )
     .unwrap();
-    attach_hub(&e, url, "test", HubState::Connected, &["sync"]);
+    let _grant = e
+        .try_mint_read_grant(url, &stop, &health)
+        .await
+        .unwrap()
+        .unwrap();
     let fixture: Value =
         serde_json::from_str(include_str!("../tests/routing-wire-v1.json")).unwrap();
     let mut input = fixture["input"].clone();
@@ -391,7 +434,23 @@ async fn routes_worker_verifies_a_body_larger_than_the_preview() {
     m["body"] = json!(preview);
     m["body_bytes"] = json!(body.len());
     m["content_digest"] = json!(digest);
-    m["route_facts"]["facts"][0]["content_digest"] = json!(digest);
+    {
+        let f = &mut m["route_facts"]["facts"][0];
+        f["content_digest"] = json!(digest);
+        let fact_input = json!([
+            "mailhub/fact/v1",
+            f["hub_id"],
+            f["name"],
+            f["id"],
+            f["from_owner"],
+            f["to_owner"],
+            f["content_digest"],
+            f["accepted_at"],
+            f["key_version"]
+        ]);
+        f["signature"] =
+            json!(URL_SAFE_NO_PAD.encode(pair.sign(&canonical(&fact_input).unwrap()).as_ref()));
+    }
     let delivery = crate::store::Delivery {
         at: "arrival",
         public_reads: false,
@@ -435,15 +494,21 @@ async fn routes_worker_verifies_a_body_larger_than_the_preview() {
 #[tokio::test]
 async fn routes_history_finishes_original_live_delivery_once() {
     let a = FakeHub::start().await;
-    let (e, events, s) = make_route_engine(&a.url);
+    let (e, events, s) = make_route_engine_open_fixture(&a.url);
     let me = e.me().address();
     let url = &a.url;
-    let client = HubClient::new(HubAddress::parse(url).unwrap());
+    let pk = crate::store::store_routes_tests::manifest::signed(A).1;
+    let (client, stop, health) =
+        attach_open_route_hub(&e, &a, A_ID, &pk, &["sync", RETAINED_COPY_READS_V1]);
+    let _grant = e
+        .try_mint_read_grant(url, &stop, &health)
+        .await
+        .unwrap()
+        .unwrap();
     let mut m = copy(A);
     m["to"] = json!(me);
     let mut incomplete = m.clone();
     incomplete["attachments"][0]["sha256"] = Value::Null;
-    s.set_hub_feeds(url, Some(A_ID), false, None).unwrap();
     s.set_roster(
         url,
         &[(THEM, "b"), (&me, "a")].map(|(slug, c)| {
@@ -519,13 +584,13 @@ async fn routes_history_finishes_original_live_delivery_once() {
 #[tokio::test]
 async fn routes_authenticated_reset_get_then_more_without_another_notice() {
     let hub = FakeHub::start().await;
-    let (e, events, s) = make_route_engine(&hub.url);
+    let (e, events, s) = make_route_engine_open_fixture(&hub.url);
     let url = &hub.url;
     let me = e.me().address();
     let (mut m, pk) = crate::store::store_routes_tests::manifest::signed(A);
     m["to"] = json!(me);
-    s.add_hub(url, "t").unwrap();
-    s.set_hub_feeds(url, Some(A_ID), false, None).unwrap();
+    let (client, stop, health) =
+        attach_open_route_hub(&e, &hub, A_ID, &pk, &["sync", RETAINED_COPY_READS_V1]);
     s.set_meta(&cursor_key(url), "1-0-0000000000000000")
         .unwrap();
     s.set_roster(
@@ -537,11 +602,6 @@ async fn routes_authenticated_reset_get_then_more_without_another_notice() {
             .unwrap()
         }),
     )
-    .unwrap();
-    assert!(s.pin_route_key(url, A_ID, "1", &pk).unwrap());
-    let key = json!({"version":"1","public_key":pk});
-    let health = serde_json::from_value(json!({"ok":true,"name":"fake","hub_id":A_ID,
-        "features":["sync",RETAINED_COPY_READS_V1],"route_key":key,"route_keys":[key]}))
     .unwrap();
     let first = json!({"name":"fake","cursor":"2-0-0000000000000000",
         "changes":[{"type":"message","message":m}],
@@ -556,16 +616,9 @@ async fn routes_authenticated_reset_get_then_more_without_another_notice() {
         next.to_string(),
         "null".into(),
     ]);
-    let client = HubClient::new(HubAddress::parse(url).unwrap());
     let _ = tokio::time::timeout(
         Duration::from_secs(5),
-        e.sync_session(
-            &client,
-            url,
-            &CancelFlag::default(),
-            &Profile::default(),
-            &health,
-        ),
+        e.sync_session(&client, url, &stop, &Profile::default(), &health),
     )
     .await
     .unwrap();
@@ -596,18 +649,11 @@ async fn routes_authenticated_reset_get_then_more_without_another_notice() {
 async fn named_list_after_disconnect(initial: bool) {
     let hub = FakeHub::start().await;
     let url = &hub.url;
-    let (e, events, s) = make_route_engine(url);
+    let (e, events, s) = make_route_engine_open_fixture(url);
     let me = e.me().address();
-    let features = ["sync", "threads", CANCEL_SEND];
-    attach_hub(&e, url, "fake", HubState::Connected, &features);
-    let (client, stop) = {
-        let hubs = e.hubs.lock().unwrap();
-        (hubs[url].client.clone(), hubs[url].stop.clone())
-    };
-    let health =
-        serde_json::from_value(json!({"ok":true,"name":"fake","hub_id":A_ID,"features":features}))
-            .unwrap();
-    s.set_hub_feeds(url, Some(A_ID), false, None).unwrap();
+    let pk = crate::store::store_routes_tests::manifest::signed(A).1;
+    let features = ["sync", "threads", CANCEL_SEND, RETAINED_COPY_READS_V1];
+    let (client, stop, health) = attach_open_route_hub(&e, &hub, A_ID, &pk, &features);
     if !initial {
         s.set_meta(&cursor_key(url), "1-0-0000000000000000")
             .unwrap();
@@ -689,7 +735,13 @@ async fn named_list_after_disconnect(initial: bool) {
         .lock()
         .unwrap()
         .extend([list.to_string(), replay.to_string(), "null".into()]);
-    e.take_thread_list(&client, url).await.unwrap();
+    let grant = e
+        .try_mint_read_grant(url, &stop, &health)
+        .await
+        .unwrap()
+        .unwrap();
+    e.take_thread_list(&client, url, Some(&grant)).await.unwrap();
+    e.clear_read_grant(url, grant.grant_seq);
     run().await;
     assert_eq!(
         s.meta(&cursor_key(url)).unwrap().as_deref(),

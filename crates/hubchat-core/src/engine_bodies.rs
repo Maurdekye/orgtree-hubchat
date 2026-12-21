@@ -23,10 +23,12 @@ impl Engine {
                 // Use at most one of the existing two body workers for
                 // deferred copies. No additional task or download pool.
                 if !active.values().any(Option::is_none) {
-                    if let Some((hub, client, stop, pending)) = self.next_route_body() {
+                    if let Some((hub, client, stop, grant, pending)) = self.next_route_body() {
                         let engine = self.clone();
                         let task = workers.spawn(async move {
-                            engine.fetch_route_body(&hub, client, stop, pending).await;
+                            engine
+                                .fetch_route_body(&hub, client, stop, grant, pending)
+                                .await;
                         });
                         active.insert(task.id(), None);
                     }
@@ -42,25 +44,59 @@ impl Engine {
                             continue;
                         }
                         // A message can exist on several hubs; a disconnected
-                        // first route must not hide a currently connected copy.
+                        // first route must not hide a currently connected copy,
+                        // and for routed messages an unauthorized first route
+                        // must not hide an authorized sibling holder.
                         let Ok(routes) = self.store.body_routes(&row.id) else {
                             continue;
                         };
-                        let route = {
+                        let routed = self.store.routed(&row.id).unwrap_or(true);
+                        let route = if routed {
+                            if !self.route_enrollment_eligible() {
+                                None
+                            } else {
+                                let candidates: Vec<(
+                                    String,
+                                    HubClient,
+                                    CancelFlag,
+                                    super::engine_enrollment::ReadGrant,
+                                )> = {
+                                    let hubs = self.hubs.lock().unwrap();
+                                    routes
+                                        .iter()
+                                        .filter_map(|url| {
+                                            let h = hubs.get(url)?;
+                                            if !matches!(h.status.state, HubState::Connected) {
+                                                return None;
+                                            }
+                                            let g = h.read_grant.clone()?;
+                                            Some((url.clone(), h.client.clone(), h.stop.clone(), g))
+                                        })
+                                        .collect()
+                                };
+                                candidates.into_iter().find_map(|(url, client, stop, g)| {
+                                    self.grant_still_valid(&g)
+                                        .ok()
+                                        .filter(|ok| *ok)
+                                        .map(|_| (url, client, stop, Some(g)))
+                                })
+                            }
+                        } else {
                             let hubs = self.hubs.lock().unwrap();
                             routes.iter().find_map(|url| {
                                 hubs.get(url)
                                     .filter(|h| matches!(h.status.state, HubState::Connected))
-                                    .map(|h| (url.clone(), h.client.clone(), h.stop.clone()))
+                                    .map(|h| (url.clone(), h.client.clone(), h.stop.clone(), None))
                             })
                         };
-                        let Some((hub, client, stop)) = route else {
+                        let Some((hub, client, stop, grant)) = route else {
                             continue;
                         };
                         let e = self.clone();
                         let fetch = row.clone();
                         let task = workers.spawn(async move {
-                            e.fetch_body(&fetch, &hub, client, stop).await;
+                            e.fetch_body(&fetch, &hub, client, stop, routed, grant)
+                                .await;
                         });
                         active.insert(task.id(), Some(row.id.clone()));
                     }
@@ -82,7 +118,13 @@ impl Engine {
 
     pub(super) fn next_route_body(
         &self,
-    ) -> Option<(String, HubClient, CancelFlag, crate::store::PendingCopy)> {
+    ) -> Option<(
+        String,
+        HubClient,
+        CancelFlag,
+        super::engine_enrollment::ReadGrant,
+        crate::store::PendingCopy,
+    )> {
         if !self.route_enrollment_eligible() {
             return None;
         }
@@ -91,24 +133,49 @@ impl Engine {
             .lock()
             .unwrap()
             .iter()
-            .filter(|(_, h)| h.status.state == HubState::Connected)
-            .map(|(u, h)| (u.clone(), h.client.clone(), h.stop.clone()))
+            .filter_map(|(u, h)| {
+                (h.status.state == HubState::Connected)
+                    .then(|| h.read_grant.clone())
+                    .flatten()
+                    .map(|g| (u.clone(), h.client.clone(), h.stop.clone(), g))
+            })
             .collect();
         let now = unix_ms();
-        for (url, client, stop) in clients {
-            let Ok(rows) = self.store.due_copies(&url, now, true) else {
+        let me = self.me.address();
+        for (url, client, stop, grant) in clients {
+            if !self.grant_still_valid(&grant).unwrap_or(false) {
+                continue;
+            }
+            let Ok(Some(rows)) = self.commit_authorized_read(&grant, |tx| {
+                crate::store::Store::due_copies_tx(
+                    tx,
+                    &url,
+                    now,
+                    true,
+                    crate::store::RouteReadAuth::Authorized {
+                        uuid: &grant.hub_id,
+                    },
+                )
+            }) else {
                 continue;
             };
             for p in rows {
-                if self.store.postpone_copy(&p.token, now + 30_000).is_err() {
-                    continue;
-                }
-                if self
-                    .store
-                    .body_candidate(&url, &self.me.address(), &p)
-                    .unwrap_or(false)
-                {
-                    return Some((url, client, stop, p));
+                let Ok(Some(candidate)) = self.commit_authorized_read(&grant, |tx| {
+                    crate::store::Store::postpone_copy_tx(tx, &p.token, now + 30_000)?;
+                    crate::store::Store::body_candidate_tx(
+                        tx,
+                        &url,
+                        &me,
+                        &p,
+                        crate::store::RouteReadAuth::Authorized {
+                            uuid: &grant.hub_id,
+                        },
+                    )
+                }) else {
+                    break;
+                };
+                if candidate {
+                    return Some((url, client, stop, grant, p));
                 }
             }
         }
@@ -120,9 +187,10 @@ impl Engine {
         url: &str,
         client: HubClient,
         stop: CancelFlag,
+        grant: super::engine_enrollment::ReadGrant,
         mut p: crate::store::PendingCopy,
     ) {
-        if !self.route_enrollment_eligible() {
+        if !self.route_enrollment_eligible() || !self.grant_still_valid(&grant).unwrap_or(false) {
             return;
         }
         let mut suspended = self.suspended.subscribe();
@@ -138,7 +206,15 @@ impl Engine {
             _=suspended.changed()=>return,
             r=stop.run(client.message_body(&self.me,&p.message.env.id,total))=>r,
         };
-        let Ok(body) = response else { return };
+        let body = match response {
+            Ok(body) => body,
+            Err(e) => {
+                if e.is_hub_token() {
+                    self.note_hub_token_failure(url, &e);
+                }
+                return;
+            }
+        };
         if body.len() as u64 != total
             || !body.starts_with(&p.message.env.body)
             || body.starts_with(crate::link::LINK_MESSAGE_PREFIX)
@@ -150,8 +226,8 @@ impl Engine {
         p.message.body_bytes = None;
         // Recompute the immutable digest on raw UTF-8 before storing any
         // presentation transforms. Recheck token, thread and cancellation
-        // in the same transaction that grants custody.
-        if self.finish_pending_copy(&client, url, &p).is_ok() {
+        // under the same pre-await ReadGrant in the transaction that grants custody.
+        if self.finish_pending_copy(url, &grant, &p).unwrap_or(false) {
             self.status_wake.notify_waiters();
         }
     }
@@ -178,8 +254,18 @@ impl Engine {
         hub: &str,
         client: HubClient,
         stop: CancelFlag,
+        routed: bool,
+        grant: Option<super::engine_enrollment::ReadGrant>,
     ) {
         let (id, peer) = (row.id.as_str(), row.peer.as_str());
+        if routed {
+            let Some(g) = grant.as_ref() else {
+                return;
+            };
+            if !self.grant_still_valid(g).unwrap_or(false) {
+                return;
+            }
+        }
         let mut suspended = self.suspended.subscribe();
         if *suspended.borrow_and_update() || self.stopped.load(std::sync::atomic::Ordering::Relaxed)
         {
@@ -198,15 +284,43 @@ impl Engine {
                     row.reply_to.as_deref(),
                     &crate::questions::Meta::load(row.meta.as_deref()),
                 );
-                if self.store.finish_body(id, &body).unwrap_or(false) {
+                let updated = if let Some(g) = grant.as_ref().filter(|_| routed) {
+                    self.commit_authorized_read(g, |tx| {
+                        crate::store::Store::finish_body_tx(tx, id, &body)
+                    })
+                    .ok()
+                    .flatten()
+                    .unwrap_or(false)
+                } else if !routed {
+                    self.store.finish_body(id, &body).unwrap_or(false)
+                } else {
+                    false
+                };
+                if updated {
                     self.host.event(Event::Chat { peer: peer.into() });
                 }
             }
             Err(Error::Cancelled) => {}
+            Err(e) if e.is_hub_token() => {
+                self.note_hub_token_failure(hub, &e);
+                let _ = self.store.defer_body(id, unix_ms());
+            }
             Err(Error::Hub {
                 status: 404 | 410, ..
             }) => {
-                if self.store.body_copy_missing(id, hub).unwrap_or(false) {
+                let updated = if let Some(g) = grant.as_ref().filter(|_| routed) {
+                    self.commit_authorized_read(g, |tx| {
+                        crate::store::Store::body_copy_missing_tx(tx, id, hub)
+                    })
+                    .ok()
+                    .flatten()
+                    .unwrap_or(false)
+                } else if !routed {
+                    self.store.body_copy_missing(id, hub).unwrap_or(false)
+                } else {
+                    false
+                };
+                if updated {
                     self.host.event(Event::Chat { peer: peer.into() });
                 }
                 self.body_changed.notify_one();
@@ -219,7 +333,19 @@ impl Engine {
                     _ => None,
                 };
                 if let Some(reason) = reason {
-                    if self.store.stop_body(id, reason).unwrap_or(false) {
+                    let updated = if let Some(g) = grant.as_ref().filter(|_| routed) {
+                        self.commit_authorized_read(g, |tx| {
+                            crate::store::Store::stop_body_tx(tx, id, reason)
+                        })
+                        .ok()
+                        .flatten()
+                        .unwrap_or(false)
+                    } else if !routed {
+                        self.store.stop_body(id, reason).unwrap_or(false)
+                    } else {
+                        false
+                    };
+                    if updated {
                         self.host.event(Event::Chat { peer: peer.into() });
                     }
                 } else {

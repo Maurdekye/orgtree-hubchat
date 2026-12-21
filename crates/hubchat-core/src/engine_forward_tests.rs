@@ -319,6 +319,7 @@ async fn a_copy_that_fails_does_not_bring_the_file_to_this_device() {
         url.clone(),
         HubRuntime {
             client: HubClient::new(HubAddress::parse(&url).unwrap()),
+            read_grant: None,
             status: HubStatus { hub_id: None, max_feed_history: None,
                 url: url.clone(),
                 name: "refusing".into(),

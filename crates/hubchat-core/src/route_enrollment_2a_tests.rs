@@ -407,18 +407,47 @@ async fn routes_2a_default_false_shell_with_feature_unified_core_and_pre_pinned_
     assert!(hub.calls("DELETE", "/api/messages/m1").is_empty());
     assert_eq!(s.pending_deletes(url).unwrap(), vec!["m1".to_owned()]);
 
-    // Direct calls to read flush and membership refresh stay inert too.
-    e.flush_route_reads(&client, url, true).await.unwrap();
-    e.refresh_membership(&client, url, "non-opted-shell").await;
+    // Direct calls to read flush and membership refresh stay inert too,
+    // even if a synthetic ReadGrant is constructed against a default-off shell.
+    let forged_grant = engine_enrollment::ReadGrant {
+        grant_seq: 999,
+        url: url.to_owned(),
+        hub_id: A_ID.to_owned(),
+        account: me.clone(),
+        device: "non-opted-shell".to_owned(),
+        binding: (0, 0),
+        stop: CancelFlag::default(),
+        secure: false,
+        member_token_id: None,
+        features: engine_enrollment::ReadGrantFeatures {
+            unread_membership: true,
+            private_read: true,
+            delete: true,
+        },
+    };
+    assert!(!e
+        .flush_route_reads(&client, url, true, &forged_grant)
+        .await
+        .unwrap());
+    e.refresh_membership(&client, url, None).await.unwrap();
+    e.refresh_membership(&client, url, Some(&forged_grant))
+        .await
+        .unwrap();
     assert_eq!(hub.calls("POST", "/api/receipts").len(), 1);
     assert!(hub.calls("POST", "/api/unread-membership").is_empty());
 
     // C. Retry refusal: inline retries, body worker pick, and body fetch all no-op.
-    e.retry_inline_copies(&client, url).unwrap();
+    assert!(!e.retry_inline_copies(url, &forged_grant).unwrap());
     assert!(e.next_route_body().is_none());
     hub.sync_batches.lock().unwrap().push_back(full_body);
-    e.fetch_route_body(url, client.clone(), CancelFlag::default(), pending_long)
-        .await;
+    e.fetch_route_body(
+        url,
+        client.clone(),
+        CancelFlag::default(),
+        forged_grant,
+        pending_long,
+    )
+    .await;
     assert!(hub.calls("GET", "/api/messages/").is_empty());
     assert!(s.message("m-long").unwrap().is_none());
     assert_eq!(s.pending_copies(url, i64::MAX as u64).unwrap().len(), 1);

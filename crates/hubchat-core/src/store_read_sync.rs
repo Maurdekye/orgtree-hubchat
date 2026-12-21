@@ -50,98 +50,230 @@ impl Store {
     /// device does not hold and counts on `hub` as unread and not loaded:
     /// one fewer. False when nothing changed (not counted there, already
     /// taken off, the listed one, or nothing left to take off).
+    /// Public entry is strictly unauthorized (ordinary legacy IDs only).
     pub fn uncount_read_elsewhere(&self, hub: &str, peer: &str, id: &str) -> Result<bool> {
-        self.uncount_member(hub,peer,id,false)
+        self.uncount_change_with_auth(
+            hub,
+            peer,
+            id,
+            false,
+            None,
+            store_routes::RouteReadAuth::Unauthorized,
+        )
     }
 
-    pub(crate) fn uncount_member(&self, hub:&str, peer:&str, id:&str, withdrawn:bool) -> Result<bool> {
+    #[cfg(test)]
+    pub(crate) fn uncount_member(
+        &self,
+        hub: &str,
+        peer: &str,
+        id: &str,
+        withdrawn: bool,
+    ) -> Result<bool> {
         self.uncount_change(hub, peer, id, withdrawn, None)
     }
 
-    pub(crate) fn uncount_change(&self, hub:&str, peer:&str, id:&str, withdrawn:bool,
-        change: Option<&SyncedMessage>) -> Result<bool> {
-        let key = uncounted_key(hub, peer);
+    #[cfg(test)]
+    pub(crate) fn uncount_change(
+        &self,
+        hub: &str,
+        peer: &str,
+        id: &str,
+        withdrawn: bool,
+        change: Option<&SyncedMessage>,
+    ) -> Result<bool> {
         self.with(|c| {
-            let tx = c.transaction()?;
-            // The newest preview is separate from old_unread, and may
-            // survive loss of the optional membership feature. A matching
-            // remote read clears it without spending another row's count.
+            let mut tx = c.transaction()?;
+            let uuid = store_routes::local_uuid(&tx, hub)?;
+            let auth = match uuid.as_deref() {
+                Some(u) if store_routes::trust::enrolled(&tx, hub, u)? => {
+                    store_routes::RouteReadAuth::Authorized { uuid: u }
+                }
+                _ => store_routes::RouteReadAuth::Unauthorized,
+            };
+            let changed = Self::uncount_change_tx(&mut tx, hub, peer, id, withdrawn, change, auth)?;
+            tx.commit()?;
+            Ok(changed)
+        })
+    }
+
+    pub(crate) fn uncount_change_with_auth(
+        &self,
+        hub: &str,
+        peer: &str,
+        id: &str,
+        withdrawn: bool,
+        change: Option<&SyncedMessage>,
+        auth: store_routes::RouteReadAuth<'_>,
+    ) -> Result<bool> {
+        self.with(|c| {
+            let mut tx = c.transaction()?;
+            let changed = Self::uncount_change_tx(&mut tx, hub, peer, id, withdrawn, change, auth)?;
+            tx.commit()?;
+            Ok(changed)
+        })
+    }
+
+    pub(crate) fn uncount_change_tx(
+        tx: &mut rusqlite::Transaction<'_>,
+        hub: &str,
+        peer: &str,
+        id: &str,
+        withdrawn: bool,
+        change: Option<&SyncedMessage>,
+        auth: store_routes::RouteReadAuth<'_>,
+    ) -> rusqlite::Result<bool> {
+        let key = uncounted_key(hub, peer);
+        let sp = tx.savepoint()?;
+        let authorized = match auth {
+            store_routes::RouteReadAuth::Authorized { uuid } => {
+                if store_routes::local_uuid(&sp, hub)?.as_deref() != Some(uuid)
+                    || !store_routes::trust::enrolled(&sp, hub, uuid)?
+                {
+                    return Ok(false);
+                }
+                true
+            }
+            store_routes::RouteReadAuth::Unauthorized => false,
+        };
+        if !authorized {
+            if change.is_some_and(store_routes::is_wire_protected)
+                || store_route_pending::is_any_route_table_id_tx(&sp, id)?
+            {
+                return Ok(false);
+            }
+        }
+        // The newest preview is separate from old_unread, and may
+        // survive loss of the optional membership feature. A matching
+        // remote read clears it without spending another row's count
+        // (strictly gated on Authorized).
+        if authorized {
             if let Some(m) = change.filter(|m| !withdrawn && m.read_by_reader()) {
-                let identity: Option<String> = tx.query_row(
-                    "SELECT json_extract(preview_scope,'$.identity') FROM history_marks
-                     WHERE hub=? AND peer=? AND listed_id=? AND member_preview=?
-                       AND json_extract(json_extract(preview_scope,'$.identity'),'$[0]')=?
-                       AND json_extract(preview_scope,'$.thread_ref') IS ?",
-                    params![hub,peer,id,m.content_digest,m.env.to,m.thread_ref], |r| r.get(0)).optional()?;
+                let identity: Option<String> = sp
+                    .query_row(
+                        "SELECT json_extract(preview_scope,'$.identity') FROM history_marks
+                         WHERE hub=? AND peer=? AND listed_id=? AND member_preview=?
+                           AND json_extract(json_extract(preview_scope,'$.identity'),'$[0]')=?
+                           AND json_extract(preview_scope,'$.thread_ref') IS ?",
+                        params![hub, peer, id, m.content_digest, m.env.to, m.thread_ref],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
                 if let Some(identity) = identity {
-                    tx.execute("INSERT OR IGNORE INTO membership_reads VALUES(?,?,?)",
-                        params![id,identity,m.content_digest])?;
+                    sp.execute(
+                        "INSERT OR IGNORE INTO membership_reads VALUES(?,?,?)",
+                        params![id, identity, m.content_digest],
+                    )?;
                     // Retain the local suppression on every matching
                     // pending envelope, even across a full list reset.
-                    tx.execute("UPDATE route_pending SET preview_seen=1 WHERE (hub,id,digest) IN
+                    sp.execute(
+                        "UPDATE route_pending SET preview_seen=1 WHERE (hub,id,digest) IN
                         (SELECT hub,listed_id,member_preview FROM history_marks
                         WHERE peer=? AND listed_id=? AND member_preview=?
                           AND json_extract(preview_scope,'$.identity')=?)",
-                        params![peer,id,m.content_digest,identity])?;
-                    tx.execute("UPDATE history_marks SET member_preview=NULL,member_ticket=NULL
+                        params![peer, id, m.content_digest, identity],
+                    )?;
+                    sp.execute(
+                        "UPDATE history_marks SET member_preview=NULL,member_ticket=NULL
                         WHERE peer=? AND listed_id=? AND member_preview=?
                           AND json_extract(preview_scope,'$.identity')=?",
-                        params![peer,id,m.content_digest,identity])?;
-                    tx.commit()?;
+                        params![peer, id, m.content_digest, identity],
+                    )?;
+                    sp.commit()?;
                     return Ok(true);
                 }
             }
-            let mark: Option<(i64, Option<String>)> = tx
-                .query_row("SELECT old_unread, listed_id FROM history_marks WHERE hub=? AND peer=? AND member_status IS NOT 'detached' ", [hub, peer], |r| {
-                    Ok((r.get(0)?, r.get(1)?))
-                })
-                .optional()?;
-            let Some((n, listed)) = mark else { return Ok(false) };
-            if n <= 0 || listed.as_deref() == Some(id) {
-                return Ok(false);
-            }
-            // Withdrawal changes one holder. Read affects the same logical
-            // identity across all proven holders, but legacy IDs are local.
-            let tracked:bool=tx.query_row("SELECT member_scope IS NOT NULL FROM history_marks WHERE hub=? AND peer=?",
-                [hub,peer],|r|r.get(0))?;
-            if tracked {
+        }
+        let mark: Option<(i64, Option<String>, bool)> = sp
+            .query_row(
+                "SELECT old_unread, listed_id, member_scope IS NOT NULL
+                 FROM history_marks WHERE hub=? AND peer=? AND member_status IS NOT 'detached'",
+                [hub, peer],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let Some((n, listed, tracked)) = mark else {
+            return Ok(false);
+        };
+        if n <= 0 || listed.as_deref() == Some(id) {
+            return Ok(false);
+        }
+        // Withdrawal changes one holder. Read affects the same logical
+        // identity across all proven holders, but legacy IDs are local.
+        if tracked {
+            if !authorized {
+                if change.is_some_and(|m| m.content_digest.is_some()) {
+                    return Ok(false);
+                }
+                let changed = sp.execute(
+                    "UPDATE unread_members SET cleared=?4
+                     WHERE peer=?1 AND id=?2 AND hub=?3 AND digest IS NULL AND cleared=0",
+                    params![peer, id, hub, if withdrawn { 2 } else { 1 }],
+                )?;
+                if changed == 0 {
+                    return Ok(false);
+                }
+            } else {
                 if let Some(m) = change {
                     // A legacy receipt or a same-name replacement cannot
                     // create a cross-hub read on a different logical copy.
-                    let matched:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM unread_members u
+                    let matched: bool = sp.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM unread_members u
                         JOIN history_marks h USING(hub,peer) WHERE u.hub=? AND u.peer=? AND u.id=?
                         AND u.digest IS ? AND (u.digest IS NULL OR
                           (json_extract(u.identity_key,'$[0]')=? AND json_extract(h.member_scope,'$.thread_ref') IS ?)))",
-                        params![hub,peer,id,m.content_digest,m.env.to,m.thread_ref],|r|r.get(0))?;
-                    if !matched { return Ok(false) }
+                        params![hub, peer, id, m.content_digest, m.env.to, m.thread_ref],
+                        |r| r.get(0),
+                    )?;
+                    if !matched {
+                        return Ok(false);
+                    }
                 }
-                let changed = tx.execute("UPDATE unread_members SET cleared=?4
+                let changed = sp.execute(
+                    "UPDATE unread_members SET cleared=?4
                     WHERE peer=?1 AND id=?2 AND hub=?3 AND cleared=0",
-                    params![peer,id,hub,if withdrawn {2} else {1}])?;
-                if changed==0 {return Ok(false)}
+                    params![peer, id, hub, if withdrawn { 2 } else { 1 }],
+                )?;
+                if changed == 0 {
+                    return Ok(false);
+                }
                 if !withdrawn {
-                    tx.execute("UPDATE unread_members SET cleared=1 WHERE peer=?1 AND id=?2 AND
+                    sp.execute(
+                        "UPDATE unread_members SET cleared=1 WHERE peer=?1 AND id=?2 AND
                         identity_key=(SELECT identity_key FROM unread_members WHERE peer=?1 AND id=?2 AND hub=?3)",
-                       [peer,id,hub])?;
+                        [peer, id, hub],
+                    )?;
                 }
             }
-            let done: Option<String> = tx.query_row("SELECT value FROM meta WHERE key=?", [&key], |r| r.get(0)).optional()?;
-            let done = done.unwrap_or_default();
-            if done.split('\n').any(|d| d == id) {
-                return Ok(false);
-            }
-            let left = n - 1;
-            tx.execute("UPDATE history_marks SET old_unread=? WHERE hub=? AND peer=?", params![left, hub, peer])?;
-            if left == 0 {
-                // nothing left to count: nothing left to remember
-                tx.execute("DELETE FROM meta WHERE key=?", [&key])?;
+        }
+        let done: Option<String> = sp
+            .query_row("SELECT value FROM meta WHERE key=?", [&key], |r| r.get(0))
+            .optional()?;
+        let done = done.unwrap_or_default();
+        if done.split('\n').any(|d| d == id) {
+            return Ok(false);
+        }
+        let left = n - 1;
+        sp.execute(
+            "UPDATE history_marks SET old_unread=? WHERE hub=? AND peer=?",
+            params![left, hub, peer],
+        )?;
+        if left == 0 {
+            // nothing left to count: nothing left to remember
+            sp.execute("DELETE FROM meta WHERE key=?", [&key])?;
+        } else {
+            let v = if done.is_empty() {
+                id.to_owned()
             } else {
-                let v = if done.is_empty() { id.to_owned() } else { format!("{done}\n{id}") };
-                tx.execute("INSERT INTO meta(key, value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [&key, &v])?;
-            }
-            tx.commit()?;
-            Ok(true)
-        })
+                format!("{done}\n{id}")
+            };
+            sp.execute(
+                "INSERT INTO meta(key, value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                [&key, &v],
+            )?;
+        }
+        sp.commit()?;
+        Ok(true)
     }
 
     /// Per hub, how much of the chat with `peer` is unread there and not

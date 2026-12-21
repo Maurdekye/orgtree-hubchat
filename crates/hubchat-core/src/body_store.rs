@@ -20,18 +20,23 @@ impl Store {
         })
     }
 
+    pub(crate) fn finish_body_tx(tx: &rusqlite::Transaction<'_>, id: &str, body: &str) -> rusqlite::Result<bool> {
+        let changed = tx.execute(
+            "UPDATE body_fetches SET done=1,failures=0,retry_at=0,unavailable=NULL WHERE id=? AND done=0",
+            [id],
+        )?;
+        if changed > 0 {
+            tx.execute("UPDATE messages SET body=? WHERE id=?", params![body, id])?;
+        }
+        Ok(changed > 0)
+    }
+
     pub(crate) fn finish_body(&self, id: &str, body: &str) -> Result<bool> {
         self.with(|c| {
             let tx = c.transaction()?;
-            let changed = tx.execute(
-                "UPDATE body_fetches SET done=1,failures=0,retry_at=0,unavailable=NULL WHERE id=? AND done=0",
-                [id],
-            )?;
-            if changed > 0 {
-                tx.execute("UPDATE messages SET body=? WHERE id=?", params![body, id])?;
-            }
+            let changed = Self::finish_body_tx(&tx, id, body)?;
             tx.commit()?;
-            Ok(changed > 0)
+            Ok(changed)
         })
     }
 
@@ -43,23 +48,35 @@ impl Store {
         })
     }
 
+    pub(crate) fn body_copy_missing_tx(tx: &rusqlite::Transaction<'_>, id: &str, hub: &str) -> rusqlite::Result<bool> {
+        tx.execute("INSERT OR IGNORE INTO body_missing(id,hub) SELECT id,?2 FROM body_fetches WHERE id=?1 AND done=0",params![id,hub])?;
+        let n=tx.execute("UPDATE body_fetches SET done=1,retry_at=0,unavailable=?2 WHERE id=?1 AND done=0 AND NOT EXISTS(SELECT 1 FROM message_hubs h WHERE h.id=?1 AND NOT EXISTS(SELECT 1 FROM body_missing b WHERE b.id=h.id AND b.hub=h.hub))",params![id,BODY_MISSING])?;
+        Ok(n>0)
+    }
+
     pub(crate) fn body_copy_missing(&self, id: &str, hub: &str) -> Result<bool> {
         self.with(|c| {
             let tx=c.transaction()?;
-            tx.execute("INSERT OR IGNORE INTO body_missing(id,hub) SELECT id,?2 FROM body_fetches WHERE id=?1 AND done=0",params![id,hub])?;
-            let n=tx.execute("UPDATE body_fetches SET done=1,retry_at=0,unavailable=?2 WHERE id=?1 AND done=0 AND NOT EXISTS(SELECT 1 FROM message_hubs h WHERE h.id=?1 AND NOT EXISTS(SELECT 1 FROM body_missing b WHERE b.id=h.id AND b.hub=h.hub))",params![id,BODY_MISSING])?;
+            let changed = Self::body_copy_missing_tx(&tx, id, hub)?;
             tx.commit()?;
-            Ok(n>0)
+            Ok(changed)
         })
+    }
+
+    pub(crate) fn stop_body_tx(tx: &rusqlite::Transaction<'_>, id: &str, reason: &str) -> rusqlite::Result<bool> {
+        tx.execute(
+            "UPDATE body_fetches SET done=1,retry_at=0,unavailable=?2 WHERE id=?1 AND done=0",
+            params![id, reason],
+        )
+        .map(|n| n > 0)
     }
 
     pub(crate) fn stop_body(&self, id: &str, reason: &str) -> Result<bool> {
         self.with(|c| {
-            c.execute(
-                "UPDATE body_fetches SET done=1,retry_at=0,unavailable=?2 WHERE id=?1 AND done=0",
-                params![id, reason],
-            )
-            .map(|n| n > 0)
+            let tx = c.transaction()?;
+            let changed = Self::stop_body_tx(&tx, id, reason)?;
+            tx.commit()?;
+            Ok(changed)
         })
     }
 

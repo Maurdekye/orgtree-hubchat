@@ -13,6 +13,34 @@ pub(crate) const THEM: &str = "sender.bbbbbb";
 pub(crate) const A_ID: &str = "95ab826a-1406-46a2-b5be-dfb138ae3d98";
 pub(crate) const B_ID: &str = "95ab826a-1406-46a2-b5be-dfb138ae3d99";
 
+fn keypair(hub: &str) -> ring::signature::Ed25519KeyPair {
+    ring::signature::Ed25519KeyPair::from_seed_unchecked(&[if hub == A { 11 } else { 12 }; 32])
+        .unwrap()
+}
+
+fn sign_fact(hub: &str, m: &mut Value) -> String {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    use ring::signature::KeyPair;
+    let pair = keypair(hub);
+    let f = &mut m["route_facts"]["facts"][0];
+    let input = json!([
+        "mailhub/fact/v1",
+        f["hub_id"],
+        f["name"],
+        f["id"],
+        f["from_owner"],
+        f["to_owner"],
+        f["content_digest"],
+        f["accepted_at"],
+        f["key_version"]
+    ]);
+    f["signature"] = json!(URL_SAFE_NO_PAD.encode(
+        pair.sign(&orgtree_mailhub_routing::wire::canonical(&input).unwrap())
+            .as_ref()
+    ));
+    URL_SAFE_NO_PAD.encode(pair.public_key().as_ref())
+}
+
 fn setup(s: &Store) {
     for (url, uuid) in [(A, A_ID), (B, B_ID)] {
         s.add_hub(url, "t").unwrap();
@@ -30,6 +58,16 @@ fn setup(s: &Store) {
     }
 }
 
+fn setup_pinned(s: &Store) {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    use ring::signature::KeyPair;
+    setup(s);
+    for (url, uuid) in [(A, A_ID), (B, B_ID)] {
+        let pk = URL_SAFE_NO_PAD.encode(keypair(url).public_key().as_ref());
+        let _ = s.pin_route_key(url, uuid, "1", &pk).unwrap();
+    }
+}
+
 pub(crate) fn copy(hub: &str) -> Value {
     let v: Value = serde_json::from_str(include_str!("../tests/routing-wire-v1.json")).unwrap();
     let i = &v["input"];
@@ -38,16 +76,18 @@ pub(crate) fn copy(hub: &str) -> Value {
     } else {
         (B_ID, "2026-12-20T00:00:05Z", "file-b")
     };
-    json!({"from":THEM,"to":ME,"id":"m1","kind":i[5],"sent_at":i[6],"received_at":at,
+    let mut m = json!({"from":THEM,"to":ME,"id":"m1","kind":i[5],"sent_at":i[6],"received_at":at,
     "reply_to":i[8],"meta":i[9],"body":v["body"],"conversation":"main",
     "attachments":[{"id":file,"name":i[11][0][0],"bytes":3,"sha256":i[11][0][2]}],
     "content_digest":v["content_digest"],
     "route_facts":{"generation":"1","settled":false,"facts":[{"hub_id":uuid,
     "name":"Test","id":"m1","from_owner":i[1],"to_owner":i[2],"accepted_at":at,
-    "content_digest":v["content_digest"],"key_version":"1","signature":v["fact"]["signature"]}]}})
+    "content_digest":v["content_digest"],"key_version":"1","signature":v["fact"]["signature"]}]}});
+    sign_fact(hub, &mut m);
+    m
 }
 fn admit(s: &Store, hub: &str, v: Value) -> bool {
-    s.upsert_live_synced_at(hub, ME, &serde_json::from_value(v).unwrap(), 0)
+    s.upsert_synced_authorized_for_test(hub, ME, &serde_json::from_value(v).unwrap(), 0, true)
         .unwrap()
 }
 
@@ -55,7 +95,7 @@ fn admit(s: &Store, hub: &str, v: Value) -> bool {
 fn routes_keep_first_anchor_and_isolate_collisions() {
     for (first, next) in [(A, B), (B, A)] {
         let s = Store::open_in_memory().unwrap();
-        setup(&s);
+        setup_pinned(&s);
         assert!(admit(&s, first, copy(first)));
         let anchor = s.message("m1").unwrap().unwrap().created_at;
         for (k, v) in [
@@ -81,7 +121,7 @@ fn routes_keep_first_anchor_and_isolate_collisions() {
 #[test]
 fn routes_deleted_here_stay_deleted_after_obligations_clear() {
     let s = Store::open_in_memory().unwrap();
-    setup(&s);
+    setup_pinned(&s);
     assert!(admit(&s, A, copy(A)));
     s.forget_message("m1", &[B.to_owned()], "later").unwrap();
     assert_eq!(s.pending_deletes(A).unwrap(), ["m1"]);
@@ -105,7 +145,7 @@ fn routes_restart_cancel_siblings_and_keep_receipt_evidence() {
     let path = dir.path().join("mail.sqlite");
     {
         let s = Store::open(&path).unwrap();
-        setup(&s);
+        setup_pinned(&s);
         assert!(admit(&s, A, copy(A)));
         s.mark_seen_for_routes(THEM, "now", false).unwrap();
         assert!(s.owed_route_reads(A, false).unwrap().is_empty());
@@ -117,7 +157,7 @@ fn routes_restart_cancel_siblings_and_keep_receipt_evidence() {
     let mut late = copy(B);
     late["delivered_at"] = json!("delivered-b");
     assert!(!s
-        .upsert_synced(B, ME, &serde_json::from_value(late).unwrap())
+        .upsert_synced_authorized_for_test(B, ME, &serde_json::from_value(late).unwrap(), 0, false)
         .unwrap());
     assert_eq!(s.unread(THEM).unwrap(), 0);
     assert!(s.owed_route_reads(A, true).unwrap().is_empty());
@@ -161,7 +201,7 @@ fn routes_restart_cancel_siblings_and_keep_receipt_evidence() {
 #[test]
 fn routes_cancel_before_copy_and_after_last_holder() {
     let s = Store::open_in_memory().unwrap();
-    setup(&s);
+    setup_pinned(&s);
     s.remove_synced_copy(A, "m1").unwrap();
     assert!(!admit(&s, A, copy(A)));
     assert!(admit(&s, B, copy(B)));
@@ -169,7 +209,7 @@ fn routes_cancel_before_copy_and_after_last_holder() {
     assert!(!admit(&s, B, copy(B)));
     assert_eq!(s.unread(THEM).unwrap(), 1);
     s.wipe().unwrap();
-    setup(&s);
+    setup_pinned(&s);
     assert!(admit(&s, A, copy(A)));
     s.remove_synced_copy(A, "m1").unwrap();
     assert!(!admit(&s, B, copy(B)));
@@ -183,7 +223,7 @@ fn routes_delivery_debt_is_durable_and_scoped_to_its_holder() {
     let path = dir.path().join("delivery.sqlite");
     {
         let s = Store::open(&path).unwrap();
-        setup(&s);
+        setup_pinned(&s);
         for hub in [A, B] {
             let m = serde_json::from_value(copy(hub)).unwrap();
             for public_reads in [false, true] {
@@ -225,9 +265,11 @@ fn routes_delivery_debt_is_durable_and_scoped_to_its_holder() {
 #[test]
 fn routes_sent_echoes_and_changed_roster_owners() {
     let s = Store::open_in_memory().unwrap();
-    setup(&s);
+    setup_pinned(&s);
     let first = serde_json::from_value(copy(A)).unwrap();
-    assert!(!s.upsert_synced(A, THEM, &first).unwrap());
+    assert!(!s
+        .upsert_synced_authorized_for_test(A, THEM, &first, 0, false)
+        .unwrap());
     let mut v = copy(B);
     v["delivered_at"] = json!("delivered");
     let second = serde_json::from_value(v).unwrap();
@@ -239,11 +281,15 @@ fn routes_sent_echoes_and_changed_roster_owners() {
         .unwrap()],
     )
     .unwrap();
-    assert!(!s.upsert_synced(B, THEM, &second).unwrap());
+    assert!(!s
+        .upsert_synced_authorized_for_test(B, THEM, &second, 0, false)
+        .unwrap());
     assert_eq!(s.message_hubs("m1").unwrap(), [A]);
     assert!(s.message("m1").unwrap().unwrap().delivered_at.is_none());
-    setup(&s);
-    assert!(!s.upsert_synced(B, THEM, &second).unwrap());
+    setup_pinned(&s);
+    assert!(!s
+        .upsert_synced_authorized_for_test(B, THEM, &second, 0, false)
+        .unwrap());
     assert_eq!(s.message_hubs("m1").unwrap(), [A, B]);
     assert_eq!(
         s.message("m1").unwrap().unwrap().delivered_at.as_deref(),
@@ -253,7 +299,9 @@ fn routes_sent_echoes_and_changed_roster_owners() {
     s.forget_chat(ME, &[], "later").unwrap();
     assert_eq!(s.pending_deletes(A).unwrap(), ["m1"]);
     assert_eq!(s.pending_deletes(B).unwrap(), ["m1"]);
-    assert!(!s.upsert_synced(B, THEM, &second).unwrap());
+    assert!(!s
+        .upsert_synced_authorized_for_test(B, THEM, &second, 0, false)
+        .unwrap());
     assert!(s.message("m1").unwrap().is_none());
 }
 
@@ -263,7 +311,7 @@ fn routes_missing_uuid_survives_restart_and_cancel_invalidates_readiness() {
     let path = dir.path().join("missing.sqlite");
     {
         let s = Store::open(&path).unwrap();
-        setup(&s);
+        setup_pinned(&s);
         s.set_hub_feeds(A, None, false, None).unwrap();
         assert!(!admit(&s, A, copy(A)));
         assert!(s.message("m1").unwrap().is_none());
@@ -288,6 +336,7 @@ pub(crate) fn named(hub: &str, reference: &str) -> Value {
     m["attachments"][0]["name"] = vector["input"][11][0][0].clone();
     m["content_digest"] = vector["content_digest"].clone();
     m["route_facts"]["facts"][0]["content_digest"] = vector["content_digest"].clone();
+    sign_fact(hub, &mut m);
     m
 }
 fn put(s: &Store, hub: &str, reference: &str) {
@@ -299,7 +348,7 @@ fn put(s: &Store, hub: &str, reference: &str) {
 fn routes_named_holder_reuse_cannot_move_a_message() {
     for (a, b) in [(A, B), (B, A)] {
         let s = Store::open_in_memory().unwrap();
-        setup(&s);
+        setup_pinned(&s);
         put(&s, a, "left");
         put(&s, b, "right");
         assert!(admit(&s, a, named(a, "left")));
@@ -316,7 +365,7 @@ fn routes_named_holder_reuse_cannot_move_a_message() {
 #[test]
 fn routes_named_distinct_refs_share_an_incarnation() {
     let s = Store::open_in_memory().unwrap();
-    setup(&s);
+    setup_pinned(&s);
     put(&s, A, "one");
     put(&s, B, "two");
     assert!(admit(&s, A, named(A, "one")));
@@ -328,7 +377,7 @@ fn routes_named_distinct_refs_share_an_incarnation() {
 #[test]
 fn routes_named_waits_for_catalog_and_fences_a_late_download() {
     let s = Store::open_in_memory().unwrap();
-    setup(&s);
+    setup_pinned(&s);
     assert!(!admit(&s, A, named(A, "thread-1")));
     assert!(s.message("m1").unwrap().is_none());
     let p = s.pending_copies(A, 0).unwrap().pop().unwrap();
@@ -336,7 +385,7 @@ fn routes_named_waits_for_catalog_and_fences_a_late_download() {
     assert!(s.retry_copy(A, ME, &p).unwrap().fresh_unread);
     assert!(!s.retry_copy(A, ME, &p).unwrap().accepted);
     s.wipe().unwrap();
-    setup(&s);
+    setup_pinned(&s);
     put(&s, A, "thread-1");
     let mut m = named(A, "thread-1");
     let full = m["body"].as_str().unwrap().to_owned();
@@ -357,7 +406,7 @@ fn routes_named_waits_for_catalog_and_fences_a_late_download() {
 #[test]
 fn routes_incomplete_file_evidence_waits_for_a_complete_copy() {
     let s = Store::open_in_memory().unwrap();
-    setup(&s);
+    setup_pinned(&s);
     let mut m = copy(A);
     m["attachments"][0]["sha256"] = Value::Null;
     assert!(!admit(&s, A, m));
@@ -371,7 +420,7 @@ fn routes_incomplete_file_evidence_waits_for_a_complete_copy() {
 fn routes_original_thread_candidate_survives_missing_roster_in_both_orders() {
     for (a, b) in [(A, B), (B, A)] {
         let s = Store::open_in_memory().unwrap();
-        setup(&s);
+        setup_pinned(&s);
         put(&s, a, "one");
         put(&s, b, "two");
         s.set_roster(b, &[]).unwrap();
@@ -379,7 +428,7 @@ fn routes_original_thread_candidate_survives_missing_roster_in_both_orders() {
         assert!(!admit(&s, b, named(b, "two")));
         assert_eq!(s.message_hubs("m1").unwrap(), [a]);
         let p = s.pending_copies(b, 0).unwrap().pop().unwrap();
-        setup(&s);
+        setup_pinned(&s);
         assert!(s.retry_copy(b, ME, &p).unwrap().accepted);
         assert_eq!(s.message_hubs("m1").unwrap(), [A, B]);
         assert!(s.remove_synced_copy(a, "m1").unwrap().is_none());
@@ -391,7 +440,7 @@ fn routes_original_thread_candidate_survives_missing_roster_in_both_orders() {
 #[test]
 fn routes_terminal_previews_leave_room_and_keep_collision_fences() {
     let s = Store::open_in_memory().unwrap();
-    setup(&s);
+    setup_pinned(&s);
     put(&s, A, "current");
     for i in 0..257 {
         let mut m = named(A, "obsolete");
@@ -429,7 +478,7 @@ pub(crate) fn held_manifest(s: &Store, hub: &str) -> Value {
 #[test]
 fn routes_a_new_generation_cannot_rewrite_a_sealed_manifest() {
     let s = Store::open_in_memory().unwrap();
-    setup(&s);
+    setup_pinned(&s);
     let mut a = copy(A);
     let mut b = copy(B)["route_facts"]["facts"][0].clone();
     a["route_facts"]["facts"]

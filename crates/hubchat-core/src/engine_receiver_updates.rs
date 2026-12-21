@@ -421,11 +421,12 @@ pub(super) async fn exercise(
     e.shutdown();
     drop(e);
     assert!(previous.upgrade().is_none(), "original store still held");
-    let e = Engine::new(
+    let e = Engine::new_with_route_enrollment_open_fixture_for_test(
         Arc::new(Store::open(path).unwrap()),
         id,
         profile,
         events.clone(),
+        true,
     );
     e.set_device(D2, "fixture");
     e.set_read_receipts(true);

@@ -1778,6 +1778,7 @@ mod open_tests {
             crate::engine::HubRuntime {
                 client,
                 stop,
+                read_grant: None,
                 retry_now: std::sync::Arc::new(tokio::sync::Notify::new()),
                 kick: std::sync::Arc::new(tokio::sync::Notify::new()),
                 fill: std::sync::Arc::new(tokio::sync::Notify::new()),
