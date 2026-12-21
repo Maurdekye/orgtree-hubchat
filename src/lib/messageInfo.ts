@@ -272,13 +272,10 @@ export function deliverySectionState(
       incompleteText: ROUTES_INCOMPLETE + " (older message history)",
     };
   }
-  if (!delivery.complete) {
-    return {
-      emptyText: null,
-      incompleteText: delivery.legacy
-        ? ROUTES_INCOMPLETE + " (older message history)"
-        : ROUTES_INCOMPLETE,
-    };
+  // An ordinary message has no signed hub list to be missing entries from:
+  // the hubs that brought it are the whole story, so no warning.
+  if (!delivery.complete && !delivery.legacy) {
+    return { emptyText: null, incompleteText: ROUTES_INCOMPLETE };
   }
   return { emptyText: null, incompleteText: null };
 }

@@ -435,6 +435,7 @@ input:focus-visible, textarea:focus-visible { outline: none; }
 
 .react-info-list { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
 /* message info: accepted delivery hubs ("Sent through"), shared across desktop, Android and Web */
+.info-sec > [data-delivery-routes] { margin-top: 18px; }
 .route-info-list { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
 .route-info-row { display: flex; align-items: flex-start; gap: 10px; padding: 5px 0; }
 .route-info-ic { width: 17px; height: 17px; color: var(--dim); flex: none; margin-top: 2px; }

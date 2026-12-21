@@ -436,3 +436,11 @@ test("legacy outgoing fixture without delivery preserves 4-step Sent label and t
   assert.equal(step.label.split(":")[0], "Sent");
   assert.equal(step.at, t, "preserves tools/message-info-entry.tsx legacy fixture contract");
 });
+
+test("an ordinary message with its hub known never warns about missing routes", () => {
+  const m = msg({ hub: "http://a.invalid", hubs: ["http://a.invalid"], received_at: "2026-10-18T10:00:00Z" });
+  const d = resolveMessageDelivery(m, []);
+  assert.equal(d.legacy, true);
+  assert.equal(d.routes.length, 1);
+  assert.deepEqual(deliverySectionState(m, d), { emptyText: null, incompleteText: null });
+});
