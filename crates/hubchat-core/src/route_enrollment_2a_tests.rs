@@ -93,8 +93,86 @@ fn seed_roster(s: &Store, url: &str, me: &str) {
     .unwrap();
 }
 
+fn ordinary_sync_change(id: &str, to: &str, body: &str) -> Value {
+    json!({
+        "type": "message",
+        "message": {
+            "id": id,
+            "from": THEM,
+            "to": to,
+            "body": body,
+            "received_at": "2026-12-20T00:00:05.000Z",
+            "attachments": []
+        }
+    })
+}
+
+async fn run_ordinary_sync_once(
+    e: &Arc<Engine>,
+    s: &Arc<Store>,
+    hub: &FakeHub,
+    health: &Health,
+    initial_cursor: &str,
+    next_cursor: &str,
+    ordinary_id: &str,
+) {
+    let url = &hub.url;
+    let me = e.me().address();
+    let stop = CancelFlag::default();
+    let client = e.hub_client(url).unwrap().bind_stop(stop.clone());
+    s.set_meta(&cursor_key(url), initial_cursor).unwrap();
+    let prior_receipts = hub.calls("POST", "/api/receipts").len();
+    hub.sync_batches.lock().unwrap().push_back(
+        json!({
+            "name": "r1-hub",
+            "cursor": next_cursor,
+            "changes": [ordinary_sync_change(ordinary_id, &me, "hello ordinary")],
+            "more": false
+        })
+        .to_string(),
+    );
+
+    let e_run = e.clone();
+    let c_run = client.clone();
+    let u_run = url.clone();
+    let stop_run = stop.clone();
+    let h_run = health.clone();
+    let handle = tokio::spawn(async move {
+        e_run
+            .sync_session(&c_run, &u_run, &stop_run, &Profile::default(), &h_run)
+            .await
+    });
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let cursor_advanced = s
+            .meta(&cursor_key(url))
+            .unwrap()
+            .is_some_and(|c| c != initial_cursor);
+        let receipt_sent = hub.calls("POST", "/api/receipts").len() > prior_receipts;
+        if cursor_advanced && receipt_sent && s.message(ordinary_id).unwrap().is_some() {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for ordinary sync receipt and cursor progress"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+
+    stop.cancel();
+    let res = tokio::time::timeout(Duration::from_secs(2), handle)
+        .await
+        .expect("sync_session must join promptly after cancel")
+        .expect("sync_session task must not panic");
+    assert!(
+        matches!(res, Ok(SessionEnd::Stopped) | Err(Error::FilePaused)),
+        "expected clean cancellation result from sync_session, got: {res:?}"
+    );
+}
+
 #[tokio::test]
-async fn routes_2a_default_false_shell_with_feature_unified_core_and_pre_pinned_db_refuses_all_paths(
+async fn routes_2a_default_false_shell_with_feature_unified_core_and_pre_pinned_db_refuses_grants_and_keeps_ordinary_sync(
 ) {
     // 1. Conjunction truth table: BOTH core compiled AND shell opt-in must be true.
     assert!(!route_enrollment_conjunction(false, false));
@@ -223,29 +301,27 @@ async fn routes_2a_default_false_shell_with_feature_unified_core_and_pre_pinned_
         Err(Error::Cancelled)
     ));
 
-    // B. Automatic grant refusal in `sync_session`: zero `route_updates` param,
-    //    zero `GET /api/messages/*/routes`, zero `POST /api/unread-membership`,
-    //    zero routed `POST /api/receipts`, zero routed `DELETE /api/messages/m1`.
+    // B. Automatic grant refusal in `sync_session` alongside positive ordinary
+    //    sync receipt and cursor progress (inherited pre-2B protected sync
+    //    custody in `upsert_live_synced_at_outcome`/`remove_synced_copy` stays
+    //    held for 2B and is not claimed fenced here): zero `route_updates`
+    //    param, zero `GET /api/messages/*/routes`, zero `POST /api/unread-membership`,
+    //    zero routed receipts, zero routed `DELETE /api/messages/m1`.
     let client = e.hub_client(url).unwrap();
-    hub.sync_batches.lock().unwrap().extend([
-        json!({"name": "r1-hub", "cursor": "2-0-0000000000000000", "changes": [], "more": false})
-            .to_string(),
-        "null".into(),
-    ]);
-    let _ = tokio::time::timeout(
-        Duration::from_secs(5),
-        e.sync_session(
-            &client,
-            url,
-            &CancelFlag::default(),
-            &Profile::default(),
-            &health,
-        ),
+    run_ordinary_sync_once(
+        &e,
+        &s,
+        &hub,
+        &health,
+        "1-0-0000000000000000",
+        "2-0-0000000000000000",
+        "m-ord-sync",
     )
-    .await
-    .unwrap();
+    .await;
     let sync_calls = hub.calls("POST", "/api/sync");
     assert!(!sync_calls.is_empty());
+    let first_sync_req: Value = serde_json::from_str(&sync_calls[0].1).unwrap();
+    assert_eq!(first_sync_req["cursor"], "1-0-0000000000000000");
     for (_, raw) in &sync_calls {
         let req: Value = serde_json::from_str(raw).unwrap();
         assert!(
@@ -253,16 +329,42 @@ async fn routes_2a_default_false_shell_with_feature_unified_core_and_pre_pinned_
             "non-opted-in shell must never request route_updates: {req}"
         );
     }
+    let post_cursor = s.meta(&cursor_key(url)).unwrap();
+    assert!(
+        matches!(
+            post_cursor.as_deref(),
+            Some("2-0-0000000000000000") | Some("99-0-0000000000000000")
+        ),
+        "ordinary sync cursor must advance past initial cursor, got: {post_cursor:?}"
+    );
+    assert!(s.message("m-ord-sync").unwrap().is_some());
+    let receipt_calls = hub.calls("POST", "/api/receipts");
+    assert_eq!(
+        receipt_calls.len(),
+        1,
+        "expected exactly one ordinary receipt call: {receipt_calls:?}"
+    );
+    let rec_body: Value = serde_json::from_str(&receipt_calls[0].1).unwrap();
+    let rec_ids: Vec<&str> = rec_body["receipts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        rec_ids,
+        vec!["m-ord-sync"],
+        "only the unrelated ordinary delivery receipt may be sent (never routed m1 debt)"
+    );
     assert!(hub.calls("GET", "/api/messages/").is_empty());
     assert!(hub.calls("POST", "/api/unread-membership").is_empty());
-    assert!(hub.calls("POST", "/api/receipts").is_empty());
     assert!(hub.calls("DELETE", "/api/messages/m1").is_empty());
     assert_eq!(s.pending_deletes(url).unwrap(), vec!["m1".to_owned()]);
 
     // Direct calls to read flush and membership refresh stay inert too.
     e.flush_route_reads(&client, url, true).await.unwrap();
     e.refresh_membership(&client, url, "non-opted-shell").await;
-    assert!(hub.calls("POST", "/api/receipts").is_empty());
+    assert_eq!(hub.calls("POST", "/api/receipts").len(), 1);
     assert!(hub.calls("POST", "/api/unread-membership").is_empty());
 
     // C. Retry refusal: inline retries, body worker pick, and body fetch all no-op.
@@ -285,6 +387,122 @@ async fn routes_2a_default_false_shell_with_feature_unified_core_and_pre_pinned_
     );
     assert_eq!(s.owed_deliveries(url).unwrap().len(), 1);
     assert_eq!(s.owed_route_reads(url, true).unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn routes_2a_default_false_shell_preserves_passive_keys_required_downgrade_latch_and_parks_unpinned_copy(
+) {
+    // Focused boundary control: even when `Engine::new` leaves shell opt-in
+    // false under a feature-unified core, observing `/healthz` signing
+    // material in `sync_session` MUST still latch `route.keys_required.<url>`
+    // so the endpoint cannot later downgrade to unpinned direct admission,
+    // while ordinary sync still advances and delivers ordinary receipts and
+    // all enrollment IPC / R1 grants stay refused.
+    // (Protected sync/history custody for pre-pinned databases remains held
+    // for 2B and is outside this 2A boundary.)
+    let hub = FakeHub::start().await;
+    let url = &hub.url;
+    let (e, _events, s) = make_engine(url);
+    assert!(CORE_ROUTE_ENROLLMENT_COMPILED);
+    assert!(!e.route_enrollment_eligible());
+    e.set_device("non-opted-latch", "fixture");
+    let me = e.me().address();
+
+    let (mut signed_copy, pk) = signed_with_id(A, "m-signed-unpinned");
+    signed_copy["to"] = json!(me);
+    let r1_features = [
+        "sync",
+        "delete",
+        RETAINED_COPY_READS_V1,
+        "unread_membership_v1",
+    ];
+    let h_val = r1_health(A_ID, &pk, false, &r1_features);
+    let health: Health = serde_json::from_value(h_val.clone()).unwrap();
+    serve_health(&hub, h_val.to_string());
+
+    attach_r1(&e, &hub, A_ID, false, &r1_features);
+    seed_roster(&s, url, &me);
+    assert_eq!(
+        s.meta(&format!("route.keys_required.{url}")).unwrap(),
+        None,
+        "latch must start absent before observing signing material"
+    );
+
+    run_ordinary_sync_once(
+        &e,
+        &s,
+        &hub,
+        &health,
+        "1-0-0000000000000000",
+        "2-0-0000000000000000",
+        "m-ord-latch",
+    )
+    .await;
+
+    // 1. Passive downgrade latch is now durably set despite `!route_enrollment_eligible()`.
+    assert_eq!(
+        s.meta(&format!("route.keys_required.{url}"))
+            .unwrap()
+            .as_deref(),
+        Some("1"),
+        "default-off instance must still set route.keys_required.<url> on advertised signing keys"
+    );
+
+    // 2. Ordinary sync succeeded while R1 grant paths and comparison IPC stayed off.
+    assert!(s.message("m-ord-latch").unwrap().is_some());
+    let rec_calls = hub.calls("POST", "/api/receipts");
+    assert_eq!(rec_calls.len(), 1);
+    let rec_body: Value = serde_json::from_str(&rec_calls[0].1).unwrap();
+    assert_eq!(rec_body["receipts"][0]["id"], "m-ord-latch");
+    for (_, raw) in hub.calls("POST", "/api/sync") {
+        let req: Value = serde_json::from_str(&raw).unwrap();
+        assert!(req.get("route_updates").is_none());
+    }
+    assert!(hub.calls("POST", "/api/unread-membership").is_empty());
+    assert!(hub.calls("GET", "/api/messages/").is_empty());
+    assert_eq!(e.route_verification(url).unwrap().status, "inactive");
+    assert!(matches!(e.begin_comparison(url), Err(Error::Cancelled)));
+
+    // 3. Even if the hub later drops `route_key`/`route_keys` from `/healthz`,
+    //    the downgrade latch persists and unpinned signed copies are refused
+    //    direct admission (parked in `route_pending`, never visible via `!requires_pin`).
+    let keyless_health: Health = serde_json::from_value(json!({
+        "ok": true,
+        "name": "r1-hub",
+        "secure": false,
+        "hub_id": A_ID,
+        "features": ["sync"]
+    }))
+    .unwrap();
+    assert!(!s.observe_route_keys(url, &keyless_health).unwrap());
+    assert_eq!(
+        s.meta(&format!("route.keys_required.{url}"))
+            .unwrap()
+            .as_deref(),
+        Some("1")
+    );
+    let delivery = crate::store::Delivery {
+        at: "t-boundary",
+        public_reads: true,
+        latch_unread: false,
+        notify: false,
+        quiet: true,
+    };
+    let outcome = s
+        .upsert_live_synced_at_outcome(
+            url,
+            &me,
+            &serde_json::from_value(signed_copy).unwrap(),
+            0,
+            delivery,
+        )
+        .unwrap();
+    assert!(
+        !outcome.accepted,
+        "latched unpinned hub must refuse direct admission rather than downgrading via !requires_pin"
+    );
+    assert!(s.message("m-signed-unpinned").unwrap().is_none());
+    assert_eq!(s.pending_copies(url, i64::MAX as u64).unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -404,28 +622,19 @@ async fn routes_2a_strict_r1_probes_reject_missing_capability_duplicate_keys_red
     assert_eq!(preserved.confirmed_ms, Some(confirmed_ms));
     assert!(e.begin_comparison(url).is_err());
 
-    let client = e.hub_client(url).unwrap();
-    s.set_meta(&cursor_key(url), "1-0-0000000000000000")
-        .unwrap();
     s.set_old_unread(url, THEM, 1, None).unwrap();
-    hub.sync_batches.lock().unwrap().extend([
-        json!({"name": "r1-hub", "cursor": "2-0-0000000000000000", "changes": [], "more": false})
-            .to_string(),
-        "null".into(),
-    ]);
     let old_health: Health = serde_json::from_value(old_h).unwrap();
-    let _ = tokio::time::timeout(
-        Duration::from_secs(5),
-        e.sync_session(
-            &client,
-            url,
-            &CancelFlag::default(),
-            &Profile::default(),
-            &old_health,
-        ),
+    run_ordinary_sync_once(
+        &e,
+        &s,
+        &hub,
+        &old_health,
+        "1-0-0000000000000000",
+        "2-0-0000000000000000",
+        "m-ord-post-r1",
     )
-    .await
-    .unwrap();
+    .await;
+    assert!(s.message("m-ord-post-r1").unwrap().is_some());
     for (_, raw) in hub.calls("POST", "/api/sync") {
         let req: Value = serde_json::from_str(&raw).unwrap();
         assert!(

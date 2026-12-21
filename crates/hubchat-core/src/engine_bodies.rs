@@ -80,7 +80,7 @@ impl Engine {
         }
     }
 
-    fn next_route_body(
+    pub(super) fn next_route_body(
         &self,
     ) -> Option<(String, HubClient, CancelFlag, crate::store::PendingCopy)> {
         if !self.route_enrollment_eligible() {

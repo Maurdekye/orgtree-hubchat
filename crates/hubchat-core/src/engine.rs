@@ -1978,15 +1978,16 @@ impl Engine {
     ) -> Result<SessionEnd> {
         let features = &health.features;
         let route_eligible = self.route_enrollment_eligible();
-        let verified = if route_eligible {
-            let key_obs = self.store.observe_route_keys_status(url, health)?;
-            if key_obs.trust_changed {
-                self.host.event(Event::Hub { url: url.to_owned() });
-            }
-            key_obs.verified
-        } else {
-            false
-        };
+        // Always observe `/healthz` route signing keys so the passive
+        // `route.keys_required.<url>` anti-downgrade latch and existing-pin
+        // trust checks run independently of per-instance grant eligibility.
+        // Protected sync/history custody and automatic R1 grants remain held
+        // for 2B; ordinary sync parsing and cursor behavior stay unchanged.
+        let key_obs = self.store.observe_route_keys_status(url, health)?;
+        if key_obs.trust_changed {
+            self.host.event(Event::Hub { url: url.to_owned() });
+        }
+        let verified = key_obs.verified;
         let r1_reads = route_eligible && verified && health.supports(RETAINED_COPY_READS_V1);
         self.store
             .membership_session(url, r1_reads && health.supports("unread_membership_v1"))?;

@@ -827,11 +827,17 @@ impl Store {
             // history (`route_trust`, `route_keys`) and the per-URL downgrade
             // latch (`route.keys_required.<url>`). `route_pending` cascades
             // automatically when `hubs` deletes `url` (`ON DELETE CASCADE`).
-            let mut verified_uuids: Vec<String> = {
-                let mut st = tx.prepare("SELECT uuid FROM route_endpoints WHERE hub=?")?;
-                st.query_map([url], |r| r.get(0))?
-                    .collect::<std::result::Result<Vec<_>, _>>()?
-            };
+            let mut verified_uuids: Vec<String> = Vec::new();
+            if let Some(bound) = tx
+                .query_row(
+                    "SELECT uuid FROM route_endpoints WHERE hub=?",
+                    [url],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()?
+            {
+                verified_uuids.push(bound);
+            }
             if let Some(local) = tx
                 .query_row(
                     "SELECT value FROM meta WHERE key=?",
