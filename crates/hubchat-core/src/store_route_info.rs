@@ -80,8 +80,8 @@ pub struct MessageDelivery {
     /// Deduplicated accepted hubs, ordered earliest acceptance first, then key.
     /// Empty while no hub has accepted the message yet.
     pub routes: Vec<DeliveryRoute>,
-    /// True only when a non-conflicting, non-suspended settled manifest
-    /// accounts for every known route.
+    /// True only when a non-conflicting, continuous, non-suspended settled
+    /// manifest accounts for every known route.
     pub complete: bool,
     /// True for pre-routing legacy messages (`complete` is always `false`).
     pub legacy: bool,
@@ -240,7 +240,7 @@ struct DirectGroup {
 
 struct ParsedManifest {
     source_label: String,
-    source_suspended: bool,
+    source_continuous: bool,
     gen: u64,
     settled: bool,
     facts: BTreeMap<String, Value>,
@@ -257,7 +257,7 @@ fn parse_manifest(
     own_uuid: &str,
     own_fact: &Value,
     source_label: String,
-    source_suspended: bool,
+    source_continuous: bool,
 ) -> Option<ParsedManifest> {
     let m: Value = serde_json::from_str(raw).ok()?;
     let gen = generation(&m["generation"])?;
@@ -293,7 +293,7 @@ fn parse_manifest(
     }
     Some(ParsedManifest {
         source_label,
-        source_suspended,
+        source_continuous,
         gen,
         settled,
         facts,
@@ -415,7 +415,8 @@ fn routed_delivery(c: &Connection, msg: &Message, digest: &str) -> Sql<MessageDe
             let Ok(own_fact) = serde_json::from_str::<Value>(raw_fact) else {
                 continue;
             };
-            let source_suspended = trust_suspended(c, uuid)? == Some(true);
+            let source_continuous = trust::continuous(c, hub, uuid)?
+                && (!trust::enrolled(c, hub, uuid)? || trust::verified(c, &own_fact)?);
             if let Some(pm) = parse_manifest(
                 raw_manifest,
                 &msg.id,
@@ -425,7 +426,7 @@ fn routed_delivery(c: &Connection, msg: &Message, digest: &str) -> Sql<MessageDe
                 uuid.as_str(),
                 &own_fact,
                 hub.clone(),
-                source_suspended,
+                source_continuous,
             ) {
                 manifests.push(pm);
             }
@@ -501,7 +502,7 @@ fn routed_delivery(c: &Connection, msg: &Message, digest: &str) -> Sql<MessageDe
             }
             let verification = if trust::verified(c, fact)? {
                 DeliveryVerification::Verified
-            } else if pm.has_forged_claim {
+            } else if pm.has_forged_claim || !pm.source_continuous {
                 continue;
             } else {
                 match trust_suspended(c, uuid)? {
@@ -543,7 +544,7 @@ fn routed_delivery(c: &Connection, msg: &Message, digest: &str) -> Sql<MessageDe
     // Step D: Merge partial-unsend outcomes monotonically across valid manifests.
     let mut merged_outcomes = BTreeMap::<String, (u64, DeliveryOutcome)>::new();
     for pm in manifests.iter().rev() {
-        if pm.has_forged_claim {
+        if pm.has_forged_claim || !pm.source_continuous {
             continue;
         }
         for (uuid, &next_state) in &pm.outcomes {
@@ -651,7 +652,7 @@ fn routed_delivery(c: &Connection, msg: &Message, digest: &str) -> Sql<MessageDe
         routes.iter().filter_map(|r| r.hub_id.as_deref()).collect();
     let max_gen = manifests
         .iter()
-        .filter(|m| !m.has_forged_claim)
+        .filter(|m| !m.has_forged_claim && m.source_continuous)
         .map(|m| m.gen)
         .max();
     let complete = if routes.is_empty()
@@ -664,7 +665,7 @@ fn routed_delivery(c: &Connection, msg: &Message, digest: &str) -> Sql<MessageDe
     } else if let Some(top_gen) = max_gen {
         let top_settled: Vec<&ParsedManifest> = manifests
             .iter()
-            .filter(|m| m.gen == top_gen && m.settled && !m.has_forged_claim && !m.source_suspended)
+            .filter(|m| m.gen == top_gen && m.settled && !m.has_forged_claim && m.source_continuous)
             .collect();
         if let Some(first) = top_settled.first() {
             let covers_direct = direct_uuids.iter().all(|u| first.facts.contains_key(u));

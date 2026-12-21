@@ -195,6 +195,7 @@ impl Store {
         self.with(|c| read(c, hub, uuid, me, device))
     }
     /// Return true only when the next page should be requested immediately.
+    #[cfg(test)]
     pub(crate) fn apply_route_page(&self, p: &RoutePage, page: &Value) -> Result<bool> {
         self.apply_route_page_with_peers(p, page)
             .map(|(more, _)| more)
@@ -271,10 +272,6 @@ impl Store {
             tx.commit()?;
             Ok(id)
         })
-    }
-
-    pub(crate) fn finish_route_refresh(&self, p: &RoutePage, id: &str, now: u64, m: &Value) -> Result<()> {
-        self.finish_route_refresh_with_peer(p, id, now, m).map(|_| ())
     }
 
     pub(crate) fn finish_route_refresh_with_peer(

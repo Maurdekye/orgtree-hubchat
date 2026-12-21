@@ -163,6 +163,7 @@ impl Store {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn observe_route_keys(&self, hub: &str, h: &crate::hub::Health) -> Result<bool> {
         Ok(self.observe_route_keys_status(hub, h)?.verified)
     }
@@ -180,12 +181,14 @@ impl Store {
             let tx = c.transaction()?;
             // Once the endpoint presents signing material, even a later
             // response without keys cannot downgrade it to direct-only mode.
-            if !h.route_key.is_null() || !h.route_keys.is_null() {
+            let locked_keys = if !h.route_key.is_null() || !h.route_keys.is_null() {
                 tx.execute(
                     "INSERT OR IGNORE INTO meta(key,value) VALUES(?, '1')",
                     [format!("route.keys_required.{hub}")],
-                )?;
-            }
+                )? == 1
+            } else {
+                false
+            };
             let row: Option<(String, String, String, bool)> = tx
                 .query_row(
                     "SELECT uuid,active,public_key,confirmed<>0 FROM route_endpoints JOIN route_trust USING(uuid)
@@ -198,7 +201,7 @@ impl Store {
                 tx.commit()?;
                 return Ok(RouteKeyObservation {
                     verified: false,
-                    trust_changed: false,
+                    trust_changed: locked_keys,
                 });
             };
             let history_ok = {
@@ -280,7 +283,7 @@ pub(super) fn requires_pin(c: &Connection, hub: &str, uuid: &str) -> Sql<bool> {
     )
 }
 
-pub(super) fn continuous(c: &Connection, hub: &str, uuid: &str) -> Sql<bool> {
+pub(in crate::store) fn continuous(c: &Connection, hub: &str, uuid: &str) -> Sql<bool> {
     Ok(!requires_pin(c, hub, uuid)? || enrolled(c, hub, uuid)?)
 }
 

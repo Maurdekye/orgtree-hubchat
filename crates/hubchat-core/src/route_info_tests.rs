@@ -757,3 +757,325 @@ fn routes_info_observe_route_keys_status_tracks_rotation_and_suspension_changes(
         "already-suspended endpoint does not re-emit refresh on later polls"
     );
 }
+
+#[test]
+fn routes_info_enforces_source_continuity_while_preserving_verified_and_healthy_routes() {
+    let bad_health_a: crate::hub::Health = serde_json::from_value(json!({
+        "ok": true,
+        "name": "Public",
+        "hub_id": A_ID,
+        "route_keys": [{"version": "1", "public_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}],
+        "route_key": {"version": "1", "public_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}
+    }))
+    .unwrap();
+
+    // Subcase 1: Suspended pinned Hub A cannot inject unverified carried routes
+    // or partial-unsend outcomes onto healthy pinned Hub B (subset or direct),
+    // while independently verified facts and healthy Hub B's trusted manifest stay intact.
+    let s = Store::open_in_memory().unwrap();
+    setup(&s);
+    s.hub_ok(A, "Public", None, "t").unwrap();
+    s.hub_ok(B, "Office", None, "t").unwrap();
+    let (mut env_a, fact_a, pk_a) =
+        signed_envelope(A, A_ID, "Public Default", "2026-12-20T00:00:01.000Z", 121);
+    let (env_b, fact_b, pk_b) =
+        signed_envelope(B, B_ID, "Office Public", "2026-12-20T00:00:02.000Z", 122);
+    let (fact_c, _) = signed_fact(C_ID, "Smuggled", "2026-12-20T00:00:03.000Z", 123);
+    let (fact_c_legit, _) = signed_fact(C_ID, "Trusted Sibling", "2026-12-20T00:00:03.000Z", 124);
+    assert!(s.pin_route_key(A, A_ID, "1", &pk_a).unwrap());
+    assert!(s.pin_route_key(B, B_ID, "1", &pk_b).unwrap());
+
+    env_a["route_facts"] = json!({
+        "generation": "3",
+        "settled": true,
+        "facts": [fact_a.clone(), fact_b.clone(), fact_c.clone()],
+        "outcomes": [{"hub_id": B_ID, "state": "cancelled"}]
+    });
+    assert!(admit(&s, A, env_a));
+
+    // Before suspension, trusted healthy Hub A's settled manifest applies normally.
+    let d_healthy = s.message("m1").unwrap().unwrap().delivery.unwrap();
+    assert!(d_healthy.complete);
+    assert!(d_healthy.partial_unsend);
+    assert_eq!(d_healthy.routes.len(), 3);
+    assert_eq!(
+        d_healthy.routes[1].outcome,
+        Some(DeliveryOutcome::Cancelled)
+    );
+    assert_eq!(
+        d_healthy.routes[2].verification,
+        DeliveryVerification::Reported
+    );
+
+    // Unexpected key change suspends Hub A.
+    let obs_susp = s.observe_route_keys_status(A, &bad_health_a).unwrap();
+    assert!(!obs_susp.verified && obs_susp.trust_changed);
+
+    // Subset view: independently verified Hub B survives with local name and no
+    // spoofed cancel outcome; unverified Hub C and completeness are dropped.
+    let d_sub = s.message("m1").unwrap().unwrap().delivery.unwrap();
+    assert!(!d_sub.complete);
+    assert!(!d_sub.partial_unsend);
+    assert_eq!(d_sub.routes.len(), 2);
+    assert_eq!(d_sub.routes[0].hub_id.as_deref(), Some(A_ID));
+    assert_eq!(
+        d_sub.routes[0].verification,
+        DeliveryVerification::Suspended
+    );
+    assert!(d_sub.routes[0].direct);
+    assert_eq!(d_sub.routes[0].outcome, None);
+    assert!(d_sub.routes[0].key.starts_with("suspended:"));
+    assert_eq!(d_sub.routes[1].hub_id.as_deref(), Some(B_ID));
+    assert_eq!(d_sub.routes[1].verification, DeliveryVerification::Verified);
+    assert!(!d_sub.routes[1].direct);
+    assert_eq!(d_sub.routes[1].name, "Office");
+    assert_eq!(d_sub.routes[1].outcome, None);
+
+    // Dual-hub view: healthy direct Hub B stays clean alongside suspended Hub A.
+    assert!(!admit(&s, B, env_b.clone()));
+    let d_dual = s.message("m1").unwrap().unwrap().delivery.unwrap();
+    assert!(!d_dual.complete);
+    assert!(!d_dual.partial_unsend);
+    assert_eq!(d_dual.routes.len(), 2);
+    assert_eq!(d_dual.routes[1].hub_id.as_deref(), Some(B_ID));
+    assert_eq!(
+        d_dual.routes[1].verification,
+        DeliveryVerification::Verified
+    );
+    assert!(d_dual.routes[1].direct);
+    assert_eq!(d_dual.routes[1].name, "Office");
+    assert_eq!(d_dual.routes[1].outcome, None);
+
+    // Healthy continuous Hub B's own trusted manifest still admits sibling routes and outcomes.
+    let mut env_b_gen2 = env_b;
+    env_b_gen2["route_facts"] = json!({
+        "generation": "2",
+        "settled": false,
+        "facts": [fact_a.clone(), fact_b.clone(), fact_c_legit],
+        "outcomes": [{"hub_id": A_ID, "state": "pending"}]
+    });
+    assert!(!admit(&s, B, env_b_gen2));
+    let d_b_trusted = s.message("m1").unwrap().unwrap().delivery.unwrap();
+    assert!(!d_b_trusted.complete);
+    assert!(d_b_trusted.partial_unsend);
+    assert_eq!(d_b_trusted.routes.len(), 3);
+    assert_eq!(
+        d_b_trusted.routes[0].outcome,
+        Some(DeliveryOutcome::Pending)
+    );
+    assert_eq!(
+        d_b_trusted.routes[1].outcome,
+        Some(DeliveryOutcome::Present)
+    );
+    assert_eq!(d_b_trusted.routes[2].name, "Trusted Sibling");
+    assert_eq!(
+        d_b_trusted.routes[2].verification,
+        DeliveryVerification::Reported
+    );
+    assert_eq!(
+        d_b_trusted.routes[2].outcome,
+        Some(DeliveryOutcome::Present)
+    );
+
+    // Subcase 2: Unconfirmed alias after re-confirming another alias (`suspended=0`,
+    // `confirmed=0`) cannot inject carried routes, outcomes, or completeness.
+    let s2 = Store::open_in_memory().unwrap();
+    setup(&s2);
+    s2.add_hub(A_ALIAS, "t").unwrap();
+    s2.set_hub_feeds(A_ALIAS, Some(A_ID), false, None).unwrap();
+    s2.set_roster(
+        A_ALIAS,
+        &[(THEM, "b"), (ME, "a")].map(|(slug, c)| {
+            serde_json::from_value(
+                json!({"kind":"person","slug":slug,"picture_owner":c.repeat(64)}),
+            )
+            .unwrap()
+        }),
+    )
+    .unwrap();
+    s2.hub_ok(A, "Public Local", None, "t").unwrap();
+    s2.hub_ok(A_ALIAS, "Alias Local", None, "t").unwrap();
+    s2.hub_ok(B, "Office", None, "t").unwrap();
+    assert!(s2.pin_route_key(A, A_ID, "1", &pk_a).unwrap());
+    assert!(s2.pin_route_key(A_ALIAS, A_ID, "1", &pk_a).unwrap());
+    assert!(s2.pin_route_key(B, B_ID, "1", &pk_b).unwrap());
+
+    let (mut env_alias, _, _) = signed_envelope(
+        A_ALIAS,
+        A_ID,
+        "Public Default",
+        "2026-12-20T00:00:01.000Z",
+        121,
+    );
+    env_alias["route_facts"] = json!({
+        "generation": "2",
+        "settled": true,
+        "facts": [fact_a.clone(), fact_b.clone(), fact_c.clone()],
+        "outcomes": [{"hub_id": B_ID, "state": "cancelled"}]
+    });
+    assert!(admit(&s2, A_ALIAS, env_alias));
+
+    // Suspend A_ID, then re-confirm only A so A_ALIAS stays confirmed=0.
+    assert!(!s2.observe_route_keys(A, &bad_health_a).unwrap());
+    assert!(s2.pin_route_key(A, A_ID, "1", &pk_a).unwrap());
+
+    let d_unconf = s2.message("m1").unwrap().unwrap().delivery.unwrap();
+    assert!(
+        !d_unconf.complete,
+        "unconfirmed alias cannot certify completeness"
+    );
+    assert!(
+        !d_unconf.partial_unsend,
+        "unconfirmed alias cannot inject outcomes"
+    );
+    assert_eq!(d_unconf.routes.len(), 2);
+    assert!(d_unconf.routes[0].key.starts_with("observed:"));
+    assert_eq!(
+        d_unconf.routes[0].verification,
+        DeliveryVerification::Verified
+    );
+    assert_eq!(d_unconf.routes[0].name, "Public Default");
+    assert_eq!(d_unconf.routes[1].hub_id.as_deref(), Some(B_ID));
+    assert_eq!(
+        d_unconf.routes[1].verification,
+        DeliveryVerification::Verified
+    );
+    assert_eq!(d_unconf.routes[1].name, "Office");
+    assert_eq!(d_unconf.routes[1].outcome, None);
+
+    // Re-confirming A_ALIAS restores full continuity at read time.
+    assert!(s2.pin_route_key(A_ALIAS, A_ID, "1", &pk_a).unwrap());
+    let d_reconf = s2.message("m1").unwrap().unwrap().delivery.unwrap();
+    assert!(d_reconf.complete);
+    assert!(d_reconf.partial_unsend);
+    assert_eq!(d_reconf.routes.len(), 3);
+    assert_eq!(d_reconf.routes[0].key, A_ID);
+    assert_eq!(d_reconf.routes[1].outcome, Some(DeliveryOutcome::Cancelled));
+
+    // Subcase 3: Key-required unpinned endpoint (`route.keys_required.<hub>`)
+    // loses manifest authority on first key advertisement until pinned, while
+    // preserving direct Observed and independently Verified routes.
+    let s3 = Store::open_in_memory().unwrap();
+    setup(&s3);
+    s3.hub_ok(A, "Public", None, "t").unwrap();
+    s3.hub_ok(B, "Office", None, "t").unwrap();
+    assert!(s3.pin_route_key(B, B_ID, "1", &pk_b).unwrap());
+
+    let (mut env_a3, _, _) =
+        signed_envelope(A, A_ID, "Public Default", "2026-12-20T00:00:01.000Z", 121);
+    env_a3["route_facts"] = json!({
+        "generation": "2",
+        "settled": true,
+        "facts": [fact_a.clone(), fact_b.clone(), fact_c.clone()],
+        "outcomes": [{"hub_id": B_ID, "state": "cancelled"}]
+    });
+    assert!(admit(&s3, A, env_a3));
+
+    let h_keys_a: crate::hub::Health = serde_json::from_value(json!({
+        "ok": true,
+        "name": "Public",
+        "hub_id": A_ID,
+        "route_keys": [{"version": "1", "public_key": pk_a}],
+        "route_key": {"version": "1", "public_key": pk_a}
+    }))
+    .unwrap();
+    let obs_lock = s3.observe_route_keys_status(A, &h_keys_a).unwrap();
+    assert!(!obs_lock.verified && obs_lock.trust_changed);
+    let obs_lock_again = s3.observe_route_keys_status(A, &h_keys_a).unwrap();
+    assert!(!obs_lock_again.verified && !obs_lock_again.trust_changed);
+
+    let d_keys_req = s3.message("m1").unwrap().unwrap().delivery.unwrap();
+    assert!(!d_keys_req.complete);
+    assert!(!d_keys_req.partial_unsend);
+    assert_eq!(d_keys_req.routes.len(), 2);
+    assert_eq!(
+        d_keys_req.routes[0].verification,
+        DeliveryVerification::Observed
+    );
+    assert!(d_keys_req.routes[0].direct);
+    assert_eq!(d_keys_req.routes[1].hub_id.as_deref(), Some(B_ID));
+    assert_eq!(
+        d_keys_req.routes[1].verification,
+        DeliveryVerification::Verified
+    );
+    assert_eq!(d_keys_req.routes[1].name, "Office");
+    assert_eq!(d_keys_req.routes[1].outcome, None);
+
+    assert!(s3.pin_route_key(A, A_ID, "1", &pk_a).unwrap());
+    let d_pinned = s3.message("m1").unwrap().unwrap().delivery.unwrap();
+    assert!(d_pinned.complete);
+    assert!(d_pinned.partial_unsend);
+    assert_eq!(d_pinned.routes.len(), 3);
+    assert_eq!(
+        d_pinned.routes[0].verification,
+        DeliveryVerification::Verified
+    );
+    assert_eq!(d_pinned.routes[0].key, A_ID);
+
+    // Subcase 4: Enrolled source whose own_fact is unverified (e.g. unknown key
+    // version admitted before pinning) cannot certify completeness or inject
+    // unverified siblings/outcomes, while preserving Observed A and Verified B.
+    let s4 = Store::open_in_memory().unwrap();
+    setup(&s4);
+    s4.hub_ok(A, "Public", None, "t").unwrap();
+    s4.hub_ok(B, "Office", None, "t").unwrap();
+    assert!(s4.pin_route_key(B, B_ID, "1", &pk_b).unwrap());
+
+    let mut fact_a_v99 = fact_a;
+    fact_a_v99["key_version"] = json!("99");
+    let mut env_a_v99 = copy(A);
+    env_a_v99["received_at"] = json!("2026-12-20T00:00:01.000Z");
+    env_a_v99["route_facts"] = json!({
+        "generation": "2",
+        "settled": true,
+        "facts": [fact_a_v99, fact_b, fact_c],
+        "outcomes": [{"hub_id": B_ID, "state": "cancelled"}]
+    });
+    assert!(admit(&s4, A, env_a_v99));
+    assert!(s4.pin_route_key(A, A_ID, "1", &pk_a).unwrap());
+
+    let d_v99 = s4.message("m1").unwrap().unwrap().delivery.unwrap();
+    assert!(!d_v99.complete);
+    assert!(!d_v99.partial_unsend);
+    assert_eq!(d_v99.routes.len(), 2);
+    assert_eq!(d_v99.routes[0].key, A_ID);
+    assert_eq!(d_v99.routes[0].verification, DeliveryVerification::Observed);
+    assert_eq!(d_v99.routes[1].hub_id.as_deref(), Some(B_ID));
+    assert_eq!(d_v99.routes[1].verification, DeliveryVerification::Verified);
+    assert_eq!(d_v99.routes[1].name, "Office");
+    assert_eq!(d_v99.routes[1].outcome, None);
+
+    // Subcase 5: Genuine legacy view stays intact (legacy=true, complete=false)
+    // even when a hub's route key is suspended.
+    let s5 = Store::open_in_memory().unwrap();
+    s5.add_hub(LEGACY_A, "t").unwrap();
+    s5.set_hub_feeds(LEGACY_A, Some(A_ID), false, None).unwrap();
+    s5.hub_ok(LEGACY_A, "Legacy One", None, "t").unwrap();
+    assert!(s5.pin_route_key(LEGACY_A, A_ID, "1", &pk_a).unwrap());
+    let legacy_env = Envelope {
+        id: "leg-susp".into(),
+        from: THEM.into(),
+        to: ME.into(),
+        body: "hi".into(),
+        kind: None,
+        thread_id: None,
+        sent_at: Some("2026-12-20T00:00:00Z".into()),
+        received_at: "2026-12-20T00:00:05Z".into(),
+        reply_to: None,
+        attachments: vec![],
+        meta: None,
+    };
+    assert!(s5.insert_incoming(LEGACY_A, &legacy_env, "t1").unwrap());
+    let obs_leg_susp = s5
+        .observe_route_keys_status(LEGACY_A, &bad_health_a)
+        .unwrap();
+    assert!(!obs_leg_susp.verified && obs_leg_susp.trust_changed);
+
+    let d_leg = s5.message("leg-susp").unwrap().unwrap().delivery.unwrap();
+    assert!(d_leg.legacy && !d_leg.complete && !d_leg.partial_unsend);
+    assert_eq!(d_leg.routes.len(), 1);
+    assert_eq!(d_leg.routes[0].verification, DeliveryVerification::Legacy);
+    assert_eq!(d_leg.routes[0].name, "Legacy One");
+    assert!(d_leg.routes[0].key.starts_with("local:"));
+    assert!(d_leg.routes[0].hub_id.is_none());
+}
