@@ -562,6 +562,9 @@ mod desktop {
     }
 }
 
+#[cfg(target_os = "linux")]
+mod linux_voice;
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default();
@@ -856,6 +859,12 @@ pub fn run() {
                 trace::init(&dir, &diagnostics::logs(&dir));
                 #[cfg(target_os = "linux")]
                 linux_gamescope::log_reexec_status();
+                #[cfg(target_os = "linux")]
+                if let Some(window) = app.get_webview_window("main") {
+                    if linux_voice::install(&window).is_err() {
+                        tracing::warn!("voice note microphone prompt unavailable");
+                    }
+                }
                 app.manage(window_beat::start());
                 #[cfg(windows)]
                 if let Some(window) = app.get_webview_window("main") {

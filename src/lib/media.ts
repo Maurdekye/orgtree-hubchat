@@ -12,7 +12,11 @@ const formats: Record<string, [kind: "video" | "audio", mime: string]> = {
   mp3: ["audio", "audio/mpeg"], wav: ["audio", "audio/wav"], ogg: ["audio", "audio/ogg"],
   m4a: ["audio", "audio/mp4"], aac: ["audio", "audio/aac"], flac: ["audio", "audio/flac"],
 };
-export const mediaFormat = (name: string) => (name.includes(".") ? formats[(name.split(".").pop() || "").toLowerCase()] : undefined);
+export const isVoiceNote = (name: string) => /^voice-note-\d+\.(m4a|webm|ogg)$/i.test(name);
+export function mediaFormat(name: string): [kind: "video" | "audio", mime: string] | undefined {
+  if (isVoiceNote(name) && name.toLowerCase().endsWith(".webm")) return ["audio", "audio/webm"];
+  return name.includes(".") ? formats[(name.split(".").pop() || "").toLowerCase()] : undefined;
+}
 /** Shown with a player (past the ceiling, with its note instead) above its file row. */
 export const playable = (a: Attachment) => !!mediaFormat(a.name) && a.state !== "expired";
 

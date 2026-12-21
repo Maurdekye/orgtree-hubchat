@@ -200,7 +200,7 @@ fn every_path_and_its_headers() {
         assert_eq!(r.header("x-content-type-options"), Some("nosniff"));
         assert_eq!(r.header("referrer-policy"), Some("no-referrer"));
         assert_eq!(r.header("cross-origin-opener-policy"), Some("same-origin"));
-        assert_eq!(r.header("permissions-policy"), Some("camera=(self), microphone=(), geolocation=()"));
+        assert_eq!(r.header("permissions-policy"), Some("camera=(self), microphone=(self), geolocation=()"));
         assert_eq!(r.header("set-cookie"), None);
         assert_eq!(r.header("strict-transport-security"), None);
     }

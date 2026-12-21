@@ -879,7 +879,7 @@ async function main() {
     check('served by the hubchat-web program, the app starts', await s.waitFor(`!!document.querySelector('.fork-opt')`, 60000), await s.b.eval(`document.body.innerText.slice(0, 200)`));
     check("its welcome screen carries the server's name", await s.waitFor(`!!document.querySelector('.web-served') && document.querySelector('.web-served').innerText.trim() === "Ada's family"`, 5000), await s.b.eval(`document.body.innerText.slice(0, 120)`));
     const policy = await s.b.eval(`({ camera: document.featurePolicy.allowsFeature('camera'), microphone: document.featurePolicy.allowsFeature('microphone'), geolocation: document.featurePolicy.allowsFeature('geolocation') })`);
-    check('its Permissions-Policy leaves the page its camera and nothing else', policy.camera === true && policy.microphone === false && policy.geolocation === false, JSON.stringify(policy));
+    check('its Permissions-Policy leaves the page its camera and microphone but no geolocation', policy.camera === true && policy.microphone === true && policy.geolocation === false, JSON.stringify(policy));
     const cfg = await s.b.eval(`fetch('config.json', { cache: 'no-cache' }).then((r) => r.json())`);
     check('its /config.json is what its settings say', cfg.name === "Ada's family" && cfg.hub_suggestions === false && Array.isArray(cfg.suggested_hubs) && cfg.suggested_hubs.length === 0 && cfg.version === health?.version, JSON.stringify(cfg));
     check('the service worker takes the page over from it', await s.waitFor(`navigator.serviceWorker.getRegistration().then((r) => !!r && !!r.active)`, 30000));

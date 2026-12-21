@@ -68,6 +68,7 @@ png = "0.17"
 # Hubchat only falls back to a 0700/0600 permissions-only file when no Secret
 # Service is owned or activatable on the session bus.
 [target.'cfg(target_os = "linux")'.dependencies]
+webkit2gtk = { version = "2.0", features = ["v2_8"] }
 dbus = "0.9"
 keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
 libc = "0.2"

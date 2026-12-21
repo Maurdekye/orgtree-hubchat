@@ -71,7 +71,7 @@ safety() { # every answer carries these, and never a cookie
   expect "$1" x-content-type-options nosniff "$2"
   expect "$1" referrer-policy no-referrer "$2"
   expect "$1" cross-origin-opener-policy same-origin "$2"
-  expect "$1" permissions-policy "camera=(self), microphone=(), geolocation=()" "$2"
+  expect "$1" permissions-policy "camera=(self), microphone=(self), geolocation=()" "$2"
   if printf '%s\n' "$1" | grep -qi '^set-cookie:'; then fail "$2: a cookie"; fi
   if printf '%s\n' "$1" | grep -qi '^strict-transport-security:'; then fail "$2: HSTS over plain HTTP"; fi
   if printf '%s\n' "$1" | grep -qi '^access-control-allow-origin:'; then fail "$2: shared with other origins"; fi

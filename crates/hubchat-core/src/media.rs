@@ -25,6 +25,9 @@ pub fn media_type(name: &str) -> Option<&'static str> {
     let (_, ext) = name.rsplit_once('.')?;
     Some(match ext.to_ascii_lowercase().as_str() {
         "mp4" => "video/mp4",
+        "webm" if name.to_ascii_lowercase().strip_prefix("voice-note-")
+            .and_then(|s| s.strip_suffix(".webm"))
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) => "audio/webm",
         "webm" => "video/webm",
         "mp3" => "audio/mpeg",
         "wav" => "audio/wav",
@@ -310,6 +313,7 @@ mod tests {
     fn the_formats_of_orgtrees_media_card_play_and_nothing_else() {
         let played = [
             ("clip.mp4", "video/mp4"),
+            ("voice-note-123.webm", "audio/webm"),
             ("Clip.WEBM", "video/webm"),
             ("a.b.mp3", "audio/mpeg"),
             ("x.wav", "audio/wav"),

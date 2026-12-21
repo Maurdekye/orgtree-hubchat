@@ -7,6 +7,8 @@
 // Open and progress. The bytes come through hcmedia (lib/media.ts), never a download.
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { Attachment, Message } from "../api";
+import { VoicePlayer } from "./VoicePlayer";
+import { pauseOthers } from "../lib/voice";
 import { attMediaUrl } from "../lib/attops";
 import {
   blurEditableForMediaControl,
@@ -17,10 +19,11 @@ import {
   isSoftKeyboardOpen,
   type AttMediaLifecycle,
 } from "../lib/attMediaLifecycle";
-import { MEDIA_MAX_BYTES, NOT_SUPPORTED, TOO_BIG, UNAVAILABLE, mediaFormat } from "../lib/media";
+import { MEDIA_MAX_BYTES, NOT_SUPPORTED, TOO_BIG, UNAVAILABLE, isVoiceNote, mediaFormat } from "../lib/media";
 
 export function AttMedia({ a, m, fallback }: { a: Attachment; m: Message; fallback: ReactNode }) {
   const format = mediaFormat(a.name);
+  const voice = isVoiceNote(a.name);
   const kind = format?.[0] ?? "video";
   const src = format ? attMediaUrl(m, a) : null;
   const tooBig = a.bytes > MEDIA_MAX_BYTES;
@@ -85,6 +88,7 @@ export function AttMedia({ a, m, fallback }: { a: Attachment; m: Message; fallba
     lifecycleRef.current?.onPlaybackChange();
   };
   const onPlay = () => {
+    if (element.current) pauseOthers(element.current);
     blurEditableForMediaControl(element.current);
     lifecycleRef.current?.onPlaybackChange();
   };
@@ -111,7 +115,8 @@ export function AttMedia({ a, m, fallback }: { a: Attachment; m: Message; fallba
     <div ref={card} className={"att-media " + kind} data-att={a.local_id}>
       {player ? (kind === "video"
         ? <video ref={(n) => { element.current = n; }} controls preload="metadata" playsInline hidden={!!error} aria-label={a.name} {...mediaHandlers} />
-        : <audio ref={(n) => { element.current = n; }} controls preload="metadata" hidden={!!error} aria-label={a.name} {...mediaHandlers} />) : null}
+        : <audio ref={(n) => { element.current = n; }} controls={!voice} preload="metadata" hidden={voice || !!error} aria-label={a.name} {...mediaHandlers} />) : null}
+      {voice && player && !error && <VoicePlayer media={element} onError={fail} />}
       {fallback}
       {error || tooBig ? <span className="att-note" role="status">{tooBig ? TOO_BIG : error}</span> : null}
     </div>
