@@ -79,7 +79,6 @@ struct StrictLocalHub {
     url: String,
     seen: Arc<Mutex<Vec<RecordedRequest>>>,
     health_queue: Arc<Mutex<VecDeque<CannedReply>>>,
-    default_health: Arc<Mutex<CannedReply>>,
     sync_batches: Arc<Mutex<VecDeque<String>>>,
     idle_sync_cursor: Arc<Mutex<String>>,
     task: tokio::task::JoinHandle<()>,
@@ -103,14 +102,13 @@ impl StrictLocalHub {
         let expected = expected_token.map(str::to_owned);
         let seen = Arc::new(Mutex::new(Vec::new()));
         let health_queue = Arc::new(Mutex::new(VecDeque::<CannedReply>::new()));
-        let default_health = Arc::new(Mutex::new(default_health));
         let sync_batches = Arc::new(Mutex::new(VecDeque::<String>::new()));
         let idle_sync_cursor = Arc::new(Mutex::new("2-0-0000000000000000".to_owned()));
 
         let s_expected = expected.clone();
         let s_seen = seen.clone();
         let s_hq = health_queue.clone();
-        let s_hd = default_health.clone();
+        let s_hd = Arc::new(Mutex::new(default_health));
         let s_sync = sync_batches.clone();
         let s_idle = idle_sync_cursor.clone();
 
@@ -318,7 +316,6 @@ impl StrictLocalHub {
             url,
             seen,
             health_queue,
-            default_health,
             sync_batches,
             idle_sync_cursor,
             task,
@@ -590,6 +587,7 @@ async fn run_live_sync_with_signed_and_ordinary(
     let me = e.me().address();
     let stop = CancelFlag::default();
     let client = e.hub_client(url).unwrap().bind_stop(stop.clone());
+    client.note_health(health).await;
     s.set_meta(&cursor_key(url), initial_cursor).unwrap();
     *hub.idle_sync_cursor.lock().unwrap() = next_cursor.to_owned();
     let prior_receipts = hub.calls("POST", "/api/receipts").len();
