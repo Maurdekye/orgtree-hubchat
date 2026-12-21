@@ -77,7 +77,7 @@ fn r1_health(uuid: &str, pk: &str, secure: bool, features: &[&str]) -> Value {
         "route_keys": [key],
     });
     if secure {
-        h["token"] = json!({"kind": "member", "valid": true});
+        h["token"] = json!({"kind": "member", "valid": true, "id": "tok-r1-member-1"});
     }
     h
 }
@@ -558,7 +558,7 @@ async fn routes_2a_strict_r1_probes_reject_missing_capability_duplicate_keys_red
 ) {
     let hub = FakeHub::start().await;
     let url = &hub.url;
-    let (e, _events, s) = make_route_engine(url);
+    let (e, _events, s) = make_route_engine_open_fixture(url);
     assert!(e.route_enrollment_eligible());
     e.set_device("r1-probe-test", "fixture");
     let (_, pk) = signed(A);
@@ -643,7 +643,10 @@ async fn routes_2a_strict_r1_probes_reject_missing_capability_duplicate_keys_red
             }
         });
         let raw_client = HubClient::new(HubAddress::parse(&bad_url).unwrap());
-        assert!(raw_client.comparison_health().await.is_err());
+        assert!(raw_client
+            .comparison_health_open_fixture_for_test()
+            .await
+            .is_err());
         srv.abort();
     }
 
@@ -727,7 +730,7 @@ async fn routes_2a_remove_hub_cleans_exact_endpoint_cursor_pending_and_verified_
         let s = Arc::new(Store::open(&db).unwrap());
         s.set_meta("identity.address", &me).unwrap();
         let events = Arc::new(Events(Mutex::new(Vec::new())));
-        let e = Engine::new_with_route_enrollment_for_test(
+        let e = Engine::new_with_route_enrollment_open_fixture_for_test(
             s.clone(),
             identity.clone(),
             Profile::default(),
@@ -868,7 +871,7 @@ async fn routes_2a_remove_hub_cleans_exact_endpoint_cursor_pending_and_verified_
 
     let s = Arc::new(Store::open(&db).unwrap());
     let events = Arc::new(Events(Mutex::new(Vec::new())));
-    let e = Engine::new_with_route_enrollment_for_test(
+    let e = Engine::new_with_route_enrollment_open_fixture_for_test(
         s.clone(),
         identity,
         Profile::default(),
@@ -924,7 +927,7 @@ async fn routes_2a_remove_hub_cleans_exact_endpoint_cursor_pending_and_verified_
 async fn routes_2a_multi_alias_removal_and_suspension_require_independent_comparison() {
     let hub_a = FakeHub::start().await;
     let hub_b = FakeHub::start().await;
-    let (e, _events, s) = make_route_engine(&hub_a.url);
+    let (e, _events, s) = make_route_engine_open_fixture(&hub_a.url);
     e.set_device("alias-dev", "fixture");
     let (_, pk) = signed(A);
     let r1_features = ["sync", RETAINED_COPY_READS_V1];

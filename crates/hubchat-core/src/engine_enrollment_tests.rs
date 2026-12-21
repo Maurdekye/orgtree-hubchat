@@ -12,7 +12,7 @@ fn health(secure: bool, rotated: bool) -> Value {
         "features":[RETAINED_COPY_READS_V1],
         "route_key":one,"route_keys":[one]});
     if secure {
-        h["token"] = json!({"kind":"member","valid":true});
+        h["token"] = json!({"kind":"member","valid":true,"id":"tok-member-1"});
     }
     if rotated {
         h["route_key"] = json!({"version":"2","public_key":r["input"][4]});
@@ -50,7 +50,11 @@ fn attach(e: &Arc<Engine>, h: &FakeHub, secure: bool) {
 }
 async fn fixture(secure: bool) -> (FakeHub, Arc<Engine>) {
     let h = FakeHub::start().await;
-    let (e, _, _) = make_route_engine(&h.url);
+    let (e, _, _) = if secure {
+        make_route_engine(&h.url)
+    } else {
+        make_route_engine_open_fixture(&h.url)
+    };
     e.set_device("device", "fixture");
     attach(&e, &h, secure);
     (h, e)
@@ -87,10 +91,10 @@ async fn routes_enrollment_explicit_open_or_member_only_and_no_replay() {
 async fn routes_enrollment_both_probes_require_current_member_and_unchanged_mode() {
     let (h, e) = fixture(true).await;
     for token in [
-        json!({"valid":true,"kind":"operator"}),
-        json!({"valid":true}),
-        json!({"valid":true,"kind":"unknown"}),
-        json!({"valid":false,"kind":"member"}),
+        json!({"valid":true,"kind":"operator","id":"tok-member-1"}),
+        json!({"valid":true,"id":"tok-member-1"}),
+        json!({"valid":true,"kind":"unknown","id":"tok-member-1"}),
+        json!({"valid":false,"kind":"member","id":"tok-member-1"}),
         Value::Null,
     ] {
         let mut bad = health(true, false);
@@ -106,8 +110,9 @@ async fn routes_enrollment_both_probes_require_current_member_and_unchanged_mode
     }
     serve(&h, health(true, false));
     e.set_hub_token(&h.url, None).unwrap();
-    let t = e.begin_comparison(&h.url).unwrap();
-    assert!(e.comparison_choices(&t).await.is_err());
+    let gets_before = h.calls("GET", "/healthz").len();
+    assert!(e.begin_comparison(&h.url).is_err());
+    assert_eq!(h.calls("GET", "/healthz").len(), gets_before);
     for secure in [false, true] {
         let (h, e) = fixture(secure).await;
         let (t, c) = compare(&e, &h).await;
@@ -258,7 +263,7 @@ async fn routes_enrollment_rechecks_history_and_deadline_in_transaction() {
     let account = e.me().address();
     let state = e.store.enrollment_state(url, &account).unwrap().unwrap();
     let offer = state
-        .offer(&serde_json::from_value(health(false, true)).unwrap(), false)
+        .offer_open_fixture_for_test(&serde_json::from_value(health(false, true)).unwrap(), false)
         .unwrap();
     let count = std::cell::Cell::new(0);
     assert!(!e
@@ -311,9 +316,7 @@ async fn routes_enrollment_clone_only_member_cannot_stand_in_for_saved_one() {
     let aux = e.hub_client(&h.url).unwrap();
     let _other = aux.with_access_token(Some("fixture".into()));
     assert!(e.hub_token_for(&h.url).is_none());
-    if let Ok(t) = e.begin_comparison(&h.url) {
-        assert!(e.comparison_choices(&t).await.is_err());
-    }
+    assert!(e.begin_comparison(&h.url).is_err());
     assert!(!e.hub_client(&h.url).unwrap().has_access_token());
     assert_eq!(e.route_verification(&h.url).unwrap().status, "unverified");
 }
@@ -321,7 +324,7 @@ async fn legacy_only(secure: bool) {
     let (h, e) = fixture(secure).await;
     let mut answer = health(secure, false);
     if secure {
-        answer["token"] = json!({"valid":true,"role":"member"});
+        answer["token"] = json!({"valid":true,"role":"member","id":"tok-member-1"});
     } else {
         answer.as_object_mut().unwrap().remove("secure");
     }

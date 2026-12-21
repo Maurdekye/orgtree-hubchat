@@ -298,7 +298,7 @@ async fn reconnect(e: &Engine, h: &mut Holder) {
     h.stop = CancelFlag::default();
     client = client.bind_stop(h.stop.clone());
     let health = client
-        .comparison_health()
+        .comparison_health_open_fixture_for_test()
         .await
         .ok()
         .expect("reopened A health");
@@ -318,7 +318,11 @@ async fn reconnect(e: &Engine, h: &mut Holder) {
         .unwrap();
     assert!(state.status() == "verified");
     assert!(
-        state.offer(&health, false).unwrap().choices.as_slice()
+        state
+            .offer_open_fixture_for_test(&health, false)
+            .unwrap()
+            .choices
+            .as_slice()
             == std::slice::from_ref(&h.origin.key)
     );
     assert!(e.store.observe_route_keys(h.url(), &health).unwrap());

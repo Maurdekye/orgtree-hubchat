@@ -98,7 +98,11 @@ async fn bootstrap(e: &Arc<Engine>, origin: Origin, sender: &str) -> Holder {
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .unwrap();
-    let health = client.comparison_health().await.ok().expect("open health");
+    let health = client
+        .comparison_health_open_fixture_for_test()
+        .await
+        .ok()
+        .expect("open health");
     assert!(health.ok && !health.secure && health.token.is_none());
     assert!(health.hub_id.as_deref() == Some(origin.key.hub_id.as_str()));
     assert!(health

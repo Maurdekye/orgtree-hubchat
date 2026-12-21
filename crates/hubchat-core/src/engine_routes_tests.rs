@@ -5,6 +5,8 @@ mod continuity;
 mod enrollment;
 #[path = "route_enrollment_2a_tests.rs"]
 mod enrollment_2a;
+#[path = "route_enrollment_f1_neg_tests.rs"]
+mod enrollment_f1_neg;
 #[path = "engine_membership_tests.rs"]
 mod membership;
 use crate::store::store_routes_tests::{copy, A, A_ID, B, B_ID, THEM};
@@ -17,6 +19,24 @@ pub(super) fn make_route_engine(hub_url: &str) -> (Arc<Engine>, Arc<Events>, Arc
     store.add_hub(hub_url, "t0").unwrap();
     let events = Arc::new(Events(Mutex::new(Vec::new())));
     let e = Engine::new_with_route_enrollment_for_test(
+        store.clone(),
+        me,
+        Profile::default(),
+        events.clone(),
+        true,
+    );
+    (e, events, store)
+}
+
+pub(super) fn make_route_engine_open_fixture(
+    hub_url: &str,
+) -> (Arc<Engine>, Arc<Events>, Arc<Store>) {
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    let me = Identity::generate("routes-test").unwrap();
+    store.set_meta("identity.address", &me.address()).unwrap();
+    store.add_hub(hub_url, "t0").unwrap();
+    let events = Arc::new(Events(Mutex::new(Vec::new())));
+    let e = Engine::new_with_route_enrollment_open_fixture_for_test(
         store.clone(),
         me,
         Profile::default(),

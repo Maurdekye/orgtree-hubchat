@@ -74,6 +74,7 @@ pub struct Comparison {
 pub(crate) struct Offer {
     history: Value,
     secure: bool,
+    member_token_id: Option<String>,
     pub choices: Vec<Comparison>,
 }
 
@@ -88,24 +89,54 @@ impl PinState {
         }
     }
 
+    /// Strict secure-member-only comparison offer. Requires `secure: true`,
+    /// a saved access token, a valid member probe with a valid non-empty
+    /// control-free `token.id`, and binds that member ID into `Offer`.
     pub fn offer(&self, h: &crate::hub::Health, has_token: bool) -> Option<Offer> {
+        self.offer_inner(h, has_token, false)
+    }
+
+    /// Test-only explicit fixture opt-out for legacy open-mode comparison hubs.
+    #[cfg(test)]
+    pub(crate) fn offer_open_fixture_for_test(
+        &self,
+        h: &crate::hub::Health,
+        has_token: bool,
+    ) -> Option<Offer> {
+        self.offer_inner(h, has_token, true)
+    }
+
+    fn offer_inner(
+        &self,
+        h: &crate::hub::Health,
+        has_token: bool,
+        allow_open: bool,
+    ) -> Option<Offer> {
         if !h.ok
             || h.door_redacted
             || !h.supports(crate::engine::RETAINED_COPY_READS_V1)
         {
             return None;
         }
-        if h.secure {
-            if !(has_token
-                && h.token
-                    .as_ref()
-                    .is_some_and(|t| t.valid && t.kind.as_deref() == Some("member")))
+        let member_token_id = if h.secure {
+            if !has_token {
+                return None;
+            }
+            let tok = h.token.as_ref()?;
+            let id = tok.id.as_deref()?;
+            if !tok.valid
+                || tok.kind.as_deref() != Some("member")
+                || !crate::hub::valid_member_token_id(id)
             {
                 return None;
             }
-        } else if h.token.as_ref().is_some_and(|t| !t.valid) {
-            return None;
-        }
+            Some(id.to_owned())
+        } else {
+            if !allow_open || h.token.as_ref().is_some_and(|t| !t.valid) {
+                return None;
+            }
+            None
+        };
         let list = h.route_keys.as_array()?;
         let first = list.first()?;
         // Structural consistency and forward endorsements never establish a pin.
@@ -159,6 +190,7 @@ impl PinState {
         Some(Offer {
             history: h.route_keys.clone(),
             secure: h.secure,
+            member_token_id,
             choices,
         })
     }

@@ -413,6 +413,12 @@ pub struct Engine {
     /// `CORE_ROUTE_ENROLLMENT_COMPILED` so workspace Cargo feature unification
     /// alone never enables enrollment or grants on a non-opted-in shell.
     shell_route_enrollment: bool,
+    /// Test-only explicit fixture opt-out for legacy pre-F1 open-mode comparison
+    /// fixtures (`secure: false`). Production builds have no open-mode branch,
+    /// and ordinary test constructors (`Engine::new` and
+    /// `new_with_route_enrollment_for_test`) keep this strictly `false`.
+    #[cfg(test)]
+    allow_open_comparison_fixture: bool,
     enrollment: Mutex<engine_enrollment::Gate>,
     store: Arc<Store>,
     me: Identity,
@@ -517,7 +523,15 @@ impl Engine {
         profile: Profile,
         host: Arc<dyn Host>,
     ) -> Arc<Self> {
-        Self::new_inner(store, me, profile, host, false)
+        Self::new_inner(
+            store,
+            me,
+            profile,
+            host,
+            false,
+            #[cfg(test)]
+            false,
+        )
     }
 
     #[cfg(test)]
@@ -528,7 +542,18 @@ impl Engine {
         host: Arc<dyn Host>,
         shell_route_enrollment: bool,
     ) -> Arc<Self> {
-        Self::new_inner(store, me, profile, host, shell_route_enrollment)
+        Self::new_inner(store, me, profile, host, shell_route_enrollment, false)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_with_route_enrollment_open_fixture_for_test(
+        store: Arc<Store>,
+        me: Identity,
+        profile: Profile,
+        host: Arc<dyn Host>,
+        shell_route_enrollment: bool,
+    ) -> Arc<Self> {
+        Self::new_inner(store, me, profile, host, shell_route_enrollment, true)
     }
 
     fn new_inner(
@@ -537,10 +562,13 @@ impl Engine {
         profile: Profile,
         host: Arc<dyn Host>,
         shell_route_enrollment: bool,
+        #[cfg(test)] allow_open_comparison_fixture: bool,
     ) -> Arc<Self> {
         Arc::new_cyclic(|this| Self {
             this: this.clone(),
             shell_route_enrollment,
+            #[cfg(test)]
+            allow_open_comparison_fixture,
             enrollment: Mutex::new(Default::default()),
             feed_pictures_fetching: Mutex::new(std::collections::HashSet::new()),
             feed_room: Mutex::new(Default::default()),

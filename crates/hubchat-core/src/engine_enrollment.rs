@@ -71,6 +71,17 @@ impl Engine {
         route_enrollment_conjunction(CORE_ROUTE_ENROLLMENT_COMPILED, self.shell_route_enrollment)
     }
 
+    fn allow_open_comparison(&self) -> bool {
+        #[cfg(test)]
+        {
+            self.allow_open_comparison_fixture
+        }
+        #[cfg(not(test))]
+        {
+            false
+        }
+    }
+
     pub(super) fn invalidate_comparison(&self, url: &str) {
         let mut gate = self.enrollment.lock().unwrap();
         if gate.pending.as_ref().is_some_and(|p| p.url == url) {
@@ -98,13 +109,15 @@ impl Engine {
             Some(rt) if rt.status.state == HubState::TokenRequired => "admission_required",
             Some(rt) if rt.status.state == HubState::Connected => match saved.as_ref() {
                 Some(pin) => match pin.status() {
-                    // Preserve persisted pin status even when R1 read capability is absent.
+                    // Preserve persisted pin status even when R1 read capability
+                    // or strict secure-member comparison eligibility is absent.
                     s @ ("verified" | "suspended") => s,
-                    s if rt
-                        .status
-                        .features
-                        .iter()
-                        .any(|f| f == RETAINED_COPY_READS_V1) =>
+                    s if (rt.status.secure || self.allow_open_comparison())
+                        && rt
+                            .status
+                            .features
+                            .iter()
+                            .any(|f| f == RETAINED_COPY_READS_V1) =>
                     {
                         s
                     }
@@ -133,6 +146,7 @@ impl Engine {
             .filter(|h| {
                 h.status.state == HubState::Connected
                     && !h.stop.is_cancelled()
+                    && (h.status.secure || self.allow_open_comparison())
                     && h.status
                         .features
                         .iter()
@@ -176,9 +190,16 @@ impl Engine {
         rt: &'a HubRuntime,
     ) -> Result<crate::hub::ComparisonGuard<'a>> {
         let tokens = self.tokens.lock().unwrap();
-        rt.client
-            .comparison_guard(tokens.get(url))
-            .ok_or_else(stale)
+        #[cfg(test)]
+        let guard = if self.allow_open_comparison_fixture {
+            rt.client
+                .comparison_guard_open_fixture_for_test(tokens.get(url), rt.status.secure)
+        } else {
+            rt.client.comparison_guard(tokens.get(url))
+        };
+        #[cfg(not(test))]
+        let guard = rt.client.comparison_guard(tokens.get(url));
+        guard.ok_or_else(stale)
     }
 
     fn comparison_bound(&self, p: &Attempt, rt: &HubRuntime) -> bool {
@@ -186,6 +207,7 @@ impl Engine {
             && !p.stop.is_cancelled()
             && p.stop.same(&rt.stop)
             && rt.status.state == HubState::Connected
+            && (rt.status.secure || self.allow_open_comparison())
             && rt.status.secure == p.secure
             && rt
                 .status
@@ -255,18 +277,35 @@ impl Engine {
             return Err(Error::Cancelled);
         }
         let (p, client) = self.claim_comparison(token, choice.as_ref())?;
+        #[cfg(test)]
+        let h = if self.allow_open_comparison_fixture {
+            client.comparison_health_open_fixture_for_test().await
+        } else {
+            client.comparison_health().await
+        }
+        .map_err(|_| stale())?;
+        #[cfg(not(test))]
         let h = client.comparison_health().await.map_err(|_| stale())?;
-        if h.secure != p.secure || !h.supports(RETAINED_COPY_READS_V1) {
+        if (!self.allow_open_comparison() && !h.secure)
+            || h.secure != p.secure
+            || !h.supports(RETAINED_COPY_READS_V1)
+        {
             return Err(stale());
         }
-        let offer = p
-            .expected
-            .offer(&h, client.has_access_token())
-            .ok_or_else(|| {
-                Error::Refused(
-                    "The hub did not confirm the saved membership and key history.".into(),
-                )
-            })?;
+        #[cfg(test)]
+        let offer = if self.allow_open_comparison_fixture {
+            p.expected
+                .offer_open_fixture_for_test(&h, client.has_access_token())
+        } else {
+            p.expected.offer(&h, client.has_access_token())
+        };
+        #[cfg(not(test))]
+        let offer = p.expected.offer(&h, client.has_access_token());
+        let offer = offer.ok_or_else(|| {
+            Error::Refused(
+                "The hub did not confirm the saved membership and key history.".into(),
+            )
+        })?;
         let kick = {
             // No network or event callback under these locks. Connection
             // replacement and admission edits serialize with the pin write.

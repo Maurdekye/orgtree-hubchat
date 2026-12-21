@@ -22,6 +22,16 @@ pub const DISCOVERY_PORTS: [u16; 3] = [DEFAULT_PORT, 7378, 7371];
 pub const LEGACY_MAX_ATTACHMENT_BYTES: u64 = 25 * 1024 * 1024;
 /// The hub caps a long poll at 55 s; we ask for that and allow slack on top.
 pub const POLL_WAIT_SECS: u64 = 55;
+/// Decoded response byte ceiling for operator-comparison `/healthz` probes.
+/// Ordinary `healthz()` keeps its existing decoder untouched.
+pub(crate) const COMPARISON_HEALTH_MAX_BYTES: usize = 64 * 1024;
+
+/// Strict member token ID validator for secure-member comparison probes.
+/// Requires non-empty, no surrounding whitespace, and no control characters.
+/// Never treats `token.label` as identity or authority.
+pub(crate) fn valid_member_token_id(id: &str) -> bool {
+    !id.is_empty() && id.trim() == id && !id.chars().any(char::is_control)
+}
 
 /// A normalised hub base URL: no scheme means http, http without a port means
 /// :7370, https is left alone (a tunnelled hub listens on 443).
@@ -573,6 +583,9 @@ pub struct HubClient {
     /// Optional per-hub access token (`X-Hub-Token`); shared across clones so
     /// token updates and rotations apply immediately to every in-flight handle.
     access_token: std::sync::Arc<std::sync::Mutex<Credentials>>,
+    #[cfg(test)]
+    comparison_parse_entries:
+        std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<std::sync::atomic::AtomicUsize>>>>,
 }
 
 impl HubClient {
@@ -592,7 +605,17 @@ impl HubClient {
             session_stop: CancelFlag::default(),
             carrier: Default::default(),
             access_token: Default::default(),
+            #[cfg(test)]
+            comparison_parse_entries: Default::default(),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_comparison_parse_counter(
+        &self,
+        counter: Option<std::sync::Arc<std::sync::atomic::AtomicUsize>>,
+    ) {
+        *self.comparison_parse_entries.lock().unwrap() = counter;
     }
 
     /// Configure a standalone client. Engine-owned clients, including
@@ -618,9 +641,36 @@ impl HubClient {
         cell.token = token.and_then(SecretToken::new);
     }
 
-    pub(crate) fn comparison_guard(&self, saved: Option<&SecretToken>) -> Option<ComparisonGuard<'_>> {
+    /// Strict comparison guard: requires a bound client and an actual present
+    /// saved hub token matching the client's current token (never `None == None`).
+    pub(crate) fn comparison_guard(
+        &self,
+        saved: Option<&SecretToken>,
+    ) -> Option<ComparisonGuard<'_>> {
+        self.comparison_guard_inner(saved, false)
+    }
+
+    /// Test-only explicit opt-out for legacy open-mode comparison fixtures.
+    /// Still requires an actual saved token whenever `secure == true`.
+    #[cfg(test)]
+    pub(crate) fn comparison_guard_open_fixture_for_test(
+        &self,
+        saved: Option<&SecretToken>,
+        secure: bool,
+    ) -> Option<ComparisonGuard<'_>> {
+        self.comparison_guard_inner(saved, !secure)
+    }
+
+    fn comparison_guard_inner(
+        &self,
+        saved: Option<&SecretToken>,
+        allow_open_without_token: bool,
+    ) -> Option<ComparisonGuard<'_>> {
         let credentials = self.access_token.lock().unwrap();
         if !credentials.bound || credentials.token.as_ref() != saved {
+            return None;
+        }
+        if !allow_open_without_token && (saved.is_none() || credentials.token.is_none()) {
             return None;
         }
         Some(ComparisonGuard {
@@ -709,54 +759,121 @@ impl HubClient {
     /// when configured so a secure hub returns unredacted metadata and a
     /// `token` validity echo.
     pub async fn healthz(&self) -> Result<Health> {
-        self.probe_health(false).await
-    }
-
-    pub(crate) async fn comparison_health(&self) -> Result<Health> {
-        self.probe_health(true).await
-    }
-
-    async fn probe_health(&self, comparison: bool) -> Result<Health> {
         self.session_work(async {
-        let wire = crate::diag::Wire::start(self.addr.as_str(), "GET", "/healthz");
-        let resp = match self
-            .apply_hub_token(
-                self.http
-                    .get(self.addr.join("/healthz"))
-                    .timeout(Duration::from_secs(10)),
-            )
-            .send()
-            .await
-        {
-            Ok(resp) => resp,
-            Err(e) => {
-                let e = Error::from(e);
-                wire.failed(&e);
-                return Err(e);
+            let wire = crate::diag::Wire::start(self.addr.as_str(), "GET", "/healthz");
+            let resp = match self
+                .apply_hub_token(
+                    self.http
+                        .get(self.addr.join("/healthz"))
+                        .timeout(Duration::from_secs(10)),
+                )
+                .send()
+                .await
+            {
+                Ok(resp) => resp,
+                Err(e) => {
+                    let e = Error::from(e);
+                    wire.failed(&e);
+                    return Err(e);
+                }
+            };
+            wire.status(resp.status().as_u16());
+            if !resp.status().is_success() {
+                return Err(Error::NotAHub(format!(
+                    "/healthz answered {}",
+                    resp.status()
+                )));
             }
-        };
-        wire.status(resp.status().as_u16());
-        if !resp.status().is_success() {
-            return Err(Error::NotAHub(format!(
-                "/healthz answered {}",
-                resp.status()
-            )));
-        }
-        // Keep ordinary legacy decoding, but for enrollment comparison use
-        // raw unique-key bytes and require explicit mode, strict R1 read
-        // capability, non-redacted metadata, and strict member/open token
-        // checks (never inferring mode from a default or member from a role alias).
-        if comparison {
-            let bytes = resp.bytes().await?;
-            let raw = orgtree_mailhub_routing::wire::parse_unique(&bytes)
+            let text = resp.text().await?;
+            let h: Health = serde_json::from_str(&text)
+                .map_err(|_| Error::NotAHub("unexpected /healthz reply".into()))?;
+            if !h.ok {
+                return Err(Error::NotAHub("/healthz is not ok".into()));
+            }
+            Ok(h)
+        })
+        .await
+    }
+
+    /// Strict secure-member-only comparison health probe: exact HTTP 200,
+    /// decoded body capped at `COMPARISON_HEALTH_MAX_BYTES` before parsing,
+    /// unique-key JSON, explicit `secure: true`, `retained_copy_reads_v1`,
+    /// non-redacted metadata, and raw/typed valid member `token.id`.
+    pub(crate) async fn comparison_health(&self) -> Result<Health> {
+        self.probe_comparison_health(false).await
+    }
+
+    /// Test-only explicit fixture opt-out for legacy open-mode comparison hubs.
+    /// Enforces the exact same 200 / 64 KiB / unique-key / R1 / redaction
+    /// checks and still applies full strict member-ID validation whenever
+    /// `secure: true`.
+    #[cfg(test)]
+    pub(crate) async fn comparison_health_open_fixture_for_test(&self) -> Result<Health> {
+        self.probe_comparison_health(true).await
+    }
+
+    async fn probe_comparison_health(&self, allow_open: bool) -> Result<Health> {
+        self.session_work(async {
+            if !allow_open && !self.has_access_token() {
+                return Err(Error::NotAHub("incomplete verification health".into()));
+            }
+            let wire = crate::diag::Wire::start(self.addr.as_str(), "GET", "/healthz");
+            let resp = match self
+                .apply_hub_token(
+                    self.http
+                        .get(self.addr.join("/healthz"))
+                        .timeout(Duration::from_secs(10)),
+                )
+                .send()
+                .await
+            {
+                Ok(resp) => resp,
+                Err(e) => {
+                    let e = Error::from(e);
+                    wire.failed(&e);
+                    return Err(e);
+                }
+            };
+            wire.status(resp.status().as_u16());
+            if resp.status() != reqwest::StatusCode::OK {
+                return Err(Error::NotAHub(format!(
+                    "/healthz answered {}",
+                    resp.status()
+                )));
+            }
+            if resp
+                .content_length()
+                .is_some_and(|len| len > COMPARISON_HEALTH_MAX_BYTES as u64)
+            {
+                return Err(Error::BodyTooLarge(COMPARISON_HEALTH_MAX_BYTES as u64));
+            }
+            let mut stream = resp.bytes_stream();
+            let mut raw_bytes = Vec::new();
+            while let Some(chunk) = stream.next().await {
+                let chunk = chunk?;
+                if raw_bytes.len().saturating_add(chunk.len()) > COMPARISON_HEALTH_MAX_BYTES {
+                    return Err(Error::BodyTooLarge(COMPARISON_HEALTH_MAX_BYTES as u64));
+                }
+                raw_bytes.extend_from_slice(&chunk);
+            }
+            #[cfg(test)]
+            if let Some(counter) = self.comparison_parse_entries.lock().unwrap().as_ref() {
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            let raw = orgtree_mailhub_routing::wire::parse_unique(&raw_bytes)
                 .map_err(|_| Error::NotAHub("invalid verification health".into()))?;
+            let Some(raw_obj) = raw.as_object() else {
+                return Err(Error::NotAHub("unexpected /healthz reply".into()));
+            };
             let h: Health = serde_json::from_value(raw.clone())
                 .map_err(|_| Error::NotAHub("unexpected /healthz reply".into()))?;
-            if raw["ok"].as_bool() != Some(true)
+            let raw_secure = raw_obj.get("secure").and_then(serde_json::Value::as_bool);
+            if raw_obj.get("ok").and_then(serde_json::Value::as_bool) != Some(true)
                 || !h.ok
-                || raw["secure"].as_bool() != Some(h.secure)
+                || raw_secure != Some(h.secure)
+                || (!allow_open && !h.secure)
                 || h.door_redacted
-                || raw
+                || raw_obj
                     .get("door_redacted")
                     .is_some_and(|v| v.as_bool() != Some(false))
                 || !h.supports(crate::engine::RETAINED_COPY_READS_V1)
@@ -764,15 +881,26 @@ impl HubClient {
                 return Err(Error::NotAHub("incomplete verification health".into()));
             }
             if h.secure {
-                let Some(tok) = raw.get("token").and_then(serde_json::Value::as_object) else {
+                let Some(tok) = raw_obj.get("token").and_then(serde_json::Value::as_object) else {
                     return Err(Error::NotAHub("incomplete verification health".into()));
                 };
-                if tok.get("valid").and_then(serde_json::Value::as_bool) != Some(true)
-                    || tok.get("kind").and_then(serde_json::Value::as_str) != Some("member")
+                let Some(typed_tok) = h.token.as_ref() else {
+                    return Err(Error::NotAHub("incomplete verification health".into()));
+                };
+                let raw_valid = tok.get("valid").and_then(serde_json::Value::as_bool);
+                let raw_kind = tok.get("kind").and_then(serde_json::Value::as_str);
+                let raw_id = tok.get("id").and_then(serde_json::Value::as_str);
+                if !self.has_access_token()
+                    || raw_valid != Some(true)
+                    || !typed_tok.valid
+                    || raw_kind != Some("member")
+                    || typed_tok.kind.as_deref() != Some("member")
+                    || raw_id.is_none_or(|id| !valid_member_token_id(id))
+                    || typed_tok.id.as_deref() != raw_id
                 {
                     return Err(Error::NotAHub("incomplete verification health".into()));
                 }
-            } else if let Some(tok) = raw.get("token").filter(|v| !v.is_null()) {
+            } else if let Some(tok) = raw_obj.get("token").filter(|v| !v.is_null()) {
                 let valid = tok
                     .as_object()
                     .and_then(|o| o.get("valid"))
@@ -781,16 +909,9 @@ impl HubClient {
                     return Err(Error::NotAHub("incomplete verification health".into()));
                 }
             }
-            return Ok(h);
-        }
-        let text = resp.text().await?;
-        let h: Health = serde_json::from_str(&text)
-            .map_err(|_| Error::NotAHub("unexpected /healthz reply".into()))?;
-        if !h.ok {
-            return Err(Error::NotAHub("/healthz is not ok".into()));
-        }
-        Ok(h)
-        }).await
+            Ok(h)
+        })
+        .await
     }
 
     /// Register (or refresh) our address. 403 = the id.tag is held by another

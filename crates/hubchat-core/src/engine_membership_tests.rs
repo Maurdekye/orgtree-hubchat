@@ -303,7 +303,7 @@ async fn routes_composed_pair_one_notice_and_one_unread_union() {
     let a = FakeHub::start().await;
     let b = FakeHub::start().await;
     assert_ne!(a.url, b.url);
-    let (e, events, s) = make_route_engine(&a.url);
+    let (e, events, s) = make_route_engine_open_fixture(&a.url);
     e.set_device("pair", "fixture");
     let me = e.me().address();
     for snapshot in [false, true] {
