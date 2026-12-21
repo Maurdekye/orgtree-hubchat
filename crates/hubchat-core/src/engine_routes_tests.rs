@@ -260,19 +260,44 @@ async fn routes_late_roster_replays_once_after_cursor_advance() {
         "roster":[{"slug":me,"kind":"person","picture_owner":"a".repeat(64)}],"more":false});
     let later = json!({"name":"fake","cursor":"3-0-0000000000000000","changes":[],
         "roster":[{"slug":THEM,"kind":"person","picture_owner":"b".repeat(64)}],"more":false});
+    let route_refresh = json!({"route_facts": m["route_facts"]}).to_string();
     for (i, batch) in [first, later.clone(), later].iter().enumerate() {
-        a.sync_batches
-            .lock()
-            .unwrap()
-            .extend([batch.to_string(), "null".into()]);
-        let _ = e
-            .sync_session(&client, url, &stop, &Profile::default(), &health)
-            .await;
+        {
+            let mut batches = a.sync_batches.lock().unwrap();
+            batches.push_back(batch.to_string());
+            // Pass 1 promotes `m1` out of `route_pending` on an enrolled hub,
+            // setting `route_copies.refresh_due = 0` so the next loop iteration
+            // issues `GET /api/messages/m1/routes` before the terminating sync.
+            if i == 1 {
+                batches.push_back(route_refresh.clone());
+            }
+            batches.push_back("null".into());
+        }
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            e.sync_session(&client, url, &stop, &Profile::default(), &health),
+        )
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "routes_late_roster_replays_once_after_cursor_advance sync_session timed out on pass {i}"
+            )
+        });
+        assert!(
+            result.is_err(),
+            "invalid synthetic terminator should end sync_session on pass {i}"
+        );
+        assert!(
+            a.sync_batches.lock().unwrap().is_empty(),
+            "pass {i} left unconsumed FakeHub responses"
+        );
         assert_eq!(
             s.meta(&cursor_key(url)).unwrap().as_deref(),
             batch["cursor"].as_str()
         );
         let count = usize::from(i > 0);
+        assert_eq!(a.calls("POST", "/api/sync").len(), (i + 1) * 2);
+        assert_eq!(a.calls("GET", "/api/messages/m1/routes").len(), count);
         assert_eq!(
             s.pending_copies(url, i64::MAX as u64).unwrap().len(),
             1 - count
@@ -678,20 +703,25 @@ async fn named_list_after_disconnect(initial: bool) {
                   {"slug":me,"kind":"person","picture_owner":"a".repeat(64)}],"more":false});
     let second = json!({"name":"fake","cursor":"3-0-0000000000000000","changes":[],"more":false});
     let replay = json!({"name":"fake","cursor":"4-0-0000000000000000","changes":[{"type":"message","message":m}],"more":false});
-    let run = || async {
-        let result = tokio::time::timeout(
-            Duration::from_secs(5),
-            e.sync_session(
-                &client,
-                url,
-                &stop,
-                &Profile::default(),
-                &health,
-            ),
-        )
-        .await
-        .unwrap();
-        assert!(result.is_err(), "invalid synthetic response should end the session");
+    let route_refresh = json!({"route_facts": m["route_facts"]}).to_string();
+    let run = |step: &'static str| {
+        let (e, client, url, stop, health) = (&e, &client, url.as_str(), &stop, &health);
+        async move {
+            let result = tokio::time::timeout(
+                Duration::from_secs(5),
+                e.sync_session(client, url, stop, &Profile::default(), health),
+            )
+            .await
+            .unwrap_or_else(|_| {
+                panic!(
+                    "named_list_after_disconnect(initial={initial}) sync_session timed out at {step}"
+                )
+            });
+            assert!(
+                result.is_err(),
+                "invalid synthetic response should end the session at {step}"
+            );
+        }
     };
     // A failed thread list leaves the mail cursor committed and the list owed.
     e.set_read_receipts(false);
@@ -699,7 +729,10 @@ async fn named_list_after_disconnect(initial: bool) {
         .lock()
         .unwrap()
         .extend([first.to_string(), "{}".into(), "null".into()]);
-    run().await;
+    run("failed_thread_list").await;
+    assert!(hub.sync_batches.lock().unwrap().is_empty());
+    assert_eq!(hub.calls("POST", "/api/sync").len(), 1);
+    assert_eq!(hub.calls("GET", "/api/messages/m1/routes").len(), 0);
     assert_eq!(
         s.meta(&cursor_key(url)).unwrap().as_deref(),
         first["cursor"].as_str()
@@ -718,14 +751,21 @@ async fn named_list_after_disconnect(initial: bool) {
     let at = p.at.unwrap();
 
     // The complete list wins after reconnect, with the original decision.
+    // Promoting `m1` out of `route_pending` during `take_thread_list` sets
+    // `route_copies.refresh_due = 0`, so the next sync loop iteration issues
+    // `GET /api/messages/m1/routes` before the terminating `POST /api/sync`.
     e.set_read_receipts(true);
     hub.sync_batches.lock().unwrap().extend([
         second.to_string(),
         "{}".into(),
         list.to_string(),
+        route_refresh,
         "null".into(),
     ]);
-    run().await;
+    run("reconnect_list_and_route_refresh").await;
+    assert!(hub.sync_batches.lock().unwrap().is_empty());
+    assert_eq!(hub.calls("POST", "/api/sync").len(), 3);
+    assert_eq!(hub.calls("GET", "/api/messages/m1/routes").len(), 1);
     assert!(s.meta(&chats_key(url)).unwrap().is_none());
     assert_eq!(
         s.owed_deliveries(url).unwrap(),
@@ -742,7 +782,10 @@ async fn named_list_after_disconnect(initial: bool) {
         .unwrap();
     e.take_thread_list(&client, url, Some(&grant)).await.unwrap();
     e.clear_read_grant(url, grant.grant_seq);
-    run().await;
+    run("replay_receipt_drain").await;
+    assert!(hub.sync_batches.lock().unwrap().is_empty());
+    assert_eq!(hub.calls("POST", "/api/sync").len(), 5);
+    assert_eq!(hub.calls("GET", "/api/messages/m1/routes").len(), 1);
     assert_eq!(
         s.meta(&cursor_key(url)).unwrap().as_deref(),
         replay["cursor"].as_str()
