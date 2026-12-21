@@ -494,3 +494,56 @@ fn routes_a_new_generation_cannot_rewrite_a_sealed_manifest() {
     assert!(!admit(&s, A, a));
     assert_eq!(held_manifest(&s, A), first);
 }
+
+#[test]
+fn routes_authorized_routed_delete_noop_returns_sibling_survived_and_preserves_unread() {
+    let s = Store::open_in_memory().unwrap();
+    setup_pinned(&s);
+    assert!(admit(&s, B, copy(B)));
+    assert_eq!(s.message_hubs("m1").unwrap(), [B]);
+    s.set_old_unread(A, THEM, 2, None).unwrap();
+
+    // Authorized cancel-before-copy / duplicate delete on Hub A when routed "m1"
+    // is held only on sibling Hub B must return SiblingSurvived (never NoOp),
+    // commit the route_removed tombstone, and keep sibling custody + old_unread intact.
+    let out = s
+        .remove_synced_copy_with_auth(A, "m1", RouteReadAuth::Authorized { uuid: A_ID })
+        .unwrap();
+    assert!(
+        matches!(out, RemoveCopyOutcome::SiblingSurvived { peer: Some(ref p) } if p == THEM),
+        "expected SiblingSurvived(Some(THEM)), got {out:?}"
+    );
+    assert_eq!(s.message_hubs("m1").unwrap(), [B]);
+    let removed_rows: i64 = s
+        .with(|c| {
+            c.query_row(
+                "SELECT count(*) FROM route_removed WHERE id='m1' AND uuid=?",
+                [A_ID],
+                |r| r.get(0),
+            )
+        })
+        .unwrap();
+    assert_eq!(removed_rows, 1);
+    let old_unread: i64 = s
+        .with(|c| {
+            c.query_row(
+                "SELECT old_unread FROM history_marks WHERE hub=? AND peer=?",
+                params![A, THEM],
+                |r| r.get(0),
+            )
+        })
+        .unwrap();
+    assert_eq!(old_unread, 2);
+
+    // When the routed message is locally hidden (messages row gone, routed_mail kept),
+    // an authorized routed delete with removed == 0 still returns SiblingSurvived(None)
+    // rather than NoOp so callers never decrement history_marks.old_unread.
+    s.forget_message("m1", &[], "later").unwrap();
+    let hidden_out = s
+        .remove_synced_copy_with_auth(B, "m1", RouteReadAuth::Authorized { uuid: B_ID })
+        .unwrap();
+    assert!(
+        matches!(hidden_out, RemoveCopyOutcome::SiblingSurvived { peer: None }),
+        "expected SiblingSurvived(None) for hidden routed row, got {hidden_out:?}"
+    );
+}

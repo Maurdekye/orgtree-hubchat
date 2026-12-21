@@ -859,7 +859,9 @@ impl Store {
                     )?;
                     if removed == 0 {
                         sp.commit()?;
-                        return Ok(RemoveCopyOutcome::NoOp);
+                        return Ok(RemoveCopyOutcome::SiblingSurvived {
+                            peer: msg_row.map(|m| m.peer),
+                        });
                     }
                     let other: Option<(String, String)> = sp
                         .query_row(

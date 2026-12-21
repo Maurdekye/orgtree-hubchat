@@ -244,6 +244,7 @@ impl Engine {
         stop: &CancelFlag,
         health: &crate::hub::Health,
     ) -> Result<Option<ReadGrant>> {
+        self.clear_read_grant_for_stop(url, stop);
         let key_obs = self.store.observe_route_keys_status(url, health)?;
         if !key_obs.verified {
             self.clear_read_grants_for_uuid(

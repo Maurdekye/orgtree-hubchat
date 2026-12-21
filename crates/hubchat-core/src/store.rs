@@ -1645,19 +1645,6 @@ impl Store {
         })
     }
 
-    pub(crate) fn upsert_synced_at_outcome_tx(
-        tx: &mut rusqlite::Transaction<'_>,
-        hub: &str,
-        me: &str,
-        m: &SyncedMessage,
-        offset_ms: i64,
-        auth: RouteReadAuth<'_>,
-    ) -> rusqlite::Result<UpsertOutcome> {
-        Self::upsert_synced_with_visibility_outcome_tx(
-            tx, hub, me, m, offset_ms, false, None, None, auth,
-        )
-    }
-
     /// Forward sync admits new incoming mail, including mail already read on
     /// another device. Historical pages and duplicate/receipt updates stay closed.
     /// Public entry is strictly `Unauthorized` for protected mail.
@@ -1706,28 +1693,6 @@ impl Store {
             tx.commit()?;
             Ok(out)
         })
-    }
-
-    pub(crate) fn upsert_live_synced_at_outcome_tx(
-        tx: &mut rusqlite::Transaction<'_>,
-        hub: &str,
-        me: &str,
-        m: &SyncedMessage,
-        offset_ms: i64,
-        delivery: Delivery<'_>,
-        auth: RouteReadAuth<'_>,
-    ) -> rusqlite::Result<UpsertOutcome> {
-        Self::upsert_synced_with_visibility_outcome_tx(
-            tx,
-            hub,
-            me,
-            m,
-            offset_ms,
-            true,
-            Some(delivery),
-            None,
-            auth,
-        )
     }
 
     #[cfg(test)]

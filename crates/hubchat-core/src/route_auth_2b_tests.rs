@@ -49,9 +49,25 @@ impl Drop for Auth2bHub {
 
 impl Auth2bHub {
     async fn start(default_health: Value) -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        Self::start_on(listener, default_health)
+    }
+
+    async fn start_ordered_pair(health_a: Value, health_b: Value) -> (Self, Self) {
+        let l1 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let l2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let u1 = format!("http://{}", l1.local_addr().unwrap());
+        let u2 = format!("http://{}", l2.local_addr().unwrap());
+        if u1 < u2 {
+            (Self::start_on(l1, health_a), Self::start_on(l2, health_b))
+        } else {
+            (Self::start_on(l2, health_a), Self::start_on(l1, health_b))
+        }
+    }
+
+    fn start_on(listener: tokio::net::TcpListener, default_health: Value) -> Self {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let seen = Arc::new(Mutex::new(Vec::new()));
         let health_reply = Arc::new(Mutex::new((200u16, default_health.to_string())));
@@ -140,10 +156,10 @@ impl Auth2bHub {
                             health_reply.lock().unwrap().clone()
                         } else if key == "POST /api/register" {
                             (200, r#"{"name":"Auth2b","roster":[]}"#.to_owned())
-                        } else if key == "POST /api/receipts"
-                            || (method == "DELETE" && path.starts_with("/api/messages/"))
-                        {
-                            (200, r#"{"ok":true}"#.to_owned())
+                        } else if key == "POST /api/receipts" {
+                            (200, r#"{"recorded":1}"#.to_owned())
+                        } else if method == "DELETE" && path.starts_with("/api/messages/") {
+                            (200, r#"{"deleted":1}"#.to_owned())
                         } else if key == "POST /api/sync" {
                             (200, "null".to_owned())
                         } else {
@@ -847,7 +863,8 @@ async fn routes_2b_a2_post_wait_revocation_identical_healthz_reprobe_cross_alias
             .all(|ev| !matches!(ev, Event::Incoming { id, .. } if id == "m-sync-race")));
     }
 
-    // 2) Identical-/healthz carrier reconnect on r.typing_only triggers unconditional Reprobe.
+    // 2) Identical-/healthz invalidation on r.typing_only triggers unconditional Reprobe,
+    //    and real carrier socket drop/reconnect invalidates a live ReadGrant.
     {
         let hub = Auth2bHub::start(health_json.clone()).await;
         let url = &hub.url;
@@ -880,7 +897,10 @@ async fn routes_2b_a2_post_wait_revocation_identical_healthz_reprobe_cross_alias
         tokio::time::timeout(Duration::from_secs(5), entered.notified())
             .await
             .unwrap();
-        client.carrier.test_reconnect().await;
+        // Non-kicking token rotate+restore while r.typing_only sync is in flight
+        // avoids holding carrier.inner and forces needs_reprobe = true on identical /healthz.
+        e.load_hub_tokens(HashMap::from([(url.clone(), TOK_A_ROT.into())]));
+        e.load_hub_tokens(HashMap::from([(url.clone(), TOK_A.into())]));
         release.notify_one();
 
         let end = tokio::time::timeout(Duration::from_secs(5), handle)
@@ -890,7 +910,21 @@ async fn routes_2b_a2_post_wait_revocation_identical_healthz_reprobe_cross_alias
             .unwrap();
         assert!(
             matches!(end, SessionEnd::Reprobe(Some(_))),
-            "r.typing_only after reconnect must return SessionEnd::Reprobe even on identical /healthz"
+            "r.typing_only after mid-sync invalidation must return SessionEnd::Reprobe even on identical /healthz"
+        );
+
+        // Real carrier socket drop/reconnect invalidates a freshly minted ReadGrant
+        // on the same runtime even with unchanged /healthz.
+        let g_ws = e
+            .try_mint_read_grant(url, &stop, &health)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(e.grant_still_valid(&g_ws).unwrap());
+        client.carrier.test_reconnect().await;
+        assert!(
+            !e.grant_still_valid(&g_ws).unwrap(),
+            "carrier reconnect must invalidate live ReadGrant via connection binding"
         );
     }
 
@@ -1269,6 +1303,48 @@ async fn routes_2b_a2_post_wait_revocation_identical_healthz_reprobe_cross_alias
         .unwrap();
         assert!(matches!(end, SessionEnd::Reprobe(Some(_))));
         assert_eq!(hub.calls("POST", "/api/register").len(), 1);
+
+        // Authorized 422 (had_grant == true) clears sync.cursor.<url>, forgets ordinary rows,
+        // preserves routed_mail custody, clears rt.read_grant, and returns SessionEnd::Reprobe(None).
+        let custody_422 = signed_copy(A_ID, 31, "m-custody-422", &me, "keep on auth 422", None);
+        assert!(s
+            .upsert_synced_authorized_for_test(
+                url,
+                &me,
+                &serde_json::from_value(custody_422).unwrap(),
+                0,
+                false
+            )
+            .unwrap());
+        let ord_422: crate::hub_v2::SyncedMessage = serde_json::from_value(ordinary_msg(
+            "m-ord-auth-422",
+            &me,
+            "forget on auth 422",
+            "2026-12-20T00:00:05.000Z",
+        ))
+        .unwrap();
+        assert!(s.upsert_synced(url, &me, &ord_422).unwrap());
+        assert_eq!(
+            s.meta(&cursor_key(url)).unwrap().as_deref(),
+            Some("2-0-0000000000000000")
+        );
+        hub.push("POST", "/api/sync", 422, r#"{"detail":"unknown cursor"}"#);
+        let end_422 = tokio::time::timeout(
+            Duration::from_secs(5),
+            e.sync_session(&client, url, &stop, &Profile::default(), &health),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(
+            matches!(end_422, SessionEnd::Reprobe(None)),
+            "authorized 422 with active ReadGrant must return SessionEnd::Reprobe(None)"
+        );
+        assert!(s.meta(&cursor_key(url)).unwrap().is_none());
+        assert!(e.snapshot_read_grant(url).is_none());
+        assert!(s.message("m-ord-auth-422").unwrap().is_none());
+        assert!(s.message("m-custody-422").unwrap().is_some());
+        assert_eq!(s.message_hubs("m-custody-422").unwrap(), vec![url.clone()]);
     }
 }
 
@@ -1281,8 +1357,12 @@ async fn routes_2b_a3_two_hub_same_id_isolation_and_ordinary_progress_both_order
     for a_first in [true, false] {
         let h_a_json = secure_health_json(A_ID, &pk_a, "tok-a3-a", "member", false, &features);
         let h_b_json = secure_health_json(B_ID, &pk_b, "tok-a3-b", "member", false, &features);
-        let hub_a = Auth2bHub::start(h_a_json.clone()).await;
-        let hub_b = Auth2bHub::start(h_b_json.clone()).await;
+        let (hub_a, hub_b) =
+            Auth2bHub::start_ordered_pair(h_a_json.clone(), h_b_json.clone()).await;
+        assert!(
+            hub_a.url < hub_b.url,
+            "deterministic URL order required so body_routes lists unauthorized hub_a before hub_b"
+        );
         let (e, events, s) = make_route_engine(&hub_a.url);
         let me = e.me().address();
         e.set_device("dev-a3", "Dev A3");
@@ -1345,7 +1425,7 @@ async fn routes_2b_a3_two_hub_same_id_isolation_and_ordinary_progress_both_order
         // Hub A's /healthz now reflects unauthorized invite/no-token posture.
         let unauth_a = secure_health_json(A_ID, &pk_a, "tok-a3-inv", "invite", true, &features);
         hub_a.set_health(unauth_a.clone());
-        let h_a_unauth: Health = serde_json::from_value(unauth_a).unwrap();
+        let h_a_unauth: Health = serde_json::from_value(unauth_a.clone()).unwrap();
 
         hub_a.push("POST", "/api/sync", 200, batch_a.to_string());
         hub_a.push("POST", "/api/sync", 200, "null");
@@ -1441,8 +1521,76 @@ async fn routes_2b_a3_two_hub_same_id_isolation_and_ordinary_progress_both_order
                 Event::ChatFilled { .. } | Event::UnreadRemoved { .. }
             )));
 
-        // P1 #3.4: body_loop skips unauthorized Hub A and falls back to authorized Hub B
-        // on a routed pending_bodies row present on both hubs.
+        // Authorized Change::Deleted on Hub A for routed "m-shared" (held only on sibling Hub B,
+        // so removed == 0) must return SiblingSurvived: commit route_removed for A_ID, emit
+        // Event::ChatFilled for sibling refresh, and preserve Hub A's history_marks.old_unread
+        // without emitting Event::UnreadRemoved or Event::Chat.
+        s.set_old_unread(&hub_a.url, THEM, 2, None).unwrap();
+        e.set_hub_token(&hub_a.url, Some(TOK_A.into())).unwrap();
+        hub_a.set_health(h_a_json.clone());
+        events.0.lock().unwrap().clear();
+        hub_a.push(
+            "POST",
+            "/api/sync",
+            200,
+            json!({
+                "name": "Auth2b",
+                "cursor": "4-0-0000000000000000",
+                "more": false,
+                "changes": [{"type": "deleted", "id": "m-shared", "from": THEM}]
+            })
+            .to_string(),
+        );
+        hub_a.push("POST", "/api/sync", 200, "null");
+        let _ = e
+            .sync_session(&client_a, &hub_a.url, &stop_a, &Profile::default(), &h_a)
+            .await;
+        assert!(s.message("m-shared").unwrap().is_some());
+        assert_eq!(s.message_hubs("m-shared").unwrap(), vec![hub_b.url.clone()]);
+        assert_eq!(
+            table_count(
+                &s,
+                &format!(
+                    "SELECT count(*) FROM route_removed WHERE id='m-shared' AND uuid='{A_ID}'"
+                )
+            ),
+            1
+        );
+        let a_old_unread: i64 = s
+            .with(|c| {
+                c.query_row(
+                    "SELECT old_unread FROM history_marks WHERE hub=? AND peer=?",
+                    rusqlite::params![&hub_a.url, THEM],
+                    |r| r.get(0),
+                )
+            })
+            .unwrap();
+        assert_eq!(
+            a_old_unread, 2,
+            "authorized routed delete no-op must not decrement history_marks.old_unread"
+        );
+        assert!(
+            events
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|ev| matches!(ev, Event::ChatFilled { peer } if peer == THEM)),
+            "authorized routed delete no-op with surviving sibling must emit Event::ChatFilled"
+        );
+        assert!(events
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|ev| !matches!(ev, Event::UnreadRemoved { .. } | Event::Chat { .. })));
+
+        // Re-revoke Hub A so it is strictly unauthorized before deterministic body_loop fallback.
+        e.set_hub_token(&hub_a.url, None).unwrap();
+        hub_a.set_health(unauth_a.clone());
+
+        // P1 #3.4: body_loop deterministically tries lexicographically first unauthorized Hub A,
+        // skips it, and falls back to authorized Hub B on a routed pending_bodies row on both hubs.
         let _g_b2 = e
             .try_mint_read_grant(&hub_b.url, &stop_b, &h_b)
             .await
@@ -1460,6 +1608,11 @@ async fn routes_2b_a3_two_hub_same_id_isolation_and_ordinary_progress_both_order
             Ok(())
         })
         .unwrap();
+        assert_eq!(
+            s.body_routes("m-shared").unwrap(),
+            vec![hub_a.url.clone(), hub_b.url.clone()],
+            "body_routes must order unauthorized hub_a ahead of authorized hub_b"
+        );
         hub_a.clear_seen();
         hub_b.clear_seen();
         hub_b.push("GET", "/api/messages/m-shared/body", 200, "full body from B");

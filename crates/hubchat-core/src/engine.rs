@@ -2977,6 +2977,19 @@ impl Engine {
                 }
                 self.answered(url, stop);
             }
+            if let Some(seq) = sync_grant
+                .as_ref()
+                .or(grant.as_ref())
+                .filter(|g| !self.grant_still_valid(g).unwrap_or(false))
+                .map(|g| g.grant_seq)
+            {
+                self.clear_read_grant(url, seq);
+                grant = None;
+                sync_grant = None;
+                grant_guard.grant_seq = None;
+                needs_reprobe = true;
+                route = None;
+            }
             if needs_reprobe || ver_changed || reconnected {
                 carrier_epoch = epoch_now;
                 if let Some(fresh) = self
@@ -4716,10 +4729,11 @@ impl Engine {
                                     if obs.trust_changed {
                                         self.host.event(Event::Hub { url: url.to_owned() });
                                     }
-                                    ok
-                                        && h.secure == g.secure
-                                        && token_ok
-                                        && self.grant_still_valid(g)?
+                                    let probe_ok = ok && h.secure == g.secure && token_ok;
+                                    if !probe_ok {
+                                        self.clear_read_grant(url, g.grant_seq);
+                                    }
+                                    probe_ok && self.grant_still_valid(g)?
                                 }
                                 Err(e) => {
                                     if e.is_hub_token() {
