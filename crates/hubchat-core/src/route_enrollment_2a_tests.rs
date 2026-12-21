@@ -267,7 +267,7 @@ async fn routes_2a_default_false_shell_with_feature_unified_core_and_pre_pinned_
     // Seed an accepted routed copy with owed delivery & read debt, a queued
     // routed delete, plus both an inline and a long-body `route_pending` row.
     let m1_synced: crate::hub_v2::SyncedMessage = serde_json::from_value(m1.clone()).unwrap();
-    let delivery = crate::store::Delivery {
+    let delivery = || crate::store::Delivery {
         at: "t-deliv",
         public_reads: true,
         latch_unread: false,
@@ -275,7 +275,7 @@ async fn routes_2a_default_false_shell_with_feature_unified_core_and_pre_pinned_
         quiet: true,
     };
     assert!(
-        s.upsert_live_synced_at_outcome(url, &me, &m1_synced, 0, delivery)
+        s.upsert_live_synced_at_outcome(url, &me, &m1_synced, 0, delivery())
             .unwrap()
             .accepted
     );
@@ -296,7 +296,7 @@ async fn routes_2a_default_false_shell_with_feature_unified_core_and_pre_pinned_
             &me,
             &serde_json::from_value(m_long).unwrap(),
             0,
-            delivery,
+            delivery(),
         )
         .unwrap()
         .accepted
@@ -317,7 +317,7 @@ async fn routes_2a_default_false_shell_with_feature_unified_core_and_pre_pinned_
             &me,
             &serde_json::from_value(m_inline).unwrap(),
             0,
-            delivery,
+            delivery(),
         )
         .unwrap()
         .accepted
@@ -715,7 +715,7 @@ async fn routes_2a_remove_hub_cleans_exact_endpoint_cursor_pending_and_verified_
     let health: Health = serde_json::from_value(h_val.clone()).unwrap();
     serve_health(&hub, h_val.to_string());
 
-    let delivery = crate::store::Delivery {
+    let delivery = || crate::store::Delivery {
         at: "t0",
         public_reads: false,
         latch_unread: false,
@@ -762,7 +762,7 @@ async fn routes_2a_remove_hub_cleans_exact_endpoint_cursor_pending_and_verified_
                 &me,
                 &serde_json::from_value(pend.clone()).unwrap(),
                 0,
-                delivery
+                delivery()
             )
             .unwrap()
             .accepted
@@ -795,7 +795,7 @@ async fn routes_2a_remove_hub_cleans_exact_endpoint_cursor_pending_and_verified_
                     &me,
                     &serde_json::from_value(wp).unwrap(),
                     0,
-                    delivery
+                    delivery()
                 )
                 .unwrap()
                 .accepted
@@ -1014,7 +1014,7 @@ fn routes_2a_wipe_cascades_route_pending_and_clears_all_route_tables_across_reop
     let me = "me.000000";
     let (mut m, pk) = signed(A);
     m["to"] = json!(me);
-    let delivery = crate::store::Delivery {
+    let delivery = || crate::store::Delivery {
         at: "t0",
         public_reads: false,
         latch_unread: false,
@@ -1046,7 +1046,7 @@ fn routes_2a_wipe_cascades_route_pending_and_clears_all_route_tables_across_reop
                 me,
                 &serde_json::from_value(m.clone()).unwrap(),
                 0,
-                delivery
+                delivery()
             )
             .unwrap()
             .accepted
@@ -1060,7 +1060,7 @@ fn routes_2a_wipe_cascades_route_pending_and_clears_all_route_tables_across_reop
                 me,
                 &serde_json::from_value(pend).unwrap(),
                 0,
-                delivery
+                delivery()
             )
             .unwrap()
             .accepted
@@ -1075,7 +1075,7 @@ fn routes_2a_wipe_cascades_route_pending_and_clears_all_route_tables_across_reop
                 me,
                 &serde_json::from_value(retired).unwrap(),
                 0,
-                delivery
+                delivery()
             )
             .unwrap()
             .accepted
