@@ -53,6 +53,21 @@ fn signed_envelope(
     (env, fact, pk)
 }
 
+fn add_routed_hub(s: &Store, url: &str, uuid: &str, added_at: &str) {
+    s.add_hub(url, added_at).unwrap();
+    s.set_hub_feeds(url, Some(uuid), false, None).unwrap();
+    s.set_roster(
+        url,
+        &[(THEM, "b"), (ME, "a")].map(|(slug, c)| {
+            serde_json::from_value(
+                json!({"kind":"person","slug":slug,"picture_owner":c.repeat(64)}),
+            )
+            .unwrap()
+        }),
+    )
+    .unwrap();
+}
+
 #[test]
 fn routes_info_subset_device_merges_carried_fact_updates_live_and_verifies_on_pin() {
     let s = Store::open_in_memory().unwrap();
@@ -192,30 +207,30 @@ fn routes_info_stale_generation_and_false_claim_never_erase_or_spoof() {
 #[test]
 fn routes_info_deduplicates_aliases_preserves_removed_hub_and_handles_rename() {
     let s = Store::open_in_memory().unwrap();
-    setup(&s);
-    s.add_hub(A_ALIAS, "t").unwrap();
-    s.set_hub_feeds(A_ALIAS, Some(A_ID), false, None).unwrap();
-    s.set_roster(
-        A_ALIAS,
-        &[(THEM, "b"), (ME, "a")].map(|(slug, c)| {
-            serde_json::from_value(
-                json!({"kind":"person","slug":slug,"picture_owner":c.repeat(64)}),
-            )
-            .unwrap()
-        }),
-    )
-    .unwrap();
-    s.hub_ok(A, "Office Primary", None, "t").unwrap();
-    s.hub_ok(A_ALIAS, "Office Alias", None, "t").unwrap();
+    // Distinct enrollment times: A is added earlier than A_ALIAS even though
+    // A_ALIAS ("https://a-alias.invalid") sorts before A ("https://a.invalid").
+    // Both share the same initial observation time so enrollment order selects A.
+    add_routed_hub(&s, A, A_ID, "2026-12-20T00:00:01Z");
+    add_routed_hub(&s, A_ALIAS, A_ID, "2026-12-20T00:00:02Z");
+    s.hub_ok(A, "Office Primary", None, "2026-12-20T00:00:02Z")
+        .unwrap();
+    s.hub_ok(A_ALIAS, "Office Alias", None, "2026-12-20T00:00:02Z")
+        .unwrap();
 
-    let (mut env_a, fact_a, pk_a) =
+    let (mut env_a, _, pk_a) =
         signed_envelope(A, A_ID, "Office Public", "2026-12-20T00:00:01.000Z", 41);
     env_a["route_facts"]["settled"] = json!(true);
     assert!(s.pin_route_key(A, A_ID, "1", &pk_a).unwrap());
     assert!(s.pin_route_key(A_ALIAS, A_ID, "1", &pk_a).unwrap());
-    assert!(admit(&s, A, env_a.clone()));
-    assert!(!admit(&s, A_ALIAS, env_a));
+    // Admitting A_ALIAS first still resolves A's enrolled name on equal observation time.
+    assert!(admit(&s, A_ALIAS, env_a.clone()));
+    let d0 = s.message("m1").unwrap().unwrap().delivery.unwrap();
+    assert!(d0.complete);
+    assert_eq!(d0.routes.len(), 1);
+    assert_eq!(d0.routes[0].name, "Office Primary");
+    assert!(!d0.routes[0].historical);
 
+    assert!(!admit(&s, A, env_a));
     let d1 = s.message("m1").unwrap().unwrap().delivery.unwrap();
     assert!(d1.complete);
     assert_eq!(
@@ -226,13 +241,46 @@ fn routes_info_deduplicates_aliases_preserves_removed_hub_and_handles_rename() {
     assert_eq!(d1.routes[0].name, "Office Primary");
     assert!(!d1.routes[0].historical);
 
-    // Local rename reflects immediately on read.
-    s.hub_ok(A, "Office Renamed", None, "t2").unwrap();
+    // A fresher verified rename on the secondary alias reflects immediately
+    // rather than being hidden by stale text on the earlier-enrolled alias.
+    s.hub_ok(
+        A_ALIAS,
+        "Office Secondary Refreshed",
+        None,
+        "2026-12-20T00:00:03Z",
+    )
+    .unwrap();
+    let d_sec = s.message("m1").unwrap().unwrap().delivery.unwrap();
+    assert_eq!(d_sec.routes[0].name, "Office Secondary Refreshed");
+
+    // A still newer rename on the primary alias reflects immediately on read.
+    s.hub_ok(A, "Office Renamed", None, "2026-12-20T00:00:04Z")
+        .unwrap();
     let d2 = s.message("m1").unwrap().unwrap().delivery.unwrap();
     assert_eq!(d2.routes[0].name, "Office Renamed");
 
-    // Removing both local hub entries preserves the historical accepted route using its recorded public name.
+    // Disabling the fresher primary alias yields to the remaining enabled
+    // enrolled alias; re-enabling restores the fresher enabled alias.
+    s.set_hub_enabled(A, false).unwrap();
+    let d_dis = s.message("m1").unwrap().unwrap().delivery.unwrap();
+    assert_eq!(d_dis.routes[0].name, "Office Secondary Refreshed");
+    s.set_hub_enabled(A, true).unwrap();
+    let d_en = s.message("m1").unwrap().unwrap().delivery.unwrap();
+    assert_eq!(d_en.routes[0].name, "Office Renamed");
+
+    // Removing the primary alias falls back to the remaining verified enrolled alias.
     s.remove_hub(A).unwrap();
+    let d_rem_a = s.message("m1").unwrap().unwrap().delivery.unwrap();
+    assert_eq!(d_rem_a.routes.len(), 1);
+    assert_eq!(d_rem_a.routes[0].name, "Office Secondary Refreshed");
+    assert_eq!(
+        d_rem_a.routes[0].verification,
+        DeliveryVerification::Verified
+    );
+    assert!(!d_rem_a.routes[0].historical);
+    assert_eq!(d_rem_a.routes[0].outcome, None);
+
+    // Removing the last local alias preserves the historical accepted route using its recorded public name.
     s.remove_hub(A_ALIAS).unwrap();
     let d3 = s.message("m1").unwrap().unwrap().delivery.unwrap();
     assert_eq!(d3.routes.len(), 1);
@@ -240,7 +288,6 @@ fn routes_info_deduplicates_aliases_preserves_removed_hub_and_handles_rename() {
     assert_eq!(d3.routes[0].verification, DeliveryVerification::Verified);
     assert!(d3.routes[0].historical);
     assert_eq!(d3.routes[0].outcome, None, "hub removal is not an unsend");
-    let _ = fact_a;
 }
 
 #[test]
@@ -1078,4 +1125,433 @@ fn routes_info_enforces_source_continuity_while_preserving_verified_and_healthy_
     assert_eq!(d_leg.routes[0].name, "Legacy One");
     assert!(d_leg.routes[0].key.starts_with("local:"));
     assert!(d_leg.routes[0].hub_id.is_none());
+}
+
+#[test]
+fn routes_info_alias_name_priority_equal_time_unconfirmed_and_order_independence() {
+    let (mut env_a, fact_a, pk_a) =
+        signed_envelope(A, A_ID, "Office Public", "2026-12-20T00:00:01.000Z", 141);
+    env_a["route_facts"]["settled"] = json!(true);
+    let (mut env_b, fact_b, pk_b) =
+        signed_envelope(B, B_ID, "Office B Public", "2026-12-20T00:00:02.000Z", 142);
+    let (fact_c, _) = signed_fact(C_ID, "Smuggled Sibling", "2026-12-20T00:00:03.000Z", 143);
+
+    // Subcase 1: Equal enrollment time breaks ties deterministically by URL ASC
+    // ("https://a-alias.invalid" < "https://a.invalid") across direct-single,
+    // direct-both (either admit order), and carried-verified views, while an
+    // enabled alias still beats a disabled one regardless of URL order.
+    let s_direct_a = Store::open_in_memory().unwrap();
+    add_routed_hub(&s_direct_a, A, A_ID, "2026-12-20T00:00:01Z");
+    add_routed_hub(&s_direct_a, A_ALIAS, A_ID, "2026-12-20T00:00:01Z");
+    s_direct_a
+        .hub_ok(A, "Office Primary", None, "2026-12-20T00:00:01Z")
+        .unwrap();
+    s_direct_a
+        .hub_ok(A_ALIAS, "Office Alias", None, "2026-12-20T00:00:01Z")
+        .unwrap();
+    assert!(s_direct_a.pin_route_key(A, A_ID, "1", &pk_a).unwrap());
+    assert!(s_direct_a.pin_route_key(A_ALIAS, A_ID, "1", &pk_a).unwrap());
+    assert!(admit(&s_direct_a, A, env_a.clone()));
+    assert_eq!(
+        s_direct_a
+            .message("m1")
+            .unwrap()
+            .unwrap()
+            .delivery
+            .unwrap()
+            .routes[0]
+            .name,
+        "Office Alias",
+        "single direct copy on A uses deterministic equal-time URL tie-break"
+    );
+    assert!(!admit(&s_direct_a, A_ALIAS, env_a.clone()));
+    assert_eq!(
+        s_direct_a
+            .message("m1")
+            .unwrap()
+            .unwrap()
+            .delivery
+            .unwrap()
+            .routes[0]
+            .name,
+        "Office Alias"
+    );
+
+    let s_rev = Store::open_in_memory().unwrap();
+    add_routed_hub(&s_rev, A_ALIAS, A_ID, "2026-12-20T00:00:01Z");
+    add_routed_hub(&s_rev, A, A_ID, "2026-12-20T00:00:01Z");
+    s_rev
+        .hub_ok(A, "Office Primary", None, "2026-12-20T00:00:01Z")
+        .unwrap();
+    s_rev
+        .hub_ok(A_ALIAS, "Office Alias", None, "2026-12-20T00:00:01Z")
+        .unwrap();
+    assert!(s_rev.pin_route_key(A, A_ID, "1", &pk_a).unwrap());
+    assert!(s_rev.pin_route_key(A_ALIAS, A_ID, "1", &pk_a).unwrap());
+    assert!(admit(&s_rev, A_ALIAS, env_a.clone()));
+    assert!(!admit(&s_rev, A, env_a.clone()));
+    assert_eq!(
+        s_rev
+            .message("m1")
+            .unwrap()
+            .unwrap()
+            .delivery
+            .unwrap()
+            .routes[0]
+            .name,
+        "Office Alias"
+    );
+
+    let s_carried = Store::open_in_memory().unwrap();
+    add_routed_hub(&s_carried, A, A_ID, "2026-12-20T00:00:01Z");
+    add_routed_hub(&s_carried, A_ALIAS, A_ID, "2026-12-20T00:00:01Z");
+    add_routed_hub(&s_carried, B, B_ID, "2026-12-20T00:00:02Z");
+    s_carried
+        .hub_ok(A, "Office Primary", None, "2026-12-20T00:00:01Z")
+        .unwrap();
+    s_carried
+        .hub_ok(A_ALIAS, "Office Alias", None, "2026-12-20T00:00:01Z")
+        .unwrap();
+    s_carried
+        .hub_ok(B, "Office B", None, "2026-12-20T00:00:02Z")
+        .unwrap();
+    assert!(s_carried.pin_route_key(A, A_ID, "1", &pk_a).unwrap());
+    assert!(s_carried.pin_route_key(A_ALIAS, A_ID, "1", &pk_a).unwrap());
+    assert!(s_carried.pin_route_key(B, B_ID, "1", &pk_b).unwrap());
+    env_b["route_facts"] = json!({
+        "generation": "2",
+        "settled": true,
+        "facts": [fact_a.clone(), fact_b.clone()]
+    });
+    assert!(admit(&s_carried, B, env_b));
+    let d_car = s_carried.message("m1").unwrap().unwrap().delivery.unwrap();
+    assert_eq!(d_car.routes[0].hub_id.as_deref(), Some(A_ID));
+    assert_eq!(d_car.routes[0].verification, DeliveryVerification::Verified);
+    assert_eq!(d_car.routes[0].name, "Office Alias");
+
+    // General enabled-hub priority overrides observation recency and URL order;
+    // a fresher valid local name overrides equal enrollment/URL order, while a
+    // newer invalid/empty local name is skipped rather than hiding valid text.
+    s_direct_a
+        .hub_ok(A, "Office Primary Fresh", None, "2026-12-20T00:00:02Z")
+        .unwrap();
+    s_carried
+        .hub_ok(A, "Office Primary Fresh", None, "2026-12-20T00:00:02Z")
+        .unwrap();
+    assert_eq!(
+        s_direct_a
+            .message("m1")
+            .unwrap()
+            .unwrap()
+            .delivery
+            .unwrap()
+            .routes[0]
+            .name,
+        "Office Primary Fresh"
+    );
+    assert_eq!(
+        s_carried
+            .message("m1")
+            .unwrap()
+            .unwrap()
+            .delivery
+            .unwrap()
+            .routes[0]
+            .name,
+        "Office Primary Fresh"
+    );
+    s_direct_a
+        .hub_ok(
+            A_ALIAS,
+            "https://spoof.invalid",
+            None,
+            "2026-12-20T00:00:03Z",
+        )
+        .unwrap();
+    assert_eq!(
+        s_direct_a
+            .message("m1")
+            .unwrap()
+            .unwrap()
+            .delivery
+            .unwrap()
+            .routes[0]
+            .name,
+        "Office Primary Fresh",
+        "invalid URL-like local name does not hide another alias's valid name"
+    );
+    s_direct_a
+        .hub_ok(A_ALIAS, "   ", None, "2026-12-20T00:00:04Z")
+        .unwrap();
+    assert_eq!(
+        s_direct_a
+            .message("m1")
+            .unwrap()
+            .unwrap()
+            .delivery
+            .unwrap()
+            .routes[0]
+            .name,
+        "Office Primary Fresh",
+        "blank local name does not hide another alias's valid name"
+    );
+    s_direct_a
+        .hub_ok(A_ALIAS, "Office Alias Fresh", None, "2026-12-20T00:00:05Z")
+        .unwrap();
+    s_carried
+        .hub_ok(A_ALIAS, "Office Alias Fresh", None, "2026-12-20T00:00:05Z")
+        .unwrap();
+    assert_eq!(
+        s_direct_a
+            .message("m1")
+            .unwrap()
+            .unwrap()
+            .delivery
+            .unwrap()
+            .routes[0]
+            .name,
+        "Office Alias Fresh"
+    );
+    assert_eq!(
+        s_carried
+            .message("m1")
+            .unwrap()
+            .unwrap()
+            .delivery
+            .unwrap()
+            .routes[0]
+            .name,
+        "Office Alias Fresh"
+    );
+    // Enabled beats disabled even when the disabled alias has a newer observation and smaller URL.
+    s_direct_a.set_hub_enabled(A_ALIAS, false).unwrap();
+    s_carried.set_hub_enabled(A_ALIAS, false).unwrap();
+    assert_eq!(
+        s_direct_a
+            .message("m1")
+            .unwrap()
+            .unwrap()
+            .delivery
+            .unwrap()
+            .routes[0]
+            .name,
+        "Office Primary Fresh"
+    );
+    assert_eq!(
+        s_carried
+            .message("m1")
+            .unwrap()
+            .unwrap()
+            .delivery
+            .unwrap()
+            .routes[0]
+            .name,
+        "Office Primary Fresh"
+    );
+    // With both disabled, fresher valid observation wins; equal times fall back to URL ASC.
+    s_direct_a.set_hub_enabled(A, false).unwrap();
+    assert_eq!(
+        s_direct_a
+            .message("m1")
+            .unwrap()
+            .unwrap()
+            .delivery
+            .unwrap()
+            .routes[0]
+            .name,
+        "Office Alias Fresh"
+    );
+    s_direct_a
+        .hub_ok(A, "Office Primary Fresh", None, "2026-12-20T00:00:05Z")
+        .unwrap();
+    assert_eq!(
+        s_direct_a
+            .message("m1")
+            .unwrap()
+            .unwrap()
+            .delivery
+            .unwrap()
+            .routes[0]
+            .name,
+        "Office Alias Fresh"
+    );
+    s_direct_a
+        .hub_ok(A, "Office Primary Newest", None, "2026-12-20T00:00:06Z")
+        .unwrap();
+    assert_eq!(
+        s_direct_a
+            .message("m1")
+            .unwrap()
+            .unwrap()
+            .delivery
+            .unwrap()
+            .routes[0]
+            .name,
+        "Office Primary Newest"
+    );
+
+    // Subcase 2: Enrolled legacy merge also follows the verified display precedence
+    // (enabled -> latest valid observation -> added_at ASC -> url ASC) rather than
+    // message_hubs URL order.
+    let s_leg = Store::open_in_memory().unwrap();
+    add_routed_hub(&s_leg, A, A_ID, "2026-12-20T00:00:01Z");
+    add_routed_hub(&s_leg, A_ALIAS, A_ID, "2026-12-20T00:00:02Z");
+    s_leg
+        .hub_ok(A, "Office Primary", None, "2026-12-20T00:00:02Z")
+        .unwrap();
+    s_leg
+        .hub_ok(A_ALIAS, "Office Alias", None, "2026-12-20T00:00:02Z")
+        .unwrap();
+    assert!(s_leg.pin_route_key(A, A_ID, "1", &pk_a).unwrap());
+    assert!(s_leg.pin_route_key(A_ALIAS, A_ID, "1", &pk_a).unwrap());
+    let leg_env = Envelope {
+        id: "leg-enrolled-alias".into(),
+        from: THEM.into(),
+        to: ME.into(),
+        body: "hi".into(),
+        kind: None,
+        thread_id: None,
+        sent_at: Some("2026-12-20T00:00:00Z".into()),
+        received_at: "2026-12-20T00:00:05Z".into(),
+        reply_to: None,
+        attachments: vec![],
+        meta: None,
+    };
+    assert!(s_leg.insert_incoming(A_ALIAS, &leg_env, "t1").unwrap());
+    assert!(!s_leg.insert_incoming(A, &leg_env, "t2").unwrap());
+    let d_leg1 = s_leg
+        .message("leg-enrolled-alias")
+        .unwrap()
+        .unwrap()
+        .delivery
+        .unwrap();
+    assert!(d_leg1.legacy && !d_leg1.complete);
+    assert_eq!(d_leg1.routes.len(), 1);
+    assert_eq!(d_leg1.routes[0].key, A_ID);
+    assert_eq!(d_leg1.routes[0].hub_id.as_deref(), Some(A_ID));
+    assert_eq!(d_leg1.routes[0].name, "Office Primary");
+    s_leg
+        .hub_ok(A_ALIAS, "Office Alias Fresh", None, "2026-12-20T00:00:03Z")
+        .unwrap();
+    assert_eq!(
+        s_leg
+            .message("leg-enrolled-alias")
+            .unwrap()
+            .unwrap()
+            .delivery
+            .unwrap()
+            .routes[0]
+            .name,
+        "Office Alias Fresh"
+    );
+    s_leg.set_hub_enabled(A_ALIAS, false).unwrap();
+    let d_leg2 = s_leg
+        .message("leg-enrolled-alias")
+        .unwrap()
+        .unwrap()
+        .delivery
+        .unwrap();
+    assert_eq!(d_leg2.routes[0].name, "Office Primary");
+
+    // Subcase 3: An unconfirmed alias with newer observation, earlier added_at,
+    // and smaller URL never hijacks an enrolled alias's name (neither before
+    // initial pinning nor when left confirmed=0 after suspension + partial re-pin),
+    // while preserving source-continuity gating on carried siblings and outcomes.
+    let s_unc = Store::open_in_memory().unwrap();
+    add_routed_hub(&s_unc, A_ALIAS, A_ID, "2026-12-20T00:00:01Z");
+    add_routed_hub(&s_unc, A, A_ID, "2026-12-20T00:00:02Z");
+    add_routed_hub(&s_unc, B, B_ID, "2026-12-20T00:00:03Z");
+    s_unc
+        .hub_ok(
+            A_ALIAS,
+            "Early Fresh Unconfirmed Alias",
+            None,
+            "2026-12-20T00:00:05Z",
+        )
+        .unwrap();
+    s_unc
+        .hub_ok(A, "Later Confirmed Primary", None, "2026-12-20T00:00:02Z")
+        .unwrap();
+    s_unc
+        .hub_ok(B, "Office B", None, "2026-12-20T00:00:03Z")
+        .unwrap();
+    assert!(s_unc.pin_route_key(A, A_ID, "1", &pk_a).unwrap());
+    assert!(s_unc.pin_route_key(B, B_ID, "1", &pk_b).unwrap());
+    assert!(admit(&s_unc, A, env_a.clone()));
+    let d_only_a_pinned = s_unc.message("m1").unwrap().unwrap().delivery.unwrap();
+    assert!(d_only_a_pinned.complete);
+    assert_eq!(d_only_a_pinned.routes.len(), 1);
+    assert_eq!(d_only_a_pinned.routes[0].key, A_ID);
+    assert_eq!(d_only_a_pinned.routes[0].name, "Later Confirmed Primary");
+
+    // Pinning A_ALIAS enrolls it; its fresher observation and earlier added_at now win.
+    assert!(s_unc.pin_route_key(A_ALIAS, A_ID, "1", &pk_a).unwrap());
+    let mut env_alias = env_a;
+    env_alias["route_facts"] = json!({
+        "generation": "2",
+        "settled": true,
+        "facts": [fact_a, fact_b, fact_c],
+        "outcomes": [{"hub_id": B_ID, "state": "cancelled"}]
+    });
+    assert!(!admit(&s_unc, A_ALIAS, env_alias));
+    let d_both_pinned = s_unc.message("m1").unwrap().unwrap().delivery.unwrap();
+    assert!(d_both_pinned.complete);
+    assert!(d_both_pinned.partial_unsend);
+    assert_eq!(d_both_pinned.routes.len(), 3);
+    assert_eq!(d_both_pinned.routes[0].key, A_ID);
+    assert_eq!(
+        d_both_pinned.routes[0].name,
+        "Early Fresh Unconfirmed Alias"
+    );
+
+    // Suspend A_ID, then re-confirm only A so A_ALIAS stays confirmed=0.
+    let bad_health_a: crate::hub::Health = serde_json::from_value(json!({
+        "ok": true,
+        "name": "Office Public",
+        "hub_id": A_ID,
+        "route_keys": [{"version": "1", "public_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}],
+        "route_key": {"version": "1", "public_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}
+    }))
+    .unwrap();
+    assert!(!s_unc.observe_route_keys(A, &bad_health_a).unwrap());
+    assert!(s_unc.pin_route_key(A, A_ID, "1", &pk_a).unwrap());
+
+    let d_partial_repin = s_unc.message("m1").unwrap().unwrap().delivery.unwrap();
+    assert!(
+        !d_partial_repin.complete,
+        "unconfirmed alias cannot certify completeness"
+    );
+    assert!(
+        !d_partial_repin.partial_unsend,
+        "unconfirmed alias cannot inject outcomes"
+    );
+    assert_eq!(d_partial_repin.routes.len(), 3);
+    assert_eq!(d_partial_repin.routes[0].key, A_ID);
+    assert_eq!(d_partial_repin.routes[0].name, "Later Confirmed Primary");
+    assert_eq!(
+        d_partial_repin.routes[0].verification,
+        DeliveryVerification::Verified
+    );
+    assert!(d_partial_repin.routes[1].key.starts_with("observed:"));
+    assert_eq!(d_partial_repin.routes[1].name, "Office Public");
+    assert_eq!(
+        d_partial_repin.routes[1].verification,
+        DeliveryVerification::Verified
+    );
+    assert_eq!(d_partial_repin.routes[2].hub_id.as_deref(), Some(B_ID));
+    assert_eq!(d_partial_repin.routes[2].name, "Office B");
+    assert_eq!(d_partial_repin.routes[2].outcome, None);
+
+    // Re-confirming A_ALIAS restores merging, priority, and continuity.
+    assert!(s_unc.pin_route_key(A_ALIAS, A_ID, "1", &pk_a).unwrap());
+    let d_restored = s_unc.message("m1").unwrap().unwrap().delivery.unwrap();
+    assert!(d_restored.complete);
+    assert!(d_restored.partial_unsend);
+    assert_eq!(d_restored.routes.len(), 3);
+    assert_eq!(d_restored.routes[0].key, A_ID);
+    assert_eq!(d_restored.routes[0].name, "Early Fresh Unconfirmed Alias");
+    assert_eq!(
+        d_restored.routes[1].outcome,
+        Some(DeliveryOutcome::Cancelled)
+    );
 }

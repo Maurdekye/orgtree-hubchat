@@ -108,28 +108,26 @@ fn is_bidi_override(c: char) -> bool {
     )
 }
 
-fn sanitize_name(raw: Option<&str>) -> String {
-    let Some(raw) = raw else {
-        return "Unnamed hub".to_owned();
-    };
+fn valid_local_name(raw: &str) -> Option<String> {
     let cleaned: String = raw
         .chars()
         .filter(|&c| !c.is_control() && !is_bidi_override(c))
         .collect();
     let trimmed = cleaned.trim();
     if trimmed.is_empty() || trimmed.contains("://") {
-        return "Unnamed hub".to_owned();
+        return None;
     }
     let mut bounded: String = trimmed.chars().take(128).collect();
     while bounded.len() > 128 {
         bounded.pop();
     }
     let out = bounded.trim();
-    if out.is_empty() {
-        "Unnamed hub".to_owned()
-    } else {
-        out.to_owned()
-    }
+    (!out.is_empty()).then(|| out.to_owned())
+}
+
+fn sanitize_name(raw: Option<&str>) -> String {
+    raw.and_then(valid_local_name)
+        .unwrap_or_else(|| "Unnamed hub".to_owned())
 }
 
 fn sanitize_legacy_fallback_url(url: &str) -> String {
@@ -172,31 +170,28 @@ fn sig_shape_ok(f: &Value) -> bool {
     })
 }
 
-fn configured_hub_name(
-    c: &Connection,
-    uuid: &str,
-    preferred_urls: &[String],
-    allow_alias: bool,
-) -> Sql<Option<String>> {
-    for url in preferred_urls {
-        let name: Option<String> = c
-            .query_row(
-                "SELECT h.name FROM hubs h
-                 WHERE h.url=?1
-                   AND EXISTS(SELECT 1 FROM meta m WHERE m.key='hub.hub_id.'||h.url AND m.value=?2)",
-                params![url, uuid],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if let Some(n) = name.filter(|s| !s.trim().is_empty()) {
-            return Ok(Some(sanitize_name(Some(&n))));
-        }
-    }
-    if !allow_alias {
-        return Ok(None);
-    }
-    // Cross-URL alias name reuse requires verified local endpoint continuity
-    // (confirmed route_endpoints row + non-suspended route_trust row).
+fn exact_hub_name(c: &Connection, uuid: &str, url: &str) -> Sql<Option<String>> {
+    let name: Option<String> = c
+        .query_row(
+            "SELECT h.name FROM hubs h
+             WHERE h.url=?1
+               AND EXISTS(SELECT 1 FROM meta m WHERE m.key='hub.hub_id.'||h.url AND m.value=?2)",
+            params![url, uuid],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(name.and_then(|n| valid_local_name(&n)))
+}
+
+/// Resolve the configured display name for a hub UUID using only verified
+/// enrolled aliases (`route_endpoints.confirmed=1`, `route_trust.suspended=0`,
+/// and matching `hub.hub_id.<url>`), ordered by:
+/// 1. enabled alias before disabled alias,
+/// 2. most recent valid local name observation (`last_ok_at` non-empty, then `DESC`),
+/// 3. enrollment order (`added_at ASC`),
+/// 4. deterministic URL (`url ASC`),
+/// independent of incidental `route_copies` or `message_hubs` ordering.
+fn enrolled_hub_name(c: &Connection, uuid: &str) -> Sql<Option<String>> {
     let mut st = c.prepare(
         "SELECT h.name FROM hubs h
          JOIN route_endpoints e ON e.hub=h.url AND e.uuid=?1 AND e.confirmed=1
@@ -204,14 +199,16 @@ fn configured_hub_name(
          JOIN meta m ON m.key='hub.hub_id.'||h.url AND m.value=?1
          ORDER BY
            NOT EXISTS(SELECT 1 FROM meta d WHERE d.key='hub.disabled.'||h.url AND d.value='yes') DESC,
+           (h.last_ok_at IS NOT NULL AND h.last_ok_at <> '') DESC,
+           h.last_ok_at DESC,
            h.added_at ASC,
            h.url ASC",
     )?;
     let rows = st.query_map([uuid], |r| r.get::<_, String>(0))?;
     for row in rows {
         let n = row?;
-        if !n.trim().is_empty() {
-            return Ok(Some(sanitize_name(Some(&n))));
+        if let Some(valid) = valid_local_name(&n) {
+            return Ok(Some(valid));
         }
     }
     Ok(None)
@@ -573,12 +570,19 @@ fn routed_delivery(c: &Connection, msg: &Message, digest: &str) -> Sql<MessageDe
         // Suspended endpoints and unconfirmed endpoints claiming a pinned UUID
         // keep only their recorded public name; unpinned direct copies may use
         // only their own exact configured URL (never cross-URL alias reuse);
-        // enrolled endpoints may reuse verified enrolled aliases.
+        // enrolled endpoints resolve strictly from verified enrolled aliases by
+        // configured hub priority, independent of incidental route fact order.
         let pin_known = trust_suspended(c, &g.uuid)?.is_some();
         let name = if g.suspended || (!g.enrolled && pin_known) {
             sanitize_name(g.fact["name"].as_str())
+        } else if g.enrolled {
+            enrolled_hub_name(c, &g.uuid)?.unwrap_or_else(|| sanitize_name(g.fact["name"].as_str()))
         } else {
-            configured_hub_name(c, &g.uuid, &g.urls, g.enrolled)?
+            g.urls
+                .first()
+                .map(|url| exact_hub_name(c, &g.uuid, url))
+                .transpose()?
+                .flatten()
                 .unwrap_or_else(|| sanitize_name(g.fact["name"].as_str()))
         };
         let historical = !g.urls.iter().any(|u| current_holders.contains(u));
@@ -607,7 +611,7 @@ fn routed_delivery(c: &Connection, msg: &Message, digest: &str) -> Sql<MessageDe
     for (uuid, entry) in carried_by_uuid {
         // Never bind an unverified or suspended carried claim to a local hub name.
         let name = if entry.verification == DeliveryVerification::Verified {
-            configured_hub_name(c, &uuid, &[], true)?
+            enrolled_hub_name(c, &uuid)?
                 .unwrap_or_else(|| sanitize_name(entry.fact["name"].as_str()))
         } else {
             sanitize_name(entry.fact["name"].as_str())
@@ -767,17 +771,22 @@ fn legacy_delivery(c: &Connection, msg: &Message) -> Sql<MessageDelivery> {
 
     let mut routes = Vec::<DeliveryRoute>::with_capacity(groups.len());
     for g in groups.into_values() {
-        let mut name = None;
-        for url in &g.urls {
-            let found: Option<String> = c
-                .query_row("SELECT name FROM hubs WHERE url=?", [url], |r| r.get(0))
-                .optional()?;
-            if let Some(n) = found.filter(|s| !s.trim().is_empty()) {
-                name = Some(sanitize_name(Some(&n)));
-                break;
-            }
+        let name = match g.hub_id.as_deref() {
+            Some(uuid) => enrolled_hub_name(c, uuid)?,
+            None => g
+                .urls
+                .first()
+                .map(|url| {
+                    c.query_row("SELECT name FROM hubs WHERE url=?", [url], |r| {
+                        r.get::<_, String>(0)
+                    })
+                    .optional()
+                })
+                .transpose()?
+                .flatten()
+                .and_then(|n| valid_local_name(&n)),
         }
-        let name = name.unwrap_or_else(|| sanitize_legacy_fallback_url(&g.urls[0]));
+        .unwrap_or_else(|| sanitize_legacy_fallback_url(&g.urls[0]));
         let matches_primary = msg
             .hub
             .as_deref()

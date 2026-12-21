@@ -6,7 +6,6 @@ pub(super) mod trust;
 #[path = "route_updates.rs"]
 pub(super) mod updates;
 pub use trust::SignedAcceptance;
-pub(crate) use trust::RouteKeyObservation;
 pub(crate) use updates::RoutePage;
 use super::*;
 use orgtree_mailhub_routing::wire::{sha256, Content, FileDigest};
