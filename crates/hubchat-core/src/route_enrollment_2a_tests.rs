@@ -13,13 +13,42 @@ use ring::signature::{Ed25519KeyPair, KeyPair};
 use rusqlite::{Connection, OpenFlags};
 
 fn signed_with_id(hub: &str, id: &str) -> (Value, String) {
+    use orgtree_mailhub_routing::wire::{canonical, sha256, Content, FileDigest};
     let (mut m, _) = signed(hub);
     let pair = Ed25519KeyPair::from_seed_unchecked(&[if hub == A { 11 } else { 12 }; 32]).unwrap();
     let at = "2026-12-20T00:00:00.000Z";
     m["id"] = json!(id);
     m["received_at"] = json!(at);
+    let body_sha = sha256(m["body"].as_str().unwrap().as_bytes());
+    let files: Vec<FileDigest<'_>> = m["attachments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| FileDigest {
+            name: a["name"].as_str().unwrap(),
+            bytes: a["bytes"].as_u64().unwrap(),
+            sha256: a["sha256"].as_str().unwrap(),
+        })
+        .collect();
+    let digest = Content {
+        from_owner: m["route_facts"]["facts"][0]["from_owner"].as_str().unwrap(),
+        to_owner: m["route_facts"]["facts"][0]["to_owner"].as_str().unwrap(),
+        conversation: m["conversation"].as_str().unwrap(),
+        id,
+        kind: m.get("kind").and_then(Value::as_str),
+        sent_at: m["sent_at"].as_str().unwrap(),
+        thread_id: m.get("thread_id").and_then(Value::as_str),
+        reply_to: m.get("reply_to").and_then(Value::as_str),
+        meta: m.get("meta").unwrap_or(&Value::Null),
+        body_sha256: &body_sha,
+        files: &files,
+    }
+    .digest()
+    .unwrap();
+    m["content_digest"] = json!(digest);
     let f = &mut m["route_facts"]["facts"][0];
     f["id"] = json!(id);
+    f["content_digest"] = json!(digest);
     f["accepted_at"] = json!(at);
     let input = json!([
         "mailhub/fact/v1",
@@ -32,10 +61,7 @@ fn signed_with_id(hub: &str, id: &str) -> (Value, String) {
         at,
         "1"
     ]);
-    f["signature"] = json!(URL_SAFE_NO_PAD.encode(
-        pair.sign(&orgtree_mailhub_routing::wire::canonical(&input).unwrap())
-            .as_ref()
-    ));
+    f["signature"] = json!(URL_SAFE_NO_PAD.encode(pair.sign(&canonical(&input).unwrap()).as_ref()));
     (m, URL_SAFE_NO_PAD.encode(pair.public_key().as_ref()))
 }
 
@@ -168,6 +194,26 @@ async fn run_ordinary_sync_once(
     assert!(
         matches!(res, Ok(SessionEnd::Stopped) | Err(Error::FilePaused)),
         "expected clean cancellation result from sync_session, got: {res:?}"
+    );
+
+    let all_receipts = hub.calls("POST", "/api/receipts");
+    let new_receipts = &all_receipts[prior_receipts..];
+    assert_eq!(
+        new_receipts.len(),
+        1,
+        "expected exactly one ordinary receipt POST for {ordinary_id}: {new_receipts:?}"
+    );
+    let rec_body: Value = serde_json::from_str(&new_receipts[0].1).unwrap();
+    let rec_ids: Vec<&str> = rec_body["receipts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        rec_ids,
+        vec![ordinary_id],
+        "expected exact ordinary receipt ID {ordinary_id}, got: {rec_ids:?}"
     );
 }
 
@@ -408,7 +454,7 @@ async fn routes_2a_default_false_shell_preserves_passive_keys_required_downgrade
     e.set_device("non-opted-latch", "fixture");
     let me = e.me().address();
 
-    let (mut signed_copy, pk) = signed_with_id(A, "m-signed-unpinned");
+    let (mut signed_copy, pk) = signed(A);
     signed_copy["to"] = json!(me);
     let r1_features = [
         "sync",
@@ -501,8 +547,10 @@ async fn routes_2a_default_false_shell_preserves_passive_keys_required_downgrade
         !outcome.accepted,
         "latched unpinned hub must refuse direct admission rather than downgrading via !requires_pin"
     );
-    assert!(s.message("m-signed-unpinned").unwrap().is_none());
-    assert_eq!(s.pending_copies(url, i64::MAX as u64).unwrap().len(), 1);
+    assert!(s.message("m1").unwrap().is_none());
+    let pending = s.pending_copies(url, i64::MAX as u64).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].message.env.id, "m1");
 }
 
 #[tokio::test]
