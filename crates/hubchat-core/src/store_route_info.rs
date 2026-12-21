@@ -52,7 +52,8 @@ pub struct DeliveryRoute {
     /// Canonical hub UUID when known; `None` for legacy pre-UUID hubs.
     pub hub_id: Option<String>,
     /// Stable opaque identifier for keying and equal-name disambiguation
-    /// (canonical hub UUID, `local:<hash>`, or `suspended:<uuid>:<hash>`).
+    /// (canonical hub UUID for verified/enrolled routes, `local:<hash>`,
+    /// `observed:<uuid>:<hash>`, or `suspended:<uuid>:<hash>`).
     pub key: String,
     /// Resolved sanitized display name: configured local name when known and
     /// trusted, otherwise the sanitized public display name recorded at
@@ -194,12 +195,14 @@ fn configured_hub_name(
     if !allow_alias {
         return Ok(None);
     }
+    // Cross-URL alias name reuse requires verified local endpoint continuity
+    // (confirmed route_endpoints row + non-suspended route_trust row).
     let mut st = c.prepare(
         "SELECT h.name FROM hubs h
+         JOIN route_endpoints e ON e.hub=h.url AND e.uuid=?1 AND e.confirmed=1
+         JOIN route_trust t ON t.uuid=e.uuid AND t.suspended=0
          JOIN meta m ON m.key='hub.hub_id.'||h.url AND m.value=?1
          ORDER BY
-           EXISTS(SELECT 1 FROM route_endpoints e JOIN route_trust t USING(uuid)
-                  WHERE e.hub=h.url AND e.uuid=?1 AND e.confirmed=1 AND t.suspended=0) DESC,
            NOT EXISTS(SELECT 1 FROM meta d WHERE d.key='hub.disabled.'||h.url AND d.value='yes') DESC,
            h.added_at ASC,
            h.url ASC",
@@ -228,7 +231,10 @@ struct DirectGroup {
     key: String,
     urls: Vec<String>,
     fact: Value,
+    fact_conflict: bool,
     accepted_at: String,
+    enrolled: bool,
+    verified: bool,
     suspended: bool,
 }
 
@@ -353,10 +359,16 @@ fn routed_delivery(c: &Connection, msg: &Message, digest: &str) -> Sql<MessageDe
             continue;
         };
         let suspended = trust_suspended(c, uuid)? == Some(true);
-        let group_key = if suspended {
+        // Only verified local endpoint continuity (`route_endpoints.confirmed=1`
+        // and `route_trust.suspended=0`) may merge copies across distinct URLs.
+        let enrolled = !suspended && trust::enrolled(c, hub, uuid)?;
+        let verified = !suspended && trust::verified(c, &fact)?;
+        let group_key = if enrolled {
+            uuid.clone()
+        } else if suspended {
             format!("suspended:{uuid}:{}", &local_opaque_key(hub)[6..])
         } else {
-            uuid.clone()
+            format!("observed:{uuid}:{}", &local_opaque_key(hub)[6..])
         };
         direct_uuids.insert(uuid.clone());
         match direct_groups.get_mut(&group_key) {
@@ -364,6 +376,10 @@ fn routed_delivery(c: &Connection, msg: &Message, digest: &str) -> Sql<MessageDe
                 if !g.urls.contains(hub) {
                     g.urls.push(hub.clone());
                 }
+                if g.fact != fact {
+                    g.fact_conflict = true;
+                }
+                g.verified = g.verified && verified;
                 if !accepted.is_empty() && (g.accepted_at.is_empty() || accepted < &g.accepted_at) {
                     g.accepted_at = accepted.clone();
                 }
@@ -381,7 +397,10 @@ fn routed_delivery(c: &Connection, msg: &Message, digest: &str) -> Sql<MessageDe
                         key: group_key,
                         urls: vec![hub.clone()],
                         fact,
+                        fact_conflict: false,
                         accepted_at: at,
+                        enrolled,
+                        verified,
                         suspended,
                     },
                 );
@@ -423,15 +442,14 @@ fn routed_delivery(c: &Connection, msg: &Message, digest: &str) -> Sql<MessageDe
     });
 
     // Step C: Evaluate carried facts for hubs not directly observed here.
-    // Pre-scan every manifest for provably forged claims against locally
-    // pinned keys so a compromised manifest cannot smuggle unverified routes
-    // or outcomes under other hub UUIDs.
+    // Pre-scan EVERY fact in EVERY manifest (including facts for directly
+    // observed hubs) against BOTH local trust AND directly observed facts so
+    // a forged or conflicting manifest cannot certify completeness, smuggle
+    // unverified sibling routes, or inject unsend outcomes.
     for pm in &mut manifests {
         for (uuid, fact) in &pm.facts {
-            if direct_uuids.contains(uuid) || trust::verified(c, fact)? {
-                continue;
-            }
-            if trust_suspended(c, uuid)? == Some(false) {
+            let is_verified = trust::verified(c, fact)?;
+            if !is_verified && trust_suspended(c, uuid)? == Some(false) {
                 let ver_ok = fact["key_version"]
                     .as_str()
                     .is_some_and(|v| generation(&json!(v)).is_some());
@@ -441,6 +459,27 @@ fn routed_delivery(c: &Connection, msg: &Message, digest: &str) -> Sql<MessageDe
                 }
                 let ver = fact["key_version"].as_str().unwrap();
                 if has_key_version(c, uuid, ver)? {
+                    pm.has_forged_claim = true;
+                    break;
+                }
+            }
+            if direct_uuids.contains(uuid) {
+                let matching_groups: Vec<&DirectGroup> =
+                    direct_groups.values().filter(|g| g.uuid == *uuid).collect();
+                let verified_direct: Vec<&DirectGroup> = matching_groups
+                    .iter()
+                    .copied()
+                    .filter(|g| g.verified && !g.fact_conflict)
+                    .collect();
+                let agrees = if !verified_direct.is_empty() {
+                    is_verified && verified_direct.iter().all(|g| g.fact == *fact)
+                } else {
+                    !matching_groups.is_empty()
+                        && matching_groups
+                            .iter()
+                            .all(|g| !g.fact_conflict && g.fact == *fact)
+                };
+                if !agrees {
                     pm.has_forged_claim = true;
                     break;
                 }
@@ -525,13 +564,22 @@ fn routed_delivery(c: &Connection, msg: &Message, digest: &str) -> Sql<MessageDe
     for g in direct_groups.values() {
         let verification = if g.suspended {
             DeliveryVerification::Suspended
-        } else if trust::verified(c, &g.fact)? {
+        } else if g.verified && !g.fact_conflict {
             DeliveryVerification::Verified
         } else {
             DeliveryVerification::Observed
         };
-        let name = configured_hub_name(c, &g.uuid, &g.urls, !g.suspended)?
-            .unwrap_or_else(|| sanitize_name(g.fact["name"].as_str()));
+        // Suspended endpoints and unconfirmed endpoints claiming a pinned UUID
+        // keep only their recorded public name; unpinned direct copies may use
+        // only their own exact configured URL (never cross-URL alias reuse);
+        // enrolled endpoints may reuse verified enrolled aliases.
+        let pin_known = trust_suspended(c, &g.uuid)?.is_some();
+        let name = if g.suspended || (!g.enrolled && pin_known) {
+            sanitize_name(g.fact["name"].as_str())
+        } else {
+            configured_hub_name(c, &g.uuid, &g.urls, g.enrolled)?
+                .unwrap_or_else(|| sanitize_name(g.fact["name"].as_str()))
+        };
         let historical = !g.urls.iter().any(|u| current_holders.contains(u));
         let locally_cancelled = removed_instance.contains(&g.uuid)
             || (!g.urls.is_empty()
@@ -595,6 +643,10 @@ fn routed_delivery(c: &Connection, msg: &Message, digest: &str) -> Sql<MessageDe
     }
 
     // Step E: Strict completeness evaluation (never inferred from hub count).
+    let any_suspended_route = routes
+        .iter()
+        .any(|r| r.verification == DeliveryVerification::Suspended);
+    let any_direct_conflict = direct_groups.values().any(|g| g.fact_conflict);
     let all_route_uuids: BTreeSet<&str> =
         routes.iter().filter_map(|r| r.hub_id.as_deref()).collect();
     let max_gen = manifests
@@ -602,7 +654,12 @@ fn routed_delivery(c: &Connection, msg: &Message, digest: &str) -> Sql<MessageDe
         .filter(|m| !m.has_forged_claim)
         .map(|m| m.gen)
         .max();
-    let complete = if routes.is_empty() || carried_conflict {
+    let complete = if routes.is_empty()
+        || carried_conflict
+        || any_suspended_route
+        || any_direct_conflict
+        || all_route_uuids.len() != routes.len()
+    {
         false
     } else if let Some(top_gen) = max_gen {
         let top_settled: Vec<&ParsedManifest> = manifests
@@ -612,10 +669,9 @@ fn routed_delivery(c: &Connection, msg: &Message, digest: &str) -> Sql<MessageDe
         if let Some(first) = top_settled.first() {
             let covers_direct = direct_uuids.iter().all(|u| first.facts.contains_key(u));
             let covers_all = all_route_uuids.iter().all(|u| first.facts.contains_key(*u));
-            let consistent_top = top_settled.iter().all(|m| {
-                m.facts.len() == first.facts.len() && m.facts.keys().eq(first.facts.keys())
-            });
-            covers_direct && covers_all && consistent_top
+            let exact_count = first.facts.len() == routes.len();
+            let consistent_top = top_settled.iter().all(|m| m.facts == first.facts);
+            covers_direct && covers_all && exact_count && consistent_top
         } else {
             false
         }
@@ -671,12 +727,13 @@ fn legacy_delivery(c: &Connection, msg: &Message) -> Sql<MessageDelivery> {
     let mut groups = BTreeMap::<String, LegacyGroup>::new();
     for (url, hist) in sources {
         let uuid = local_uuid(c, &url)?.filter(|u| valid_uuid(u));
-        let suspended = match uuid.as_deref() {
-            Some(u) => trust_suspended(c, u)? == Some(true),
+        // Only verified local endpoint continuity may merge legacy URLs.
+        let enrolled = match uuid.as_deref() {
+            Some(u) => trust::enrolled(c, &url, u)?,
             None => false,
         };
         let key = match uuid.as_deref() {
-            Some(u) if !suspended => u.to_owned(),
+            Some(u) if enrolled => u.to_owned(),
             _ => local_opaque_key(&url),
         };
         match groups.get_mut(&key) {
@@ -690,7 +747,7 @@ fn legacy_delivery(c: &Connection, msg: &Message) -> Sql<MessageDelivery> {
                 groups.insert(
                     key.clone(),
                     LegacyGroup {
-                        hub_id: uuid.filter(|_| !suspended),
+                        hub_id: uuid.filter(|_| enrolled),
                         key,
                         urls: vec![url],
                         historical: hist,

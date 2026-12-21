@@ -6,6 +6,7 @@ pub(super) mod trust;
 #[path = "route_updates.rs"]
 pub(super) mod updates;
 pub use trust::SignedAcceptance;
+pub(crate) use trust::RouteKeyObservation;
 pub(crate) use updates::RoutePage;
 use super::*;
 use orgtree_mailhub_routing::wire::{sha256, Content, FileDigest};
@@ -432,10 +433,21 @@ type Ack = (String, &'static str, String, Option<bool>);
 impl Store {
     /// Confirm the freshly probed signing history before dispatching a
     /// routed deletion. An observed key must never enable an unpinned hub.
-    pub(crate) fn confirm_delete(&self, hub:&str, id:&str, expected:&str, health:&crate::hub::Health) -> Result<bool> {
-        self.observe_route_keys(hub, health)?;
-        Ok(health.ok && health.supports("delete") && health.hub_id.as_deref()==Some(expected)
-            && self.delete_instance(hub,id)?.as_deref()==Some(expected))
+    /// Also reports whether local key trust changed (rotation/suspension) so
+    /// the caller can emit a hub refresh event.
+    pub(crate) fn confirm_delete_status(
+        &self,
+        hub: &str,
+        id: &str,
+        expected: &str,
+        health: &crate::hub::Health,
+    ) -> Result<(bool, bool)> {
+        let obs = self.observe_route_keys_status(hub, health)?;
+        let ok = health.ok
+            && health.supports("delete")
+            && health.hub_id.as_deref() == Some(expected)
+            && self.delete_instance(hub, id)?.as_deref() == Some(expected);
+        Ok((ok, obs.trust_changed))
     }
 
     /// None is ordinary legacy mail. Empty means routed without proof.

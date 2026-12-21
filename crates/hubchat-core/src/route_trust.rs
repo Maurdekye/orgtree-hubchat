@@ -132,6 +132,13 @@ fn write_pin(tx: &Connection, hub: &str, uuid: &str, version: &str, public: &str
     Ok(true)
 }
 
+/// Outcome of observing `/healthz` route signing keys for a hub endpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RouteKeyObservation {
+    pub verified: bool,
+    pub trust_changed: bool,
+}
+
 impl Store {
     /// Explicit confirmation of an independently checked endpoint and key.
     /// Reconfirmation may lift a suspension. Never replace an older key or
@@ -157,6 +164,18 @@ impl Store {
     }
 
     pub(crate) fn observe_route_keys(&self, hub: &str, h: &crate::hub::Health) -> Result<bool> {
+        Ok(self.observe_route_keys_status(hub, h)?.verified)
+    }
+
+    /// Observe `/healthz` route signing keys and report both whether the
+    /// endpoint is verified and whether local key trust/confirmation changed
+    /// (key rotation, confirmation restore, or suspension) so open views
+    /// refresh immediately.
+    pub(crate) fn observe_route_keys_status(
+        &self,
+        hub: &str,
+        h: &crate::hub::Health,
+    ) -> Result<RouteKeyObservation> {
         self.with(|c| {
             let tx = c.transaction()?;
             // Once the endpoint presents signing material, even a later
@@ -167,13 +186,20 @@ impl Store {
                     [format!("route.keys_required.{hub}")],
                 )?;
             }
-            let row:Option<(String,String,String)>=tx.query_row(
-                "SELECT uuid,active,public_key FROM route_endpoints JOIN route_trust USING(uuid)
-                JOIN route_keys USING(uuid) WHERE hub=? AND version=active AND suspended=0",[hub],
-                |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
-            let Some((uuid, v, k)) = row else {
+            let row: Option<(String, String, String, bool)> = tx
+                .query_row(
+                    "SELECT uuid,active,public_key,confirmed<>0 FROM route_endpoints JOIN route_trust USING(uuid)
+                    JOIN route_keys USING(uuid) WHERE hub=? AND version=active AND suspended=0",
+                    [hub],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .optional()?;
+            let Some((uuid, v, k, was_confirmed)) = row else {
                 tx.commit()?;
-                return Ok(false);
+                return Ok(RouteKeyObservation {
+                    verified: false,
+                    trust_changed: false,
+                });
             };
             let history_ok = {
                 let mut st =
@@ -198,6 +224,7 @@ impl Store {
                 matches == known.len()
             };
             if let Some(keys) = rotation(h, &uuid, &v, &k).filter(|_| history_ok) {
+                let rotated = !keys.is_empty();
                 for (next, public) in keys {
                     tx.execute(
                         "INSERT INTO route_keys VALUES(?,?,?)",
@@ -213,7 +240,10 @@ impl Store {
                     [hub, &uuid],
                 )?;
                 tx.commit()?;
-                Ok(true)
+                Ok(RouteKeyObservation {
+                    verified: true,
+                    trust_changed: rotated || !was_confirmed,
+                })
             } else {
                 tx.execute(
                     "UPDATE route_endpoints SET confirmed=0 WHERE uuid=?",
@@ -222,7 +252,10 @@ impl Store {
                 tx.execute("UPDATE route_trust SET suspended=1 WHERE uuid=?", [uuid])?;
                 tx.commit()?;
                 tracing::warn!("Delivery hub identity needs local confirmation");
-                Ok(false)
+                Ok(RouteKeyObservation {
+                    verified: false,
+                    trust_changed: true,
+                })
             }
         })
     }

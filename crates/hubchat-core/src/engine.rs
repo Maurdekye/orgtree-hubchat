@@ -1949,7 +1949,11 @@ impl Engine {
         health: &crate::hub::Health,
     ) -> Result<SessionEnd> {
         let features = &health.features;
-        let verified = self.store.observe_route_keys(url,health)?;
+        let key_obs = self.store.observe_route_keys_status(url, health)?;
+        if key_obs.trust_changed {
+            self.host.event(Event::Hub { url: url.to_owned() });
+        }
+        let verified = key_obs.verified;
         self.store.membership_session(url,verified && health.supports("unread_membership_v1"))?;
         let route_uuid = if verified && health.supports("route_facts_v1") {
             health.hub_id.as_deref()
@@ -4089,7 +4093,14 @@ impl Engine {
                 if let Some(expected) = self.store.delete_instance(url,&id)? {
                     let same = if capable && !expected.is_empty() {
                         match client.healthz().await {
-                            Ok(h) => self.store.confirm_delete(url, &id, &expected, &h)?,
+                            Ok(h) => {
+                                let (ok, trust_changed) =
+                                    self.store.confirm_delete_status(url, &id, &expected, &h)?;
+                                if trust_changed {
+                                    self.host.event(Event::Hub { url: url.to_owned() });
+                                }
+                                ok
+                            }
                             Err(_) => false,
                         }
                     } else { false };
