@@ -187,7 +187,8 @@ from its "Rules for changes" line. New feed entries go here, in the same form, n
   clear (or a hub that never had one) as a clear record, so it isn't asked again. One request per feed at a time
   (`unlisted_picture_gates`) and two at once on the device (`unlisted_picture_slots`, not `preview_slots`). It moves no
   row and fires no `feeds`/`feed` event. The 80 kept pictures (`trim_feed_pictures`): the oldest kept for rowless feeds
-  go first; a listed feed's picture goes only when a listed one is kept. Without `pictureAt`, or for a feed with a row,
+  go first; a listed feed's picture goes only when a listed one is kept. So while 80 listed feeds' pictures are
+  kept, a rowless feed's picture is served and not kept, and is asked again when its row or chip is mounted anew. Without `pictureAt`, or for a feed with a row,
   as before (K29's owed fetch). The mock: #ops-handbook, `pictureRequests` / `window.__hcFeedPictures`. [decided: user
   via K68; coordinator m9a1e0fcc7433; verified: engine_feeds_write tests k68_*, tools/feeds-unlisted-pictures.test.ts]
 - 2026-12-18: The core fetches the feed pictures a device owes itself (E2E fault 2: a picture set on one device
