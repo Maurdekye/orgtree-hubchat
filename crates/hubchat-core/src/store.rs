@@ -1942,6 +1942,18 @@ impl Store {
                     }
                     return Ok(skipped());
                 }
+                Admission::Ours => {
+                    // a send that isn't over keeps its state; `leg_accepted` looks at the marks
+                    sp.execute(
+                        "UPDATE messages SET fetched_at=COALESCE(fetched_at,?2),delivered_at=COALESCE(delivered_at,?3),read_at=COALESCE(read_at,?4) WHERE id=?1",
+                        params![env.id, m.fetched_at, m.delivered_at, m.read_at],
+                    )?;
+                    if existing.as_ref().is_some_and(|(state, _, _)| rank(state) >= rank("sent") && rank(hub_state) > rank(state)) {
+                        sp.execute("UPDATE messages SET state=? WHERE id=?", params![hub_state, env.id])?;
+                    }
+                    sp.commit()?;
+                    return Ok(UpsertOutcome { accepted: true, ..skipped() });
+                }
                 Admission::Hidden => {
                     sp.execute("DELETE FROM route_pending WHERE hub=? AND id=?", params![hub, env.id])?;
                     sp.commit()?;

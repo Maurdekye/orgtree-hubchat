@@ -1123,13 +1123,7 @@ async fn an_old_thread_keeps_its_picture_its_owner_and_a_hubs_limit() {
     println!("many: at the desk after {} ms; {} on the phone then", t0.elapsed().as_millis(), all(&phone));
     let desk_ms = t0.elapsed();
     while all(&phone) < many.len() {
-        if t0.elapsed() > Duration::from_secs(150) {
-            for n in many.iter().filter(|n| got(&phone, &format!("m-{n}")).is_none()) {
-                let m = got(&me, &format!("m-{n}")).unwrap();
-                println!("DIAG {n}: hubs {} state {} delivery {:?}", hubs(&me, &them, n), m.state, m.delivery);
-            }
-            panic!("{} of {} on the phone", all(&phone), many.len());
-        }
+        assert!(t0.elapsed() < Duration::from_secs(150), "{} of {} on the phone", all(&phone), many.len());
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
     println!("many: on the phone after {} ms", t0.elapsed().as_millis());
@@ -1139,6 +1133,89 @@ async fn an_old_thread_keeps_its_picture_its_owner_and_a_hubs_limit() {
         assert_eq!((desk.host.alerts(&format!("m-{name}")), phone.host.alerts(&format!("m-{name}"))), (1, 1), "{name}");
     }
     for p in [&me, &desk, &phone] {
+        p.engine.shutdown();
+    }
+}
+
+/// A message that went through two hubs shows as delivered and read like any other.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a Mail hub built with the multihub feature"]
+async fn our_message_through_two_hubs_shows_as_delivered_and_read() {
+    let pg = Pg::start("mrk");
+    let mut a = RealHub::start_with(&pg, "mrka", ON).await;
+    let b = RealHub::start_with(&pg, "mrkb", ON).await;
+    let id = Identity::generate("writer").unwrap();
+    let me = device(id.clone(), "writer-pc");
+    let them = Identity::generate("friend").unwrap();
+    let (desk, phone) = (device(them.clone(), "friend-desk"), device(them, "friend-phone"));
+    me.engine.add_hub(&a.addr).unwrap();
+    me.engine.add_hub(&b.addr).unwrap();
+    desk.engine.add_hub(&a.addr).unwrap();
+    phone.engine.add_hub(&b.addr).unwrap();
+    until("everyone", || connected(&me) == 2 && connected(&desk) == 1 && connected(&phone) == 1).await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let them = desk.slug.clone();
+    let got = |p: &Person, id: &str| p.engine.store().message(id).unwrap();
+    let state = |id: &str| got(&me, id).unwrap().state;
+    for p in [&desk, &phone] {
+        p.engine.set_read_receipts(true);
+    }
+    // read on one hub's device, then on the other's
+    for (id, reader) in [("on-a", &desk), ("on-b", &phone)] {
+        me.engine.send(text(&them, id, "through both")).await.unwrap();
+        until("both devices", || got(&desk, id).is_some() && got(&phone, id).is_some()).await;
+        assert_eq!(me.engine.store().message_hubs(id).unwrap().len(), 2);
+        until("delivered", || state(id) == "delivered").await;
+        reader.engine.mark_read(&me.slug).await.unwrap();
+        until("read", || state(id) == "read").await;
+    }
+    // the reader keeps it private: delivered, and no more
+    for p in [&desk, &phone] {
+        p.engine.set_read_receipts(false);
+    }
+    me.engine.send(text(&them, "private", "through both")).await.unwrap();
+    until("delivered", || state("private") == "delivered").await;
+    until("both devices", || got(&desk, "private").is_some() && got(&phone, "private").is_some()).await;
+    desk.engine.mark_read(&me.slug).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(state("private"), "delivered");
+    for p in [&desk, &phone] {
+        p.engine.set_read_receipts(true);
+    }
+
+    // one hub is down while it is sent and read
+    a.stop();
+    until("one hub away", || connected(&me) == 1).await;
+    me.engine.send(text(&them, "half", "one hub is down")).await.unwrap();
+    until("the phone", || got(&phone, "half").is_some()).await;
+    until("delivered", || state("half") == "delivered").await;
+    phone.engine.mark_read(&me.slug).await.unwrap();
+    until("read", || state("half") == "read").await;
+    a.restart().await;
+    until("the desk", || got(&desk, "half").is_some()).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(state("half"), "read", "never back");
+
+    // left on "Sent" by an older version: right again after the update
+    until("everyone again", || connected(&me) == 2).await;
+    let all = ["on-a", "on-b", "private", "half"];
+    let before = all.map(state);
+    me.engine.shutdown();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let file = me._dir.path().join("reader.db");
+    let db = rusqlite::Connection::open(&file).unwrap();
+    assert_eq!(db.execute("UPDATE messages SET state='sent',fetched_at=NULL,delivered_at=NULL,read_at=NULL WHERE outgoing=1", []).unwrap(), 4);
+    db.execute("DELETE FROM meta WHERE key LIKE 'marks.caught_up.%'", []).unwrap();
+    drop(db);
+    let host = Arc::new(Seen(Mutex::default(), me._dir.path().to_owned()));
+    let profile = Profile { kind: "person".into(), org_name: "Reader".into(), username: "reader".into(), blurb: String::new() };
+    let engine = Engine::new(Arc::new(Store::open(&file).unwrap()), id, profile, host);
+    engine.set_device("writer-pc", "writer-pc");
+    engine.start().unwrap();
+    let now = |id: &str| engine.store().message(id).unwrap().unwrap().state;
+    until("caught up", || all.map(now) == before).await;
+    engine.shutdown();
+    for p in [&desk, &phone] {
         p.engine.shutdown();
     }
 }

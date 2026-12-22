@@ -72,6 +72,8 @@ pub(super) enum Admission {
     Pending,
     Skip,
     Hidden,
+    /// A message we sent to this hub ourselves: only its marks are news.
+    Ours,
     Copy {
         anchor: String,
         replay: bool,
@@ -416,6 +418,9 @@ pub(super) fn admit(
     }
     // Run structural, collision, and tombstone checks BEFORE authorization or
     // deferral so malformed/colliding/removed envelopes never park in route_pending.
+    if exists && old.is_none() && e.from == me && store_legs::sent_as(c, &e.id, hub, m.content_digest.as_deref())? {
+        return Ok(Admission::Ours);
+    }
     if (exists && old.is_none()) || (e.from != me && e.to != me) || e.from == e.to {
         return Ok(Admission::Skip);
     }

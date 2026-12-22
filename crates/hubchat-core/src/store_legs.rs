@@ -2,6 +2,7 @@
 //! (docs/multi-hub.md). All legs are written before any is sent, each with the
 //! exact request for its hub; a retry repeats that request.
 use super::*;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A leg no hub answered for this long is given up.
 const KEEP_MS: u64 = 7 * 86_400_000;
@@ -34,7 +35,32 @@ fn retry_after(tries: u32) -> u64 {
     (5_000u64 << tries.min(6)).min(300_000)
 }
 
+/// This device sent `id` to `hub`, with exactly this content.
+pub(super) fn sent_as(c: &rusqlite::Connection, id: &str, hub: &str, digest: Option<&str>) -> rusqlite::Result<bool> {
+    c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM send_legs WHERE id=? AND hub=? AND json_extract(request,'$.copy.content_digest')=?)",
+        params![id, hub, digest],
+        |r| r.get(0),
+    )
+}
+
 impl Store {
+    /// Messages sent to `hub` with others that nobody is known to have read, by chat.
+    pub(crate) fn unread_sends(&self, hub: &str) -> Result<BTreeMap<String, BTreeSet<String>>> {
+        self.with(|c| {
+            let mut st = c.prepare(
+                "SELECT m.peer,m.id FROM send_legs l JOIN messages m USING(id)
+                  WHERE l.hub=? AND l.state='accepted' AND m.state IN ('sent','fetched','delivered')",
+            )?;
+            let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+            for row in st.query_map([hub], |r| Ok((r.get(0)?, r.get(1)?)))? {
+                let (peer, id) = row?;
+                out.entry(peer).or_default().insert(id);
+            }
+            Ok(out)
+        })
+    }
+
     /// Write the legs of a message that is being sent. False: it is no longer.
     pub(crate) fn save_legs(&self, id: &str, legs: &[SendLeg], now: u64) -> Result<bool> {
         self.with(|c| {
@@ -228,7 +254,10 @@ impl Store {
             let first = matches!(state.as_str(), "queued" | "sending" | "failed");
             if first {
                 tx.execute(
-                    "UPDATE messages SET state='sent',hub=?,received_at=?,error=NULL WHERE id=?",
+                    "UPDATE messages SET hub=?,received_at=?,error=NULL,
+                        state=CASE WHEN read_at IS NOT NULL THEN 'read' WHEN delivered_at IS NOT NULL THEN 'delivered'
+                                   WHEN fetched_at IS NOT NULL THEN 'fetched' ELSE 'sent' END
+                      WHERE id=?",
                     params![hub, received_at, id],
                 )?;
                 tx.execute("DELETE FROM transfer_send_state WHERE message_id=?", [id])?;
@@ -364,6 +393,44 @@ mod tests {
         s.told_hub("m", B, false, 9_000).unwrap();
         assert!(s.settled_sends(9_001).unwrap().is_empty(), "a hub that didn't hear is told later");
         assert_eq!(s.settled_sends(60_000).unwrap()[0].tell, [B]);
+    }
+
+    #[test]
+    fn a_hub_says_our_message_was_delivered_and_read() {
+        let s = Store::open_in_memory().unwrap();
+        for h in [A, B] {
+            s.add_hub(h, "t").unwrap();
+        }
+        let m = NewOutgoing { id: "m".into(), peer: "p.aaaaaa".into(), body: "x".into(), kind: None, reply_to: None, attachments: vec![] };
+        s.queue_outgoing(&m, "2026-12-22T00:00:00.000Z").unwrap();
+        s.set_state("m", "sending", None).unwrap();
+        let digest = "a".repeat(64);
+        let leg = |hub: &str| SendLeg { hub: hub.into(), request: json!({"copy": {"content_digest": digest}}), owed: false };
+        s.save_legs("m", &[leg(A), leg(B)], 1_000).unwrap();
+        let heard = |hub: &str, digest: &str, from: &str, marks: serde_json::Value| {
+            let mut v = json!({"id": "m", "from": from, "to": "p.aaaaaa", "body": "x", "received_at": "2026-12-22T00:00:01.000Z", "content_digest": digest});
+            v.as_object_mut().unwrap().extend(marks.as_object().unwrap().clone());
+            let m: crate::hub_v2::SyncedMessage = serde_json::from_value(v).unwrap();
+            s.upsert_synced_at_outcome_with_auth(hub, "me.bbbbbb", &m, 0, RouteReadAuth::Unauthorized).unwrap().accepted
+        };
+        let state = || s.message("m").unwrap().unwrap().state;
+        // the mark can be here before the answer to the send
+        assert!(heard(A, &digest, "me.bbbbbb", json!({"delivered_at": "2026-12-22T00:00:02.000Z"})));
+        assert_eq!(state(), "sending");
+        assert_eq!(s.leg_accepted("m", A, "2026-12-22T00:00:01.000Z", None).unwrap(), LegTaken::First);
+        assert_eq!(state(), "delivered");
+        s.leg_accepted("m", B, "2026-12-22T00:00:01.000Z", None).unwrap();
+        assert_eq!(s.unread_sends(B).unwrap().len(), 1);
+        // other words, another sender, a hub it wasn't sent to: not this message
+        let read = || json!({"read_at": "2026-12-22T00:00:03.000Z"});
+        assert!(!heard(A, &"b".repeat(64), "me.bbbbbb", read()) && !heard(A, &digest, "p.aaaaaa", read()) && !heard("http://c", &digest, "me.bbbbbb", read()));
+        assert_eq!(state(), "delivered");
+        // read on the other hub, and never back
+        assert!(heard(B, &digest, "me.bbbbbb", read()));
+        assert!(heard(A, &digest, "me.bbbbbb", json!({"delivered_at": "2026-12-22T00:00:09.000Z"})));
+        let m = s.message("m").unwrap().unwrap();
+        assert_eq!((m.state.as_str(), m.delivered_at.as_deref()), ("read", Some("2026-12-22T00:00:02.000Z")));
+        assert!(s.unread_sends(B).unwrap().is_empty());
     }
 
     #[test]

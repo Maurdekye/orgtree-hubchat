@@ -123,6 +123,40 @@ impl Engine {
         Ok(recent && !self.takes_copies(url) && self.store.trusted_hub_id(url)?.is_some())
     }
 
+    /// Up to 1.10.0-alpha.5 the marks of a message sent as a signed copy were lost, and a hub tells them
+    /// only once: they are read from its history, once per hub.
+    pub(super) async fn catch_up_marks(&self, client: &HubClient, url: &str) -> Result<()> {
+        let done = format!("marks.caught_up.{url}");
+        if self.store.meta(&done)?.is_some() {
+            return Ok(());
+        }
+        let me = self.me.address();
+        for (peer, mut ids) in self.store.unread_sends(url)? {
+            let Some(scope) = self.scope_on(url, &peer)? else { continue };
+            let mut before = crate::hub_v2::Before::Time(unix_ms() as i64 + self.offset(url) + 86_400_000);
+            let mut changed = false;
+            for _ in 0..20 {
+                let page = match client.history_in_with_reactions(&self.me, crate::chat::contact(&peer), scope, &before, 100, false).await {
+                    Ok(p) => p,
+                    // this hub won't say; the next chat
+                    Err(e) if e.status().is_some_and(|s| (400..500).contains(&s) && s != 401 && s != 429) => break,
+                    Err(e) => return Err(e),
+                };
+                for m in page.messages.iter().filter(|m| ids.remove(&m.env.id)) {
+                    changed |= self.history_copy(url, &me, m, self.offset(url), self.snapshot_read_grant(url).as_ref())?.accepted;
+                }
+                match page.before {
+                    Some(c) if !ids.is_empty() => before = crate::hub_v2::Before::Cursor(c),
+                    _ => break,
+                }
+            }
+            if changed {
+                self.host.event(Event::Chat { peer });
+            }
+        }
+        self.store.set_meta(&done, "yes")
+    }
+
     /// Hubs that are down but took copies when they were last there.
     fn hubs_away(&self) -> Vec<HubRoute> {
         let hubs = self.hubs.lock().unwrap();

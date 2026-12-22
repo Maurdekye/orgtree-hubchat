@@ -2193,6 +2193,10 @@ impl Engine {
             self.tell_threads(client, url, features).await?;
             // and the reactions queued here (engine_reactions)
             self.tell_reactions(client, url, features).await?;
+            // the marks an older version lost (engine_legs)
+            if let Err(e) = self.catch_up_marks(client, url).await {
+                crate::diag::failure(&format!("reading old marks on {}", crate::diag::tag("hub", url)), &e);
+            }
             let next_move_wait: Option<Duration> = self
                 .store
                 .next_thread_move_at(url)?
