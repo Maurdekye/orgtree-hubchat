@@ -407,6 +407,8 @@ async fn a_new_thread_is_on_every_shared_hub_and_a_hub_that_was_down_catches_up(
 
     // closed, and another thread made, while one hub is down
     b.stop();
+    me.engine.send(text(&key, "late", "written before the close")).await.unwrap();
+    until("the message before the close", || desk.engine.store().message("late").unwrap().is_some()).await;
     me.engine.set_thread_open(&them, "plan", false).unwrap();
     until("closed on the other", || on(&desk, &me.slug, "plan") == [false]).await;
     until("one hub away", || connected(&me) == 1).await;
@@ -415,6 +417,10 @@ async fn a_new_thread_is_on_every_shared_hub_and_a_hub_that_was_down_catches_up(
     b.restart().await;
     until("closed there too", || on(&phone, &me.slug, "plan") == [false]).await;
     until("made there too", || on(&phone, &me.slug, "later") == [true] && on(&me, &them, "later") == [true, true]).await;
+    // that message arrives after the close, and is older than it
+    until("the late message", || phone.engine.store().message("late").unwrap().is_some()).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(on(&phone, &me.slug, "plan"), [false], "a late message doesn't reopen the thread");
     assert_eq!(on(&me, &them, "plan"), [false, false]);
     me.engine.set_thread_open(&them, "plan", true).unwrap();
     until("open again on both", || on(&desk, &me.slug, "plan") == [true] && on(&phone, &me.slug, "plan") == [true]).await;
