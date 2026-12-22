@@ -243,7 +243,10 @@ mod tests {
         assert!(s.unfinished_sends(1_001).unwrap().is_empty() && s.settled_sends(1_001).unwrap().is_empty());
         assert_eq!(s.unfinished_sends(9_000).unwrap(), ["m"]);
         assert_eq!(s.due_legs("m", 9_000).unwrap()[0].request, json!({"n": 2}));
-        assert_eq!(s.leg_accepted("m", B, "2026-12-22T00:00:09.000Z", Some(&json!({"hub_id": "b"}))).unwrap(), LegTaken::Another);
+        assert_eq!(s.leg_accepted("m", B, "2026-12-22T00:00:09.000Z", Some(&json!({"hub_id": "b", "accepted_at": "2026-12-22T00:00:09.000Z"}))).unwrap(), LegTaken::Another);
+        let info = s.message("m").unwrap().unwrap().delivery.unwrap();
+        let times: Vec<_> = info.routes.iter().map(|r| r.accepted_at.as_deref()).collect();
+        assert_eq!(times, [Some("2026-12-22T00:00:01.000Z"), Some("2026-12-22T00:00:09.000Z")], "Message info names both, with their times");
         assert_eq!(s.message_hubs("m").unwrap(), [A, B]);
         assert_eq!(s.message("m").unwrap().unwrap().hub.as_deref(), Some(A));
         let all = s.settled_sends(9_000).unwrap();

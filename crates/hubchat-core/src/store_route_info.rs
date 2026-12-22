@@ -828,7 +828,19 @@ fn legacy_delivery(c: &Connection, msg: &Message) -> Sql<MessageDelivery> {
         let accepted_at = if single || matches_primary {
             received_at.clone()
         } else {
-            None
+            // one of several hubs we sent it through: its own acceptance (store_legs.rs)
+            let mut at = None;
+            for url in &g.urls {
+                at = at.or(c
+                    .query_row(
+                        "SELECT json_extract(fact,'$.accepted_at') FROM send_legs WHERE id=? AND hub=? AND state='accepted'",
+                        [&msg.id, url],
+                        |r| r.get::<_, Option<String>>(0),
+                    )
+                    .optional()?
+                    .flatten());
+            }
+            at
         };
         routes.push(DeliveryRoute {
             hub_id: g.hub_id,
