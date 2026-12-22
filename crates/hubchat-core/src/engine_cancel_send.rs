@@ -251,9 +251,10 @@ impl Engine {
         };
         enum Step {
             Local(Message),
-            Wait(std::sync::Arc<tokio::sync::Notify>),
+            Wait(std::sync::Arc<tokio::sync::Notify>, Duration),
             Hub(Message),
         }
+        let mut waited = false;
         let m = loop {
             let step = {
                 let writers = self.send_writers.lock().unwrap();
@@ -282,7 +283,11 @@ impl Engine {
                     return Err(Error::Refused("Message was not sent".into()));
                 }
                 let in_flight = writers.contains(id);
-                if m.state == "queued" && !in_flight {
+                let sent = !matches!(m.state.as_str(), "queued" | "sending");
+                if in_flight && sent && waited {
+                    // sent, and another hub is still silent: say so below, don't wait for it
+                    Step::Hub(m)
+                } else if m.state == "queued" && !in_flight {
                     // `_guard` keeps `id` in `cancelling`, so `send_one_on_inner` skips it
                     // while we preserve staged files and remove the row.
                     Step::Local(m)
@@ -290,7 +295,8 @@ impl Engine {
                     let lids: Vec<String> = m.attachments.iter().map(|a| a.local_id.clone()).collect();
                     self.cancel_transfers(&lids);
                     if in_flight {
-                        Step::Wait(self.send_done.clone())
+                        waited = true;
+                        Step::Wait(self.send_done.clone(), Duration::from_secs(if sent { 1 } else { 65 }))
                     } else {
                         // Stale `sending` row with no active worker (e.g. crash recovery): remove locally.
                         Step::Local(m)
@@ -311,13 +317,13 @@ impl Engine {
                     self.host.event(Event::Chat { peer: m.peer });
                     return Ok(draft);
                 }
-                Step::Wait(notify) => {
+                Step::Wait(notify, most) => {
                     let fut = notify.notified();
                     tokio::pin!(fut);
                     fut.as_mut().enable();
                     // Re-check after arming so we never miss a Drop notification.
                     if self.send_writers.lock().unwrap().contains(id) {
-                        let _ = crate::rt::time::timeout(Duration::from_secs(65), fut).await;
+                        let _ = crate::rt::time::timeout(most, fut).await;
                     }
                 }
                 Step::Hub(m) => break m,
