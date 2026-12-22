@@ -5,13 +5,6 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
-[features]
-default = []
-# Dormant opt-in core gate for operator route-key enrollment and read-grant
-# eligibility. Default-off; even when enabled by workspace Cargo feature
-# unification, each Engine instance defaults shell opt-in to false.
-route-enrollment = []
-
 [dependencies]
 orgtree-mailhub-routing = { path = "../../vendor/mailhub-routing" }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }

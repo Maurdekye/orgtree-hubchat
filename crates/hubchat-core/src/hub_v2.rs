@@ -448,7 +448,7 @@ impl HubClient {
         feeds_view: Option<&std::collections::BTreeMap<String, String>>,
     ) -> Result<SyncResult> {
         self.sync_route_page(me,device_id,device_name,cursor,start_now,wait_secs,typing,
-            threads,reactions,feeds,feeds_view,None).await
+            threads,reactions,feeds,feeds_view,None,None).await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -466,6 +466,7 @@ impl HubClient {
         feeds: Option<&str>,
         feeds_view: Option<&std::collections::BTreeMap<String, String>>,
         route_cursor: Option<&str>,
+        announce: Option<&crate::store::RouteAnnouncement>,
     ) -> Result<SyncResult> {
         self.session_work(async {
         let wait = wait_secs.min(crate::hub::POLL_WAIT_SECS);
@@ -499,6 +500,12 @@ impl HubClient {
         }
         if let Some(cursor) = route_cursor {
             body["route_updates"] = cursor.into();
+        }
+        // This device shows a message once however many hubs bring it, and is
+        // reachable here (multi-hub-v1 section 2).
+        if let Some(a) = announce {
+            body["receiver_dedup_v1"] = true.into();
+            body["routes"] = serde_json::json!({"advertise": a.nonce, "generation": a.generation.to_string()});
         }
         // the stream when the hub lists it, the long poll otherwise
         self.carrier.sync(self, me, body, wait).await

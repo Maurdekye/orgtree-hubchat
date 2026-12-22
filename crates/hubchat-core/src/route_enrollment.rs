@@ -239,6 +239,10 @@ impl Store {
                     ],
                 )?;
             }
+            tx.execute(
+                "INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)",
+                params![pin_source_key(&expected.uuid), format!("{PIN_COMPARED} {now}")],
+            )?;
             if !valid() {
                 return Ok(false);
             }

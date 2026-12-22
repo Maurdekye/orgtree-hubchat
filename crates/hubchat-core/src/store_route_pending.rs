@@ -15,6 +15,21 @@ pub(crate) struct PendingCopy {
     pub quiet: bool,
 }
 
+fn pending_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<PendingCopy> {
+    Ok(PendingCopy {
+        token: r.get(0)?,
+        message: serde_json::from_str(&r.get::<_, String>(1)?)
+            .map_err(|_| rusqlite::Error::InvalidQuery)?,
+        offset: r.get(2)?,
+        live: r.get(3)?,
+        at: r.get(4)?,
+        public_reads: r.get(5)?,
+        latch: r.get(6)?,
+        notify: r.get(7)?,
+        quiet: r.get(8)?,
+    })
+}
+
 pub(super) fn defer(
     tx: &Connection,
     hub: &str,
@@ -231,20 +246,7 @@ impl Store {
             WHERE p.hub=? AND (p.uuid='' OR p.uuid=u.value) AND retry_at<=? AND long_body=?
             ORDER BY retry_at,id LIMIT 8",
         )?;
-        let rows = st.query_map(params![hub, now, long], |r| {
-            Ok(PendingCopy {
-                token: r.get(0)?,
-                message: serde_json::from_str(&r.get::<_, String>(1)?)
-                    .map_err(|_| rusqlite::Error::InvalidQuery)?,
-                offset: r.get(2)?,
-                live: r.get(3)?,
-                at: r.get(4)?,
-                public_reads: r.get(5)?,
-                latch: r.get(6)?,
-                notify: r.get(7)?,
-                quiet: r.get(8)?,
-            })
-        })?;
+        let rows = st.query_map(params![hub, now, long], pending_row)?;
         rows.collect()
     }
 
@@ -351,6 +353,53 @@ impl Store {
             Some(&p.token),
             auth,
         )
+    }
+
+    /// Every copy held for `hub`, admitted as ordinary single-hub mail (its
+    /// key is refused: `trust::single_hub`). A copy whose message is already
+    /// here, or was removed, is dropped.
+    pub(crate) fn release_single_hub(&self, hub: &str, me: &str) -> Result<Vec<(PendingCopy, UpsertOutcome)>> {
+        self.with(|c| {
+            let mut tx = c.transaction()?;
+            if !store_routes::trust::single_hub(&tx, hub)? {
+                return Ok(Vec::new());
+            }
+            let rows = {
+                let mut st = tx.prepare(
+                    "SELECT token,envelope,received_offset,live,ack_at,public_reads,latch,notify,quiet
+                     FROM route_pending p JOIN meta u ON u.key='hub.hub_id.'||p.hub
+                     WHERE p.hub=? AND (p.uuid='' OR p.uuid=u.value) ORDER BY p.rowid",
+                )?;
+                let rows = st.query_map([hub], pending_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+                rows
+            };
+            let mut out = Vec::new();
+            for mut p in rows {
+                tx.execute("DELETE FROM route_pending WHERE hub=? AND token=?", params![hub, p.token])?;
+                p.message = store_routes::as_single_hub(p.message);
+                let delivery = p.at.as_deref().map(|at| Delivery {
+                    at,
+                    public_reads: p.public_reads,
+                    latch_unread: p.latch,
+                    notify: p.notify,
+                    quiet: p.quiet,
+                });
+                let done = Self::upsert_synced_with_visibility_outcome_tx(
+                    &mut tx,
+                    hub,
+                    me,
+                    &p.message,
+                    p.offset,
+                    p.live,
+                    delivery,
+                    None,
+                    store_routes::RouteReadAuth::Unauthorized,
+                )?;
+                out.push((p, done));
+            }
+            tx.commit()?;
+            Ok(out)
+        })
     }
 
     #[cfg(test)]

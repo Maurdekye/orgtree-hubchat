@@ -672,7 +672,7 @@ async fn routes_f1_n1_default_off_engine_on_secure_r1_hub_keeps_inactive_parks_s
     let url = &hub.url;
 
     // Plain `Engine::new` remains shell-off AND strict even under `cfg(test)`.
-    let e = Engine::new(s.clone(), me_id, Profile::default(), events.clone());
+    let e = Engine::new_with_route_enrollment_for_test(s.clone(), me_id, Profile::default(), events.clone(), false);
     assert!(!e.route_enrollment_eligible());
     e.set_device("f1-n1-dev", "fixture");
     attach_secure_hub(&e, url, A_ID, true, &r1_features, Some(SYNTH_MEMBER_TOKEN));

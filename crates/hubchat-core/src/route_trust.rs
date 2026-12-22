@@ -1,5 +1,8 @@
-//! The operator supplies the initial pin independently. Health can extend
-//! a pin, never create one. Shares public keys across enrolled aliases.
+//! A hub's signing key is remembered on the first signed-in connection
+//! (`learn_route_key`). After that only a change signed by the remembered key
+//! is accepted. Messages, receipts and other hubs never supply a key. Public
+//! keys are shared across a hub's aliases; removing the last of them lets a
+//! new first connection replace the key.
 use super::*;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use orgtree_mailhub_routing::wire::canonical;
@@ -120,6 +123,7 @@ fn write_pin(tx: &Connection, hub: &str, uuid: &str, version: &str, public: &str
             return Ok(false);
         }
     }
+    tx.execute("DELETE FROM meta WHERE key=?", [forgotten_key(uuid)])?;
     tx.execute("INSERT INTO route_endpoints(hub,uuid,confirmed) VALUES(?,?,1) ON CONFLICT(hub) DO UPDATE SET uuid=excluded.uuid,confirmed=1",[hub,uuid])?;
     tx.execute(
         "INSERT OR IGNORE INTO route_keys VALUES(?,?,?)",
@@ -130,6 +134,114 @@ fn write_pin(tx: &Connection, hub: &str, uuid: &str, version: &str, public: &str
         [uuid, version],
     )?;
     Ok(true)
+}
+
+/// How a hub's key came to be trusted (`route.pin_source.<uuid>`), so a
+/// stricter comparison can be offered later for keys taken on first sight.
+pub(crate) const PIN_FIRST_CONNECTION: &str = "first_connection";
+pub(crate) const PIN_COMPARED: &str = "compared";
+
+pub(super) fn pin_source_key(uuid: &str) -> String {
+    format!("route.pin_source.{uuid}")
+}
+
+/// Trust the keys `h` presents for `hub`. The caller proves that `h` is this
+/// hub's own answer on a signed-in connection. The first key seen for an
+/// instance is remembered. Later answers, an alias included, must contain
+/// every remembered key and continue from the active one by signed changes; a
+/// suspended instance recovers the same way. Anything else changes nothing.
+fn learn_in_tx(tx: &Connection, hub: &str, uuid: &str, h: &crate::hub::Health, now: u64) -> Sql<bool> {
+    if !uuid_ok(uuid) || local_uuid(tx, hub)?.as_deref() != Some(uuid) {
+        return Ok(false);
+    }
+    let Some(list) = h.route_keys.as_array().filter(|l| !l.is_empty()) else {
+        return Ok(false);
+    };
+    let mut shown = Vec::new();
+    for entry in list {
+        let (Some(v), Some(k)) = (entry["version"].as_str(), entry["public_key"].as_str()) else {
+            return Ok(false);
+        };
+        shown.push((v.to_owned(), k.to_owned()));
+    }
+    // The whole presented history has to be one signed chain.
+    if rotation(h, uuid, &shown[0].0, &shown[0].1).is_none() {
+        return Ok(false);
+    }
+    if tx.execute("DELETE FROM meta WHERE key=?", [forgotten_key(uuid)])? == 1 {
+        tx.execute("DELETE FROM route_keys WHERE uuid=?", [uuid])?;
+        tx.execute("DELETE FROM route_trust WHERE uuid=?", [uuid])?;
+    }
+    let active: Option<String> = tx
+        .query_row("SELECT active FROM route_trust WHERE uuid=?", [uuid], |r| r.get(0))
+        .optional()?;
+    let known = {
+        let mut st = tx.prepare("SELECT version,public_key FROM route_keys WHERE uuid=?")?;
+        let rows = st
+            .query_map([uuid], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<Sql<Vec<_>>>()?;
+        rows
+    };
+    if known.iter().any(|k| !shown.contains(k)) {
+        return Ok(false);
+    }
+    // Being in the chain above, the active key also leads to the newest one.
+    if active.as_ref().is_some_and(|v| !shown.iter().any(|(s, _)| s == v)) {
+        return Ok(false);
+    }
+    for (v, k) in &shown {
+        tx.execute("INSERT OR IGNORE INTO route_keys VALUES(?,?,?)", [uuid, v, k])?;
+    }
+    tx.execute(
+        "INSERT OR REPLACE INTO route_trust(uuid,active,suspended) VALUES(?,?,0)",
+        [uuid, &shown[shown.len() - 1].0],
+    )?;
+    tx.execute(
+        "INSERT INTO route_endpoints(hub,uuid,confirmed) VALUES(?,?,1)
+         ON CONFLICT(hub) DO UPDATE SET uuid=excluded.uuid,confirmed=1",
+        [hub, uuid],
+    )?;
+    if active.is_none() {
+        tx.execute(
+            "INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)",
+            params![pin_source_key(uuid), format!("{PIN_FIRST_CONNECTION} {now}")],
+        )?;
+    }
+    Ok(true)
+}
+
+fn forgotten_key(uuid: &str) -> String {
+    format!("route.forgotten.{uuid}")
+}
+
+/// Let go of an instance's key once no saved connection is bound to it: the
+/// next first connection may bring another. Until then the old key still
+/// checks what old messages say about their hubs (Message info).
+pub(in crate::store) fn forget_unbound(tx: &Connection, uuid: &str) -> Sql<()> {
+    let bound: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM route_endpoints WHERE uuid=?1)
+            OR EXISTS(SELECT 1 FROM hubs h JOIN meta m ON m.key='hub.hub_id.'||h.url WHERE m.value=?1)",
+        [uuid],
+        |r| r.get(0),
+    )?;
+    if !bound {
+        tx.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,'1')", [forgotten_key(uuid)])?;
+    }
+    Ok(())
+}
+
+/// The hub presented a key its remembered key did not sign. Its mail is read
+/// as ordinary mail from that one hub until the remembered key is back.
+pub(in crate::store) fn single_hub(c: &Connection, hub: &str) -> Sql<bool> {
+    let Some(uuid) = local_uuid(c, hub)? else {
+        return Ok(false);
+    };
+    c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM route_trust WHERE uuid=?1 AND suspended=1)
+            AND NOT EXISTS(SELECT 1 FROM meta WHERE key='route.forgotten.'||?1)",
+        [uuid],
+        |r| r.get(0),
+    )
 }
 
 /// Outcome of observing `/healthz` route signing keys for a hub endpoint.
@@ -216,7 +328,10 @@ pub(super) fn observe_route_keys_in_tx(
             [&uuid],
         )?;
         tx.execute("UPDATE route_trust SET suspended=1 WHERE uuid=?", [&uuid])?;
-        tracing::warn!("Delivery hub identity needs local confirmation");
+        tracing::warn!(
+            %uuid,
+            "The hub's signing key changed without the old key's signature: keeping the old key, single-hub delivery"
+        );
         Ok(RouteKeyObservation {
             verified: false,
             trust_changed: true,
@@ -225,7 +340,61 @@ pub(super) fn observe_route_keys_in_tx(
     }
 }
 
+/// How this installation names itself to hubs for one account: a random nonce,
+/// the same on each of the account's hubs, and a number that grows with every
+/// connection. Never logged; it goes with the identity (`wipe`).
+pub(crate) struct RouteAnnouncement {
+    pub nonce: String,
+    pub generation: u64,
+}
+
 impl Store {
+    pub(crate) fn next_route_announcement(&self, account: &str) -> Result<RouteAnnouncement> {
+        let key = format!("route.announce.{account}");
+        self.with(|c| {
+            let tx = c.transaction()?;
+            let saved: Option<String> = tx
+                .query_row("SELECT value FROM meta WHERE key=?", [&key], |r| r.get(0))
+                .optional()?;
+            let (nonce, last) = saved
+                .as_deref()
+                .and_then(|v| v.split_once(' '))
+                .and_then(|(n, g)| Some((n.to_owned(), g.parse::<u64>().ok()?)))
+                .unwrap_or_else(|| (URL_SAFE_NO_PAD.encode(uuid::Uuid::new_v4().as_bytes()), 0));
+            let generation = last + 1;
+            tx.execute(
+                "INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)",
+                params![key, format!("{nonce} {generation}")],
+            )?;
+            tx.commit()?;
+            Ok(RouteAnnouncement { nonce, generation })
+        })
+    }
+
+    /// Remember, extend or restore `hub`'s signing key from its own answer on
+    /// a signed-in connection, then report whether protected reads may start.
+    pub(crate) fn learn_route_key(
+        &self,
+        hub: &str,
+        uuid: &str,
+        account: &str,
+        h: &crate::hub::Health,
+        now: u64,
+    ) -> Result<bool> {
+        self.with(|c| {
+            let tx = c.transaction()?;
+            if !learn_in_tx(&tx, hub, uuid, h, now)? || !read_grant_db_valid_tx(&tx, hub, uuid, account)? {
+                return Ok(false);
+            }
+            tx.commit()?;
+            Ok(true)
+        })
+    }
+
+    pub(crate) fn route_single_hub(&self, hub: &str) -> Result<bool> {
+        self.with(|c| single_hub(c, hub))
+    }
+
     /// Explicit confirmation of an independently checked endpoint and key.
     /// Reconfirmation may lift a suspension. Never replace an older key or
     /// regress the active version, even after removal and re-add.

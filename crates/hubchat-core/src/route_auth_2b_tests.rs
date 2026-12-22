@@ -402,12 +402,12 @@ async fn routes_2b_a1_pre_pinned_boundary_refusal_tombstone_non_leak_and_ordinar
     let pk_a = pubkey_for_seed(21);
     let features = all_r1_features();
 
-    // Verify all 4 unauthorized postures:
+    // Verify the unauthorized postures (1, an unpinned secure member hub, is
+    // authorized since keys are remembered on first connection):
     // 0: default-off Engine::new (even with pin + R1 + secure member token)
-    // 1: opted-in engine, unpinned secure member hub
     // 2: opted-in engine, pinned secure hub lacking RETAINED_COPY_READS_V1
-    // 3: opted-in engine, pinned R1 hub with non-member token / redacted door
-    for posture in 0..4usize {
+    // 3: opted-in engine, pinned R1 hub with a non-member token
+    for posture in [0usize, 2, 3] {
         let h_feats: Vec<&str> = if posture == 2 {
             vec!["sync", "delete", "lazy_history", "threads"]
         } else {
@@ -415,7 +415,7 @@ async fn routes_2b_a1_pre_pinned_boundary_refusal_tombstone_non_leak_and_ordinar
         };
         let token_kind = if posture == 3 { "invite" } else { "member" };
         let health_json =
-            secure_health_json(A_ID, &pk_a, "tok-a1", token_kind, posture == 3, &h_feats);
+            secure_health_json(A_ID, &pk_a, "tok-a1", token_kind, false, &h_feats);
         let hub = Auth2bHub::start(health_json.clone()).await;
         let url = &hub.url;
 
@@ -426,7 +426,7 @@ async fn routes_2b_a1_pre_pinned_boundary_refusal_tombstone_non_leak_and_ordinar
         s.add_hub(url, "Auth2b").unwrap();
         let events = Arc::new(Events(Mutex::new(Vec::new())));
         let e = if posture == 0 {
-            Engine::new(s.clone(), me_id, Profile::default(), events.clone())
+            Engine::new_with_route_enrollment_for_test(s.clone(), me_id, Profile::default(), events.clone(), false)
         } else {
             Engine::new_with_route_enrollment_for_test(
                 s.clone(),
@@ -439,9 +439,7 @@ async fn routes_2b_a1_pre_pinned_boundary_refusal_tombstone_non_leak_and_ordinar
         e.set_device("dev-a1", "Dev A1");
         let (client, stop) = attach_secure_hub(&e, url, A_ID, Some(TOK_A), &h_feats);
         seed_roster(&s, url, &me);
-        if posture != 1 {
-            assert!(s.pin_route_key(url, A_ID, "1", &pk_a).unwrap());
-        }
+        assert!(s.pin_route_key(url, A_ID, "1", &pk_a).unwrap());
         s.set_meta(&cursor_key(url), "1-0-0000000000000000")
             .unwrap();
 
@@ -1231,6 +1229,9 @@ async fn routes_2b_a2_post_wait_revocation_identical_healthz_reprobe_cross_alias
             A_ID, &bad_pk, "tok-a2", "member", false, &features,
         ))
         .unwrap();
+        hub1.set_health(serde_json::to_value(secure_health_json(
+            A_ID, &bad_pk, "tok-a2", "member", false, &features,
+        )).unwrap());
         assert!(e
             .try_mint_read_grant(&hub1.url, &stop1, &bad_h)
             .await
@@ -1245,6 +1246,7 @@ async fn routes_2b_a2_post_wait_revocation_identical_healthz_reprobe_cross_alias
 
         // Re-pin hub1, mint grant with dev-A, flip device A -> B -> A: old grant stays invalid.
         assert!(s.pin_route_key(&hub1.url, A_ID, "1", &pk_a).unwrap());
+        hub1.set_health(health_json.clone());
         let g_dev = e
             .try_mint_read_grant(&hub1.url, &stop1, &health)
             .await
@@ -1611,8 +1613,7 @@ async fn routes_2b_a3_two_hub_same_id_isolation_and_ordinary_progress_both_order
 
         // Separate sticky pin-suspension check: observing `door_redacted=true` on
         // Hub A suspends A_ID's pin without affecting Hub B, and restoring a valid
-        // member token + healthy `/healthz` alone MUST NOT lift sticky suspension
-        // or admit/delete protected copies until explicit reconfirmation.
+        // member token + healthy `/healthz` with the remembered key lifts it.
         let redacted_a =
             secure_health_json(A_ID, &pk_a, "tok-a3-inv", "invite", true, &features);
         hub_a.set_health(redacted_a.clone());
@@ -1640,61 +1641,12 @@ async fn routes_2b_a3_two_hub_same_id_isolation_and_ordinary_progress_both_order
             e.try_mint_read_grant(&hub_a.url, &stop_a, &h_a)
                 .await
                 .unwrap()
-                .is_none(),
-            "restoring healthy member /healthz and token alone must not lift sticky pin suspension"
+                .is_some(),
+            "the remembered key on a signed-in connection restores Hub A by itself"
         );
         assert_eq!(
             e.route_verification(&hub_a.url).unwrap().status,
-            "suspended"
-        );
-        let susp_prot =
-            signed_copy(A_ID, 41, "m-susp-prot", &me, "blocked by sticky suspension", None);
-        let susp_ord = ordinary_msg(
-            "m-ord-a-susp",
-            &me,
-            "ord while suspended",
-            "2026-12-20T00:00:09.000Z",
-        );
-        events.0.lock().unwrap().clear();
-        hub_a.push(
-            "POST",
-            "/api/sync",
-            200,
-            json!({
-                "name": "Auth2b",
-                "cursor": "5-0-0000000000000000",
-                "more": false,
-                "changes": [
-                    {"type": "message", "message": susp_prot},
-                    {"type": "message", "message": susp_ord},
-                    {"type": "deleted", "id": "m-susp-prot", "from": THEM}
-                ]
-            })
-            .to_string(),
-        );
-        hub_a.push("POST", "/api/sync", 200, "null");
-        let _ = e
-            .sync_session(&client_a, &hub_a.url, &stop_a, &Profile::default(), &h_a)
-            .await;
-        assert_eq!(
-            s.meta(&cursor_key(&hub_a.url)).unwrap().as_deref(),
-            Some("5-0-0000000000000000")
-        );
-        assert!(s.message("m-ord-a-susp").unwrap().is_some());
-        assert!(s.message("m-susp-prot").unwrap().is_none());
-        assert_eq!(
-            table_count(
-                &s,
-                "SELECT count(*) FROM route_pending WHERE id='m-susp-prot'"
-            ),
-            1
-        );
-        assert_eq!(
-            table_count(
-                &s,
-                "SELECT count(*) FROM route_removed WHERE id='m-susp-prot'"
-            ),
-            0
+            "verified"
         );
 
         // Re-revoke Hub A so it is strictly unauthorized before deterministic body_loop fallback.

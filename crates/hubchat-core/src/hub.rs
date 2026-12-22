@@ -650,6 +650,16 @@ impl HubClient {
         self.comparison_guard_inner(saved, false)
     }
 
+    /// Guard for reads on the signed-in session: a secure hub needs the saved
+    /// member token, an open hub none (the signed org identity is the login).
+    pub(crate) fn read_guard(
+        &self,
+        saved: Option<&SecretToken>,
+        secure: bool,
+    ) -> Option<ComparisonGuard<'_>> {
+        self.comparison_guard_inner(saved, !secure)
+    }
+
     /// Test-only explicit opt-out for legacy open-mode comparison fixtures.
     /// Still requires an actual saved token whenever `secure == true`.
     #[cfg(test)]
@@ -801,6 +811,12 @@ impl HubClient {
     /// non-redacted metadata, and raw/typed valid member `token.id`.
     pub(crate) async fn comparison_health(&self) -> Result<Health> {
         self.probe_comparison_health(false).await
+    }
+
+    /// The same strict probe on the signed-in session, open hubs included: a
+    /// secure hub's answer still has to name our valid member token.
+    pub(crate) async fn signed_in_health(&self) -> Result<Health> {
+        self.probe_comparison_health(true).await
     }
 
     /// Test-only explicit fixture opt-out for legacy open-mode comparison hubs.

@@ -206,6 +206,17 @@ fn attach_hub(e: &Engine, url: &str, name: &str, state: HubState, features: &[&s
     );
 }
 
+/// `make_engine` with multi-hub reading off (tests of the off state).
+fn make_engine_routes_off(hub_url: &str) -> (Arc<Engine>, Arc<Events>, Arc<Store>) {
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    let me = Identity::generate("cancel-send-test").unwrap();
+    store.set_meta("identity.address", &me.address()).unwrap();
+    store.add_hub(hub_url, "t0").unwrap();
+    let events = Arc::new(Events(Mutex::new(Vec::new())));
+    let e = Engine::new_with_route_enrollment_for_test(store.clone(), me, Profile::default(), events.clone(), false);
+    (e, events, store)
+}
+
 fn make_engine(hub_url: &str) -> (Arc<Engine>, Arc<Events>, Arc<Store>) {
     let store = Arc::new(Store::open_in_memory().unwrap());
     let me = Identity::generate("cancel-send-test").unwrap();

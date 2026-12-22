@@ -225,16 +225,12 @@ async fn routes_2a_default_false_shell_with_feature_unified_core_and_pre_pinned_
     assert!(!route_enrollment_conjunction(false, true));
     assert!(!route_enrollment_conjunction(true, false));
     assert!(route_enrollment_conjunction(true, true));
-    // Under test / feature-unified core, CORE_ROUTE_ENROLLMENT_COMPILED is true,
-    // yet a non-opted-in shell constructing `Engine::new` MUST still evaluate false.
     assert!(CORE_ROUTE_ENROLLMENT_COMPILED);
 
     let hub = FakeHub::start().await;
     let url = &hub.url;
-    // Plain `Engine::new` models a non-opted-in shell (e.g. Tauri/Web without
-    // opt-in) running in a Cargo workspace where feature unification enabled
-    // `hubchat-core/route-enrollment`.
-    let (e, _events, s) = make_engine(url);
+    // An engine built with multi-hub reading off.
+    let (e, _events, s) = make_engine_routes_off(url);
     assert!(!e.route_enrollment_eligible());
     e.set_device("non-opted-shell", "fixture");
     let me = e.me().address();
@@ -477,7 +473,7 @@ async fn routes_2a_default_false_shell_preserves_passive_keys_required_downgrade
     // for 2B and is outside this 2A boundary.)
     let hub = FakeHub::start().await;
     let url = &hub.url;
-    let (e, _events, s) = make_engine(url);
+    let (e, _events, s) = make_engine_routes_off(url);
     assert!(CORE_ROUTE_ENROLLMENT_COMPILED);
     assert!(!e.route_enrollment_eligible());
     e.set_device("non-opted-latch", "fixture");
@@ -937,13 +933,11 @@ async fn routes_2a_remove_hub_cleans_exact_endpoint_cursor_pending_and_verified_
             None,
             "exact route.verified key must be removed for {removed}"
         );
-        // Anti-downgrade latch preserved.
+        // Removing the connection forgets its key requirement with it.
         assert_eq!(
-            s.meta(&format!("route.keys_required.{removed}"))
-                .unwrap()
-                .as_deref(),
-            Some("1"),
-            "route.keys_required must be preserved for {removed}"
+            s.meta(&format!("route.keys_required.{removed}")).unwrap(),
+            None,
+            "route.keys_required must go with {removed}"
         );
     }
 

@@ -509,7 +509,7 @@ pub(crate) use store_route_pending::PendingCopy;
 pub use store_routes::{RouteEvidence, SignedAcceptance};
 pub use store_routes::trust::enrollment::Comparison;
 pub(crate) use store_routes::trust::enrollment::{Offer,PinState};
-pub(crate) use store_routes::{is_wire_protected, RemoveCopyOutcome, RoutePage, RouteReadAuth};
+pub(crate) use store_routes::{as_single_hub, is_wire_protected, RemoveCopyOutcome, RouteAnnouncement, RouteKeyObservation, RoutePage, RouteReadAuth};
 
 pub struct Store {
     con: Mutex<Connection>,
@@ -833,9 +833,9 @@ impl Store {
             relabel(&tx, url)?;
             // Read bound UUID(s) before clearing sync meta or deleting the
             // endpoint row so we remove exact `route.verified.<uuid>.<url>`
-            // keys without URL LIKE wildcards, while preserving UUID key
-            // history (`route_trust`, `route_keys`) and the per-URL downgrade
-            // latch (`route.keys_required.<url>`). `route_pending` cascades
+            // keys without URL LIKE wildcards. The hub's remembered signing
+            // key goes with its last connection: adding the hub again is the
+            // way out when it lost its key. `route_pending` cascades
             // automatically when `hubs` deletes `url` (`ON DELETE CASCADE`).
             let mut verified_uuids: Vec<String> = Vec::new();
             if let Some(bound) = tx
@@ -877,6 +877,10 @@ impl Store {
             }
             store_feeds::forget_hub(&tx, url)?;
             tx.execute("DELETE FROM hubs WHERE url=?", [url])?;
+            tx.execute("DELETE FROM meta WHERE key=?", [format!("route.keys_required.{url}")])?;
+            for uuid in &verified_uuids {
+                store_routes::trust::forget_unbound(&tx, uuid)?;
+            }
             tx.commit()?;
             Ok(touched)
         })

@@ -6,7 +6,7 @@ pub(super) mod trust;
 #[path = "route_updates.rs"]
 pub(super) mod updates;
 pub use trust::SignedAcceptance;
-pub(crate) use trust::RouteKeyObservation;
+pub(crate) use trust::{RouteAnnouncement, RouteKeyObservation};
 pub(crate) use updates::RoutePage;
 use super::*;
 use orgtree_mailhub_routing::wire::{sha256, Content, FileDigest};
@@ -26,6 +26,15 @@ pub(crate) enum RouteReadAuth<'a> {
 /// envelopes without `content_digest` stay on the legacy path).
 pub(crate) fn is_wire_protected(m: &SyncedMessage) -> bool {
     m.content_digest.is_some() || m.conversation.is_some() || !m.route_facts.is_null()
+}
+
+/// `m` without its multi-hub fields: an ordinary message from the one hub
+/// that brought it (that hub's key is refused: `trust::single_hub`).
+pub(crate) fn as_single_hub(mut m: SyncedMessage) -> SyncedMessage {
+    m.conversation = None;
+    m.content_digest = None;
+    m.route_facts = Value::Null;
+    m
 }
 
 /// Minimal metadata of a locally removed message row returned atomically from

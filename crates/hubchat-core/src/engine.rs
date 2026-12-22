@@ -412,10 +412,8 @@ fn token_code_detail(code: Option<&str>) -> String {
 }
 
 pub struct Engine {
-    /// Explicit per-instance shell opt-in for route enrollment and read-grant
-    /// eligibility (defaults to `false` in `Engine::new`). Combined with
-    /// `CORE_ROUTE_ENROLLMENT_COMPILED` so workspace Cargo feature unification
-    /// alone never enables enrollment or grants on a non-opted-in shell.
+    /// Multi-hub copies may be read on hubs that advertise them: `true` in
+    /// `Engine::new`, off only in tests of the off state.
     shell_route_enrollment: bool,
     /// Test-only explicit fixture opt-out for legacy pre-F1 open-mode comparison
     /// fixtures (`secure: false`). Production builds have no open-mode branch,
@@ -547,7 +545,7 @@ impl Engine {
             me,
             profile,
             host,
-            false,
+            true,
             #[cfg(test)]
             false,
         )
@@ -2054,9 +2052,19 @@ impl Engine {
         // suspension run even when default-off or unauthorized. Protected
         // reads require a freshly minted per-hub `ReadGrant`.
         let mut grant = self.try_mint_read_grant(url, stop, health).await?;
+        if grant.is_none() {
+            self.release_single_hub(client, url).await?;
+        }
         if stop.is_cancelled() {
             return Ok(SessionEnd::Stopped);
         }
+        let mut announce = match grant {
+            Some(_) if features.iter().any(|f| f == engine_enrollment::DEVICE_ROUTES_V1) => {
+                Some(self.store.next_route_announcement(&self.me.address())?)
+            }
+            _ => None,
+        };
+        let mut counted = false;
         let mut grant_guard = ReadGrantGuard {
             engine: self,
             url,
@@ -2317,6 +2325,9 @@ impl Engine {
                 route = None;
             }
             let view = self.feeds_view_for(url, features);
+            // Only a hub whose copies we can check may count this device.
+            let announcing = announce.as_ref().filter(|_| sync_grant.is_some());
+            let announced = announcing.is_some();
             self.mark_for(url, stop, |s| s.waiting_since_ms = Some(unix_ms()));
             let asked = unix_ms();
             let sync = client
@@ -2328,7 +2339,9 @@ impl Engine {
                     lazy,
                     // While catching up, don't park: a live message arriving
                     // during the history fetch must still count as news.
-                    if catching_up || reactions_catching_up || reactions_more || threads_more || feeds_more || route_more {
+                    // A hub counts this device once a receive has finished, so
+                    // the first announced one doesn't park either.
+                    if (announced && !counted) || catching_up || reactions_catching_up || reactions_more || threads_more || feeds_more || route_more {
                         0
                     } else {
                         crate::hub::POLL_WAIT_SECS
@@ -2343,6 +2356,7 @@ impl Engine {
                     } else {
                         None
                     },
+                    announcing,
                 );
             let r = tokio::select! {
                 r = sync => r,
@@ -2371,6 +2385,13 @@ impl Engine {
                     }
                     client.register(&self.me, profile).await?;
                     registered_again = true;
+                    continue;
+                }
+                // The announcement is optional: refused, sync goes on without
+                // it from the same cursor, and senders use one hub.
+                Err(e) if e.status() == Some(422) && announced => {
+                    tracing::warn!("The hub refused the multi-hub announcement");
+                    announce = None;
                     continue;
                 }
                 // V5.6: a hub that refuses `feeds_view` is asked without it
@@ -2404,6 +2425,7 @@ impl Engine {
                 Err(e) => return Err(e),
             };
             registered_again = false;
+            counted = announced;
             if stop.is_cancelled() {
                 break;
             }
@@ -2549,6 +2571,18 @@ impl Engine {
             // who wrote to us in this answer: their message wins over a
             // typing row in the same answer
             let mut just_wrote = std::collections::BTreeSet::new();
+            let mut r = r;
+            if sync_grant.is_none() {
+                for ch in &mut r.changes {
+                    if let crate::hub_v2::Change::Message(m) = ch {
+                        let plain = match self.single_hub_view(url, m, None)? {
+                            std::borrow::Cow::Owned(plain) => plain,
+                            std::borrow::Cow::Borrowed(_) => continue,
+                        };
+                        **m = plain;
+                    }
+                }
+            }
             for ch in &r.changes {
                 match ch {
                     crate::hub_v2::Change::Message(m) => {
@@ -3064,7 +3098,8 @@ impl Engine {
             let mut preview: Option<&str> = None;
             let mut holder_filled = None;
             let mut rejected_protected = false;
-            if let Some(m) = &c.last {
+            let last = c.last.as_ref().map(|m| self.single_hub_view(url, m, grant)).transpose()?;
+            if let Some(m) = last.as_deref() {
                 if !m.env.body.starts_with(crate::link::LINK_MESSAGE_PREFIX) {
                     let protected = crate::store::is_wire_protected(m);
                     let outcome = self.history_copy(url, &me, m, offset, grant)?;
@@ -4705,7 +4740,7 @@ impl Engine {
                             && g.hub_id == expected
                     }) {
                         if self.grant_still_valid(g)? {
-                            match self.probe_strict_health(client).await {
+                            match client.signed_in_health().await {
                                 Ok(h) => {
                                     let token_ok = if g.secure {
                                         h.token.as_ref().and_then(|t| t.id.as_deref())
@@ -4974,6 +5009,7 @@ impl Engine {
         offset: i64,
         grant: Option<&engine_enrollment::ReadGrant>,
     ) -> Result<crate::store::UpsertOutcome> {
+        let m = &*self.single_hub_view(url, m, grant)?;
         let protected = crate::store::is_wire_protected(m);
         let outcome = if let Some(g) = grant.filter(|_| protected) {
             match self.commit_authorized_read(g, |tx| {
@@ -5087,8 +5123,52 @@ impl Engine {
         else {
             return Ok(false);
         };
+        Ok(self.show_released(url, p, outcome))
+    }
+
+    /// Copies held back while `url`'s key was being checked, after that key
+    /// turned out to have changed unsigned: ordinary mail from this one hub.
+    async fn release_single_hub(&self, client: &HubClient, url: &str) -> Result<()> {
+        if !self.route_enrollment_eligible() || !self.store.route_single_hub(url)? {
+            return Ok(());
+        }
+        let me = self.me.address();
+        let mut delivered: Vec<(String, &str, String, Option<bool>)> = Vec::new();
+        for (p, outcome) in self.store.release_single_hub(url, &me)? {
+            if self.show_released(url, &p, outcome) && p.message.env.from != me && p.message.delivered_at.is_none() {
+                if let Some(at) = p.at {
+                    delivered.push((p.message.env.id, "delivered", at, Some(p.public_reads)));
+                }
+            }
+        }
+        if !delivered.is_empty() {
+            client.receipts_with_flags(&self.me, &delivered).await?;
+        }
+        Ok(())
+    }
+
+    /// `m` as this hub's mail is read now: without its multi-hub fields while
+    /// the hub's key is refused, unchanged otherwise.
+    fn single_hub_view<'a>(
+        &self,
+        url: &str,
+        m: &'a crate::hub_v2::SyncedMessage,
+        grant: Option<&engine_enrollment::ReadGrant>,
+    ) -> Result<std::borrow::Cow<'a, crate::hub_v2::SyncedMessage>> {
+        use std::borrow::Cow;
+        if grant.is_some()
+            || !self.route_enrollment_eligible()
+            || !crate::store::is_wire_protected(m)
+            || !self.store.route_single_hub(url)?
+        {
+            return Ok(Cow::Borrowed(m));
+        }
+        Ok(Cow::Owned(crate::store::as_single_hub(m.clone())))
+    }
+
+    fn show_released(&self, url: &str, p: &crate::store::PendingCopy, outcome: crate::store::UpsertOutcome) -> bool {
         if !outcome.accepted {
-            return Ok(false);
+            return false;
         }
         if outcome.fresh_unread && p.live {
             self.note_setup_reply(&p.message.env.from, &p.message.env.id, &p.message.env.body);
@@ -5100,7 +5180,7 @@ impl Engine {
             peer: outcome.peer.clone(),
         });
         self.host.event(Event::Chat { peer: outcome.peer });
-        Ok(true)
+        true
     }
 
     async fn flush_route_reads(

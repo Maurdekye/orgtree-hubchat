@@ -1,12 +1,15 @@
-//! Local, single-use comparisons. No surface is enabled in a shipped
-//! build until operator public history and runtime verification are ready.
+//! Read grants for multi-hub copies, and local, single-use key comparisons.
+//! Grants follow the hub: one that advertises multi-hub delivery is used for
+//! it, with no setting here (@coordinator-opus me5213e7631a8). No comparison
+//! surface is shown: a hub's key is remembered on first connection.
 use super::*;
 use crate::rt::Instant;
 use crate::store::{Comparison, Offer, PinState};
 
 pub(crate) const RETAINED_COPY_READS_V1: &str = "retained_copy_reads_v1";
-pub(crate) const CORE_ROUTE_ENROLLMENT_COMPILED: bool =
-    cfg!(any(test, feature = "route-enrollment"));
+/// The hub's `/healthz` says this device may announce itself for copies.
+pub(crate) const DEVICE_ROUTES_V1: &str = "device_routes_v1";
+pub(crate) const CORE_ROUTE_ENROLLMENT_COMPILED: bool = true;
 const TTL: Duration = Duration::from_secs(120);
 
 pub(crate) const fn route_enrollment_conjunction(
@@ -83,11 +86,8 @@ fn stale() -> Error {
 }
 
 impl Engine {
-    /// Both the core crate's opt-in build gate AND this Engine instance's
-    /// explicit shell opt-in must be enabled. `Engine::new` defaults shell
-    /// opt-in to `false`, so Cargo feature unification alone can never enable
-    /// enrollment, confirmation, existing pins, automatic grants, or retries on
-    /// a non-opted-in shell.
+    /// On for every shell (`Engine::new`); tests can build an engine without.
+    /// What is used on a hub then depends on what that hub advertises.
     pub(crate) fn route_enrollment_eligible(&self) -> bool {
         route_enrollment_conjunction(CORE_ROUTE_ENROLLMENT_COMPILED, self.shell_route_enrollment)
     }
@@ -173,7 +173,6 @@ impl Engine {
         if !rt.stop.same(&grant.stop)
             || rt.stop.is_cancelled()
             || rt.status.state != HubState::Connected
-            || (!rt.status.secure && !self.allow_open_comparison())
             || rt.status.secure != grant.secure
             || rt.status.hub_id.as_deref() != Some(grant.hub_id.as_str())
             || !rt
@@ -187,7 +186,7 @@ impl Engine {
         {
             return None;
         }
-        let guard = self.comparison_guard(&grant.url, rt).ok()?;
+        let guard = self.read_guard(&grant.url, rt).ok()?;
         if guard.stamp() != grant.binding {
             return None;
         }
@@ -236,8 +235,10 @@ impl Engine {
     /// Observe `/healthz` route signing keys unconditionally (passive
     /// anti-downgrade latch + existing-pin suspension), then mint a fresh
     /// per-hub `ReadGrant` via one bounded strict `/healthz` probe only when
-    /// eligible, verified, and R1-capable. Fails closed to `Ok(None)` without
-    /// disrupting ordinary sync.
+    /// eligible and R1-capable. This session is registered, so that probe is
+    /// also where a hub's key is remembered on its first connection, or
+    /// accepted again. Fails closed to `Ok(None)` without disrupting ordinary
+    /// sync; a hub whose key changed unsigned continues as a single hub.
     pub(super) async fn try_mint_read_grant(
         &self,
         url: &str,
@@ -258,10 +259,11 @@ impl Engine {
         if key_obs.trust_changed {
             self.host.event(Event::Hub { url: url.to_owned() });
         }
-        if !self.route_enrollment_eligible()
-            || !key_obs.verified
-            || !health.supports(RETAINED_COPY_READS_V1)
-        {
+        if !self.route_enrollment_eligible() || !health.supports(RETAINED_COPY_READS_V1) {
+            return Ok(None);
+        }
+        let learn = !key_obs.verified;
+        if learn && health.route_keys.is_null() {
             return Ok(None);
         }
         let Some(health_hub_id) = health.hub_id.as_deref().filter(|s| !s.is_empty()) else {
@@ -277,7 +279,6 @@ impl Engine {
                 || !rt.stop.same(stop)
                 || stop.is_cancelled()
                 || rt.status.state != HubState::Connected
-                || (!rt.status.secure && !self.allow_open_comparison())
                 || rt.status.hub_id.as_deref() != Some(health_hub_id)
                 || !rt
                     .status
@@ -292,7 +293,7 @@ impl Engine {
             if device.is_empty() {
                 return Ok(None);
             }
-            let Ok(guard) = self.comparison_guard(url, rt) else {
+            let Ok(guard) = self.read_guard(url, rt) else {
                 return Ok(None);
             };
             let binding = guard.stamp();
@@ -301,17 +302,16 @@ impl Engine {
                 .while_active(|| self.store.read_grant_db_valid(url, health_hub_id, &account))
                 .transpose()?
                 .unwrap_or(false);
-            if !db_ok {
+            if !db_ok && !learn {
                 return Ok(None);
             }
             (rt.client.clone(), rt.status.secure, account, device, binding)
         };
         let (client, pre_secure, account, device, pre_binding) = pre;
-        let Ok(strict_health) = stop.run(self.probe_strict_health(&client)).await else {
+        let Ok(strict_health) = stop.run(client.signed_in_health()).await else {
             return Ok(None);
         };
-        if (!self.allow_open_comparison() && !strict_health.secure)
-            || strict_health.secure != pre_secure
+        if strict_health.secure != pre_secure
             || strict_health.hub_id.as_deref() != Some(health_hub_id)
             || !strict_health.supports(RETAINED_COPY_READS_V1)
         {
@@ -328,7 +328,6 @@ impl Engine {
                     || !rt.stop.same(stop)
                     || stop.is_cancelled()
                     || rt.status.state != HubState::Connected
-                    || (!rt.status.secure && !self.allow_open_comparison())
                     || rt.status.secure != strict_health.secure
                     || rt.status.hub_id.as_deref() != Some(health_hub_id)
                     || !rt
@@ -341,13 +340,30 @@ impl Engine {
                 {
                     return Ok(None);
                 }
-                let Ok(guard) = self.comparison_guard(url, rt) else {
+                let Ok(guard) = self.read_guard(url, rt) else {
                     return Ok(None);
                 };
                 if guard.stamp() != pre_binding {
                     return Ok(None);
                 }
                 rt.stop.while_active(|| {
+                    if learn {
+                        let known = self.store.learn_route_key(
+                            url,
+                            health_hub_id,
+                            &account,
+                            &strict_health,
+                            unix_ms(),
+                        )?;
+                        return Ok((
+                            crate::store::RouteKeyObservation {
+                                verified: known,
+                                trust_changed: known,
+                                suspended_uuid: None,
+                            },
+                            known,
+                        ));
+                    }
                     self.store.observe_and_verify_read_grant(
                         url,
                         health_hub_id,
@@ -504,6 +520,17 @@ impl Engine {
             step: Step::Ready,
         });
         Ok(token)
+    }
+
+    fn read_guard<'a>(
+        &self,
+        url: &str,
+        rt: &'a HubRuntime,
+    ) -> Result<crate::hub::ComparisonGuard<'a>> {
+        let tokens = self.tokens.lock().unwrap();
+        rt.client
+            .read_guard(tokens.get(url), rt.status.secure)
+            .ok_or_else(stale)
     }
 
     // Called under the enrollment and hub locks. A clone cannot substitute

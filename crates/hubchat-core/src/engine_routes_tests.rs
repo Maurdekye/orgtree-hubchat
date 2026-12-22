@@ -9,6 +9,8 @@ mod enrollment_2a;
 mod enrollment_f1_neg;
 #[path = "route_auth_2b_tests.rs"]
 mod auth_2b;
+#[path = "route_first_key_tests.rs"]
+mod first_key;
 #[path = "engine_membership_tests.rs"]
 mod membership;
 use crate::store::store_routes_tests::{copy, A, A_ID, B, B_ID, THEM};
@@ -127,9 +129,10 @@ async fn page(e: &Arc<Engine>, hub: &FakeHub, template: &str, uuid: &str) {
     assert_eq!(requests.len(), 2);
     for (_, body) in requests {
         let body: Value = serde_json::from_str(&body).unwrap();
-        for key in ["receiver_dedup_v1", "routes", "push_dedup"] {
-            assert!(body.get(key).is_none());
-        }
+        assert_eq!(body["receiver_dedup_v1"], true);
+        assert_eq!(body["routes"]["advertise"].as_str().unwrap().len(), 22);
+        assert!(body["routes"]["generation"].as_str().unwrap().parse::<u64>().unwrap() > 0);
+        assert!(body["routes"].get("want").is_none() && body.get("push_dedup").is_none());
     }
     let ack = hub.calls("POST", "/api/receipts");
     assert_eq!(ack.len(), 1);
