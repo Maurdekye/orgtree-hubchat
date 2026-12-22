@@ -424,6 +424,8 @@ pub struct Engine {
     enrollment: Mutex<engine_enrollment::Gate>,
     /// Who can be reached through which hub, as the hubs last said. In memory only.
     book: Mutex<orgtree_mailhub_routing::sender::Book>,
+    /// Hubs that are connected but not recognised again yet, and since when (engine_legs.rs).
+    unsettled: Mutex<HashMap<String, u64>>,
     born: crate::rt::Instant,
     legs_wake: Notify,
     /// Monotonic sequence identifying each freshly minted per-hub `ReadGrant`.
@@ -597,6 +599,7 @@ impl Engine {
             allow_open_comparison_fixture,
             enrollment: Mutex::new(Default::default()),
             book: Mutex::new(Default::default()),
+            unsettled: Mutex::default(),
             born: crate::rt::Instant::now(),
             legs_wake: Notify::new(),
             next_read_grant_seq: std::sync::atomic::AtomicU64::new(1),
@@ -1648,6 +1651,7 @@ impl Engine {
             };
             self.invalidate_comparison(&url);
             self.clear_read_grant_for_stop(&url, &stop);
+            self.hub_lost(&url);
             let Some(outcome) = outcome else {
                 failures = 0;
                 prefetched = None;
@@ -1852,6 +1856,7 @@ impl Engine {
         }
         self.store.wake_transfer_retries(Some(url))?;
         self.body_changed.notify_one();
+        self.unsettled.lock().unwrap().insert(url.to_owned(), self.route_now());
         self.set_status_for(url, stop, |s| {
             s.name = health.name.clone();
             s.state = HubState::Connected;
@@ -2068,6 +2073,7 @@ impl Engine {
         // suspension run even when default-off or unauthorized. Protected
         // reads require a freshly minted per-hub `ReadGrant`.
         let mut grant = self.try_mint_read_grant(url, stop, health).await?;
+        self.hub_settled(url)?;
         if grant.is_none() {
             self.release_single_hub(client, url).await?;
         }
@@ -2453,14 +2459,18 @@ impl Engine {
             registered_again = false;
             counted = announced;
             let heard_at = self.route_now();
+            let epoch_now = client.carrier_epoch().await;
+            let reconnected = epoch_now != carrier_epoch;
+            if reconnected {
+                // the hub may have restarted meanwhile, and then its answer names nobody yet
+                self.hub_lost(url);
+            }
             routes_more = asking
                 .as_ref()
                 .is_some_and(|(_, asked)| self.book.lock().unwrap().heard(asked, r.routes.as_ref(), r.push_dedup.as_ref(), heard_at));
             if stop.is_cancelled() {
                 break;
             }
-            let epoch_now = client.carrier_epoch().await;
-            let reconnected = epoch_now != carrier_epoch;
             let ver_changed = version_differs(r.version.as_deref(), session_version.as_deref());
             if let Some(seq) = sync_grant
                 .as_ref()
@@ -4224,6 +4234,10 @@ impl Engine {
                 engine_legs::Plan::Usual => {}
                 engine_legs::Plan::Through(other) => (url, client, max) = other,
                 engine_legs::Plan::Several => open = true,
+                engine_legs::Plan::Wait => {
+                    self.store.requeue_send(id)?;
+                    return Ok(false);
+                }
             }
         }
         if open {

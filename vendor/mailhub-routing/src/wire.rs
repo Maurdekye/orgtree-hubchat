@@ -146,6 +146,24 @@ pub fn valid_route_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~'))
 }
 
+/// The name to upload a file under and to put in its [`FileDigest`]: one that every hub
+/// stores unchanged. Hubs on Windows and on Linux cut a path or drive off differently, and
+/// copies whose names differ are refused.
+pub fn file_name(name: &str) -> String {
+    let clean = name.replace('\0', "");
+    let mut s = clean.rsplit(['/', '\\']).next().unwrap_or_default().trim();
+    // "c:notes.txt" is notes.txt on drive c to a hub on Windows
+    while let Some(i) = s.char_indices().nth(1).filter(|(_, c)| *c == ':').map(|(i, _)| i) {
+        s = s[i + 1..].trim_start();
+    }
+    let cut = s.char_indices().nth(255).map_or(s.len(), |(i, _)| i);
+    match s[..cut].trim_end() {
+        "" => "file".into(),
+        s => s.into(),
+    }
+}
+
+/// A file as every hub has it: `name` from [`file_name`], the size and hash of its full bytes.
 pub struct FileDigest<'a> {
     pub name: &'a str,
     pub bytes: u64,

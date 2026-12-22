@@ -12,6 +12,7 @@ import {
   sentStepView,
   verificationLabel,
   type ResolvedMessageDelivery,
+  WAITING_FOR_HUB,
 } from "../lib/messageInfo";
 import { forwardHead } from "../lib/forward";
 import { contactOf } from "../lib/chatkey";
@@ -199,6 +200,16 @@ function SentThrough({
             );
           })
         )}
+        {delivery.waiting.map((name, i) => (
+          <div className="route-info-row" key={"waiting:" + i} data-delivery-waiting="1">
+            <Icon name="dns" className="route-info-ic" />
+            <div className="route-info-main">
+              <div className="route-info-head"><span className="route-info-name">{name}</span></div>
+              <div className="route-info-meta"><span className="route-badge dim">{WAITING_FOR_HUB}</span></div>
+            </div>
+            <span className="route-info-at">—</span>
+          </div>
+        ))}
         {section.incompleteText ? (
           <div className="route-info-incomplete" data-delivery-incomplete="1">
             {section.incompleteText}

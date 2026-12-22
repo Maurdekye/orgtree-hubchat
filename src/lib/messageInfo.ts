@@ -4,6 +4,7 @@ import type { DeliveryOutcome, DeliveryVerification, HubStatus, Message } from "
 
 export const NO_HUB_ACCEPTED = "No hub has accepted this message yet";
 export const LEGACY_ROUTES_UNRECORDED = "Delivery hubs were not recorded for this older message";
+export const WAITING_FOR_HUB = "Waiting for this hub";
 export const ROUTES_INCOMPLETE = "Other routes may still be missing";
 export const DELIVERED_PERSON_NOTE = "Acknowledged by their account";
 export const DELIVERY_EXPLAIN_NOTE =
@@ -40,6 +41,8 @@ export interface ResolvedMessageDelivery {
   partialUnsend: boolean;
   earliestAcceptedAt: string | null;
   fromCore: boolean;
+  /** Hubs that still get a copy: down now, or no answer yet. */
+  waiting: string[];
 }
 
 const UNSAFE_NAME_CHARS = /[\u0000-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]/g;
@@ -249,6 +252,7 @@ export function resolveMessageDelivery(m: Message, hubs: readonly HubStatus[]): 
     partialUnsend,
     earliestAcceptedAt: earliestTimestamp(routes),
     fromCore,
+    waiting: (m.delivery?.waiting ?? []).map(sanitizeRouteName),
   };
 }
 

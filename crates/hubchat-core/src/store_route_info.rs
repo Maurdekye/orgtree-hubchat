@@ -87,6 +87,9 @@ pub struct MessageDelivery {
     pub legacy: bool,
     /// True when partial unsend is recorded or in progress on at least one route.
     pub partial_unsend: bool,
+    /// The names of the hubs that still get a copy from this device (store_legs.rs).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waiting: Vec<String>,
 }
 
 fn valid_uuid(s: &str) -> bool {
@@ -732,6 +735,7 @@ fn routed_delivery(c: &Connection, msg: &Message, digest: &str) -> Sql<MessageDe
         complete,
         legacy: false,
         partial_unsend,
+        waiting: Vec::new(),
     })
 }
 
@@ -867,6 +871,7 @@ fn legacy_delivery(c: &Connection, msg: &Message) -> Sql<MessageDelivery> {
         complete: false,
         legacy: true,
         partial_unsend: false,
+        waiting: Vec::new(),
     })
 }
 
@@ -881,10 +886,19 @@ impl Store {
                     |r| r.get(0),
                 )
                 .optional()?;
-            match routed {
+            let mut info = match routed {
                 Some(digest) => routed_delivery(c, msg, &digest),
                 None => legacy_delivery(c, msg),
+            }?;
+            if msg.outgoing {
+                let mut st = c.prepare("SELECT h.name,h.url FROM send_legs l JOIN hubs h ON h.url=l.hub WHERE l.id=? AND l.state='open' ORDER BY l.rank")?;
+                let rows = st.query_map([&msg.id], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?)))?;
+                for row in rows {
+                    let (name, url) = row?;
+                    info.waiting.push(name.and_then(|n| valid_local_name(&n)).unwrap_or_else(|| sanitize_legacy_fallback_url(&url)));
+                }
             }
+            Ok(info)
         })
     }
 }

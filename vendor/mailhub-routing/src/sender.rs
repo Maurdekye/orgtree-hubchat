@@ -5,19 +5,28 @@
 //!
 //! ```text
 //! each receive:  book.ask(..) -> members of the request;  book.heard(..) <- its answer
+//! each loss:     book.lost(..)
 //! each message:  book.choose(..) -> Choice;  Leg::copy(..) -> the request's `copy` member
 //! each outcome:  manifest(..) -> the body for POST /api/messages/{id}/routes
 //! ```
-use crate::observations::{assign_browser_push, Browser, Observations, Receiver, Selectors};
-use crate::{Mode, Planner, Progress, Rank, Route, Safety};
+use crate::observations::{Browser, Entry, Observations, Receiver, Selectors};
+use crate::{Mode, Planner, Progress, Rank, Route, Safety, Snapshot, Target};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 
 const DAY_MS: i64 = 86_400_000;
+/// What a hub without a limit in its health answer takes (as before `max_message_bytes`).
+const OLD_LIMIT: u64 = 25 * 1024 * 1024;
 /// A hub whose answer couldn't be used (clocks around midnight) is asked again after this.
 const PAUSE_MS: u64 = 60_000;
+/// How long a contact's devices count as reached by a hub that can't say so now: as long as
+/// a sleeping phone does.
+const REMEMBER_MS: u64 = 24 * 60 * 60 * 1000;
+/// A hub that restarted knows nobody until each device asks it again. For this long after its
+/// first answer on a new connection, a device missing from its answers still counts.
+const RETURN_MS: u64 = 5 * 60 * 1000;
 
 /// The day both sides name their answers by: this clock, moved by the median of the hubs'
 /// clock offsets. Use one day for all hubs of an account.
@@ -38,8 +47,116 @@ pub struct Device<'a> {
 #[derive(Default)]
 struct Seen {
     session: u64,
+    /// grows with every loss: an answer asked for before it is dropped
+    life: u64,
     routes: Observations<Receiver>,
+    /// the last complete answer
+    heard_ms: u64,
+    /// the first complete answer since the connection was last lost
+    first_ms: Option<u64>,
     paused_until: u64,
+    before: Before,
+}
+
+/// What a hub had said when the connection to it was last lost. Losing it tells nothing
+/// about who is there.
+#[derive(Default)]
+struct Before {
+    /// per owner, one entry per day that named the devices
+    devices: BTreeMap<String, Vec<Named>>,
+    browsers: BTreeMap<String, (u64, Vec<Entry>)>,
+}
+
+struct Named {
+    epoch: u64,
+    /// alias: when the hub last named it
+    devices: BTreeMap<String, u64>,
+    unsafe_live: bool,
+    heard_ms: u64,
+}
+
+/// What counts as being on a hub.
+struct There {
+    /// named by the hub's current answer
+    live: BTreeSet<String>,
+    /// only remembered. They may be somewhere else by now, so they add a copy here and never
+    /// make another hub unnecessary.
+    old: BTreeSet<String>,
+    /// devices under another day's names, which nothing can be compared with
+    unmatched: bool,
+    unsafe_live: bool,
+}
+
+impl Seen {
+    /// Nobody is forgotten in the devices' time to come back, or in an answer never given.
+    fn returning(&self, now_ms: u64) -> bool {
+        self.first_ms.is_none_or(|t| now_ms < t.saturating_add(RETURN_MS))
+    }
+
+    fn keep_routes(&mut self, known: &Observations<Receiver>, now_ms: u64) {
+        if !self.returning(now_ms) {
+            self.before.devices.clear();
+        }
+        self.first_ms = None;
+        let live = |at: u64| now_ms < at.saturating_add(REMEMBER_MS);
+        self.before.devices.retain(|_, days| {
+            days.iter_mut().for_each(|d| d.devices.retain(|_, at| live(*at)));
+            days.retain(|d| live(d.heard_ms));
+            !days.is_empty()
+        });
+        let Some((_, rows)) = known.rows() else { return };
+        for (owner, r) in rows {
+            let days = self.before.devices.entry(owner.clone()).or_default();
+            let i = days.iter().position(|d| d.epoch == r.epoch()).unwrap_or_else(|| {
+                days.push(Named { epoch: r.epoch(), devices: BTreeMap::new(), unsafe_live: false, heard_ms: 0 });
+                days.len() - 1
+            });
+            let day = &mut days[i];
+            day.heard_ms = self.heard_ms;
+            day.unsafe_live = r.unsafe_live;
+            day.devices.extend(r.devices.iter().map(|d| (d.clone(), self.heard_ms)));
+        }
+    }
+
+    fn keep_browsers(&mut self, known: &Observations<Browser>) {
+        if let Some((epoch, rows)) = known.rows() {
+            self.before.browsers = rows.iter().map(|(o, b)| (o.clone(), (epoch, b.entries.clone()))).collect();
+        }
+    }
+
+    fn there(&self, owner: &str, usable: bool, day: u64, now_ms: u64) -> Option<There> {
+        let mut known = false;
+        let (mut live, mut old, mut unsafe_live, mut elsewhen) = (BTreeSet::new(), BTreeSet::new(), false, 0);
+        if let Some(r) = self.routes.get(owner, day, now_ms).filter(|_| usable) {
+            known = true;
+            unsafe_live = r.unsafe_live;
+            live.extend(r.devices.iter().cloned());
+        }
+        let mut add = |epoch: u64, named: Vec<&String>, old_app: bool| {
+            known = true;
+            unsafe_live |= old_app;
+            if epoch == day {
+                old.extend(named.into_iter().filter(|d| !live.contains(*d)).cloned());
+            } else {
+                elsewhen = elsewhen.max(named.len());
+            }
+        };
+        if let Some((_, rows)) = self.routes.rows() {
+            // a row that ran out without a new answer is the last word, not an empty one
+            if let Some(r) = rows.get(owner).filter(|_| now_ms < self.heard_ms.saturating_add(REMEMBER_MS)) {
+                add(r.epoch(), r.devices.iter().collect(), r.unsafe_live);
+            }
+        }
+        if !usable || self.returning(now_ms) {
+            for d in self.before.devices.get(owner).into_iter().flatten().filter(|d| now_ms < d.heard_ms.saturating_add(REMEMBER_MS)) {
+                let named = d.devices.iter().filter(|(_, at)| now_ms < at.saturating_add(REMEMBER_MS)).map(|(a, _)| a).collect();
+                add(d.epoch, named, d.unsafe_live);
+            }
+        }
+        // as many as before under today's names are the same ones
+        let unmatched = elsewhen > live.len() + old.len();
+        known.then_some(There { live, old, unmatched, unsafe_live })
+    }
 }
 
 /// What one account sees of its contacts' devices, per hub. In memory only: never store,
@@ -54,6 +171,7 @@ pub struct Book {
 pub struct Asked {
     hub: String,
     session: u64,
+    life: u64,
     day: u64,
     at_ms: u64,
     want: bool,
@@ -88,12 +206,12 @@ impl Book {
         day: u64,
         now_ms: u64,
     ) -> (Map<String, Value>, Asked) {
+        if self.seen.get(hub).is_some_and(|s| s.session != session) {
+            self.lost(hub, now_ms);
+        }
         let seen = self.seen.entry(hub.into()).or_default();
         let hints = self.push.entry(hub.into()).or_default();
-        if seen.session != session {
-            *seen = Seen { session, ..Default::default() };
-            hints.invalidate();
-        }
+        seen.session = session;
         let want = now_ms >= seen.paused_until;
         let mut routes = if want {
             question(day, seen.routes.revision(), seen.routes.continuation())
@@ -109,24 +227,39 @@ impl Book {
         if push {
             members.insert("push_dedup".into(), question(day, hints.revision(), hints.continuation()));
         }
-        (members, Asked { hub: hub.into(), session, day, at_ms: now_ms, want, push })
+        (members, Asked { hub: hub.into(), session, life: seen.life, day, at_ms: now_ms, want, push })
     }
 
     /// Take the answer's `routes` and `push_dedup` (in a poll, the account's own part). A
     /// section the hub left out is asked again next time. True: the hub has more to say,
     /// so receive again without waiting.
     pub fn heard(&mut self, asked: &Asked, routes: Option<&Value>, push: Option<&Value>, now_ms: u64) -> bool {
-        let Some(seen) = self.seen.get_mut(&asked.hub).filter(|s| s.session == asked.session) else {
+        let Some(seen) = self.seen.get_mut(&asked.hub).filter(|s| s.session == asked.session && s.life == asked.life) else {
             return false;
         };
         let (mut failed, mut more) = (false, false);
         if let Some(v) = routes.filter(|_| asked.want) {
-            failed |= seen.routes.apply(v, asked.day, asked.at_ms, now_ms).is_err();
-            more |= seen.routes.continuation().is_some();
+            match seen.routes.apply_or_yield(v, asked.day, asked.at_ms, now_ms) {
+                Ok(()) if seen.routes.continuation().is_some() => more = true,
+                Ok(()) => {
+                    seen.heard_ms = now_ms;
+                    seen.first_ms.get_or_insert(now_ms);
+                }
+                // it said nothing usable, which forgets nobody
+                Err(known) => {
+                    failed = true;
+                    seen.keep_routes(&known, now_ms);
+                }
+            }
         }
         if let (true, Some(v), Some(hints)) = (asked.push, push, self.push.get_mut(&asked.hub)) {
-            failed |= hints.apply(v, asked.day, asked.at_ms, now_ms).is_err();
-            more |= hints.continuation().is_some();
+            match hints.apply_or_yield(v, asked.day, asked.at_ms, now_ms) {
+                Ok(()) => more |= hints.continuation().is_some(),
+                Err(known) => {
+                    failed = true;
+                    seen.keep_browsers(&known);
+                }
+            }
         }
         if failed {
             seen.paused_until = now_ms.saturating_add(PAUSE_MS);
@@ -134,18 +267,84 @@ impl Book {
         more && !failed
     }
 
-    /// The connection ended, the hub was removed or lost the feature.
+    /// The connection to this hub ended, or a request to it failed: call this even when the
+    /// session number stays the same. Who was there is remembered for 24 hours, and beyond
+    /// the hub's first answers after it is back.
+    pub fn lost(&mut self, hub: &str, now_ms: u64) {
+        let Some(seen) = self.seen.get_mut(hub) else { return };
+        let known = std::mem::take(&mut seen.routes);
+        seen.keep_routes(&known, now_ms);
+        if let Some(hints) = self.push.get_mut(hub) {
+            seen.keep_browsers(&std::mem::take(hints));
+        }
+        seen.life += 1;
+        seen.paused_until = 0;
+    }
+
+    /// The hub was removed or lost the feature: nothing is owed to it any more.
     pub fn forget(&mut self, hub: &str) {
         self.seen.remove(hub);
         self.push.remove(hub);
     }
 
-    /// Choose the hubs of one message from `ways`, in the app's usual order. Several are
+    /// The browsers an owed copy alerts, worked out when its hub is back and just before that
+    /// hub is **first** asked to take it (never on a retry). `others`: the message's other
+    /// hubs. `None`: not known; keep what the leg has.
+    pub fn late_push(&self, hub: &str, others: &[&str], from_owner: &str, to_owner: &str, day: u64, now_ms: u64) -> Option<Selectors> {
+        let mine = |owner: &str| {
+            let here = self.push.get(hub)?.get(owner, day, now_ms)?;
+            let mut elsewhere = BTreeSet::new();
+            for other in others {
+                elsewhere.extend(self.browsers(other, owner, day, now_ms)?.iter().map(|e| &e.group));
+            }
+            Some(here.entries.iter().filter(|e| !elsewhere.contains(&e.group)).map(|e| e.selector.clone()).collect())
+        };
+        Some(Selectors { to: mine(to_owner)?, from: mine(from_owner)? })
+    }
+
+    /// The browsers this hub knows, or last said it knew.
+    fn browsers(&self, hub: &str, owner: &str, day: u64, now_ms: u64) -> Option<&[Entry]> {
+        let hints = self.push.get(hub);
+        if let Some(b) = hints.and_then(|h| h.get(owner, day, now_ms)) {
+            return Some(&b.entries);
+        }
+        if let Some((epoch, rows)) = hints.and_then(Observations::rows) {
+            // ran out without a new answer
+            return rows.get(owner).filter(|_| epoch == day).map(|b| b.entries.as_slice());
+        }
+        let (epoch, entries) = self.seen.get(hub)?.before.browsers.get(owner)?;
+        (*epoch == day).then_some(entries)
+    }
+
+    /// Each browser to the first of these hubs that knows it. False: one of the first `must`
+    /// hubs doesn't say which browsers it knows.
+    fn alerts(&self, hubs: &[&Target], must: usize, from: &str, to: &str, day: u64, now_ms: u64) -> (Vec<Selectors>, bool) {
+        let mut claimed = [BTreeSet::new(), BTreeSet::new()];
+        let mut complete = true;
+        let legs = hubs.iter().enumerate().map(|(i, t)| {
+            let mut take = |role: usize, owner: &str| {
+                let known = self.browsers(&t.hub, owner, day, now_ms);
+                complete &= known.is_some() || i >= must;
+                known.into_iter().flatten().filter(|e| claimed[role].insert(&e.group)).map(|e| e.selector.clone()).collect()
+            };
+            Selectors { to: take(0, to), from: take(1, from) }
+        });
+        let legs = legs.collect();
+        (legs, complete)
+    }
+
+    /// Choose the hubs of one message from `ways`, in the app's usual order. `size` is the
+    /// text and the files together, in bytes; a hub that takes less is left out, and the
+    /// devices only it reaches make the choice incomplete. Several are
     /// chosen only when all name the same recipient, everyone there shows a message once,
     /// and each browser gets its alert from exactly one of them.
+    ///
+    /// A device that only a hub that is down reached is owed a copy there ([`Leg::owed`]),
+    /// as long as a usable hub can take the message now.
     pub fn choose(
         &self,
         ways: &[Way<'_>],
+        size: u64,
         priority: Option<&str>,
         from_owner: &str,
         day: u64,
@@ -154,7 +353,8 @@ impl Book {
         let mut to: Option<&str> = None;
         let mut taken = BTreeSet::new();
         let mut routes = Vec::new();
-        for (i, w) in ways.iter().enumerate() {
+        // The hubs that are there decide who the contact is.
+        for (i, w) in ways.iter().enumerate().filter(|(_, w)| w.usable) {
             // Two addresses of one hub are one way.
             if !taken.insert(w.hub) {
                 continue;
@@ -166,22 +366,18 @@ impl Book {
                 if *to.get_or_insert(owner) != owner {
                     return Choice::Usual;
                 }
-                if let Some(seen) = self.seen.get(w.hub) {
-                    let there = seen.routes.get(owner, day, now_ms);
-                    let mine = seen.routes.get(from_owner, day, now_ms);
-                    snapshot = there.map(Receiver::snapshot);
-                    safety = Safety {
-                        single_only: false,
-                        unsafe_to: there.is_none_or(|r| r.unsafe_live),
-                        unsafe_from: mine.is_none_or(|r| r.unsafe_live),
-                    };
+                if self.seen.contains_key(w.hub) {
+                    let there = self.there(w, owner, day, now_ms);
+                    safety = self.safety(w, there.as_ref(), from_owner, day, now_ms);
+                    let answered = self.seen.get(w.hub).is_some_and(|s| s.routes.get(owner, day, now_ms).is_some());
+                    snapshot = there.filter(|_| answered).map(|t| Snapshot { devices: t.live.into_iter().collect(), epoch: day, expires_ms: u64::MAX });
                 }
             }
             routes.push(Route {
                 hub: w.hub.into(),
                 endpoint: w.endpoint.into(),
                 rank: Rank { quoted: w.quoted, recent: w.recent, automatic: i as u32 },
-                eligible: true,
+                eligible: size <= w.limit.unwrap_or(OLD_LIMIT),
                 safety,
                 snapshot,
             });
@@ -191,41 +387,88 @@ impl Book {
             // Far more hubs than anyone has.
             return Choice::Usual;
         };
-        match (plan.mode, plan.selected.as_slice()) {
-            (Mode::Cover, [only]) => Choice::One { hub: only.hub.clone(), endpoint: only.endpoint.clone(), complete: true },
-            (Mode::Limited, [only]) => Choice::One { hub: only.hub.clone(), endpoint: only.endpoint.clone(), complete: false },
-            (Mode::Cover, several) => {
-                // Unless every browser is known, one could be left without its alert.
-                let Some(mut push) = assign_browser_push(&plan, &self.push, from_owner, to, day, now_ms)
-                    .filter(|a| a.complete)
-                    .map(|a| a.legs)
-                else {
-                    return Choice::Usual;
-                };
-                Choice::Several(
-                    several
-                        .iter()
-                        .map(|t| Leg {
-                            hub: t.hub.clone(),
-                            endpoint: t.endpoint.clone(),
-                            from_owner: from_owner.into(),
-                            to_owner: to.into(),
-                            push: push.remove(&t.hub).unwrap_or_default(),
-                        })
-                        .collect(),
-                )
+        if plan.selected.is_empty() {
+            return Choice::Usual;
+        }
+        let devices = |hub: &str| routes.iter().find(|r| r.hub == hub).and_then(|r| r.snapshot.as_ref()).map_or(0, |s| s.devices.len());
+        let mut legs: Vec<(Target, usize, bool)> = plan.selected.iter().map(|t| (t.clone(), devices(&t.hub), false)).collect();
+        let mut covered: BTreeSet<&str> = BTreeSet::new();
+        let mut risk: Vec<Safety> = Vec::new();
+        for r in routes.iter().filter(|r| plan.selected.iter().any(|t| t.hub == r.hub)) {
+            covered.extend(r.snapshot.iter().flat_map(|s| s.devices.iter().map(String::as_str)));
+            risk.push(r.safety);
+        }
+        let mut complete = plan.uncovered.is_empty() && plan.mode != Mode::Limited;
+        // Who else is remembered to have a device that no chosen hub names now. First the hubs
+        // that are back, then those that are down.
+        let old: Vec<(&Way<'_>, There)> = [true, false]
+            .into_iter()
+            .flat_map(|usable| ways.iter().filter(move |w| w.usable == usable))
+            .filter(|w| w.to_owner == Some(to) && !plan.selected.iter().any(|t| t.hub == w.hub))
+            .filter_map(|w| Some((w, self.there(w, to, day, now_ms)?)))
+            .collect();
+        for (w, there) in &old {
+            if (!w.usable && !taken.insert(w.hub)) || !(there.unmatched || there.old.iter().any(|d| !covered.contains(d.as_str()))) {
+                continue;
             }
-            _ => Choice::Usual,
+            let s = self.safety(w, Some(there), from_owner, day, now_ms);
+            let twice = risk.iter().any(|r| r.single_only || r.unsafe_to && s.unsafe_to || r.unsafe_from && s.unsafe_from);
+            if twice || size > w.limit.unwrap_or(OLD_LIMIT) {
+                complete = false;
+                continue;
+            }
+            risk.push(s);
+            legs.push((Target { hub: w.hub.into(), endpoint: w.endpoint.into() }, there.live.len() + there.old.len(), !w.usable));
+        }
+        if let ([(only, ..)], true) = (legs.as_slice(), plan.mode != Mode::Store) {
+            return Choice::One { hub: only.hub.clone(), endpoint: only.endpoint.clone(), complete };
+        }
+        if legs.len() < 2 {
+            return Choice::Usual;
+        }
+        // Unless every browser is known, one could be left without its alert. That counts
+        // only among the hubs that would share the message anyway: a missed alert is better
+        // than a missed message.
+        let must = if plan.selected.len() > 1 { plan.selected.len() } else { 0 };
+        let hubs: Vec<_> = legs.iter().map(|(t, ..)| t).collect();
+        let (push, known) = self.alerts(&hubs, must, from_owner, to, day, now_ms);
+        if !known {
+            return Choice::Usual;
+        }
+        let leg = |((t, reaches, owed), push): ((Target, usize, bool), Selectors)| Leg {
+            hub: t.hub,
+            endpoint: t.endpoint,
+            from_owner: from_owner.into(),
+            to_owner: to.into(),
+            reaches,
+            push,
+            owed,
+        };
+        Choice::Several { complete, legs: legs.into_iter().zip(push).map(leg).collect() }
+    }
+
+    fn there(&self, w: &Way<'_>, owner: &str, day: u64, now_ms: u64) -> Option<There> {
+        self.seen.get(w.hub)?.there(owner, w.usable, day, now_ms)
+    }
+
+    fn safety(&self, w: &Way<'_>, there: Option<&There>, from_owner: &str, day: u64, now_ms: u64) -> Safety {
+        Safety {
+            single_only: false,
+            unsafe_to: there.is_none_or(|t| t.unsafe_live),
+            unsafe_from: self.there(w, from_owner, day, now_ms).is_none_or(|t| t.unsafe_live),
         }
     }
 }
 
-/// One hub this message may take: connected, allowed to carry it, and (for a thread or a
+/// One hub this message may take: allowed to carry it, and (for a thread or a
 /// forward) actually holding what it refers to.
 pub struct Way<'a> {
     /// The hub's verified id; the address on a hub without one.
     pub hub: &'a str,
     pub endpoint: &'a str,
+    /// Connected now. Pass a hub that is down too, when the message could go there: devices
+    /// only it reaches are owed a copy.
+    pub usable: bool,
     /// The message this one quotes came through this hub.
     pub quoted: bool,
     /// The contact's latest message in this conversation came through this hub.
@@ -234,16 +477,21 @@ pub struct Way<'a> {
     /// (`message_copies_v1` and `push_ids_v1`) and its key is trusted. `None`: this hub can
     /// only carry the message alone.
     pub to_owner: Option<&'a str>,
+    /// `max_message_bytes` of the hub's health answer. 0 for a hub that has just said its
+    /// disk is full.
+    pub limit: Option<u64>,
 }
 
 pub enum Choice {
     /// Nothing is known that changes how this message goes today.
     Usual,
     /// Send through this hub alone, as an ordinary message. `complete: false`: some device
-    /// is out of its reach, and the message can't safely go to several.
+    /// is out of its reach, because the message can't safely go to several or is too big for
+    /// the hub that device is on.
     One { hub: String, endpoint: String, complete: bool },
     /// Send a copy through each, in rank order. Store all of them before sending any.
-    Several(Vec<Leg>),
+    /// `complete` as above.
+    Several { legs: Vec<Leg>, complete: bool },
 }
 
 /// One hub's part of a message that goes to several.
@@ -253,8 +501,13 @@ pub struct Leg {
     pub endpoint: String,
     pub from_owner: String,
     pub to_owner: String,
+    /// How many of the recipient's devices this hub reaches. Upload large files to the hub
+    /// that reaches the most first.
+    pub reaches: usize,
     /// The browsers this hub alerts. Store with the leg; a retry never changes it.
     pub push: Selectors,
+    /// The hub is down: send this copy when it is back. The message is sent without it.
+    pub owed: bool,
 }
 
 impl Leg {

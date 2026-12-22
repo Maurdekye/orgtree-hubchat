@@ -341,6 +341,8 @@ export interface MessageDelivery {
   complete: boolean;
   legacy: boolean;
   partial_unsend: boolean;
+  /** Names of the hubs that still get a copy from this device. */
+  waiting?: string[];
 }
 
 export interface Message {

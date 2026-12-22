@@ -17,6 +17,9 @@ pub struct Receiver {
 }
 
 impl Receiver {
+    pub(crate) fn epoch(&self) -> u64 {
+        self.epoch
+    }
     pub fn snapshot(&self) -> Snapshot {
         Snapshot {
             devices: self.devices.clone(),
@@ -28,14 +31,14 @@ impl Receiver {
 
 #[derive(Clone)]
 pub struct Browser {
-    entries: Vec<Entry>,
+    pub(crate) entries: Vec<Entry>,
     expires_ms: u64,
 }
 
 #[derive(Deserialize, Clone)]
-struct Entry {
-    group: String,
-    selector: String,
+pub(crate) struct Entry {
+    pub(crate) group: String,
+    pub(crate) selector: String,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -201,6 +204,22 @@ impl<T: Section> Observations<T> {
         let state = self.current.as_ref()?;
         let row = state.rows.get(owner)?;
         (state.epoch == epoch && now_ms < row.deadline_ms()).then_some(row)
+    }
+
+    /// The last complete answer and its epoch, rows that ran out included.
+    pub(crate) fn rows(&self) -> Option<(u64, &BTreeMap<String, T>)> {
+        self.current.as_ref().map(|s| (s.epoch, &s.rows))
+    }
+
+    /// [`Self::apply`], but a bad answer hands back what was known before it.
+    pub(crate) fn apply_or_yield(&mut self, value: &Value, epoch: u64, sent_ms: u64, now_ms: u64) -> Result<(), Self> {
+        if self.try_apply(value, epoch, sent_ms, now_ms).is_ok() {
+            return Ok(());
+        }
+        // a failed answer never replaces `current`
+        let known = Self { current: self.current.take(), pending: None };
+        self.invalidate();
+        Err(known)
     }
 
     /// Both timestamps are monotonic milliseconds. Fail closed on malformed

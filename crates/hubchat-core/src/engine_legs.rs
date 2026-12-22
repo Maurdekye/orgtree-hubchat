@@ -20,7 +20,12 @@ pub(super) enum Plan {
     Through(HubRoute),
     /// Legs are written.
     Several,
+    /// A hub that has just come back isn't recognised yet.
+    Wait,
 }
+
+/// How long a message waits for that.
+const SETTLE_MS: u64 = 30_000;
 
 enum Answer {
     Accepted { received_at: String, fact: Option<Value> },
@@ -35,7 +40,12 @@ struct Found {
     id: String,
     to_owner: Option<String>,
     thread_ref: Option<String>,
+    /// Connected. One that is down can only be owed a copy.
+    up: bool,
 }
+
+/// A hub this message could take, the thread's id there, and whether it is connected.
+type Could = (HubRoute, Option<String>, bool);
 
 impl Engine {
     /// The common day hubs and devices name their answers by.
@@ -46,6 +56,41 @@ impl Engine {
 
     pub(super) fn route_now(&self) -> u64 {
         self.born.elapsed().as_millis() as u64
+    }
+
+    /// The connection to `url` is over: who was there is remembered for a while (the shared `Book`).
+    pub(super) fn hub_lost(&self, url: &str) {
+        self.unsettled.lock().unwrap().remove(url);
+        if let Ok(Some(id)) = self.store.trusted_hub_id(url) {
+            let now = self.route_now();
+            self.book.lock().unwrap().lost(&id, now);
+        }
+    }
+
+    /// It is known again which hub `url` is, or that it isn't one with multi-hub delivery.
+    pub(super) fn hub_settled(&self, url: &str) -> Result<()> {
+        self.unsettled.lock().unwrap().remove(url);
+        self.store.wake_transfer_retries(Some(url))?;
+        self.queue_changed.notify_one();
+        self.legs_wake.notify_one();
+        Ok(())
+    }
+
+    /// A hub with multi-hub delivery that is connected but not recognised again yet: a message sent now
+    /// would go there as an ordinary one, and miss the devices on the other hubs.
+    fn unsettled(&self, url: &str) -> Result<bool> {
+        let recent = self.unsettled.lock().unwrap().get(url).is_some_and(|at| self.route_now() < at + SETTLE_MS);
+        Ok(recent && !self.takes_copies(url) && self.store.trusted_hub_id(url)?.is_some())
+    }
+
+    /// Hubs that are down but took copies when they were last there.
+    fn hubs_away(&self) -> Vec<HubRoute> {
+        let hubs = self.hubs.lock().unwrap();
+        hubs.values()
+            .filter(|h| !matches!(h.status.state, HubState::Connected | HubState::Disabled))
+            .filter(|h| COPIES.iter().all(|f| h.status.features.iter().any(|x| x == f)))
+            .map(|h| (h.status.url.clone(), h.client.clone(), h.status.max_attachment_bytes))
+            .collect()
     }
 
     /// `url` takes copies of a message, and what it says about devices is known.
@@ -62,24 +107,26 @@ impl Engine {
     }
 
     /// `list` as the planner wants it, and our own owner token on those hubs.
-    fn found(&self, contact: &str, list: Vec<(HubRoute, Option<String>)>) -> Result<(Vec<Found>, Option<String>)> {
+    fn found(&self, contact: &str, list: Vec<Could>) -> Result<(Vec<Found>, Option<String>)> {
         let me = self.me.address();
         let mut from: Option<String> = None;
         let mut found = Vec::new();
-        for (route, thread_ref) in list {
+        for (route, thread_ref, up) in list {
             let url = route.0.as_str();
-            let id = if self.takes_copies(url) { self.store.trusted_hub_id(url)? } else { None };
+            let id = if !up || self.takes_copies(url) { self.store.trusted_hub_id(url)? } else { None };
             let mine = self.store.route_owner(url, &me)?;
             let to_owner = match (&id, mine) {
                 (Some(_), Some(mine)) if *from.get_or_insert_with(|| mine.clone()) == mine => self.store.route_owner(url, contact)?,
                 _ => None,
             };
-            found.push(Found { id: id.unwrap_or_else(|| url.to_owned()), route, to_owner, thread_ref });
+            if up || to_owner.is_some() {
+                found.push(Found { id: id.unwrap_or_else(|| url.to_owned()), route, to_owner, thread_ref, up });
+            }
         }
         Ok((found, from))
     }
 
-    fn choose(&self, found: &[Found], from: &str, quoted: &[String], recent: Option<&str>, priority: Option<&str>) -> Choice {
+    fn choose(&self, found: &[Found], size: u64, from: &str, quoted: &[String], recent: Option<&str>, priority: Option<&str>) -> Choice {
         let ways: Vec<Way<'_>> = found
             .iter()
             .map(|f| Way {
@@ -88,11 +135,13 @@ impl Engine {
                 quoted: quoted.contains(&f.route.0),
                 recent: recent == Some(f.route.0.as_str()),
                 to_owner: f.to_owner.as_deref(),
+                limit: Some(f.route.2),
+                usable: f.up,
             })
             .collect();
-        let priority = priority.and_then(|p| found.iter().find(|f| f.route.0 == p)).map(|f| f.id.as_str());
+        let priority = priority.and_then(|p| found.iter().find(|f| f.up && f.route.0 == p)).map(|f| f.id.as_str());
         let (day, now) = (self.route_day(), self.route_now());
-        self.book.lock().unwrap().choose(&ways, priority, from, day, now)
+        self.book.lock().unwrap().choose(&ways, size, priority, from, day, now)
     }
 
     /// The hub a chat with a priority hub uses now (user 2026-12-20): that
@@ -105,17 +154,17 @@ impl Engine {
         let mut list: Vec<HubRoute> = connected.iter().filter(|(u, _, _)| reaching.iter().any(|(r, _)| r == u)).cloned().collect();
         list.sort_by_key(|(u, _, _)| (u != priority, Some(u) != first.as_ref(), u.clone()));
         let usable = list.iter().find(|(u, _, _)| u == priority).cloned();
-        let (found, from) = self.found(crate::chat::contact(peer), list.into_iter().map(|r| (r, None)).collect())?;
+        let (found, from) = self.found(crate::chat::contact(peer), list.into_iter().map(|r| (r, None, true)).collect())?;
         let Some(from) = from else { return Ok((usable, false)) };
-        let reaches = |f: &&Found| matches!(self.choose(std::slice::from_ref(*f), &from, &[], None, None), Choice::One { .. });
+        let reaches = |f: &&Found| matches!(self.choose(std::slice::from_ref(*f), 0, &from, &[], None, None), Choice::One { .. });
         let known = found.iter().any(|f| reaches(&f));
         // online there without a device we know of: an older app
         if usable.is_some() && reaching.iter().any(|(u, online)| u == priority && *online) {
             return Ok((usable, known));
         }
-        let url = match self.choose(&found, &from, &[], recent.as_deref(), Some(priority)) {
+        let url = match self.choose(&found, 0, &from, &[], recent.as_deref(), Some(priority)) {
             Choice::One { endpoint, .. } => endpoint,
-            Choice::Several(legs) if usable.is_none() => legs[0].endpoint.clone(),
+            Choice::Several { legs, .. } if usable.is_none() => legs[0].endpoint.clone(),
             Choice::Usual if usable.is_none() => match found.iter().find(reaches) {
                 Some(f) => f.route.0.clone(),
                 None => return Ok((None, known)),
@@ -150,8 +199,15 @@ impl Engine {
         // the usual hub first, so it wins a tie
         let (mut list, others): (Vec<HubRoute>, Vec<HubRoute>) = connected.into_iter().partition(|(u, _, _)| *u == usual.0);
         list.extend(others.into_iter().filter(|(u, _, _)| reach.contains(u)));
+        for (url, _, _) in &list {
+            if self.unsettled(url)? {
+                return Ok(Plan::Wait);
+            }
+        }
+        let mut list: Vec<(HubRoute, bool)> = list.into_iter().map(|r| (r, true)).collect();
+        list.extend(self.hubs_away().into_iter().map(|r| (r, false)));
         let mut ways = Vec::new();
-        for route in list {
+        for (route, up) in list {
             let thread_ref = match thread {
                 None => None,
                 Some(_) => match self.store.thread_send_ref(&m.id, &m.peer, &route.0)? {
@@ -160,7 +216,7 @@ impl Engine {
                     _ => continue,
                 },
             };
-            ways.push((route, thread_ref));
+            ways.push((route, thread_ref, up));
         }
         let (found, from) = self.found(contact, ways)?;
         let Some(from) = from else { return Ok(Plan::Usual) };
@@ -170,7 +226,8 @@ impl Engine {
         };
         let recent = self.store.last_send_hub(&m.peer)?;
         let pin = self.store.send_hub(&m.peer)?;
-        let choice = self.choose(&found, &from, &quoted, recent.as_deref(), pin.as_deref());
+        let (body, meta) = self.wire_body(m, true)?;
+        let choice = self.choose(&found, body.len() as u64, &from, &quoted, recent.as_deref(), pin.as_deref());
         let legs = match choice {
             Choice::Usual => return Ok(Plan::Usual),
             Choice::One { endpoint, .. } => {
@@ -180,9 +237,8 @@ impl Engine {
                     _ => Plan::Usual,
                 });
             }
-            Choice::Several(legs) => legs,
+            Choice::Several { legs, .. } => legs,
         };
-        let (body, meta) = self.wire_body(m, true)?;
         if body.len() as u64 > BODY_INLINE_MAX {
             return Ok(Plan::Usual);
         }
@@ -221,7 +277,7 @@ impl Engine {
             let Ok(mut request) = serde_json::to_value(&out) else { return Ok(Plan::Usual) };
             request["from"] = json!(self.me.address());
             request["copy"] = leg.copy(&conversation, &digest, NonZeroU64::MIN, legs.len());
-            requests.push((f.route.0.clone(), request));
+            requests.push(SendLeg { hub: f.route.0.clone(), request, owed: leg.owed });
         }
         Ok(if self.store.save_legs(&m.id, &requests, unix_ms())? { Plan::Several } else { Plan::Usual })
     }
@@ -262,7 +318,28 @@ impl Engine {
         Ok(taken)
     }
 
+    fn late_push(&self, id: &str, leg: &SendLeg) -> Result<Option<Value>> {
+        let Some(hub) = self.store.trusted_hub_id(&leg.hub)? else { return Ok(None) };
+        let mut others = Vec::new();
+        for url in self.store.leg_hubs(id)?.iter().filter(|u| **u != leg.hub) {
+            others.extend(self.store.trusted_hub_id(url)?);
+        }
+        let others: Vec<&str> = others.iter().map(String::as_str).collect();
+        let copy = &leg.request["copy"];
+        let (Some(from), Some(to)) = (copy["from_owner"].as_str(), copy["to_owner"].as_str()) else { return Ok(None) };
+        let (day, now) = (self.route_day(), self.route_now());
+        let push = self.book.lock().unwrap().late_push(&hub, &others, from, to, day, now);
+        Ok(push.and_then(|p| serde_json::to_value(p).ok()))
+    }
+
     async fn send_leg(&self, client: HubClient, id: &str, threaded: bool, mut leg: SendLeg) -> Result<(String, Answer)> {
+        if leg.owed {
+            // which browsers this hub alerts, as things are now that it is back
+            if let Some(push) = self.late_push(id, &leg)? {
+                leg.request["copy"]["push_selectors"] = push;
+            }
+            self.store.leg_ready(id, &leg.hub, &leg.request)?;
+        }
         if !self.store.leg_tried(id, &leg.hub, unix_ms())? {
             return Ok((leg.hub, Answer::Later));
         }
@@ -311,7 +388,8 @@ impl Engine {
     }
 
     pub(super) async fn finish_legs(&self) -> Result<()> {
-        for id in self.store.unfinished_sends(unix_ms())? {
+        let up: Vec<String> = self.connected_hubs().into_iter().map(|(u, _, _)| u).collect();
+        for id in self.store.unfinished_sends(&up, unix_ms())? {
             // an unsend waits for this writer, or this waits for the next round
             let _writer = {
                 let mut writers = self.send_writers.lock().unwrap();

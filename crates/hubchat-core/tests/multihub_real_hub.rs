@@ -483,3 +483,81 @@ async fn a_file_comes_from_the_hub_that_has_it() {
     assert_eq!(from("lost", &hubs), 1 - first);
     p.engine.shutdown();
 }
+
+/// A device that is only on one hub gets every message, whatever that hub does.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a Mail hub built with the multihub feature"]
+async fn a_device_whose_only_hub_was_down_misses_nothing() {
+    let pg = Pg::start("lost");
+    let mut a = RealHub::start_with(&pg, "losta", ON).await;
+    let mut b = RealHub::start_with(&pg, "lostb", ON).await;
+    let me = device(Identity::generate("writer").unwrap(), "writer-pc");
+    let them = Identity::generate("friend").unwrap();
+    let (desk, phone) = (device(them.clone(), "friend-desk"), device(them, "friend-phone"));
+    me.engine.add_hub(&a.addr).unwrap();
+    me.engine.add_hub(&b.addr).unwrap();
+    desk.engine.add_hub(&a.addr).unwrap();
+    phone.engine.add_hub(&b.addr).unwrap();
+    until("everyone", || connected(&me) == 2 && connected(&desk) == 1 && connected(&phone) == 1).await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let got = |p: &Person, id: &str| p.engine.store().message(id).unwrap();
+    let sent = |id: &str| !["queued", "sending"].contains(&got(&me, id).unwrap().state.as_str());
+
+    // well after the app has seen that the hub is down
+    b.stop();
+    until("one hub away", || connected(&me) == 1).await;
+    me.engine.send(text(&desk.slug, "while-down", "one hub is down")).await.unwrap();
+    until("the desk", || got(&desk, "while-down").is_some()).await;
+    until("sent", || sent("while-down")).await;
+    assert_eq!(got(&me, "while-down").unwrap().delivery.unwrap().waiting.len(), 1, "Message info names the other hub");
+    // and in the first moments after it is back, before their phone has found it again
+    b.restart().await;
+    let t0 = Instant::now();
+    until("both hubs again", || connected(&me) == 2).await;
+    let mut ids = vec!["while-down".to_owned()];
+    for n in 0..8 {
+        let id = format!("back-{n}");
+        me.engine.send(text(&desk.slug, &id, "just back")).await.unwrap();
+        ids.push(id);
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+    }
+    for id in &ids {
+        for p in [&desk, &phone] {
+            until(id, || got(p, id).is_some()).await;
+            until("its alert", || p.host.alerts(id) == 1).await;
+        }
+    }
+    println!("all there {} s after the hub was back", t0.elapsed().as_secs());
+    until("nothing waits", || got(&me, "while-down").unwrap().delivery.unwrap().waiting.is_empty()).await;
+
+    // our own connection was gone, and one hub is back first
+    a.stop();
+    b.stop();
+    until("no hub", || connected(&me) == 0).await;
+    me.engine.send(text(&desk.slug, "offline", "written offline")).await.unwrap();
+    a.restart().await;
+    until("the desk", || got(&desk, "offline").is_some()).await;
+    assert!(got(&phone, "offline").is_none());
+    b.restart().await;
+    until("the phone", || got(&phone, "offline").is_some()).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    for p in [&desk, &phone] {
+        assert_eq!(p.host.alerts("offline"), 1);
+    }
+
+    // taken back before the other hub had it: it never arrives there
+    b.stop();
+    until("one hub away", || connected(&me) == 1).await;
+    me.engine.send(text(&desk.slug, "regret", "never mind")).await.unwrap();
+    until("the desk", || got(&desk, "regret").is_some()).await;
+    until("sent", || sent("regret")).await;
+    me.engine.cancel_message("regret").await.unwrap();
+    until("gone from the desk", || got(&desk, "regret").is_none()).await;
+    b.restart().await;
+    me.engine.send(text(&desk.slug, "after", "the next one")).await.unwrap();
+    until("the next one", || got(&phone, "after").is_some()).await;
+    assert!(got(&phone, "regret").is_none());
+    for p in [&me, &desk, &phone] {
+        p.engine.shutdown();
+    }
+}

@@ -10,6 +10,8 @@ const KEEP_MS: u64 = 7 * 86_400_000;
 pub(crate) struct SendLeg {
     pub hub: String,
     pub request: serde_json::Value,
+    /// Written while its hub was down, and not sent yet.
+    pub owed: bool,
 }
 
 /// A message whose every leg is decided: `facts` go to each hub in `tell`.
@@ -34,7 +36,7 @@ fn retry_after(tries: u32) -> u64 {
 
 impl Store {
     /// Write the legs of a message that is being sent. False: it is no longer.
-    pub(crate) fn save_legs(&self, id: &str, legs: &[(String, serde_json::Value)], now: u64) -> Result<bool> {
+    pub(crate) fn save_legs(&self, id: &str, legs: &[SendLeg], now: u64) -> Result<bool> {
         self.with(|c| {
             let tx = c.transaction()?;
             let sending: bool = tx.query_row(
@@ -45,10 +47,10 @@ impl Store {
             if !sending {
                 return Ok(false);
             }
-            for (rank, (hub, request)) in legs.iter().enumerate() {
+            for (rank, l) in legs.iter().enumerate() {
                 tx.execute(
-                    "INSERT INTO send_legs(id,hub,rank,request,made_ms) VALUES(?,?,?,?,?)",
-                    params![id, hub, rank as i64, request.to_string(), now],
+                    "INSERT INTO send_legs(id,hub,rank,request,made_ms,owed) VALUES(?,?,?,?,?,?)",
+                    params![id, l.hub, rank as i64, l.request.to_string(), now, l.owed],
                 )?;
             }
             tx.commit()?;
@@ -86,20 +88,37 @@ impl Store {
     /// The open legs of `id` that are due, best hub first.
     pub(crate) fn due_legs(&self, id: &str, now: u64) -> Result<Vec<SendLeg>> {
         self.with(|c| {
-            let mut st = c.prepare("SELECT hub,request FROM send_legs WHERE id=? AND state='open' AND retry_at<=? ORDER BY rank")?;
+            let mut st = c.prepare("SELECT hub,request,owed FROM send_legs WHERE id=? AND state='open' AND retry_at<=? ORDER BY rank")?;
             let rows = st.query_map(params![id, now], |r| {
                 Ok(SendLeg {
                     hub: r.get(0)?,
                     request: serde_json::from_str(&r.get::<_, String>(1)?).map_err(|_| rusqlite::Error::InvalidQuery)?,
+                    owed: r.get(2)?,
                 })
             })?;
             rows.collect()
         })
     }
 
-    /// Messages some hub already has whose other legs are due. The send queue
+    /// Every hub this message goes to.
+    pub(crate) fn leg_hubs(&self, id: &str) -> Result<Vec<String>> {
+        self.with(|c| {
+            let mut st = c.prepare("SELECT hub FROM send_legs WHERE id=? ORDER BY rank")?;
+            let rows = st.query_map([id], |r| r.get(0))?;
+            rows.collect()
+        })
+    }
+
+    /// The hub of an owed leg is back: from here on this is its request.
+    pub(crate) fn leg_ready(&self, id: &str, hub: &str, request: &serde_json::Value) -> Result<()> {
+        self.with(|c| {
+            c.execute("UPDATE send_legs SET owed=0,request=? WHERE id=? AND hub=? AND tries=0", params![request.to_string(), id, hub]).map(|_| ())
+        })
+    }
+
+    /// Messages some hub already has with a leg due on one of `up`, oldest first. The send queue
     /// itself carries on with one that no hub has yet.
-    pub(crate) fn unfinished_sends(&self, now: u64) -> Result<Vec<String>> {
+    pub(crate) fn unfinished_sends(&self, up: &[String], now: u64) -> Result<Vec<String>> {
         self.with(|c| {
             c.execute(
                 "UPDATE send_legs SET state='refused' WHERE state='open' AND (made_ms<=?
@@ -108,9 +127,10 @@ impl Store {
             )?;
             let mut st = c.prepare(
                 "SELECT DISTINCT l.id FROM send_legs l JOIN messages m USING(id)
-                 WHERE l.state='open' AND l.retry_at<=? AND m.state NOT IN ('queued','sending') LIMIT 32",
+                 WHERE l.state='open' AND l.retry_at<=?1 AND m.state NOT IN ('queued','sending')
+                   AND l.hub IN (SELECT value FROM json_each(?2)) ORDER BY m.created_at,m.id LIMIT 32",
             )?;
-            let rows = st.query_map([now], |r| r.get(0))?;
+            let rows = st.query_map(params![now, serde_json::json!(up).to_string()], |r| r.get(0))?;
             rows.collect()
         })
     }
@@ -237,6 +257,12 @@ mod tests {
     const A: &str = "http://a";
     const B: &str = "http://b";
 
+    fn leg(hub: &str, n: u32, owed: bool) -> SendLeg {
+        SendLeg { hub: hub.into(), request: json!({"n": n}), owed }
+    }
+    fn up(hubs: &[&str]) -> Vec<String> {
+        hubs.iter().map(|h| h.to_string()).collect()
+    }
     fn sending(s: &Store) {
         for h in [A, B] {
             s.add_hub(h, "t").unwrap();
@@ -244,7 +270,7 @@ mod tests {
         let m = NewOutgoing { id: "m".into(), peer: "p.aaaaaa".into(), body: "x".into(), kind: None, reply_to: None, attachments: vec![] };
         s.queue_outgoing(&m, "2026-12-22T00:00:00.000Z").unwrap();
         s.set_state("m", "sending", None).unwrap();
-        assert!(s.save_legs("m", &[(A.into(), json!({"n": 1})), (B.into(), json!({"n": 2}))], 1_000).unwrap());
+        assert!(s.save_legs("m", &[leg(A, 1, false), leg(B, 2, false)], 1_000).unwrap());
     }
 
     #[test]
@@ -255,8 +281,10 @@ mod tests {
         assert_eq!(s.leg_accepted("m", A, "2026-12-22T00:00:01.000Z", Some(&json!({"hub_id": "a"}))).unwrap(), LegTaken::First);
         assert_eq!(s.message("m").unwrap().unwrap().state, "sent");
         // the other one: not yet, then the same request; nobody is told meanwhile
-        assert!(s.unfinished_sends(1_001).unwrap().is_empty() && s.settled_sends(1_001).unwrap().is_empty());
-        assert_eq!(s.unfinished_sends(9_000).unwrap(), ["m"]);
+        assert!(s.unfinished_sends(&up(&[A, B]), 1_001).unwrap().is_empty() && s.settled_sends(1_001).unwrap().is_empty());
+        assert_eq!(s.unfinished_sends(&up(&[A, B]), 9_000).unwrap(), ["m"]);
+        assert!(s.unfinished_sends(&up(&[A]), 9_000).unwrap().is_empty(), "its hub is down");
+        assert_eq!(s.message("m").unwrap().unwrap().delivery.unwrap().waiting.len(), 1, "Message info names the hub it waits for");
         assert_eq!(s.due_legs("m", 9_000).unwrap()[0].request, json!({"n": 2}));
         assert_eq!(s.leg_accepted("m", B, "2026-12-22T00:00:09.000Z", Some(&json!({"hub_id": "b", "accepted_at": "2026-12-22T00:00:09.000Z"}))).unwrap(), LegTaken::Another);
         let info = s.message("m").unwrap().unwrap().delivery.unwrap();
@@ -293,9 +321,33 @@ mod tests {
         s.leg_tried("m", B, 1_000).unwrap();
         assert!(!s.withdraw_legs("m").unwrap());
         s.remove_hub(B).unwrap();
-        assert!(s.unfinished_sends(9_000).unwrap().is_empty());
+        assert!(s.unfinished_sends(&up(&[A, B]), 9_000).unwrap().is_empty());
         assert!(s.withdraw_legs("m").unwrap());
         s.delete_message("m").unwrap();
         assert_eq!(s.leg_accepted("m", B, "t", None).unwrap(), LegTaken::Gone);
+    }
+
+    #[test]
+    fn a_copy_for_a_hub_that_is_down_gets_its_last_words_once_and_can_be_taken_back() {
+        let s = Store::open_in_memory().unwrap();
+        for h in [A, B] {
+            s.add_hub(h, "t").unwrap();
+        }
+        let m = NewOutgoing { id: "m".into(), peer: "p.aaaaaa".into(), body: "x".into(), kind: None, reply_to: None, attachments: vec![] };
+        s.queue_outgoing(&m, "2026-12-22T00:00:00.000Z").unwrap();
+        s.set_state("m", "sending", None).unwrap();
+        s.save_legs("m", &[leg(A, 1, false), leg(B, 2, true)], 1_000).unwrap();
+        assert!(s.due_legs("m", 1_000).unwrap()[1].owed);
+        s.leg_ready("m", B, &json!({"n": 3})).unwrap();
+        let l = s.due_legs("m", 1_000).unwrap().remove(1);
+        assert_eq!((l.owed, l.request), (false, json!({"n": 3})));
+        s.leg_tried("m", B, 1_000).unwrap();
+        s.leg_ready("m", B, &json!({"n": 4})).unwrap();
+        assert_eq!(s.due_legs("m", 99_000).unwrap()[1].request, json!({"n": 3}), "a retry repeats it");
+
+        s.leg_tried("m", A, 1_000).unwrap();
+        s.leg_accepted("m", A, "2026-12-22T00:00:01.000Z", None).unwrap();
+        s.with(|c| c.execute("UPDATE send_legs SET tries=0", [])).unwrap();
+        assert!(s.withdraw_legs("m").unwrap(), "a hub that was never asked holds nothing up");
     }
 }

@@ -166,6 +166,17 @@ test("core-populated empty legacy accepted and received rows preserve timestamp 
   assert.equal(seci.incompleteText, ROUTES_INCOMPLETE + " (older message history)");
 });
 
+test("a hub that still gets a copy is named apart from the hubs that have the message", () => {
+  const m = msg({
+    outgoing: true,
+    state: "sent",
+    delivery: { routes: [route({ key: HA, name: "Alpha" })], complete: false, legacy: true, partial_unsend: false, waiting: ["Beta"] },
+  });
+  const d = resolveMessageDelivery(m, []);
+  assert.deepEqual([d.routes.map((r) => r.name), d.waiting], [["Alpha"], ["Beta"]]);
+  assert.deepEqual(resolveMessageDelivery(msg({ outgoing: true, state: "sent" }), []).waiting, []);
+});
+
 test("core projection preserves its selected alias and refuses unverified HubStatus name override", () => {
   // Even when a connected local HubStatus claims HA with a different name
   // ("Connected Rogue") or claims HC ("Local Secret"), the UI must preserve

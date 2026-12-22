@@ -518,6 +518,8 @@ END;
        tries     INTEGER NOT NULL DEFAULT 0,
        next_at   INTEGER NOT NULL DEFAULT 0,
        PRIMARY KEY(contact,thread,hub));",
+    // 49: a copy written down for a hub that was down (store_legs.rs).
+    "ALTER TABLE send_legs ADD COLUMN owed INTEGER NOT NULL DEFAULT 0;",
 ];
 
 #[path = "store_legs.rs"]
