@@ -210,7 +210,7 @@ async function run() {
       check("thread header at " + w + " px: the kind chip shows, and the row is as high as its line plus its padding (nothing wrapped)", out.kind === "in" && !!out.box && !out.box.wrapped && Math.abs(out.box.h - out.box.line - out.box.pad) <= 0.5, out);
     }
     if (want === "kindoff") check("thread header at " + w + " px: the kind chip has given way and the thread chip shows (the thread's name before the kind)", out.width === w && !!t && t.state === "in" && out.kind === "off" && out.tstat !== "in", out);
-    if (want === "gone") check("thread header at " + w + " px: the name and the thread chip's floor don't fit: the thread chip has left whole after the kind chip, the name whole or alone with its ellipsis", out.width === w && !!t && t.state === "out" && out.kind === "off" && out.nameFirst, out);
+    if (want === "gone") check("thread header at " + w + " px: the name and the thread chip's floor don't fit: the thread chip has left whole after the kind chip, the name whole or alone with its ellipsis", out.width === w && !!t && (t.state === "out" || t.state === "hidden") && out.kind === "off" && out.nameFirst, out);
     check(what + " header at " + w + " px with the info panel open: the name comes first (whole, or alone in its row and ending in an ellipsis)", out.width === w && out.nameFirst, out);
     check(what + " header at " + w + " px: no chip, slug or dot is partly inside its row, and no dot ends the status line", out.width === w && out.whole, out);
     return out;
@@ -249,6 +249,105 @@ async function run() {
     }
     const out = { width: window.innerWidth, focused: !!chip && document.activeElement === chip, focusVisible: !!chip?.matches(":focus-visible"), ring, cuts };
     check("thread header at " + w + " px: the thread chip with keyboard focus (:focus-visible, forced over CDP) shows its focus ring whole", out.width === w && out.focused && ring > 0 && cuts.length === 0, out);
+    return out;
+  };
+  // every focusable element of a header, focused in turn as Tab would (focus() scrolls it into view as Tab does): none
+  // may be out of sight, and no row may scroll for it (a part that gave way can't take focus; the lead's follow-up to
+  // round 4, 2026-12-19)
+  const headTab = async (what: "thread", w: number) => {
+    if (platform === "android") return { skipped: "android" };
+    await openThread(); await settle();
+    const h = document.querySelector<HTMLElement>("section.conv .conv-head");
+    const n1 = h?.querySelector<HTMLElement>(".who .n1"), name = n1?.querySelector<HTMLElement>(":scope > .name");
+    const at = (el: Element | null | undefined) => { const b = el?.getBoundingClientRect(); return b ? { l: +b.left.toFixed(1), t: +b.top.toFixed(1), w: +b.width.toFixed(1) } : null; };
+    const before = at(name);
+    const sight = (el: HTMLElement) => {
+      if (getComputedStyle(el).visibility === "hidden") return false;
+      const b = el.getBoundingClientRect();
+      if (b.width === 0 || b.height === 0) return false;
+      for (let a = el.parentElement; a && a.tagName !== "SECTION"; a = a.parentElement) {
+        const st = getComputedStyle(a);
+        if (st.overflowX === "visible" && st.overflowY === "visible") continue;
+        const r = a.getBoundingClientRect();
+        if (b.left < r.left - 0.5 || b.right > r.right + 0.5 || b.top < r.top - 0.5 || b.bottom > r.bottom + 0.5) return false;
+      }
+      return true;
+    };
+    const all = [...(h?.querySelectorAll<HTMLElement>("button, a[href], input, select, textarea, [tabindex]") ?? [])].filter((el) => el.tabIndex >= 0 && !(el as HTMLButtonElement).disabled);
+    // in sight where it is before the focus moves there, and where it is once the focus is on it
+    const walk = all.map((el) => {
+      const was = sight(el);
+      el.focus();
+      const took = document.activeElement === el;
+      return { el: (el.getAttribute("class") ?? el.tagName) + " " + (el.getAttribute("aria-label") ?? ""), took, was, sight: took ? sight(el) : null };
+    });
+    await settle();
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    const out = { width: window.innerWidth, walk, scroll: n1 ? { top: n1.scrollTop, left: n1.scrollLeft } : null, before, after: at(name), row: rowNow().row };
+    check(what + " header at " + w + " px: moving the focus through the header never lands on an element out of sight", out.width === w && walk.length > 0 && walk.every((x) => !x.took || (x.was && x.sight)), out);
+    const same = !!before && !!out.after && Math.abs(before.l - out.after.l) <= 0.5 && Math.abs(before.t - out.after.t) <= 0.5;
+    check(what + " header at " + w + " px: after the focus went through the header its name row hasn't scrolled and the name is where it was", out.width === w && !!out.scroll && out.scroll.top === 0 && out.scroll.left === 0 && same, out);
+    return out;
+  };
+  // The thread chip's and the kind chip's measure against the browser's own wrap, in tenths of a pixel (the lead's
+  // round 2 of the focus follow-up, 2026-12-19): the hook reads widths, the browser wraps on exact ones, so at no row
+  // width may the thread chip sit on the hidden line without being off (it would take the focus out of sight), and
+  // the kind chip may never show while the thread chip is out of sight. Proof only: an injected style fixes the name
+  // column's width (`.who`) around each transition and moves the name's width by 0.1 to 0.9 px (every rounding phase)
+  const headBand = async () => {
+    if (platform === "android") return { skipped: "android" };
+    await openThread(); await settle();
+    const st = document.createElement("style"); document.head.appendChild(st);
+    const n1 = document.querySelector<HTMLElement>("section.conv .conv-head .who .n1")!;
+    const q = (sel: string) => n1.querySelector<HTMLElement>(sel);
+    const vis = (el: HTMLElement | null) => !!el && getComputedStyle(el).visibility !== "hidden";
+    const two = async () => { await frame(); await frame(); await sleep(25); };
+    const set = async (pad: number, w: number | null) => {
+      st.textContent = `.conv-head .n1 > .name { padding-right: ${pad}px !important; }` + (w === null ? "" : ` .conv-head .who { flex: none !important; width: ${w}px !important; }`);
+      await two();
+    };
+    const bad: unknown[] = []; const phases: unknown[] = []; let samples = 0, kindBad = 0, focusBad = 0;
+    try {
+      for (let ph = 0; ph < 10; ph++) {
+        const pad = ph / 10;
+        await set(pad, 900);
+        const gap = parseFloat(getComputedStyle(n1).columnGap) || 0;
+        const name = q(":scope > .name")!.getBoundingClientRect().width, kind = q(":scope > .chip")!.getBoundingClientRect().width;
+        const t = q(":scope > .tname")!, basis = getComputedStyle(t).flexBasis;
+        const floor = Math.min(parseFloat(basis) || 90, t.getBoundingClientRect().width);
+        const t1 = name + gap + floor, t2 = t1 + gap + kind;
+        phases.push({ pad, name: +name.toFixed(3), kind: +kind.toFixed(3), basis, floor: +floor.toFixed(3), t1: +t1.toFixed(3), t2: +t2.toFixed(3) });
+        for (const at of [t1, t2]) for (let d = -2; d <= 2.001; d += 0.2) {
+          const w = +(at + d).toFixed(2);
+          await set(pad, w); samples++;
+          const nm = q(":scope > .name")!.getBoundingClientRect(), rb = n1.getBoundingClientRect();
+          const tc = q(":scope > .tname"), kc = q(":scope > .chip");
+          const line1 = (el: HTMLElement) => { const b = el.getBoundingClientRect(); return b.top < nm.top + 10 && b.bottom <= rb.bottom + 0.5; };
+          const tIn = vis(tc) && line1(tc!), kIn = vis(kc) && line1(kc!);
+          // every focusable part of the row: shown (not off) means in sight
+          const hidden = [...n1.querySelectorAll<HTMLElement>("button, a[href], [tabindex]")].filter((el) => el.tabIndex >= 0 && vis(el) && !line1(el));
+          const kindWrong = vis(kc) && !tIn;
+          if (hidden.length) focusBad++;
+          if (kindWrong) kindBad++;
+          if ((hidden.length || kindWrong) && bad.length < 24) bad.push({ pad, w, d: +d.toFixed(1), tIn, kIn, tOff: !vis(tc), kOff: !vis(kc), hidden: hidden.map((e) => e.className) });
+        }
+      }
+    } finally { st.remove(); await two(); }
+    const out = { samples, focusBad, kindBad, bad, phases };
+    check("thread header, every name width phase (0.1 px) and row width (0.2 px) around both transitions: no part of the name row that can take the focus is out of sight", samples >= 400 && focusBad === 0, out);
+    check("thread header, the same sweep: the kind chip never shows while the thread chip is out of sight", samples >= 400 && kindBad === 0, out);
+    return out;
+  };
+  // the name row clips: a row with a hidden line (the chat header at 990 px, its kind chip wrapped) can't be scrolled
+  const headClip = async (w: number) => {
+    if (platform === "android") return { skipped: "android" };
+    await openChat(MAYA_DM); await settle();
+    const n1 = document.querySelector<HTMLElement>("section.conv .conv-head .who .n1")!, name = n1.querySelector<HTMLElement>(":scope > .name")!;
+    const wrapped = !!rowNow().box?.wrapped, before = name.getBoundingClientRect().top;
+    n1.scrollTop = 30; n1.scrollLeft = 30; await frame();
+    const out = { width: window.innerWidth, wrapped, top: n1.scrollTop, left: n1.scrollLeft, before, after: name.getBoundingClientRect().top, overflow: getComputedStyle(n1).overflowY };
+    n1.scrollTop = 0; n1.scrollLeft = 0;
+    check("chat header at " + w + " px, its name row with a hidden line: setting its scroll has no effect and the name stays where it was", out.width === w && wrapped && out.top === 0 && out.left === 0 && Math.abs(out.after - out.before) <= 0.5, out);
     return out;
   };
   const headerFits = async (slug: string, what: string) => {
@@ -1164,6 +1263,9 @@ async function run() {
     "head-row-thread-gone": async () => headRow("thread", W_THREAD_GONE, "gone"),
     "head-row-thread-focus": async () => threadFocus(W_THREAD_FITS),
     "head-row-thread-focus-check": async () => threadFocusCheck(W_THREAD_FITS),
+    "head-row-thread-tab": async () => headTab("thread", W_THREAD_GONE),
+    "head-row-thread-band": async () => headBand(),
+    "head-row-clip": async () => headClip(990),
     "header-pending": async () => {
       // K65: a feed that isn't created yet has Copy mention and info only (nothing to fetch or to remove); on Android its
       // ⋮ menu has Feed info and Copy mention
