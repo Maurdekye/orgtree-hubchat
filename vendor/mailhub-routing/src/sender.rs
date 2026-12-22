@@ -287,9 +287,10 @@ impl Book {
         self.push.remove(hub);
     }
 
-    /// The browsers an owed copy alerts, worked out when its hub is back and just before that
-    /// hub is **first** asked to take it (never on a retry). `others`: the message's other
-    /// hubs. `None`: not known; keep what the leg has.
+    /// The browsers a copy alerts, worked out just before each time its hub is asked to take
+    /// it: selectors last only minutes, and the hub reads them only when it takes the message.
+    /// `others`: the hubs that were in the plan before this one, so each browser has one hub.
+    /// `None`: not known; keep what the leg has.
     pub fn late_push(&self, hub: &str, others: &[&str], from_owner: &str, to_owner: &str, day: u64, now_ms: u64) -> Option<Selectors> {
         let mine = |owner: &str| {
             let here = self.push.get(hub)?.get(owner, day, now_ms)?;
@@ -412,16 +413,35 @@ impl Book {
                 continue;
             }
             let s = self.safety(w, Some(there), from_owner, day, now_ms);
-            let twice = risk.iter().any(|r| r.single_only || r.unsafe_to && s.unsafe_to || r.unsafe_from && s.unsafe_from);
-            if twice || size > w.limit.unwrap_or(OLD_LIMIT) {
+            if risk.iter().any(|r| twice(r, &s)) || size > w.limit.unwrap_or(OLD_LIMIT) {
                 complete = false;
                 continue;
             }
             risk.push(s);
             legs.push((Target { hub: w.hub.into(), endpoint: w.endpoint.into() }, there.live.len() + there.old.len(), !w.usable));
         }
-        if let ([(only, ..)], true) = (legs.as_slice(), plan.mode != Mode::Store) {
-            return Choice::One { hub: only.hub.clone(), endpoint: only.endpoint.clone(), complete };
+        if let ([(only, reaches, _)], true) = (legs.as_slice(), plan.mode != Mode::Store) {
+            // Another hub could take over: everyone shows it once, and names a device this one reaches.
+            let other = |w: &Way<'_>| {
+                w.hub != only.hub
+                    && w.to_owner == Some(to)
+                    && size <= w.limit.unwrap_or(OLD_LIMIT)
+                    && self.there(w, to, day, now_ms).is_some_and(|t| {
+                        t.live.iter().chain(&t.old).any(|d| covered.contains(d.as_str()))
+                            && risk.iter().all(|r| !twice(r, &self.safety(w, Some(&t), from_owner, day, now_ms)))
+                    })
+            };
+            let (push, known) = self.alerts(&[only], 1, from_owner, to, day, now_ms);
+            let open = (known && plan.mode == Mode::Cover && ways.iter().any(other)).then(|| Leg {
+                hub: only.hub.clone(),
+                endpoint: only.endpoint.clone(),
+                from_owner: from_owner.into(),
+                to_owner: to.into(),
+                reaches: *reaches,
+                push: push.into_iter().next().unwrap_or_default(),
+                owed: false,
+            });
+            return Choice::One { hub: only.hub.clone(), endpoint: only.endpoint.clone(), complete, open };
         }
         if legs.len() < 2 {
             return Choice::Usual;
@@ -447,6 +467,55 @@ impl Book {
         Choice::Several { complete, legs: legs.into_iter().zip(push).map(leg).collect() }
     }
 
+    /// The hubs to add to a message whose hubs, `tried`, gave no clear answer: the smallest set
+    /// of the others that reaches the recipient. `ways` as for [`Self::choose`], the tried ones
+    /// too. Empty: none can, or somebody could see the message twice; it waits.
+    ///
+    /// Add them only while the message isn't settled, in one step with that check, and store
+    /// them before sending. The tried hubs keep their copies, and the browsers they were given.
+    #[allow(clippy::too_many_arguments)]
+    pub fn stand_in(
+        &self,
+        ways: &[Way<'_>],
+        size: u64,
+        tried: &[&str],
+        priority: Option<&str>,
+        from_owner: &str,
+        to_owner: &str,
+        day: u64,
+        now_ms: u64,
+    ) -> Vec<Leg> {
+        let left: Vec<Way<'_>> = ways.iter().filter(|w| !tried.contains(&w.hub) && w.to_owner == Some(to_owner)).copied().collect();
+        let mut legs = match self.choose(&left, size, priority, from_owner, day, now_ms) {
+            Choice::Usual => return Vec::new(),
+            Choice::One { hub, endpoint, open, .. } => vec![open.unwrap_or_else(|| Leg {
+                reaches: 0,
+                hub,
+                endpoint,
+                from_owner: from_owner.into(),
+                to_owner: to_owner.into(),
+                push: Selectors::default(),
+                owed: false,
+            })],
+            Choice::Several { legs, .. } => legs,
+        };
+        let risk = |hub: &str| {
+            let w = ways.iter().find(|w| w.hub == hub && w.to_owner == Some(to_owner))?;
+            Some(self.safety(w, self.there(w, to_owner, day, now_ms).as_ref(), from_owner, day, now_ms))
+        };
+        let safe = |t: &str, l: &Leg| risk(t).zip(risk(&l.hub)).is_some_and(|(t, l)| !twice(&t, &l));
+        if !tried.iter().all(|t| legs.iter().all(|l| safe(t, l))) {
+            return Vec::new();
+        }
+        for i in 0..legs.len() {
+            let before: Vec<&str> = tried.iter().copied().chain(legs[..i].iter().map(|l| l.hub.as_str())).collect();
+            // not known who alerts whom: rather no alert than two
+            let push = self.late_push(&legs[i].hub, &before, from_owner, to_owner, day, now_ms).unwrap_or_default();
+            legs[i].push = push;
+        }
+        legs
+    }
+
     fn there(&self, w: &Way<'_>, owner: &str, day: u64, now_ms: u64) -> Option<There> {
         self.seen.get(w.hub)?.there(owner, w.usable, day, now_ms)
     }
@@ -460,8 +529,14 @@ impl Book {
     }
 }
 
+/// Copies through both hubs could show the message twice to somebody.
+fn twice(a: &Safety, b: &Safety) -> bool {
+    a.single_only || b.single_only || a.unsafe_to && b.unsafe_to || a.unsafe_from && b.unsafe_from
+}
+
 /// One hub this message may take: allowed to carry it, and (for a thread or a
 /// forward) actually holding what it refers to.
+#[derive(Clone, Copy)]
 pub struct Way<'a> {
     /// The hub's verified id; the address on a hub without one.
     pub hub: &'a str,
@@ -488,11 +563,19 @@ pub enum Choice {
     /// Send through this hub alone, as an ordinary message. `complete: false`: some device
     /// is out of its reach, because the message can't safely go to several or is too big for
     /// the hub that device is on.
-    One { hub: String, endpoint: String, complete: bool },
+    ///
+    /// `open`: send this copy instead, with [`OPEN_LEGS`] as its number of legs, when the
+    /// message shouldn't wait for this hub if it gives no clear answer ([`Book::stand_in`]).
+    /// Settle it like any other once the hub has it.
+    One { hub: String, endpoint: String, complete: bool, open: Option<Leg> },
     /// Send a copy through each, in rank order. Store all of them before sending any.
     /// `complete` as above.
     Several { legs: Vec<Leg>, complete: bool },
 }
+
+/// The number of legs a message through one hub gives, so that its plan stays open: that hub
+/// and room for another. Hubs added later give the number so far, at least this many.
+pub const OPEN_LEGS: usize = 2;
 
 /// One hub's part of a message that goes to several.
 #[derive(Clone)]
@@ -504,7 +587,7 @@ pub struct Leg {
     /// How many of the recipient's devices this hub reaches. Upload large files to the hub
     /// that reaches the most first.
     pub reaches: usize,
-    /// The browsers this hub alerts. Store with the leg; a retry never changes it.
+    /// The browsers this hub alerts. Worked out again at each attempt ([`Book::late_push`]).
     pub push: Selectors,
     /// The hub is down: send this copy when it is back. The message is sent without it.
     pub owed: bool,
@@ -512,7 +595,7 @@ pub struct Leg {
 
 impl Leg {
     /// The `copy` member for this hub. `digest` is [`crate::wire::Content::digest`], once
-    /// for the message; `conversation` as there; `legs` all hubs chosen, also on a retry.
+    /// for the message; `conversation` as there; `legs` all hubs so far, the same number on a retry.
     pub fn copy(&self, conversation: &str, digest: &str, generation: NonZeroU64, legs: usize) -> Value {
         json!({
             "v": 1,

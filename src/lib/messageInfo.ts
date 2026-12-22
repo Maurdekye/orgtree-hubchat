@@ -284,7 +284,8 @@ export function deliverySectionState(
   }
   // An ordinary message has no signed hub list to be missing entries from:
   // the hubs that brought it are the whole story, so no warning.
-  if (!delivery.complete && !delivery.legacy) {
+  // Nor for one hub alone: most messages take one, and its sender may just not have closed the list yet.
+  if (!delivery.complete && !delivery.legacy && delivery.routes.length > 1) {
     return { emptyText: null, incompleteText: ROUTES_INCOMPLETE };
   }
   return { emptyText: null, incompleteText: null };

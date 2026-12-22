@@ -109,10 +109,38 @@ impl Store {
         })
     }
 
-    /// The hub of an owed leg is back: from here on this is its request.
-    pub(crate) fn leg_ready(&self, id: &str, hub: &str, request: &serde_json::Value) -> Result<()> {
+    /// The request of its first leg: what every hub gets, but for its own parts.
+    pub(crate) fn first_leg(&self, id: &str) -> Result<Option<serde_json::Value>> {
         self.with(|c| {
-            c.execute("UPDATE send_legs SET owed=0,request=? WHERE id=? AND hub=? AND tries=0", params![request.to_string(), id, hub]).map(|_| ())
+            let raw: Option<String> = c.query_row("SELECT request FROM send_legs WHERE id=? ORDER BY rank LIMIT 1", [id], |r| r.get(0)).optional()?;
+            Ok(raw.and_then(|r| serde_json::from_str(&r).ok()))
+        })
+    }
+
+    /// More hubs for a message whose hubs gave no clear answer. False: one has it by now, or it
+    /// is no longer being sent; then the list of its hubs may be final, and none is added.
+    pub(crate) fn add_legs(&self, id: &str, legs: &[SendLeg], now: u64) -> Result<bool> {
+        self.with(|c| {
+            let tx = c.transaction()?;
+            let open: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM messages WHERE id=?1 AND outgoing=1 AND state IN ('queued','sending'))
+                    AND EXISTS(SELECT 1 FROM send_legs WHERE id=?1 AND state='open')
+                    AND NOT EXISTS(SELECT 1 FROM send_legs WHERE id=?1 AND state='accepted')",
+                [id],
+                |r| r.get(0),
+            )?;
+            if !open {
+                return Ok(false);
+            }
+            for l in legs {
+                tx.execute(
+                    "INSERT INTO send_legs(id,hub,rank,request,made_ms,owed)
+                     SELECT ?1,?2,MAX(rank)+1,?3,?4,?5 FROM send_legs WHERE id=?1",
+                    params![id, l.hub, l.request.to_string(), now, l.owed],
+                )?;
+            }
+            tx.commit()?;
+            Ok(true)
         })
     }
 
@@ -366,7 +394,7 @@ mod tests {
     }
 
     #[test]
-    fn a_copy_for_a_hub_that_is_down_gets_its_last_words_once_and_can_be_taken_back() {
+    fn a_copy_for_a_hub_that_is_down_can_be_taken_back() {
         let s = Store::open_in_memory().unwrap();
         for h in [A, B] {
             s.add_hub(h, "t").unwrap();
@@ -376,16 +404,33 @@ mod tests {
         s.set_state("m", "sending", None).unwrap();
         s.save_legs("m", &[leg(A, 1, false), leg(B, 2, true)], 1_000).unwrap();
         assert!(s.due_legs("m", 1_000).unwrap()[1].owed);
-        s.leg_ready("m", B, &json!({"n": 3})).unwrap();
-        let l = s.due_legs("m", 1_000).unwrap().remove(1);
-        assert_eq!((l.owed, l.request), (false, json!({"n": 3})));
-        s.leg_tried("m", B, 1_000).unwrap();
-        s.leg_ready("m", B, &json!({"n": 4})).unwrap();
-        assert_eq!(s.due_legs("m", 99_000).unwrap()[1].request, json!({"n": 3}), "a retry repeats it");
-
         s.leg_tried("m", A, 1_000).unwrap();
         s.leg_accepted("m", A, "2026-12-22T00:00:01.000Z", None).unwrap();
         s.with(|c| c.execute("UPDATE send_legs SET tries=0", [])).unwrap();
         assert!(s.withdraw_legs("m").unwrap(), "a hub that was never asked holds nothing up");
+    }
+
+    #[test]
+    fn a_hub_is_added_only_until_one_has_the_message() {
+        let s = Store::open_in_memory().unwrap();
+        for h in [A, B, "http://c"] {
+            s.add_hub(h, "t").unwrap();
+        }
+        let m = NewOutgoing { id: "m".into(), peer: "p.aaaaaa".into(), body: "x".into(), kind: None, reply_to: None, attachments: vec![] };
+        s.queue_outgoing(&m, "2026-12-22T00:00:00.000Z").unwrap();
+        assert!(!s.add_legs("m", &[leg(B, 2, false)], 1_000).unwrap(), "never planned");
+        s.set_state("m", "sending", None).unwrap();
+        s.save_legs("m", &[leg(A, 1, false)], 1_000).unwrap();
+        s.leg_tried("m", A, 1_000).unwrap();
+        assert!(s.add_legs("m", &[leg(B, 2, false)], 2_000).unwrap());
+        assert_eq!((s.leg_hubs("m").unwrap(), s.first_leg("m").unwrap()), (vec![A.to_owned(), B.to_owned()], Some(json!({"n": 1}))));
+        // both hold the end back until each has answered
+        s.leg_tried("m", B, 2_000).unwrap();
+        s.leg_accepted("m", B, "2026-12-22T00:00:02.000Z", Some(&json!({"hub_id": "b"}))).unwrap();
+        assert!(!s.add_legs("m", &[leg("http://c", 3, false)], 3_000).unwrap(), "one has it");
+        assert!(s.settled_sends(3_000).unwrap().is_empty());
+        s.leg_accepted("m", A, "2026-12-22T00:00:03.000Z", Some(&json!({"hub_id": "a"}))).unwrap();
+        assert_eq!(s.settled_sends(3_000).unwrap()[0].facts.len(), 2);
+        assert!(!s.add_legs("m", &[leg("http://c", 3, false)], 3_000).unwrap(), "final");
     }
 }

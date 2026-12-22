@@ -177,6 +177,12 @@ impl Engine {
         self.cancelling.lock().unwrap().contains(id)
     }
 
+    fn holds_every_copy(&self, m: &Message) -> Result<bool> {
+        let Some(d) = &m.delivery else { return Ok(false) };
+        let ours = self.store.message_hubs(&m.id)?.len();
+        Ok(d.complete && !d.routes.is_empty() && d.routes.iter().all(|r| r.direct && !r.historical) && ours == d.routes.len())
+    }
+
     /// Build the `UnsentDraft` for `m`, preserving its staged attachment copies
     /// (or falling back to readable `source` / `local_path`) BEFORE `m` is
     /// deleted from SQLite.
@@ -266,7 +272,8 @@ impl Engine {
                 }
                 // A sent echo may only reveal some of the accepted holders.
                 // The legacy loop cannot prove complete unsend for a routed ID.
-                if self.store.routed(id)? {
+                // One whose list of hubs is final, all of them ours, can: each is asked below.
+                if self.store.routed(id)? && !self.holds_every_copy(&m)? {
                     return Err(Error::Refused("Cannot unsend until all delivery hubs are confirmed".into()));
                 }
                 if m.state == "read" || m.read_at.is_some() {

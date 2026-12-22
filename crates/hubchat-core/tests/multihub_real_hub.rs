@@ -353,6 +353,7 @@ async fn a_priority_hub_goes_first_and_others_help_or_stand_in() {
 
     // it is down, the other one reaches everyone: that one alone, at once, and only once
     a.stop();
+    until("the app sees it", || connected(&me) == 1).await;
     let t0 = Instant::now();
     send("down").await;
     assert!(t0.elapsed() < Duration::from_secs(10), "waited for the hub that is down");
@@ -789,6 +790,157 @@ async fn a_file_goes_on_where_it_broke_off_and_a_hub_too_small_for_it_is_left_ou
     until("the tablet's text", || got(&tablet, "text").is_some()).await;
     assert!(!got(&me, "text").unwrap().delivery.unwrap().short);
     for p in [&me, &desk, &phone, &tablet] {
+        p.engine.shutdown();
+    }
+}
+
+/// A way to `hub` that goes silent when a message is sent: `Lost` lets the message through and
+/// keeps the answer back, `Never` keeps the message itself back.
+#[derive(Clone, Copy, PartialEq)]
+enum Quiet {
+    No,
+    Lost,
+    Never,
+}
+struct Silent {
+    addr: String,
+    how: Arc<Mutex<Quiet>>,
+}
+impl Silent {
+    async fn to(hub: &RealHub) -> Silent {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let s = Silent { addr: l.local_addr().unwrap().to_string(), how: Arc::new(Mutex::new(Quiet::No)) };
+        let (there, how) = (hub.addr.clone(), s.how.clone());
+        tokio::spawn(async move {
+            while let Ok((c, _)) = l.accept().await {
+                let Ok(h) = tokio::net::TcpStream::connect(&there).await else { continue };
+                let (mut cr, mut cw) = c.into_split();
+                let (mut hr, mut hw) = h.into_split();
+                let how = how.clone();
+                // set once a message went by on this connection
+                let mute = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let (held, now) = (mute.clone(), how.clone());
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 64 * 1024];
+                    while let Ok(n @ 1..) = hr.read(&mut buf).await {
+                        if held.load(std::sync::atomic::Ordering::SeqCst) && *now.lock().unwrap() != Quiet::No {
+                            continue;
+                        }
+                        if cw.write_all(&buf[..n]).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 64 * 1024];
+                    while let Ok(n @ 1..) = cr.read(&mut buf).await {
+                        let head = String::from_utf8_lossy(&buf[..n]);
+                        if head.contains("POST /api/send") || head.contains("POST /api/threads/send") {
+                            mute.store(true, std::sync::atomic::Ordering::SeqCst);
+                        }
+                        let q = *how.lock().unwrap();
+                        if q == Quiet::Never && mute.load(std::sync::atomic::Ordering::SeqCst) {
+                            continue;
+                        }
+                        if hw.write_all(&buf[..n]).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        s
+    }
+    fn go(&self, how: Quiet) {
+        *self.how.lock().unwrap() = how;
+    }
+}
+
+/// One hub is enough, and goes silent just as it is handed the message (user 2026-12-20: a hub
+/// that is down doesn't hold a message up).
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a Mail hub built with the multihub feature"]
+async fn a_message_does_not_wait_for_its_only_hub_when_that_goes_silent() {
+    let pg = Pg::start("sil");
+    let mut a = RealHub::start_with(&pg, "sila", ON).await;
+    let b = RealHub::start_with(&pg, "silb", ON).await;
+    let way = Silent::to(&a).await;
+    let id = Identity::generate("writer").unwrap();
+    let (me, laptop) = (device(id.clone(), "writer-pc"), device(id, "writer-laptop"));
+    let pat = device(Identity::generate("friend").unwrap(), "friend-desk");
+    me.engine.add_hub(&way.addr).unwrap();
+    me.engine.add_hub(&b.addr).unwrap();
+    pat.engine.add_hub(&a.addr).unwrap();
+    pat.engine.add_hub(&b.addr).unwrap();
+    laptop.engine.add_hub(&a.addr).unwrap();
+    laptop.engine.add_hub(&b.addr).unwrap();
+    until("everyone", || connected(&me) == 2 && connected(&pat) == 2 && connected(&laptop) == 2).await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let first = format!("http://{}", way.addr);
+    me.engine.set_send_hub(&pat.slug, Some(&first)).unwrap();
+    let got = |p: &Person, id: &str| p.engine.store().message(id).unwrap();
+    let sent = |id: &str| !["queued", "sending"].contains(&got(&me, id).unwrap().state.as_str());
+    let hubs = |id: &str| me.engine.store().message_hubs(id).unwrap().len();
+
+    // it answers: that hub alone, and the message is closed
+    me.engine.send(text(&pat.slug, "plain", "through one")).await.unwrap();
+    until("the first", || got(&pat, "plain").is_some() && sent("plain")).await;
+    until("its list of hubs is final", || got(&pat, "plain").unwrap().delivery.is_some_and(|d| d.complete && d.routes.len() == 1)).await;
+    assert_eq!((hubs("plain"), pat.host.alerts("plain")), (1, 1));
+    // and can be taken back on another device of mine
+    until("my other device has it", || got(&laptop, "plain").and_then(|m| m.delivery).is_some_and(|d| d.complete)).await;
+    laptop.engine.cancel_message("plain").await.unwrap();
+    until("gone everywhere", || got(&pat, "plain").is_none() && got(&me, "plain").is_none()).await;
+
+    for (id, how) in [("never-got-it", Quiet::Never), ("took-it", Quiet::Lost)] {
+        way.go(how);
+        let t0 = Instant::now();
+        me.engine.send(text(&pat.slug, id, id)).await.unwrap();
+        until(id, || got(&pat, id).is_some()).await;
+        until("sent", || sent(id)).await;
+        println!("{id}: sent after {} ms", t0.elapsed().as_millis());
+        assert!(t0.elapsed() < Duration::from_secs(20), "{id}: waited for the silent hub");
+        // the hub speaks again: it has the message too, and nobody notices
+        way.go(Quiet::No);
+        until("both hubs", || hubs(id) == 2).await;
+        until("nothing waits", || got(&me, id).unwrap().delivery.unwrap().waiting.is_empty()).await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(pat.host.alerts(id), 1, "{id}");
+        until("both hubs again", || connected(&me) == 2).await;
+        tokio::time::sleep(Duration::from_secs(4)).await;
+    }
+
+    // in a thread too
+    me.engine.create_thread(&pat.slug, "plan").await.unwrap();
+    until("the thread on both", || me.engine.store().thread_hubs(&pat.slug, "plan").unwrap().len() == 2).await;
+    let key = hubchat_core::chat::key(&pat.slug, Some("plan"));
+    way.go(Quiet::Never);
+    me.engine.send(text(&key, "in-a-thread", "to the plan")).await.unwrap();
+    until("the thread's message", || got(&pat, "in-a-thread").is_some_and(|m| m.peer.ends_with("plan"))).await;
+    way.go(Quiet::No);
+    until("both hubs", || hubs("in-a-thread") == 2).await;
+    until("both hubs again", || connected(&me) == 2).await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(pat.host.alerts("in-a-thread"), 1);
+
+    // the hub ends just as it is handed the message: no ten seconds then
+    a.stop();
+    let t0 = Instant::now();
+    me.engine.send(text(&pat.slug, "it-ended", "at once")).await.unwrap();
+    until("the message", || got(&pat, "it-ended").is_some()).await;
+    println!("it-ended: there after {} ms", t0.elapsed().as_millis());
+    assert!(t0.elapsed() < Duration::from_secs(8));
+    a.restart().await;
+    until("both hubs again", || connected(&me) == 2 && connected(&pat) == 2 && connected(&laptop) == 2).await;
+    until("nothing waits", || got(&me, "it-ended").unwrap().delivery.unwrap().waiting.is_empty()).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(pat.host.alerts("it-ended"), 1);
+
+    // taken back: gone, on every hub
+    me.engine.cancel_message("took-it").await.unwrap();
+    until("gone", || got(&pat, "took-it").is_none() && got(&laptop, "took-it").is_none()).await;
+    for p in [&me, &pat, &laptop] {
         p.engine.shutdown();
     }
 }

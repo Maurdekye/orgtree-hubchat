@@ -252,7 +252,9 @@ test("normal multi-hub complete and incomplete display states format ladder and 
     },
   });
   const dIncomplete = resolveMessageDelivery(mIncomplete, hubs);
-  assert.deepEqual(deliverySectionState(mIncomplete, dIncomplete), {
+  // one hub: most messages take one, so an open list there is no news
+  assert.equal(deliverySectionState(mIncomplete, dIncomplete).incompleteText, null);
+  assert.deepEqual(deliverySectionState(mIncomplete, { ...dIncomplete, routes: [...dIncomplete.routes, ...dIncomplete.routes] }), {
     emptyText: null,
     incompleteText: ROUTES_INCOMPLETE,
   });

@@ -4,7 +4,7 @@
 //! to each of the hubs; text too long to go inline still takes one hub.
 use super::*;
 use crate::store::{LegTaken, Message, SendLeg, SendRef};
-use orgtree_mailhub_routing::sender::{self, Choice, Way};
+use orgtree_mailhub_routing::sender::{self, Choice, Leg, Way};
 use orgtree_mailhub_routing::wire::{file_name, sha256, Content, FileDigest};
 use serde_json::{json, Value};
 use std::num::NonZeroU64;
@@ -30,6 +30,8 @@ const SETTLE_MS: u64 = 30_000;
 /// Files up to this size together go to all the hubs at once. Bigger ones go to one hub first,
 /// so the message is there soonest, and to the others after it.
 const TOGETHER_MAX: u64 = 8 * 1024 * 1024;
+/// How long a hub may take to answer before others are asked to take the message too.
+const SILENT_MS: u64 = 10_000;
 /// How long until files that didn't get through are tried again.
 const FILES_AGAIN_MS: u64 = 15_000;
 
@@ -58,6 +60,21 @@ struct Found {
     thread_ref: Option<String>,
     /// Connected. One that is down can only be owed a copy.
     up: bool,
+}
+
+fn ways<'a>(found: &'a [Found], quoted: &[String], recent: Option<&str>) -> Vec<Way<'a>> {
+    found
+        .iter()
+        .map(|f| Way {
+            hub: &f.id,
+            endpoint: &f.route.0,
+            quoted: quoted.contains(&f.route.0),
+            recent: recent == Some(f.route.0.as_str()),
+            to_owner: f.to_owner.as_deref(),
+            limit: Some(f.route.2),
+            usable: f.up,
+        })
+        .collect()
 }
 
 /// A hub this message could take, the thread's id there, and whether it is connected.
@@ -148,21 +165,73 @@ impl Engine {
     }
 
     fn choose(&self, found: &[Found], size: u64, from: &str, quoted: &[String], recent: Option<&str>, priority: Option<&str>) -> Choice {
-        let ways: Vec<Way<'_>> = found
-            .iter()
-            .map(|f| Way {
-                hub: &f.id,
-                endpoint: &f.route.0,
-                quoted: quoted.contains(&f.route.0),
-                recent: recent == Some(f.route.0.as_str()),
-                to_owner: f.to_owner.as_deref(),
-                limit: Some(f.route.2),
-                usable: f.up,
-            })
-            .collect();
+        let ways = ways(found, quoted, recent);
         let priority = priority.and_then(|p| found.iter().find(|f| f.up && f.route.0 == p)).map(|f| f.id.as_str());
         let (day, now) = (self.route_day(), self.route_now());
         self.book.lock().unwrap().choose(&ways, size, priority, from, day, now)
+    }
+
+    /// The hubs of `m` gave no clear answer: write down the others that can take it. False: none
+    /// can, or one of its hubs has it by now.
+    fn add_stand_in(&self, m: &Message) -> Result<bool> {
+        // a file would have to be uploaded again first
+        if !m.attachments.is_empty() || !matches!(m.state.as_str(), "queued" | "sending") {
+            return Ok(false);
+        }
+        let Some(base) = self.store.first_leg(&m.id)? else { return Ok(false) };
+        let copy = &base["copy"];
+        let (Some(to), Some(conversation), Some(digest)) = (copy["to_owner"].as_str(), copy["conversation"].as_str(), copy["content_digest"].as_str()) else {
+            return Ok(false);
+        };
+        let tried = self.store.leg_hubs(&m.id)?;
+        let (contact, thread) = crate::chat::split(&m.peer);
+        let reach: Vec<String> = self.reaching(&m.peer)?.into_iter().map(|(u, _)| u).collect();
+        let mut list: Vec<Could> = Vec::new();
+        let hubs = self.connected_hubs().into_iter().map(|r| (r, true)).chain(self.hubs_away().into_iter().map(|r| (r, false)));
+        for (route, up) in hubs {
+            let mine = tried.contains(&route.0);
+            if !mine && up && !reach.contains(&route.0) {
+                continue;
+            }
+            let thread_ref = match thread {
+                Some(_) if !mine => match self.store.thread_send_ref(&m.id, &m.peer, &route.0)? {
+                    SendRef::As(on) => Some(on),
+                    _ => continue,
+                },
+                _ => None,
+            };
+            list.push((route, thread_ref, up));
+        }
+        let (found, from) = self.found(contact, list)?;
+        let Some(from) = from.filter(|f| Some(f.as_str()) == copy["from_owner"].as_str()) else { return Ok(false) };
+        let mut silent = Vec::new();
+        for url in &tried {
+            let Some(id) = self.store.trusted_hub_id(url)? else { return Ok(false) };
+            silent.push(id);
+        }
+        let silent: Vec<&str> = silent.iter().map(String::as_str).collect();
+        let quoted = match &m.reply_to {
+            Some(id) => self.store.message_hubs(id)?,
+            None => Vec::new(),
+        };
+        let recent = self.store.last_send_hub(&m.peer)?;
+        let pin = self.store.send_hub(&m.peer)?;
+        let priority = pin.and_then(|p| found.iter().find(|f| f.up && f.route.0 == p)).map(|f| f.id.as_str());
+        let size = base["body"].as_str().map_or(0, str::len) as u64;
+        let (day, now) = (self.route_day(), self.route_now());
+        let legs: Vec<Leg> = self.book.lock().unwrap().stand_in(&ways(&found, &quoted, recent.as_deref()), size, &silent, priority, &from, to, day, now);
+        let so_far = (tried.len() + legs.len()).max(sender::OPEN_LEGS);
+        let mut add = Vec::new();
+        for leg in &legs {
+            let Some(f) = found.iter().find(|f| f.route.0 == leg.endpoint) else { return Ok(false) };
+            let mut request = base.clone();
+            if let Some(on) = &f.thread_ref {
+                request["thread_ref"] = json!(on);
+            }
+            request["copy"] = leg.copy(conversation, digest, NonZeroU64::MIN, so_far);
+            add.push(SendLeg { hub: f.route.0.clone(), request, owed: leg.owed });
+        }
+        Ok(!add.is_empty() && self.store.add_legs(&m.id, &add, unix_ms())?)
     }
 
     /// The hub a chat with a priority hub uses now (user 2026-12-20): that
@@ -200,7 +269,8 @@ impl Engine {
     pub(super) fn begun_route(&self, m: &Message, next: Option<&str>, connected: &[HubRoute]) -> Result<Option<Option<HubRoute>>> {
         let at = |url: &str| connected.iter().find(|(u, _, _)| u == url).cloned();
         if self.store.legs_of(&m.id)?.0 {
-            return Ok(Some(self.store.due_legs(&m.id, unix_ms())?.iter().find_map(|l| at(&l.hub))));
+            // or the hub that could stand in for them (`add_stand_in`)
+            return Ok(Some(self.store.due_legs(&m.id, unix_ms())?.iter().find_map(|l| at(&l.hub)).or_else(|| next.and_then(at))));
         }
         let Some((hub, planned)) = self.store.handed(&m.id)? else { return Ok(None) };
         let stays = planned || next != self.store.send_hub(&m.peer)?.as_deref();
@@ -264,12 +334,17 @@ impl Engine {
         }
         let legs = match choice {
             Choice::Usual => return Ok(Plan::Usual),
-            Choice::One { endpoint, .. } => {
-                return Ok(match found.into_iter().find(|f| f.route.0 == endpoint) {
-                    // on its priority hub although no device we know of is there: `priority_route` says why
-                    Some(f) if f.route.0 != usual.0 && pin.as_deref() != Some(usual.0.as_str()) => Plan::Through(f.route),
-                    _ => Plan::Usual,
-                });
+            Choice::One { endpoint, open, .. } => {
+                // on its priority hub although no device we know of is there: `priority_route` says why
+                let other = endpoint != usual.0 && pin.as_deref() != Some(usual.0.as_str());
+                match open {
+                    // one hub is enough, and another can take over should it go silent
+                    Some(leg) if files.is_empty() && (other || endpoint == usual.0) => vec![leg],
+                    _ if other => {
+                        return Ok(found.into_iter().find(|f| f.route.0 == endpoint).map_or(Plan::Usual, |f| Plan::Through(f.route)));
+                    }
+                    _ => return Ok(Plan::Usual),
+                }
             }
             Choice::Several { legs, .. } => legs,
         };
@@ -315,7 +390,7 @@ impl Engine {
             };
             let Ok(mut request) = serde_json::to_value(&out) else { return Ok(Plan::Usual) };
             request["from"] = json!(self.me.address());
-            request["copy"] = leg.copy(&conversation, &digest, NonZeroU64::MIN, legs.len());
+            request["copy"] = leg.copy(&conversation, &digest, NonZeroU64::MIN, legs.len().max(sender::OPEN_LEGS));
             requests.push(SendLeg { hub: f.route.0.clone(), request, owed: leg.owed });
         }
         Ok(if self.store.save_legs(&m.id, &requests, unix_ms())? { Plan::Several } else { Plan::Usual })
@@ -386,8 +461,38 @@ impl Engine {
             sends.push(self.send_leg(client, m, leg, stops, i == 0));
         }
         let mut taken = false;
+        // whether others may still be asked to stand in, and when
+        let mut may_add = m.attachments.is_empty();
+        let mut asked_at = self.route_now();
         // each answer as it comes: a hub that is slow to fail never keeps a sent message "sending"
-        while let Some(answer) = futures_util::StreamExt::next(&mut sends).await {
+        loop {
+            let left = (asked_at + SILENT_MS).saturating_sub(self.route_now());
+            let next = tokio::select! {
+                biased;
+                next = futures_util::StreamExt::next(&mut sends), if !sends.is_empty() => next,
+                _ = crate::rt::time::sleep(Duration::from_millis(left)), if may_add && !sends.is_empty() => None,
+                else => None,
+            };
+            // silent for too long, or nobody left to answer
+            if may_add && !taken && !self.is_cancelling(&m.id) && !matches!(&next, Some(Ok((_, Answer::Accepted { .. } | Answer::Refused))) | Some(Err(_))) {
+                let before = self.store.leg_hubs(&m.id)?;
+                may_add = self.add_stand_in(m)?;
+                asked_at = self.route_now();
+                if may_add {
+                    let connected = self.connected_hubs();
+                    for leg in self.store.due_legs(&m.id, unix_ms())?.into_iter().filter(|l| !before.contains(&l.hub)) {
+                        if let Some((_, client, _)) = connected.iter().find(|(u, _, _)| *u == leg.hub) {
+                            sends.push(self.send_leg(client.clone(), m, leg, stops, false));
+                        }
+                    }
+                }
+            }
+            let Some(answer) = next else {
+                if sends.is_empty() {
+                    break;
+                }
+                continue;
+            };
             let (hub, answer) = answer?;
             match answer {
                 Answer::Later => {}
@@ -413,7 +518,7 @@ impl Engine {
     fn late_push(&self, id: &str, leg: &SendLeg) -> Result<Option<Value>> {
         let Some(hub) = self.store.trusted_hub_id(&leg.hub)? else { return Ok(None) };
         let mut others = Vec::new();
-        for url in self.store.leg_hubs(id)?.iter().filter(|u| **u != leg.hub) {
+        for url in self.store.leg_hubs(id)?.iter().take_while(|u| **u != leg.hub) {
             others.extend(self.store.trusted_hub_id(url)?);
         }
         let others: Vec<&str> = others.iter().map(String::as_str).collect();
@@ -525,12 +630,9 @@ impl Engine {
     async fn send_leg(&self, client: HubClient, m: &Message, mut leg: SendLeg, stops: &[CancelFlag], show: bool) -> Result<(String, Answer)> {
         let id = m.id.as_str();
         let threaded = crate::chat::thread(&m.peer).is_some();
-        if leg.owed {
-            // which browsers this hub alerts, as things are now that it is back
-            if let Some(push) = self.late_push(id, &leg)? {
-                leg.request["copy"]["push_selectors"] = push;
-            }
-            self.store.leg_ready(id, &leg.hub, &leg.request)?;
+        // which browsers this hub alerts, as things are now: the names it knows them by last only minutes
+        if let Some(push) = self.late_push(id, &leg)? {
+            leg.request["copy"]["push_selectors"] = push;
         }
         if !m.attachments.is_empty() {
             match self.leg_files(&client, m, &leg.hub, stops, show).await? {

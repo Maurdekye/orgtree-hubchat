@@ -339,7 +339,8 @@ pub struct Assignments {
 }
 
 /// For the initial multi-copy plan only. Freeze with the attempt before any
-/// I/O. Never compute a second origin after ambiguous dispatch or acceptance.
+/// I/O. After an ambiguous dispatch, hubs are added only by `Book::stand_in`,
+/// which leaves the first one its browsers.
 /// A singleton uses ordinary push behavior and needs no extension.
 pub fn assign_browser_push(
     plan: &Plan,
