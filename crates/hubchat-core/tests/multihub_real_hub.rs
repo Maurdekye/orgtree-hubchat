@@ -231,7 +231,7 @@ async fn a_message_through_two_hubs_shows_once_and_survives_one_hub_stopping() {
 #[ignore = "needs a Mail hub built with the multihub feature"]
 async fn a_hub_with_the_switch_off_is_used_as_today() {
     let pg = Pg::start("off");
-    let hub = RealHub::start(&pg, "off").await;
+    let hub = RealHub::start_with(&pg, "off", &[("HUB_MULTIHUB", "0")]).await;
     let (p, s) = (person(), Sender::new());
     s.register(&hub).await;
     p.engine.add_hub(&hub.addr).unwrap();
