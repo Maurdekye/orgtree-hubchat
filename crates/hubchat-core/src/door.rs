@@ -418,23 +418,22 @@ mod tests {
         let hub = fake(health("home-pc", &[], None)).await;
         let hub = format!("http://localhost:{hub}");
         let lan: IpAddr = "192.0.2.7".parse().unwrap();
-        let short = Duration::from_millis(500);
-        let d = find_door(&hub, &[lan], &[door], short).await;
+        let d = find_door(&hub, &[lan], &[door], T).await;
         assert_eq!(d, Door::Found { port: door, on: vec![LO] });
         // so the QR names no other address: just the hub, for this PC
-        assert_eq!(qr_hubs(&hub, Some("home-pc.invalid"), &[lan], &d, short).await, vec![hub.clone()]);
+        assert_eq!(qr_hubs(&hub, Some("home-pc.invalid"), &[lan], &d, T).await, vec![hub.clone()]);
         // answered on the LAN and Tailscale: Tailscale first, and the other
         // addresses of the PC and a hostname that doesn't answer are left out
         let ts: IpAddr = "100.64.1.2".parse().unwrap();
         let d = Door::Found { port: 7371, on: vec![LO, lan, ts] };
         let other: IpAddr = "192.0.2.8".parse().unwrap();
         assert_eq!(
-            qr_hubs(&hub, Some("home-pc.invalid"), &[lan, other, ts], &d, short).await,
+            qr_hubs(&hub, Some("home-pc.invalid"), &[lan, other, ts], &d, T).await,
             vec!["http://100.64.1.2:7371".to_string(), "http://192.0.2.7:7371".into(), hub.clone()]
         );
         // without a door the hub's aliases are as before
         assert_eq!(
-            qr_hubs(&hub, Some("home-pc"), &[lan], &Door::Unknown, short).await,
+            qr_hubs(&hub, Some("home-pc"), &[lan], &Door::Unknown, T).await,
             crate::link::hub_aliases(&hub, Some("home-pc"), &[lan], None)
         );
     }
@@ -444,7 +443,6 @@ mod tests {
         // Docker: the door is published at an address the hub can't see
         let outside = fake(health("home-pc", &["door"], None)).await;
         let lan: IpAddr = "192.0.2.7".parse().unwrap();
-        let short = Duration::from_millis(500);
         for (typed, want) in [
             (format!("127.0.0.1:{outside}"), format!("http://127.0.0.1:{outside}")),
             (format!("  http://127.0.0.1:{outside}/ "), format!("http://127.0.0.1:{outside}")),
@@ -452,10 +450,10 @@ mod tests {
             let hub = format!("http://localhost:{}", fake(told("home-pc", 7371, &typed)).await);
             // the door was found on this PC too: it follows
             let d = Door::Found { port: 7371, on: vec![LO, lan] };
-            let got = qr_hubs_with(&hub, None, &[lan], &d, short, true).await;
+            let got = qr_hubs_with(&hub, None, &[lan], &d, T, true).await;
             assert_eq!(got, vec![want.clone(), "http://192.0.2.7:7371".into(), hub.clone()], "{typed}");
             // a tunnel: nothing found here, so the hub's aliases follow
-            let got = qr_hubs_with(&hub, Some("home-pc"), &[lan], &Door::Unknown, short, true).await;
+            let got = qr_hubs_with(&hub, Some("home-pc"), &[lan], &Door::Unknown, T, true).await;
             let mut aliases = crate::link::hub_aliases(&hub, Some("home-pc"), &[lan], None);
             aliases.insert(0, want.clone());
             assert_eq!(got, aliases, "{typed}");
@@ -466,17 +464,16 @@ mod tests {
     async fn an_advertised_door_that_doesnt_answer_as_the_hub_is_skipped() {
         let stranger = fake(health("other-hub", &["door"], None)).await;
         let lan: IpAddr = "192.0.2.7".parse().unwrap();
-        let short = Duration::from_millis(500);
         let d = Door::Found { port: 7371, on: vec![LO, lan] };
         for typed in [format!("127.0.0.1:{stranger}"), "127.0.0.1:1".into(), "home pc".into(), "ftp://x:1".into()] {
             let hub = format!("http://localhost:{}", fake(told("home-pc", 7371, &typed)).await);
-            let got = qr_hubs_with(&hub, None, &[lan], &d, short, true).await;
+            let got = qr_hubs_with(&hub, None, &[lan], &d, T, true).await;
             assert_eq!(got, vec!["http://192.0.2.7:7371".to_string(), hub.clone()], "{typed}");
         }
         // a loopback address is no use to another device, even when it answers
         let me = fake(health("home-pc", &["door"], None)).await;
         let hub = format!("http://localhost:{}", fake(told("home-pc", 7371, &format!("localhost:{me}"))).await);
-        assert_eq!(qr_hubs(&hub, None, &[lan], &d, short).await, vec!["http://192.0.2.7:7371".to_string(), hub.clone()]);
+        assert_eq!(qr_hubs(&hub, None, &[lan], &d, T).await, vec!["http://192.0.2.7:7371".to_string(), hub.clone()]);
     }
 
     #[test]
