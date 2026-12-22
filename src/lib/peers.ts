@@ -1,6 +1,6 @@
 // Who someone is, how to reach them and what state they are in, computed from
 // the directory and the hub statuses the core reports.
-import { heldHubs } from "./threads";
+import { sendLimit } from "./sendLimit";
 import { lockedPresence } from "./lockdown";
 import type { Attachment, Contact, HubStatus, Message, MyStatus, Thread } from "../api";
 import { ago, bytes, ms } from "./format";
@@ -133,25 +133,10 @@ export function dmPresence(c: Contact | undefined, hubs: HubStatus[], t?: Thread
   return presence(c, hubs, t);
 }
 
-/** The per-message limit for a chat: the connected hub that reaches them,
- *  else the smallest limit among connected hubs (else among all hubs).
- *  `held`: for a thread, the hubs that hold it (`Thread.hubs`); a thread's message goes only through one of those,
- *  so only they count, and `via` (the hub the core says the next message takes, `SendRoute.next`) first. A thread
- *  no hub of ours holds has no limit to show (nothing can be sent in it). */
-export function limitFor(c: Contact | undefined, hubs: HubStatus[], held?: readonly string[] | null, via?: string | null): { hub: HubStatus; bytes: number } | null {
-  if (held) {
-    const of = heldHubs(hubs, held, via);
-    if (of.next) return { hub: of.next, bytes: of.next.max_attachment_bytes };
-    hubs = of.hubs;
-  }
-  const v = viaHub(c, hubs);
-  if (v) return { hub: v, bytes: v.max_attachment_bytes };
-  const pool = hubs.filter((h) => h.state === "connected");
-  const list = pool.length ? pool : hubs.filter((h) => h.state !== "disabled");
-  if (!list.length) return null;
-  const h = list.reduce((a, b) => (b.max_attachment_bytes < a.max_attachment_bytes ? b : a));
-  return { hub: h, bytes: h.max_attachment_bytes };
-}
+/** The per-message limit for a chat (lib/sendLimit.ts). `held`: for a thread, the hubs that hold it (`Thread.hubs`);
+ *  `via`: the hub the core says the next message takes. */
+export const limitFor = (c: Contact | undefined, hubs: HubStatus[], held?: readonly string[] | null, via?: string | null) =>
+  sendLimit(hubs, (list) => viaHub(c, list), held, via);
 
 /** When a message happened, for ordering by day and the bubble's time. */
 export const msgTime = (m: Message) => (m.outgoing ? ms(m.created_at) : ms(m.received_at) || ms(m.sent_at) || ms(m.created_at));

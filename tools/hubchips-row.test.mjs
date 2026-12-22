@@ -260,6 +260,7 @@ const realSrcRoots = new Set([
   path.resolve(repoRoot, "src/lib/hubchips.ts"),
   path.resolve(repoRoot, "src/lib/useHubChipsFit.ts"),
   path.resolve(repoRoot, "src/lib/peers.ts"),
+  path.resolve(repoRoot, "src/lib/sendLimit.ts"),
   path.resolve(repoRoot, "src/lib/lastseen.ts"),
   path.resolve(repoRoot, "src/lib/lockdown.ts"),
   path.resolve(repoRoot, "src/lib/kinds.ts"),
