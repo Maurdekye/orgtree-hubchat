@@ -107,3 +107,8 @@
 .lk .probe-card { align-items: center; }
 .lk .probe-card .btn { margin-left: auto; }
 .lk-acts { display: flex; gap: 8px; margin-top: 18px; }
+
+/* Settings › Hubs desktop row: keep side-by-side layout and icon alignment while inheriting shared hub-row wrapping */
+.set-row.hub-row { gap: 12px 14px; }
+.set-row.hub-row .hub-main { align-items: center; }
+.set-row.hub-row .hub-main > .ic { width: 22px; height: 22px; }

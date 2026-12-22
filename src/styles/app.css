@@ -9,7 +9,22 @@
 .banner .btn + .icon-btn { margin-left: 2px; }
 .hubst.refused { color: var(--bad); }
 .hubst.refused .dot { background: var(--bad); }
+.hubst .dot { flex: none; }
 .hubpill .ic { margin-left: -2px; }
+
+/* Settings › Hubs responsive rows: keep hub identity/URL/status readable when actions are present */
+.hub-row { flex-wrap: wrap; align-items: center; }
+.hub-main { display: flex; align-items: flex-start; gap: 14px; flex: 1 1 260px; min-width: 0; }
+.hub-main > .ic { flex: none; color: var(--dim); }
+.hub-row .t1 { overflow-wrap: anywhere; font-weight: 600; }
+.hub-row .hub-url { overflow-wrap: anywhere; }
+.hub-row .hub-details-sub { margin-top: 3px; }
+.hub-row .hubst { margin-top: 0; align-items: flex-start; }
+.hub-row .hubst .dot { margin-top: calc((1.4em - 8px) / 2); }
+.hub-row .hubst.offline .dot { margin-top: calc((1.4em - 6px) / 2); }
+.hub-row .hub-meta { font-size: 12px; overflow-wrap: anywhere; }
+.hub-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; justify-content: flex-end; flex: 0 1 auto; margin-left: auto; max-width: 100%; }
+.hub-actions > * { flex: none; }
 
 /* QR codes (address) */
 .qrbox { display: inline-block; background: #fff; padding: 10px; border-radius: 12px; line-height: 0; flex: none; }

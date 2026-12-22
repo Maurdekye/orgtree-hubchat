@@ -88,3 +88,27 @@
 .lk .probe-card .btn { margin-left: auto; }
 .lk-acts { display: flex; flex-direction: column; gap: 10px; margin: 8px 20px 0; }
 .lk-acts .btn { width: 100%; justify-content: center; }
+
+/* Settings › Hubs responsive cards: give details room across the card and stack actions beneath on narrow screens */
+.hub-card { container-type: inline-size; }
+.li.hub-row { gap: 14px 16px; }
+.li.hub-row .hub-main { gap: 14px; align-items: flex-start; }
+.li.hub-row .hub-main > .ic { width: 24px; height: 24px; margin-top: 1px; }
+.li.hub-row .t1 { font-size: 1rem; line-height: 1.35; }
+.li.hub-row .t2 { font-size: 0.84375rem; line-height: 1.4; }
+.li.hub-row .hub-url { font-size: 0.8125rem; line-height: 1.35; }
+.li.hub-row .hubst { font-size: 0.8125rem; line-height: 1.4; }
+.li.hub-row .hub-meta { font-size: 0.75rem; line-height: 1.4; }
+.li.hub-row .hub-actions { gap: 8px; }
+.li.hub-row .hub-actions .icon-btn { width: 44px; height: 44px; border-radius: 22px; }
+.card .li.hub-row .hub-actions .btn { min-height: 44px; height: auto; padding: 8px 14px; font-size: 0.875rem; line-height: 1.25; white-space: normal; text-align: center; }
+.li.hub-row .hub-actions .switch::before { content: ""; position: absolute; inset: -11px -3px; }
+@container (max-width: 520px) {
+  .hub-card > .li.hub-row { flex-direction: column; align-items: stretch; gap: 12px; padding: 14px 16px; }
+  .hub-card > .li.hub-row .hub-main { flex: none; width: 100%; gap: 10px; }
+  .hub-card > .li.hub-row .hub-main > .ic { width: 22px; height: 22px; }
+  .hub-card > .li.hub-row .hub-details-sub { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; margin-top: 6px; }
+  .hub-card > .li.hub-row .hub-meta-sep { display: none; }
+  .hub-card > .li.hub-row .hub-actions { width: 100%; margin-left: 0; padding-top: 10px; border-top: 1px solid var(--line-soft); justify-content: flex-start; }
+  .hub-card > .li.hub-row .hub-actions .hub-remove { margin-left: auto; }
+}
