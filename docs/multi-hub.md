@@ -59,6 +59,17 @@ in sync) and picks the hubs. `engine_legs.rs` does the rest.
 - **A hub that has just come back** is connected before it is recognised. A message
   waits for that, 30 seconds at most (`Plan::Wait`): sent at once it would go as an
   ordinary one, through that hub alone.
+- **One hub is enough, and goes silent** (user 2026-12-20: a hub that is down doesn't
+  hold a message up). When another hub could take over, a text message goes as a
+  copy even through one hub, saying two legs, so its plan stays open. Without a clear
+  answer in 10 seconds, or when the request fails, `add_stand_in` asks the smallest
+  set of other hubs too (`Book::stand_in`). `add_legs` does that only while no hub
+  has accepted, and the list is closed only while no leg is open. The silent hub is
+  asked again and gets its copy. Which browsers a hub alerts is worked out at every
+  attempt; one that an earlier hub knows stays with that hub. A person with an older
+  app, or a message with files, waits for its hub as before.
+- **Unsending on another device** of the sender works once the list of hubs is final
+  and this device has the message on each (`holds_every_copy`).
 - **Closing.** When no leg is open, each hub that has the message is told the
   full list (`POST /api/messages/{id}/routes`). Nothing is sent for it again.
 - **Unsend** drops legs never tried. While a hub that didn't answer may have
