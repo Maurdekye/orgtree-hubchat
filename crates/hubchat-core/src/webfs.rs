@@ -11,6 +11,7 @@
 //!
 //! One `Fs` owns its files: nothing else may change them while it lives (the
 //! core's worker holds the Web Lock that makes it the only one).
+use futures_util::future::{FutureExt, LocalBoxFuture, Shared as Joined};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::io::{self, ErrorKind, SeekFrom};
@@ -141,8 +142,14 @@ struct State<H: Handle> {
     open: HashMap<String, Weak<Shared<H>>>,
 }
 
+/// An open on its way. Its outcome is for everyone who waits for it.
+type Opening<H> = Joined<LocalBoxFuture<'static, Result<Rc<Shared<H>>, (ErrorKind, String)>>>;
+
 pub struct Fs<B: Backend> {
-    backend: B,
+    backend: Rc<B>,
+    /// By key. A browser refuses a second handle from the moment the first is asked for, so whoever else
+    /// wants the file waits for that one. One whose asker went away stays here, and the next to come ends it.
+    opening: RefCell<HashMap<String, Opening<B::Handle>>>,
     state: Rc<RefCell<State<B::Handle>>>,
     now: fn() -> SystemTime,
 }
@@ -176,7 +183,7 @@ impl<B: Backend> Fs<B> {
         for l in backend.list().await? {
             index.insert(l.key, Metadata { dir: l.dir, len: l.len, modified: l.modified });
         }
-        Ok(Self { backend, state: Rc::new(RefCell::new(State { index, open: HashMap::new() })), now })
+        Ok(Self { backend: Rc::new(backend), opening: RefCell::default(), state: Rc::new(RefCell::new(State { index, open: HashMap::new() })), now })
     }
 
     /// What keeps the files (for what only it can do with one).
@@ -216,6 +223,17 @@ impl<B: Backend> Fs<B> {
 
     // ---- files
 
+    /// Wait for an open of `k` that is on its way.
+    async fn opened(&self, k: &str) -> Option<Result<Rc<Shared<B::Handle>>, (ErrorKind, String)>> {
+        let on_its_way = self.opening.borrow().get(k).cloned()?;
+        let outcome = on_its_way.clone().await;
+        let mut opening = self.opening.borrow_mut();
+        if opening.get(k).is_some_and(|o| o.ptr_eq(&on_its_way)) {
+            opening.remove(k);
+        }
+        Some(outcome)
+    }
+
     pub async fn open(&self, path: &str, o: Options) -> io::Result<File<B::Handle>> {
         let k = key(path)?;
         if k.is_empty() {
@@ -228,41 +246,43 @@ impl<B: Backend> Fs<B> {
         if (o.truncate || o.create || o.create_new) && !writes {
             return Err(err(ErrorKind::InvalidInput, "creating or truncating needs write access"));
         }
-        let known = self.state.borrow().index.get(&k).copied();
-        match known {
-            Some(m) if m.dir => return Err(err(ErrorKind::IsADirectory, format!("{path}: is a directory"))),
-            Some(_) if o.create_new => return Err(err(ErrorKind::AlreadyExists, format!("{path}: already exists"))),
-            Some(_) => {}
-            None if !(o.create || o.create_new) => return Err(err(ErrorKind::NotFound, format!("{path}: no such file"))),
-            None => match self.state.borrow().index.get(parent(&k)) {
-                Some(m) if m.dir => {}
-                Some(_) => return Err(err(ErrorKind::NotADirectory, format!("{path}: its parent is not a directory"))),
-                None => return Err(err(ErrorKind::NotFound, format!("{path}: its directory does not exist"))),
-            },
-        }
-        let already = self.state.borrow().open.get(&k).and_then(Weak::upgrade);
-        let shared = match already {
-            Some(s) => s,
-            None => {
-                let handle = self.backend.open(&k, known.is_none()).await?;
-                // another task may have opened it while this one waited
-                let raced = self.state.borrow().open.get(&k).and_then(Weak::upgrade);
-                match raced {
-                    Some(s) => {
-                        handle.close();
-                        s
-                    }
-                    None => {
-                        let s = Rc::new(Shared { key: RefCell::new(k.clone()), handle: RefCell::new(Some(handle)) });
-                        let mut state = self.state.borrow_mut();
-                        state.open.insert(k.clone(), Rc::downgrade(&s));
-                        state.index.entry(k.clone()).or_insert(Metadata { dir: false, len: 0, modified: (self.now)() });
-                        s
-                    }
-                }
+        // another's open, kept until this one has its own part in it
+        let mut _theirs = None;
+        let shared = loop {
+            let known = self.state.borrow().index.get(&k).copied();
+            match known {
+                Some(m) if m.dir => return Err(err(ErrorKind::IsADirectory, format!("{path}: is a directory"))),
+                Some(_) if o.create_new => return Err(err(ErrorKind::AlreadyExists, format!("{path}: already exists"))),
+                Some(_) => {}
+                None if !(o.create || o.create_new) => return Err(err(ErrorKind::NotFound, format!("{path}: no such file"))),
+                None => match self.state.borrow().index.get(parent(&k)) {
+                    Some(m) if m.dir => {}
+                    Some(_) => return Err(err(ErrorKind::NotADirectory, format!("{path}: its parent is not a directory"))),
+                    None => return Err(err(ErrorKind::NotFound, format!("{path}: its directory does not exist"))),
+                },
             }
-        };
-        let file = File { shared, state: Rc::downgrade(&self.state), pos: 0, read: o.read, write: writes, append: o.append, now: self.now };
+            if let Some(s) = self.state.borrow().open.get(&k).and_then(Weak::upgrade) {
+                break s;
+            }
+            // it failed for them: this one still asks for itself
+            if let Some(outcome) = self.opened(&k).await {
+                _theirs = outcome.ok();
+                continue;
+            }
+            let (backend, state, now, at) = (self.backend.clone(), self.state.clone(), self.now, k.clone());
+            let ask = async move {
+                let handle = backend.open(&at, known.is_none()).await.map_err(|e| (e.kind(), e.to_string()))?;
+                let s = Rc::new(Shared { key: RefCell::new(at.clone()), handle: RefCell::new(Some(handle)) });
+                let mut state = state.borrow_mut();
+                state.open.insert(at.clone(), Rc::downgrade(&s));
+                state.index.entry(at).or_insert(Metadata { dir: false, len: 0, modified: now() });
+                Ok(s)
+            };
+            self.opening.borrow_mut().insert(k.clone(), ask.boxed_local().shared());
+            if let Some(outcome) = self.opened(&k).await {
+                break outcome.map_err(|(kind, what)| err(kind, what))?;
+            }
+        };        let file = File { shared, state: Rc::downgrade(&self.state), pos: 0, read: o.read, write: writes, append: o.append, now: self.now };
         if o.truncate {
             file.set_len(0)?;
         }
@@ -307,6 +327,7 @@ impl<B: Backend> Fs<B> {
 
     pub async fn remove_file(&self, path: &str) -> io::Result<()> {
         let k = key(path)?;
+        self.opened(&k).await;
         match self.state.borrow().index.get(&k) {
             None => return Err(err(ErrorKind::NotFound, format!("{path}: no such file"))),
             Some(m) if m.dir => return Err(err(ErrorKind::IsADirectory, format!("{path}: is a directory"))),
@@ -364,6 +385,7 @@ impl<B: Backend> Fs<B> {
     /// Move a file; an existing file at `to` is replaced, as std does.
     pub async fn rename(&self, from: &str, to: &str) -> io::Result<()> {
         let (f, t) = (key(from)?, key(to)?);
+        self.opened(&f).await;
         let meta = match self.state.borrow().index.get(&f) {
             None => return Err(err(ErrorKind::NotFound, format!("{from}: no such file"))),
             Some(m) if m.dir => return Err(err(ErrorKind::Unsupported, format!("{from}: a directory is not moved here"))),
@@ -548,6 +570,8 @@ mod tests {
         dirs: Rc<RefCell<Vec<String>>>,
         held: Rc<RefCell<Vec<String>>>,
         opened: Rc<RefCell<usize>>,
+        /// how many opens fail before one works
+        fails: Rc<RefCell<usize>>,
     }
     struct MemHandle {
         key: String,
@@ -605,6 +629,15 @@ mod tests {
             self.files.borrow_mut().insert(key.to_string(), bytes.clone());
             self.held.borrow_mut().push(key.to_string());
             *self.opened.borrow_mut() += 1;
+            // the browser holds it from here on, and answers a moment later
+            for _ in 0..3 {
+                tokio::task::yield_now().await;
+            }
+            if *self.fails.borrow() > 0 {
+                *self.fails.borrow_mut() -= 1;
+                self.held.borrow_mut().retain(|k| k != key);
+                return Err(err(ErrorKind::Other, "not this time"));
+            }
             Ok(MemHandle { key: key.to_string(), bytes, held: self.held.clone() })
         }
         async fn create_dir(&self, key: &str) -> io::Result<()> {
@@ -755,6 +788,75 @@ mod tests {
         assert!(fs.backend.held.borrow().is_empty(), "given up with the last one");
         fs.open("/d/f", READ).await.unwrap();
         assert_eq!(*fs.backend.opened.borrow(), 2);
+    }
+
+    /// One file sent to two hubs at the same moment is opened by both.
+    #[tokio::test]
+    async fn two_opens_at_the_same_moment_both_work() {
+        let fs = fresh().await;
+        fs.create_dir_all("/d").await.unwrap();
+        fs.open("/d/f", CREATE).await.unwrap().write_all(b"0123").unwrap();
+        let (a, b) = tokio::join!(fs.open("/d/f", READ), fs.open("/d/f", READ));
+        for mut f in [a.unwrap(), b.unwrap()] {
+            let mut buf = [0u8; 4];
+            assert_eq!(f.read(&mut buf).unwrap(), 4);
+            assert_eq!(&buf, b"0123");
+        }
+        assert!(fs.backend.held.borrow().is_empty(), "given up with the last one");
+        assert_eq!(*fs.backend.opened.borrow(), 2, "the browser is asked once for both");
+        // two that make the same new file: one does
+        let (a, b) = tokio::join!(fs.open("/d/new", NEW), fs.open("/d/new", NEW));
+        assert!(a.is_ok());
+        assert_eq!(kind(b), ErrorKind::AlreadyExists);
+    }
+
+    #[tokio::test]
+    async fn an_open_that_fails_fails_only_for_the_one_who_asked() {
+        let fs = fresh().await;
+        fs.create_dir_all("/d").await.unwrap();
+        fs.open("/d/f", CREATE).await.unwrap().write_all(b"0123").unwrap();
+        *fs.backend.fails.borrow_mut() = 1;
+        let (a, b, c) = tokio::join!(fs.open("/d/f", READ), fs.open("/d/f", READ), fs.open("/d/f", READ));
+        assert_eq!(kind(a), ErrorKind::Other);
+        assert!(b.is_ok() && c.is_ok());
+        drop((b, c));
+        // all of them, and nobody is left waiting
+        *fs.backend.fails.borrow_mut() = 2;
+        let (a, b) = tokio::join!(fs.open("/d/f", READ), fs.open("/d/f", READ));
+        assert!(a.is_err() && b.is_err());
+        assert!(fs.open("/d/f", READ).await.is_ok(), "and later it opens");
+        assert!(fs.backend.held.borrow().is_empty() && fs.opening.borrow().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_open_whose_asker_went_away_holds_up_nobody() {
+        let fs = fresh().await;
+        fs.create_dir_all("/d").await.unwrap();
+        fs.open("/d/f", CREATE).await.unwrap().write_all(b"0123").unwrap();
+        // given up halfway (a message taken back while its file is being opened)
+        let give_up = async || {
+            let mut first = Box::pin(fs.open("/d/f", READ));
+            assert!(futures_util::poll!(&mut first).is_pending());
+        };
+        give_up().await;
+        assert_eq!(fs.backend.held.borrow().len(), 1, "the browser has it open");
+        let mut buf = [0u8; 4];
+        assert_eq!(fs.open("/d/f", READ).await.unwrap().read(&mut buf).unwrap(), 4);
+        assert!(fs.backend.held.borrow().is_empty());
+        // while another already waits for it
+        let mut first = Box::pin(fs.open("/d/f", READ));
+        let mut second = Box::pin(fs.open("/d/f", READ));
+        assert!(futures_util::poll!(&mut first).is_pending());
+        assert!(futures_util::poll!(&mut second).is_pending());
+        drop(first);
+        assert!(second.await.is_ok());
+        // it can be moved and removed too
+        give_up().await;
+        fs.rename("/d/f", "/d/g").await.unwrap();
+        fs.rename("/d/g", "/d/f").await.unwrap();
+        give_up().await;
+        fs.remove_file("/d/f").await.unwrap();
+        assert!(!fs.exists("/d/f") && fs.backend.held.borrow().is_empty() && fs.opening.borrow().is_empty());
     }
 
     #[tokio::test]
