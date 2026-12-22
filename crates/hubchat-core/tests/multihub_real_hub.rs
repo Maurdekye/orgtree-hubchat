@@ -944,3 +944,101 @@ async fn a_message_does_not_wait_for_its_only_hub_when_that_goes_silent() {
         p.engine.shutdown();
     }
 }
+
+/// A thread from before spreads to the other shared hubs with the next message (user 2026-12-22).
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a Mail hub built with the multihub feature"]
+async fn an_old_thread_spreads_with_the_next_message() {
+    let pg = Pg::start("old");
+    let a = RealHub::start_with(&pg, "olda", ON).await;
+    let mut b = RealHub::start_with(&pg, "oldb", ON).await;
+    let me = device(Identity::generate("writer").unwrap(), "writer-pc");
+    let them = Identity::generate("friend").unwrap();
+    let (desk, phone) = (device(them.clone(), "friend-desk"), device(them, "friend-phone"));
+    me.engine.add_hub(&a.addr).unwrap();
+    desk.engine.add_hub(&a.addr).unwrap();
+    until("the first hub", || connected(&me) == 1 && connected(&desk) == 1).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let them = desk.slug.clone();
+    let on = |p: &Person, with: &str, name: &str| -> Vec<bool> { p.engine.store().thread_hubs(with, name).unwrap().iter().map(|h| h.open).collect() };
+    let got = |p: &Person, id: &str| p.engine.store().message(id).unwrap();
+    let key = |name: &str| hubchat_core::chat::key(&them, Some(name));
+    let mine = |name: &str| hubchat_core::chat::key(&me.slug, Some(name));
+    for name in ["plan", "slow", "shut", "both"] {
+        me.engine.create_thread(&them, name).await.unwrap();
+        me.engine.send(text(&key(name), &format!("old-{name}"), "before")).await.unwrap();
+        until("the old message", || got(&desk, &format!("old-{name}")).is_some()).await;
+    }
+    me.engine.set_thread_open(&them, "shut", false).unwrap();
+    until("closed", || on(&desk, &me.slug, "shut") == [false]).await;
+
+    // then both of us get a second hub, and their phone is only there
+    me.engine.add_hub(&b.addr).unwrap();
+    phone.engine.add_hub(&b.addr).unwrap();
+    until("everyone", || connected(&me) == 2 && connected(&phone) == 1).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(on(&me, &them, "plan"), [true], "nothing moves by itself");
+
+    // the next message brings the thread there, and reaches the phone in it
+    let t0 = Instant::now();
+    me.engine.send(text(&key("plan"), "next", "with the thread")).await.unwrap();
+    for p in [&desk, &phone] {
+        until("the message in the thread", || got(p, "next").is_some_and(|m| m.peer == mine("plan"))).await;
+        until("its alert", || p.host.alerts("next") == 1).await;
+    }
+    println!("next: there after {} ms", t0.elapsed().as_millis());
+    assert_eq!(on(&me, &them, "plan"), [true, true]);
+    assert_eq!(me.engine.threads().unwrap().iter().filter(|t| t.thread == "plan").count(), 1);
+    assert!(got(&phone, "old-plan").is_none(), "older messages stay");
+    assert_eq!((on(&me, &them, "shut"), on(&me, &them, "slow")), (vec![false], vec![true]), "only the thread that was written in");
+
+    // written in by both at once: still one thread
+    desk.engine.add_hub(&b.addr).unwrap();
+    until("the desk on both", || connected(&desk) == 2).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let (x, y) = tokio::join!(me.engine.send(text(&key("both"), "mine", "at once")), desk.engine.send(text(&mine("both"), "theirs", "at once")));
+    x.unwrap();
+    y.unwrap();
+    until("both messages", || got(&desk, "mine").is_some() && got(&phone, "mine").is_some() && got(&me, "theirs").is_some()).await;
+    for p in [&me, &desk] {
+        let with = if p.slug == me.slug { &them } else { &me.slug };
+        until("one thread on both hubs", || on(p, with, "both") == [true, true]).await;
+        assert_eq!(p.engine.threads().unwrap().iter().filter(|t| t.thread == "both").count(), 1);
+    }
+
+    // the other hub is down: the message doesn't wait, and the thread follows
+    b.stop();
+    until("one hub away", || connected(&me) == 1).await;
+    let t0 = Instant::now();
+    me.engine.send(text(&key("slow"), "now", "right away")).await.unwrap();
+    until("the desk", || got(&desk, "now").is_some()).await;
+    println!("now: there after {} ms", t0.elapsed().as_millis());
+    assert!(t0.elapsed() < Duration::from_secs(2));
+    // and in a new thread
+    me.engine.create_thread(&them, "fresh").await.unwrap();
+    me.engine.send(text(&key("fresh"), "first", "in a new thread")).await.unwrap();
+    until("the desk", || got(&desk, "first").is_some()).await;
+    until("sent", || got(&me, "first").unwrap().state != "sending").await;
+    assert_eq!(got(&me, "first").unwrap().delivery.unwrap().waiting.len(), 1, "Message info names the hub it waits for");
+    b.restart().await;
+    until("the thread there too", || on(&me, &them, "slow") == [true, true] && on(&phone, &me.slug, "slow") == [true]).await;
+    // the phone is only there: it misses neither
+    for (id, name) in [("now", "slow"), ("first", "fresh")] {
+        until("the phone", || got(&phone, id).is_some_and(|m| m.peer == mine(name))).await;
+        until("nothing waits", || got(&me, id).unwrap().delivery.unwrap().waiting.is_empty()).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!((desk.host.alerts(id), phone.host.alerts(id)), (1, 1), "{id}");
+        assert!(!got(&me, id).unwrap().delivery.unwrap().short);
+    }
+    // closed, it wasn't copied; reopened and written in, it is
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(on(&me, &them, "shut"), [false]);
+    me.engine.set_thread_open(&them, "shut", true).unwrap();
+    until("open again", || on(&desk, &me.slug, "shut") == [true]).await;
+    me.engine.send(text(&key("shut"), "again", "open again")).await.unwrap();
+    until("the phone", || got(&phone, "again").is_some_and(|m| m.peer == mine("shut"))).await;
+    assert_eq!(on(&me, &them, "shut"), [true, true]);
+    for p in [&me, &desk, &phone] {
+        p.engine.shutdown();
+    }
+}

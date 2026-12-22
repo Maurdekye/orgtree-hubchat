@@ -3962,6 +3962,10 @@ impl Engine {
         if !msg.attachments.is_empty() || msg.body.len() as u64 > BODY_INLINE_MAX {
             self.host.file_work_changed();
         }
+        // before the worker looks at it, so it waits for a thread that is being added
+        if let Err(e) = self.spread_thread(&msg.peer) {
+            crate::diag::failure("adding a thread to the other hubs", &e);
+        }
         self.host.event(Event::Chat {
             peer: msg.peer.clone(),
         });
@@ -4235,6 +4239,7 @@ impl Engine {
         // the message goes once more through one hub, whose answer the person sees.
         let (mut open, planned) = self.store.legs_of(id)?;
         if !planned {
+            self.wait_for_thread_copies(&m.peer).await?;
             match self.plan_send(&m, &(url.clone(), client.clone(), max))? {
                 engine_legs::Plan::Usual => {}
                 engine_legs::Plan::Through(other) => (url, client, max) = other,

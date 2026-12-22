@@ -540,6 +540,7 @@ pub(crate) use store_legs::{LegTaken, SendLeg};
 mod store_routes;
 #[path = "store_thread_copies.rs"]
 mod store_thread_copies;
+pub(crate) use store_thread_copies::ThreadThere;
 #[path = "store_route_files.rs"]
 mod store_route_files;
 #[path = "store_route_info.rs"]

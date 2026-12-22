@@ -3,7 +3,7 @@
 //! chosen legs are written down, sent, retried and closed. Files are uploaded
 //! to each of the hubs; text too long to go inline still takes one hub.
 use super::*;
-use crate::store::{LegTaken, Message, SendLeg, SendRef};
+use crate::store::{LegTaken, Message, SendLeg, SendRef, ThreadThere};
 use orgtree_mailhub_routing::sender::{self, Choice, Leg, Way};
 use orgtree_mailhub_routing::wire::{file_name, sha256, Content, FileDigest};
 use serde_json::{json, Value};
@@ -32,6 +32,8 @@ const SETTLE_MS: u64 = 30_000;
 const TOGETHER_MAX: u64 = 8 * 1024 * 1024;
 /// How long a hub may take to answer before others are asked to take the message too.
 const SILENT_MS: u64 = 10_000;
+/// How long until a hub is looked at again that still owes the thread (`thread_copied` wakes it sooner).
+const THREAD_AGAIN_MS: u64 = 30_000;
 /// How long until files that didn't get through are tried again.
 const FILES_AGAIN_MS: u64 = 15_000;
 
@@ -131,6 +133,12 @@ impl Engine {
             .collect()
     }
 
+    /// Our hubs that take copies of a message, those that are down too.
+    pub(super) fn copy_hubs(&self) -> Vec<String> {
+        let up = self.connected_hubs().into_iter().map(|(u, _, _)| u).filter(|u| self.takes_copies(u));
+        up.chain(self.hubs_away().into_iter().map(|(u, _, _)| u)).collect()
+    }
+
     /// `url` takes copies of a message, and what it says about devices is known.
     pub(super) fn takes_copies(&self, url: &str) -> bool {
         self.hubs.lock().unwrap().get(url).is_some_and(|h| {
@@ -178,7 +186,10 @@ impl Engine {
         if !m.attachments.is_empty() || !matches!(m.state.as_str(), "queued" | "sending") {
             return Ok(false);
         }
-        let Some(base) = self.store.first_leg(&m.id)? else { return Ok(false) };
+        let Some(mut base) = self.store.first_leg(&m.id)? else { return Ok(false) };
+        if let Some(r) = base.as_object_mut() {
+            r.remove("thread_of");
+        }
         let copy = &base["copy"];
         let (Some(to), Some(conversation), Some(digest)) = (copy["to_owner"].as_str(), copy["conversation"].as_str(), copy["content_digest"].as_str()) else {
             return Ok(false);
@@ -308,12 +319,21 @@ impl Engine {
         let mut list: Vec<(HubRoute, bool)> = list.into_iter().map(|r| (r, true)).collect();
         list.extend(self.hubs_away().into_iter().map(|r| (r, false)));
         let mut ways = Vec::new();
+        let owing = match thread {
+            Some(t) => self.store.thread_owing(contact, t)?,
+            None => Vec::new(),
+        };
         for (route, up) in list {
             let thread_ref = match thread {
                 None => None,
                 Some(_) => match self.store.thread_send_ref(&m.id, &m.peer, &route.0)? {
                     SendRef::As(on) => Some(on),
                     _ if route.0 == usual.0 => return Ok(Plan::Usual),
+                    // it gets the thread later, and then a copy for the devices only it reaches
+                    _ if owing.contains(&route.0) && (!up || self.takes_copies(&route.0)) => {
+                        ways.push((route, None, false));
+                        continue;
+                    }
                     _ => continue,
                 },
             };
@@ -390,6 +410,10 @@ impl Engine {
             };
             let Ok(mut request) = serde_json::to_value(&out) else { return Ok(Plan::Usual) };
             request["from"] = json!(self.me.address());
+            if let (Some(t), None) = (thread, &f.thread_ref) {
+                // for `thread_for_leg`; it isn't sent
+                request["thread_of"] = json!(self.store.thread_of(contact, t)?);
+            }
             request["copy"] = leg.copy(&conversation, &digest, NonZeroU64::MIN, legs.len().max(sender::OPEN_LEGS));
             requests.push(SendLeg { hub: f.route.0.clone(), request, owed: leg.owed });
         }
@@ -474,7 +498,12 @@ impl Engine {
                 else => None,
             };
             // silent for too long, or nobody left to answer
-            if may_add && !taken && !self.is_cancelling(&m.id) && !matches!(&next, Some(Ok((_, Answer::Accepted { .. } | Answer::Refused))) | Some(Err(_))) {
+            let unclear = match &next {
+                None => true,
+                Some(Ok((_, Answer::Later))) => sends.is_empty(),
+                _ => false,
+            };
+            if may_add && !taken && unclear && !self.is_cancelling(&m.id) {
                 let before = self.store.leg_hubs(&m.id)?;
                 may_add = self.add_stand_in(m)?;
                 asked_at = self.route_now();
@@ -633,6 +662,18 @@ impl Engine {
         // which browsers this hub alerts, as things are now: the names it knows them by last only minutes
         if let Some(push) = self.late_push(id, &leg)? {
             leg.request["copy"]["push_selectors"] = push;
+        }
+        if threaded && leg.request["thread_ref"].is_null() {
+            let word = leg.request.as_object_mut().and_then(|r| r.remove("thread_of"));
+            let (contact, thread) = crate::chat::split(&m.peer);
+            match self.store.thread_there(contact, thread.unwrap_or_default(), word.as_ref().and_then(Value::as_str).unwrap_or_default(), &leg.hub)? {
+                ThreadThere::As(on) => leg.request["thread_ref"] = json!(on),
+                ThreadThere::Coming => {
+                    self.store.leg_later(id, &leg.hub, unix_ms() + THREAD_AGAIN_MS)?;
+                    return Ok((leg.hub, Answer::Later));
+                }
+                ThreadThere::Never => return Ok((leg.hub, Answer::Refused)),
+            }
         }
         if !m.attachments.is_empty() {
             match self.leg_files(&client, m, &leg.hub, stops, show).await? {

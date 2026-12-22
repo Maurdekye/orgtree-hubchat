@@ -1,4 +1,4 @@
-//! What this device still owes the hubs of a thread it made
+//! What this device still owes the hubs of a thread it made or writes in
 //! (docs/multi-hub.md, "Threads"): a copy on every other hub, until it is
 //! there or turns out not to be needed. Separate from the moves of a contact's
 //! priority hub (`pending_thread_moves`), which go when that changes.
@@ -14,6 +14,17 @@ pub(crate) struct ThreadCopy {
     pub op: String,
 }
 
+/// The thread as `hub` has it, for a message written before it had it.
+#[derive(Debug, PartialEq)]
+pub(crate) enum ThreadThere {
+    /// Its id there.
+    As(String),
+    /// The hub still owes it.
+    Coming,
+    /// It never will: refused, or the message's thread is gone.
+    Never,
+}
+
 /// One hub's copy of a thread, its state as it counts here: a close or reopen
 /// that hub is still to be told goes before what it last said.
 #[derive(Debug, Clone, PartialEq)]
@@ -24,6 +35,9 @@ pub(crate) struct ThreadHolder {
     /// On this device's clock.
     pub state_at_ms: Option<i64>,
 }
+
+/// A hub that refused a thread is asked again for a later message, after this.
+const REFUSED_MS: i64 = 86_400_000;
 
 const EFFECTIVE: &str = "SELECT hub, COALESCE(peer_owner,''), COALESCE(owed, telling, open), owed_at, state_at,
         COALESCE((SELECT CAST(value AS INTEGER) FROM meta WHERE key='hub.clock_offset_ms.' || threads.hub), 0),
@@ -72,6 +86,75 @@ impl Store {
         })
     }
 
+    /// A message is written in the thread: these hubs, which don't have it, owe a copy too. True: one is new.
+    pub(crate) fn owe_thread_to(&self, contact: &str, thread: &str, hubs: &[String], now: i64) -> Result<bool> {
+        self.with(|c| {
+            let tx = c.transaction()?;
+            let Some(word) = of(&tx, contact, thread)? else { return Ok(false) };
+            let mut new = false;
+            for url in hubs {
+                new |= tx.execute(
+                    "INSERT INTO thread_copies(contact,thread,hub,thread_of,op)
+                     SELECT ?1,?2,url,?4,?5 FROM hubs WHERE url=?3
+                        AND NOT EXISTS(SELECT 1 FROM threads WHERE contact=?1 AND thread=?2 AND hub=?3)
+                     ON CONFLICT(contact,thread,hub) DO UPDATE SET thread_of=excluded.thread_of,op=excluded.op,tries=0,next_at=0
+                      WHERE thread_of<>excluded.thread_of OR (tries<0 AND next_at<=?6)",
+                    params![contact, thread, url, word, uuid::Uuid::new_v4().simple().to_string(), now],
+                )? > 0;
+            }
+            tx.commit()?;
+            Ok(new)
+        })
+    }
+
+    /// The hubs whose copy is being made now, or is about to be for the first time.
+    pub(crate) fn thread_copies_coming(&self, contact: &str, thread: &str) -> Result<Vec<String>> {
+        self.with(|c| {
+            let mut st = c.prepare("SELECT hub FROM thread_copies WHERE contact=? AND thread=? AND tries BETWEEN 0 AND 1")?;
+            let rows = st.query_map([contact, thread], |r| r.get(0))?;
+            rows.collect()
+        })
+    }
+
+    /// The hubs that still owe the thread and weren't refused it.
+    pub(crate) fn thread_owing(&self, contact: &str, thread: &str) -> Result<Vec<String>> {
+        self.with(|c| {
+            let mut st = c.prepare("SELECT hub FROM thread_copies WHERE contact=? AND thread=? AND tries>=0")?;
+            let rows = st.query_map([contact, thread], |r| r.get(0))?;
+            rows.collect()
+        })
+    }
+
+    /// Where the thread `word` (`Thread.of`) stands on `hub`.
+    pub(crate) fn thread_there(&self, contact: &str, thread: &str, word: &str, hub: &str) -> Result<ThreadThere> {
+        self.with(|c| {
+            if of(c, contact, thread)?.as_deref() != Some(word) {
+                return Ok(ThreadThere::Never);
+            }
+            let id: Option<String> = c.query_row("SELECT id FROM threads WHERE contact=? AND thread=? AND hub=?", [contact, thread, hub], |r| r.get(0)).optional()?;
+            if let Some(id) = id {
+                return Ok(ThreadThere::As(id));
+            }
+            let coming: bool = c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM thread_copies WHERE contact=? AND thread=? AND hub=? AND tries>=0)",
+                [contact, thread, hub],
+                |r| r.get(0),
+            )?;
+            Ok(if coming { ThreadThere::Coming } else { ThreadThere::Never })
+        })
+    }
+
+    /// The hub said no for good: not asked again before `REFUSED_MS`, and then only for a new message.
+    pub(crate) fn thread_copy_refused(&self, copy: &ThreadCopy, hub: &str, now: i64) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE thread_copies SET tries=-1,next_at=? WHERE contact=? AND thread=? AND hub=?",
+                params![now + REFUSED_MS, copy.contact, copy.thread, hub],
+            )
+            .map(|_| ())
+        })
+    }
+
     /// The copies `hub` owes that are due. One of a thread that is gone here, or
     /// whose name another one has, is forgotten.
     pub(crate) fn due_thread_copies(&self, hub: &str, now: i64) -> Result<Vec<ThreadCopy>> {
@@ -81,7 +164,7 @@ impl Store {
                    WHERE t.contact=thread_copies.contact AND t.thread=thread_copies.thread AND m.value=thread_copies.thread_of)",
                 [],
             )?;
-            let mut st = c.prepare("SELECT contact,thread,thread_of,op FROM thread_copies WHERE hub=? AND next_at<=? ORDER BY contact,thread LIMIT 32")?;
+            let mut st = c.prepare("SELECT contact,thread,thread_of,op FROM thread_copies WHERE hub=? AND tries>=0 AND next_at<=? ORDER BY contact,thread LIMIT 32")?;
             let rows = st.query_map(params![hub, now], |r| Ok(ThreadCopy { contact: r.get(0)?, thread: r.get(1)?, thread_of: r.get(2)?, op: r.get(3)? }))?;
             rows.collect()
         })
@@ -89,7 +172,7 @@ impl Store {
 
     /// When `hub`'s next one is due.
     pub(crate) fn next_thread_copy_at(&self, hub: &str) -> Result<Option<i64>> {
-        self.with(|c| c.query_row("SELECT MIN(next_at) FROM thread_copies WHERE hub=?", [hub], |r| r.get(0)))
+        self.with(|c| c.query_row("SELECT MIN(next_at) FROM thread_copies WHERE hub=? AND tries>=0", [hub], |r| r.get(0)))
     }
 
     /// Set before the hub is asked, so one that never answers isn't asked at
@@ -124,6 +207,11 @@ impl Store {
             if same {
                 put(&tx, hub, made)?;
                 expand_thread_ids_tx(&tx, &copy.contact, &copy.thread, hub, &made.id)?;
+                // and the copies of messages that waited for the thread there
+                tx.execute(
+                    "UPDATE send_legs SET retry_at=0 WHERE hub=? AND state='open' AND tries=0 AND id IN (SELECT id FROM messages WHERE peer=?)",
+                    [hub, &crate::chat::key(&copy.contact, Some(&copy.thread))],
+                )?;
                 let (own, others): (Vec<_>, Vec<_>) = holders(&tx, &copy.contact, &copy.thread)?.into_iter().partition(|h| h.hub == hub);
                 let last = others.iter().map(|h| h.state_at_ms).max().flatten();
                 let own = own.first();
@@ -184,6 +272,37 @@ mod tests {
         assert_eq!(s.thread_send_hubs("m").unwrap(), [A, B], "a waiting message may take the new copy");
         assert!(s.due_thread_copies(B, i64::MAX).unwrap().is_empty());
         assert!(s.threads_owed(B).unwrap().is_empty());
+    }
+
+    #[test]
+    fn writing_in_a_thread_owes_it_to_the_hubs_without_it_and_a_refusal_holds_for_a_day() {
+        let s = Store::open_in_memory().unwrap();
+        for h in [A, B] {
+            s.add_hub(h, "t").unwrap();
+        }
+        s.put_thread(A, &t("a1", "open", "2026-12-22T00:00:00.000Z")).unwrap();
+        let both = [A.to_owned(), B.to_owned()];
+        assert!(s.owe_thread_to(P, "plan", &both, 1_000).unwrap());
+        assert!(!s.owe_thread_to(P, "plan", &both, 1_000).unwrap(), "once");
+        assert_eq!(s.thread_copies_coming(P, "plan").unwrap(), [B]);
+        let copy = s.due_thread_copies(B, 1_000).unwrap().remove(0);
+        let word = s.thread_of(P, "plan").unwrap().unwrap();
+        assert_eq!(s.thread_there(P, "plan", &word, B).unwrap(), ThreadThere::Coming);
+        assert_eq!((s.thread_owing(P, "plan").unwrap(), s.thread_there(P, "plan", &word, A).unwrap()), (vec![B.to_owned()], ThreadThere::As("a1".into())));
+        s.thread_copy_refused(&copy, B, 1_000).unwrap();
+        assert_eq!(s.thread_there(P, "plan", &word, B).unwrap(), ThreadThere::Never);
+        assert_eq!(s.thread_there(P, "plan", "another", A).unwrap(), ThreadThere::Never, "a later thread of the name");
+        assert!(s.due_thread_copies(B, i64::MAX).unwrap().is_empty() && s.next_thread_copy_at(B).unwrap().is_none());
+        assert!(s.thread_copies_coming(P, "plan").unwrap().is_empty());
+        assert!(!s.owe_thread_to(P, "plan", &both, 2_000).unwrap());
+        assert!(s.owe_thread_to(P, "plan", &both, 1_000 + REFUSED_MS).unwrap());
+        // there, dropped by that hub later, written in again: made again
+        let copy = s.due_thread_copies(B, i64::MAX).unwrap().remove(0);
+        s.thread_copied(&copy, B, &t("b1", "open", "2026-12-22T00:00:00.000Z")).unwrap();
+        assert!(!s.owe_thread_to(P, "plan", &both, 1_000 + REFUSED_MS).unwrap());
+        s.hear_threads(B, &[crate::hub_threads::ThreadChange::Gone { id: "b1".into(), with: P.into(), thread: "plan".into() }], false).unwrap();
+        assert!(s.owe_thread_to(P, "plan", &both, 1_000 + REFUSED_MS).unwrap());
+        assert!(!s.owe_thread_to(P, "no-such", &both, 1_000).unwrap());
     }
 
     #[test]

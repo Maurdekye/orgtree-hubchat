@@ -42,6 +42,8 @@ use crate::store::{threads_cursor_key, threads_refile_key, Thread};
 use crate::{chat, Error, HubClient, Result};
 use orgtree_mailhub_routing::threads::{need, Kept, Need, Place};
 
+/// How long a message waits for its thread to be on the other connected hubs.
+const COPY_WAIT_MS: u64 = 3_000;
 /// Threads per page of a hub's thread list.
 const LIST_PAGE: u32 = 200;
 
@@ -432,7 +434,44 @@ impl Engine {
         Ok(())
     }
 
-    /// Make the copies of our new threads that `url` still owes (docs/multi-hub.md, "Threads"; its sync
+    /// Somebody here writes in this thread: the other shared hubs with multi-hub delivery get it too (user
+    /// 2026-12-22, "on the next message"). Older messages stay where they are.
+    pub(super) fn spread_thread(&self, peer: &str) -> Result<()> {
+        let (contact, Some(thread)) = chat::split(peer) else { return Ok(()) };
+        if chat::is_gone(thread) {
+            return Ok(());
+        }
+        let holders = self.store.thread_holders(contact, thread)?;
+        let Some(first) = holders.first() else { return Ok(()) };
+        let owner = match &first.owner {
+            Some(o) => Some(o.clone()),
+            None => self.store.route_owner(&first.hub, contact)?,
+        };
+        let mut without = Vec::new();
+        for url in self.copy_hubs() {
+            // the same person there; a hub that is down gets it when it is back
+            if !holders.iter().any(|h| h.hub == url) && owner.is_some() && self.store.route_owner(&url, contact)? == owner {
+                without.push(url);
+            }
+        }
+        if !without.is_empty() && self.store.owe_thread_to(contact, thread, &without, super::unix_ms() as i64)? {
+            self.status_wake.notify_waiters();
+        }
+        Ok(())
+    }
+
+    /// A message in a thread that is just being added to other hubs waits a moment for the connected ones, so
+    /// it can take them. Never long: one that is slow gets the thread later, and the message goes without it.
+    pub(super) async fn wait_for_thread_copies(&self, peer: &str) -> Result<()> {
+        let (contact, Some(thread)) = chat::split(peer) else { return Ok(()) };
+        let until = super::unix_ms() + COPY_WAIT_MS;
+        while super::unix_ms() < until && self.store.thread_copies_coming(contact, thread)?.iter().any(|u| self.takes_copies(u)) {
+            crate::rt::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        Ok(())
+    }
+
+    /// Make the copies of our threads that `url` still owes (docs/multi-hub.md, "Threads"; its sync
     /// calls this before each request). The shared `need` decides; a hub's clear no ends it.
     pub(super) async fn tell_thread_copies(&self, client: &HubClient, url: &str, features: &[String], roster_ready: bool) -> Result<()> {
         for copy in self.store.due_thread_copies(url, super::unix_ms() as i64)? {
@@ -492,7 +531,7 @@ impl Engine {
                     Some(401) | None => return Err(e),
                     Some(400..=499) => {
                         crate::diag::failure(&format!("no copy of a thread on {}", crate::diag::tag("hub", url)), &e);
-                        self.store.forget_thread_copy(&copy, url)?;
+                        self.store.thread_copy_refused(&copy, url, super::unix_ms() as i64)?;
                         continue;
                     }
                     Some(_) => continue,
@@ -502,6 +541,7 @@ impl Engine {
                 self.host.event(Event::Threads);
                 self.host.event(Event::Chat { peer: chat::key(&copy.contact, Some(&copy.thread)) });
                 self.queue_changed.notify_one();
+                self.wake_legs();
                 self.mirror_thread_picture_to_hub(client, url, features, &copy.contact, &copy.thread, &made).await;
             }
         }
