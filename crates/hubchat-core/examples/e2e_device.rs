@@ -3,12 +3,14 @@
 //! (tools/rig/proofs/multihub-hubchat.mjs in the Orgtree repository), so the two
 //! apps' own code meets over real Mail hubs.
 //!
-//!     e2e_device --dir <folder> --id <hub address> --secret <secret> --device <id>
+//!     e2e_device --dir <folder> --id <hub address> --secret <secret> --device <id> [--name <shown name>]
+//!
+//! `--secret @<file>` reads it from a file, so it isn't on the command line.
 //!
 //! stdin, one per line: `{"n":1,"cmd":"chat","peer":"acme.a1b2c3"}`.
 //! stdout, one per line: `{"n":1,"ok":<value>}`, `{"n":1,"error":"<why>"}`, and
 //! `{"event":<Event>}` for what the shell would hear. The end of stdin ends it.
-//! Synthetic accounts only: the secret is on the command line.
+//! Synthetic accounts only.
 
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
@@ -42,9 +44,13 @@ impl Host for Lines {
     }
 }
 
-fn arg(name: &str) -> String {
+fn given(name: &str) -> Option<String> {
     let args: Vec<String> = std::env::args().collect();
-    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned().unwrap_or_else(|| panic!("{name} is missing"))
+    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
+}
+
+fn arg(name: &str) -> String {
+    given(name).unwrap_or_else(|| panic!("{name} is missing"))
 }
 
 async fn run(engine: &Arc<Engine>, q: &Value) -> Result<Value, String> {
@@ -128,11 +134,15 @@ async fn main() {
     let dir = PathBuf::from(arg("--dir"));
     let downloads = dir.join("downloads");
     std::fs::create_dir_all(&downloads).unwrap();
-    let id = Identity::from_parts(&arg("--id"), &arg("--secret")).unwrap();
+    let mut secret = arg("--secret");
+    if let Some(file) = secret.strip_prefix('@') {
+        secret = std::fs::read_to_string(file).unwrap().trim().to_string();
+    }
+    let id = Identity::from_parts(&arg("--id"), &secret).unwrap();
     let store = Arc::new(Store::open(&dir.join("hubchat.db")).unwrap());
     // as the shell saves the account before it starts the engine: a hub's key is remembered for it
     store.set_meta("identity.address", &id.address()).unwrap();
-    let profile = Profile { kind: "person".into(), org_name: "Pat Example".into(), username: "pat".into(), blurb: String::new() };
+    let profile = Profile { kind: "person".into(), org_name: given("--name").unwrap_or_else(|| "Pat Example".into()), username: arg("--id"), blurb: String::new() };
     let engine = Engine::new(store, id, profile, Arc::new(Lines { downloads }));
     let device = arg("--device");
     engine.set_device(&device, &device);
