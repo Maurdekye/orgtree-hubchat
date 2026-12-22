@@ -925,6 +925,10 @@ function makeEnv(opts = {}) {
       // a feed's composer words (Feeds B3); these tests open chats only
       return { feedPlaceholder: (slug, hub) => "Message #" + slug + ". Everyone on " + hub + " can read it.", feedFilesNote: (hub) => "Everyone on " + hub + " can open files you post here." };
     }
+    if (id.endsWith("/VoiceNote")) {
+      // the voice note button; these tests record nothing
+      return { VoiceNote: () => null };
+    }
     if (id.endsWith("/enterKey")) {
       return { sendsOnEnter: () => false, useEnterKey: () => "send" };
     }

@@ -614,52 +614,33 @@ test("Part 2a: mounted playing <video> and <audio> stay alive when pushed off sc
   assert.ok(video.getAttribute("src"), "video loaded initial src while on screen");
   assert.ok(audio.getAttribute("src"), "audio loaded initial src while on screen");
 
-  // Start playing both embeds.
-  await act(async () => {
-    await video.play();
-    await audio.play();
-  });
-  const vRec = getMediaRec(video);
-  const aRec = getMediaRec(audio);
-  const vPauseBefore = vRec.pauseCalls;
-  const aPauseBefore = aRec.pauseCalls;
+  // One after the other: starting a player pauses the others (lib/voice.ts `pauseOthers`).
+  const stop = {
+    video: () => video.pause(),
+    audio: () => { getMediaRec(audio).ended = true; audio.dispatchEvent(new window.Event("ended")); },
+  };
+  for (const [what, el, card] of [["video", video, vCard], ["audio", audio, aCard]]) {
+    await act(async () => { await el.play(); });
+    const rec = getMediaRec(el);
+    const pauseBefore = rec.pauseCalls;
 
-  // Keyboard or scroll pushes both cards off screen.
-  await act(async () => {
-    setCardInView(vCard, false);
-    setCardInView(aCard, false);
-  });
-  // Wait comfortably past OFFSCREEN_RELEASE_MS (250ms).
-  await act(async () => { await sleep(OFFSCREEN_RELEASE_MS + 180); });
+    // Keyboard or scroll pushes the card off screen; wait comfortably past OFFSCREEN_RELEASE_MS (250ms).
+    await act(async () => { setCardInView(card, false); });
+    await act(async () => { await sleep(OFFSCREEN_RELEASE_MS + 180); });
+    assert.equal(el.paused, false, `playing ${what} must keep playing when pushed off screen`);
+    assert.ok(el.getAttribute("src"), `playing ${what} must retain src off screen`);
+    assert.equal(rec.pauseCalls, pauseBefore, `playing ${what} must not have pause() called off screen`);
 
-  assert.equal(video.paused, false, "playing video must keep playing when pushed off screen");
-  assert.ok(video.getAttribute("src"), "playing video must retain src off screen");
-  assert.equal(vRec.pauseCalls, vPauseBefore, "playing video must not have pause() called off screen");
+    // Paused (video) or ended (audio) while off screen -> unloads cleanly after debounce.
+    await act(async () => { stop[what](); });
+    await act(async () => { await sleep(OFFSCREEN_RELEASE_MS + 120); });
+    assert.equal(el.getAttribute("src"), null, `stopped off-screen ${what} unloads src after debounce`);
 
-  assert.equal(audio.paused, false, "playing audio must keep playing when pushed off screen");
-  assert.ok(audio.getAttribute("src"), "playing audio must retain src off screen");
-  assert.equal(aRec.pauseCalls, aPauseBefore, "playing audio must not have pause() called off screen");
-
-  // Pause video while off screen, and end audio while off screen -> both unload cleanly after debounce.
-  await act(async () => {
-    video.pause();
-    aRec.ended = true;
-    audio.dispatchEvent(new window.Event("ended"));
-  });
-  await act(async () => { await sleep(OFFSCREEN_RELEASE_MS + 120); });
-
-  assert.equal(video.getAttribute("src"), null, "paused off-screen video unloads src after debounce");
-  assert.equal(audio.getAttribute("src"), null, "ended off-screen audio unloads src after debounce");
-
-  // Scroll both back into view -> src reloads paused (never autoplays).
-  await act(async () => {
-    setCardInView(vCard, true);
-    setCardInView(aCard, true);
-  });
-  assert.ok(video.getAttribute("src"), "video reloads src when scrolled back into view");
-  assert.equal(video.paused, true, "reloaded video stays paused");
-  assert.ok(audio.getAttribute("src"), "audio reloads src when scrolled back into view");
-  assert.equal(audio.paused, true, "reloaded audio stays paused");
+    // Scroll back into view -> src reloads paused (never autoplays).
+    await act(async () => { setCardInView(card, true); });
+    assert.ok(el.getAttribute("src"), `${what} reloads src when scrolled back into view`);
+    assert.equal(el.paused, true, `reloaded ${what} stays paused`);
+  }
 });
 
 test("Part 2b: playing embed still releases immediately on document.hidden and on unmount (chat switch / far trim)", async () => {

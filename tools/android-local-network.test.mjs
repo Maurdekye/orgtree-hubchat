@@ -509,6 +509,7 @@ function createEnv(options = {}) {
   const moduleCache = new Map();
   const baseMocks = {
     react: React,
+    "react-dom": { createPortal: (node) => node },
     "../api": { api, isWeb: false, isTauri: true },
     "./api": { api, isWeb: false, isTauri: true },
     "../lib/icons": {
