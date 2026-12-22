@@ -1,11 +1,11 @@
 //! Sending one message through several hubs (docs/multi-hub.md). The shared
 //! `sender` module knows who can be reached where and picks the hubs; here the
-//! chosen legs are written down, sent, retried and closed. A message with a
-//! file, or a long one, goes through one hub as before.
+//! chosen legs are written down, sent, retried and closed. Files are uploaded
+//! to each of the hubs; text too long to go inline still takes one hub.
 use super::*;
 use crate::store::{LegTaken, Message, SendLeg, SendRef};
 use orgtree_mailhub_routing::sender::{self, Choice, Way};
-use orgtree_mailhub_routing::wire::{sha256, Content};
+use orgtree_mailhub_routing::wire::{file_name, sha256, Content, FileDigest};
 use serde_json::{json, Value};
 use std::num::NonZeroU64;
 
@@ -26,6 +26,22 @@ pub(super) enum Plan {
 
 /// How long a message waits for that.
 const SETTLE_MS: u64 = 30_000;
+
+/// Files up to this size together go to all the hubs at once. Bigger ones go to one hub first,
+/// so the message is there soonest, and to the others after it.
+const TOGETHER_MAX: u64 = 8 * 1024 * 1024;
+/// How long until files that didn't get through are tried again.
+const FILES_AGAIN_MS: u64 = 15_000;
+
+/// How the files of one leg went.
+enum Uploaded {
+    /// Their ids on that hub, in order.
+    All(Vec<String>),
+    Refused,
+    Later,
+    /// The person stopped it.
+    Stopped,
+}
 
 enum Answer {
     Accepted { received_at: String, fact: Option<Value> },
@@ -58,6 +74,11 @@ impl Engine {
         self.born.elapsed().as_millis() as u64
     }
 
+    pub(super) fn wake_legs(&self) {
+        self.legs_wake.notify_one();
+        self.file_legs_wake.notify_one();
+    }
+
     /// The connection to `url` is over: who was there is remembered for a while (the shared `Book`).
     pub(super) fn hub_lost(&self, url: &str) {
         self.unsettled.lock().unwrap().remove(url);
@@ -72,7 +93,7 @@ impl Engine {
         self.unsettled.lock().unwrap().remove(url);
         self.store.wake_transfer_retries(Some(url))?;
         self.queue_changed.notify_one();
-        self.legs_wake.notify_one();
+        self.wake_legs();
         Ok(())
     }
 
@@ -189,9 +210,19 @@ impl Engine {
     /// Which hubs `m` takes, `usual` being the one its chat uses now. Written
     /// down when there are several.
     pub(super) fn plan_send(&self, m: &Message, usual: &HubRoute) -> Result<Plan> {
-        if !m.attachments.is_empty() || m.body.len() as u64 > BODY_INLINE_MAX || !self.route_enrollment_eligible() {
+        if m.body.len() as u64 > BODY_INLINE_MAX || !self.route_enrollment_eligible() {
             return Ok(Plan::Usual);
         }
+        // a file that is only on a hub, or was never hashed here, goes the way it always did
+        let names: Vec<String> = m.attachments.iter().map(|a| file_name(&a.name)).collect();
+        let files: Option<Vec<FileDigest<'_>>> = m
+            .attachments
+            .iter()
+            .zip(&names)
+            .map(|(a, name)| a.staged_path.as_ref().and(a.source_sha256.as_deref()).map(|sha256| FileDigest { name, bytes: a.bytes, sha256 }))
+            .collect();
+        let Some(files) = files else { return Ok(Plan::Usual) };
+        let bytes: u64 = files.iter().map(|f| f.bytes).sum();
         let Some(sent_at) = m.sent_at.as_deref() else { return Ok(Plan::Usual) };
         let (contact, thread) = crate::chat::split(&m.peer);
         let connected = self.connected_hubs();
@@ -227,7 +258,10 @@ impl Engine {
         let recent = self.store.last_send_hub(&m.peer)?;
         let pin = self.store.send_hub(&m.peer)?;
         let (body, meta) = self.wire_body(m, true)?;
-        let choice = self.choose(&found, body.len() as u64, &from, &quoted, recent.as_deref(), pin.as_deref());
+        let choice = self.choose(&found, body.len() as u64 + bytes, &from, &quoted, recent.as_deref(), pin.as_deref());
+        if let Choice::One { complete: false, .. } | Choice::Several { complete: false, .. } = &choice {
+            self.store.note_short(&m.id)?;
+        }
         let legs = match choice {
             Choice::Usual => return Ok(Plan::Usual),
             Choice::One { endpoint, .. } => {
@@ -239,6 +273,11 @@ impl Engine {
             }
             Choice::Several { legs, .. } => legs,
         };
+        let mut legs = legs;
+        if !files.is_empty() {
+            // uploaded first where it reaches the most
+            legs.sort_by_key(|l| (l.owed, std::cmp::Reverse(l.reaches)));
+        }
         if body.len() as u64 > BODY_INLINE_MAX {
             return Ok(Plan::Usual);
         }
@@ -254,7 +293,7 @@ impl Engine {
             reply_to: m.reply_to.as_deref(),
             meta: meta.as_ref().unwrap_or(&Value::Null),
             body_sha256: &sha256(body.as_bytes()),
-            files: &[],
+            files: &files,
         }
         .digest();
         // something the signed form can't carry
@@ -286,12 +325,65 @@ impl Engine {
     /// has taken it.
     pub(super) async fn send_legs(&self, m: &Message) -> Result<bool> {
         let connected = self.connected_hubs();
-        let threaded = crate::chat::thread(&m.peer).is_some();
-        let mut sends = futures_util::stream::FuturesUnordered::new();
-        for leg in self.store.due_legs(&m.id, unix_ms())? {
-            if let Some((_, client, _)) = connected.iter().find(|(u, _, _)| *u == leg.hub) {
-                sends.push(self.send_leg(client.clone(), &m.id, threaded, leg));
+        let due: Vec<(HubClient, SendLeg)> = self
+            .store
+            .due_legs(&m.id, unix_ms())?
+            .into_iter()
+            .filter_map(|l| connected.iter().find(|(u, _, _)| *u == l.hub).map(|(_, c, _)| (c.clone(), l)))
+            .collect();
+        if m.attachments.is_empty() {
+            return self.send_these(m, due, &[]).await;
+        }
+        // one stop for a file, whichever hubs it is going to
+        let stops: Vec<CancelFlag> = m.attachments.iter().map(|_| CancelFlag::default()).collect();
+        let first = m.state == "sending" || m.state == "queued";
+        {
+            let _writers = self.send_writers.lock().unwrap();
+            if first {
+                for a in &m.attachments {
+                    self.store.begin_upload(&a.local_id)?;
+                }
             }
+            let mut transfers = self.transfers.lock().unwrap();
+            for (a, stop) in m.attachments.iter().zip(&stops) {
+                transfers.insert(a.local_id.clone(), stop.clone());
+            }
+        }
+        if first {
+            self.host.event(Event::Chat { peer: m.peer.clone() });
+        }
+        let taken = if m.attachments.iter().map(|a| a.bytes).sum::<u64>() <= TOGETHER_MAX {
+            self.send_these(m, due, &stops).await
+        } else {
+            let mut taken = Ok(false);
+            for one in due {
+                taken = self.send_these(m, vec![one], &stops).await;
+                if !matches!(taken, Ok(false)) || stops.iter().any(CancelFlag::is_cancelled) {
+                    break;
+                }
+            }
+            taken
+        };
+        {
+            let mut transfers = self.transfers.lock().unwrap();
+            for a in &m.attachments {
+                transfers.remove(&a.local_id);
+            }
+        }
+        if first {
+            for a in &m.attachments {
+                self.store.pause_upload(&a.local_id)?;
+            }
+            self.host.event(Event::Chat { peer: m.peer.clone() });
+        }
+        taken
+    }
+
+    async fn send_these(&self, m: &Message, legs: Vec<(HubClient, SendLeg)>, stops: &[CancelFlag]) -> Result<bool> {
+        let mut sends = futures_util::stream::FuturesUnordered::new();
+        for (i, (client, leg)) in legs.into_iter().enumerate() {
+            // the person sees one of them grow
+            sends.push(self.send_leg(client, m, leg, stops, i == 0));
         }
         let mut taken = false;
         // each answer as it comes: a hub that is slow to fail never keeps a sent message "sending"
@@ -313,7 +405,7 @@ impl Engine {
             }
         }
         if taken {
-            self.legs_wake.notify_one();
+            self.wake_legs();
         }
         Ok(taken)
     }
@@ -332,13 +424,127 @@ impl Engine {
         Ok(push.and_then(|p| serde_json::to_value(p).ok()))
     }
 
-    async fn send_leg(&self, client: HubClient, id: &str, threaded: bool, mut leg: SendLeg) -> Result<(String, Answer)> {
+    /// The files of `m` on the hub of one of its legs. What is there already isn't sent again.
+    async fn leg_files(&self, client: &HubClient, m: &Message, hub: &str, stops: &[CancelFlag], show: bool) -> Result<Uploaded> {
+        let resumes = self.hubs.lock().unwrap().get(hub).is_some_and(|h| h.status.features.iter().any(|f| f == "uploads"));
+        let first = matches!(m.state.as_str(), "queued" | "sending");
+        let mut ids = Vec::new();
+        for (a, stop) in m.attachments.iter().zip(stops) {
+            let begun = self.store.leg_file(&m.id, hub, &a.local_id)?;
+            if let Some((id, true)) = begun {
+                ids.push(id);
+                continue;
+            }
+            if self.file_work_paused() {
+                return Ok(Uploaded::Later);
+            }
+            let Some(path) = a.staged_path.as_deref() else { return Ok(Uploaded::Refused) };
+            let Ok(file) = open_source_file(self.host.as_ref(), path).await else { return Ok(Uploaded::Refused) };
+            let (host, lid, mid) = (self.host.clone(), a.local_id.clone(), m.id.clone());
+            let show = show && first;
+            let progress: crate::hub::Progress = Arc::new(move |done, total| {
+                if show {
+                    host.event(Event::Transfer { local_id: lid.clone(), message_id: mid.clone(), upload: true, done, total });
+                }
+            });
+            let name = file_name(&a.name);
+            let sent = self
+                .file_request(async {
+                    // while the message is on its way its worker has a slot
+                    let _slot = if first { None } else { Some(stop.run(async { Ok(self.file_slots.acquire(hub).await) }).await?) };
+                    if resumes && a.bytes >= RESUMABLE_MIN {
+                        let begun = begun.map(|(id, _)| id);
+                        self.leg_upload(client, m, hub, a, &name, begun, file, progress, stop.clone()).await
+                    } else {
+                        Ok(client.upload(&self.me, file, &name, Some(progress), stop.clone()).await?.id)
+                    }
+                })
+                .await;
+            let e = match sent {
+                Ok(id) => {
+                    self.store.set_leg_file(&m.id, hub, &a.local_id, &id, true)?;
+                    ids.push(id);
+                    continue;
+                }
+                Err(e) => e,
+            };
+            crate::diag::failure(&format!("a file didn't get to {}", crate::diag::tag("hub", hub)), &e);
+            if e.is_hub_token() {
+                self.note_hub_token_failure(hub, &e);
+            }
+            let halted = matches!(e, Error::FilePaused) || self.file_work_paused();
+            return Ok(match e.status() {
+                _ if stop.is_cancelled() && !halted => Uploaded::Stopped,
+                // its disk is full, or it doesn't take the file
+                Some(507) => Uploaded::Refused,
+                Some(401 | 408 | 409 | 429) => Uploaded::Later,
+                Some(400..=499) => Uploaded::Refused,
+                _ => Uploaded::Later,
+            });
+        }
+        Ok(Uploaded::All(ids))
+    }
+
+    /// A big file, continued where that hub's copy ends.
+    #[allow(clippy::too_many_arguments)]
+    async fn leg_upload(&self, client: &HubClient, m: &Message, hub: &str, a: &crate::store::Attachment, name: &str, begun: Option<String>, file: crate::rt::fs::File, progress: crate::hub::Progress, stop: CancelFlag) -> Result<String> {
+        stop.clone()
+            .run(async move {
+                let begun = match begun {
+                    Some(id) => match client.upload_state(&self.me, &id).await {
+                        Ok(_) => Some(id),
+                        Err(e) if matches!(e.status(), Some(404 | 410)) => None,
+                        Err(e) => return Err(e),
+                    },
+                    None => None,
+                };
+                let id = match begun {
+                    Some(id) => id,
+                    None => {
+                        let st = client.open_upload_checked(&self.me, name, a.bytes, a.source_sha256.as_deref()).await?;
+                        if st.id.is_empty() || st.bytes != a.bytes || st.offset > a.bytes {
+                            return Err(Error::Invalid("hub returned inconsistent new upload state".into()));
+                        }
+                        self.store.set_leg_file(&m.id, hub, &a.local_id, &st.id, false)?;
+                        st.id
+                    }
+                };
+                let confirmed: crate::hub_v2::UploadCheckpoint = Arc::new(move |st| {
+                    progress(st.offset, st.bytes);
+                    Ok(())
+                });
+                let st = client.resume_upload_confirmed(&self.me, &id, file, None, stop, Some(confirmed)).await?;
+                if !st.complete {
+                    return Err(Error::Unreachable("upload stopped before the end".into()));
+                }
+                Ok(st.id)
+            })
+            .await
+    }
+
+    async fn send_leg(&self, client: HubClient, m: &Message, mut leg: SendLeg, stops: &[CancelFlag], show: bool) -> Result<(String, Answer)> {
+        let id = m.id.as_str();
+        let threaded = crate::chat::thread(&m.peer).is_some();
         if leg.owed {
             // which browsers this hub alerts, as things are now that it is back
             if let Some(push) = self.late_push(id, &leg)? {
                 leg.request["copy"]["push_selectors"] = push;
             }
             self.store.leg_ready(id, &leg.hub, &leg.request)?;
+        }
+        if !m.attachments.is_empty() {
+            match self.leg_files(&client, m, &leg.hub, stops, show).await? {
+                Uploaded::All(ids) => leg.request["attachments"] = json!(ids),
+                Uploaded::Refused => return Ok((leg.hub, Answer::Refused)),
+                Uploaded::Stopped => return Ok((leg.hub, Answer::Later)),
+                Uploaded::Later => {
+                    self.store.leg_later(id, &leg.hub, unix_ms() + FILES_AGAIN_MS)?;
+                    return Ok((leg.hub, Answer::Later));
+                }
+            }
+            if self.is_cancelling(id) {
+                return Ok((leg.hub, Answer::Later));
+            }
         }
         if !self.store.leg_tried(id, &leg.hub, unix_ms())? {
             return Ok((leg.hub, Answer::Later));
@@ -358,7 +564,7 @@ impl Engine {
                 self.note_hub_token_failure(&leg.hub, &e);
                 Answer::Later
             }
-            Err(e) if matches!(e.status(), Some(403 | 404 | 409 | 413 | 422)) => {
+            Err(e) if matches!(e.status(), Some(403 | 404 | 409 | 413 | 422 | 507)) => {
                 crate::diag::failure(&format!("a copy was refused by {}", crate::diag::tag("hub", &leg.hub)), &e);
                 Answer::Refused
             }
@@ -369,10 +575,12 @@ impl Engine {
 
     /// Finish what the send worker left: hubs that were away or didn't answer,
     /// then the final list of holders for each hub that has the message.
-    pub(super) async fn legs_loop(self: Arc<Self>) {
+    /// `files`: only messages with files, so a big one never holds up the others.
+    pub(super) async fn legs_loop(self: Arc<Self>, files: bool) {
+        let wake = if files { &self.file_legs_wake } else { &self.legs_wake };
         loop {
             tokio::select! {
-                _ = self.legs_wake.notified() => {}
+                _ = wake.notified() => {}
                 _ = crate::rt::time::sleep(Duration::from_secs(5)) => {}
             }
             if self.stopped.load(std::sync::atomic::Ordering::Relaxed) {
@@ -381,15 +589,15 @@ impl Engine {
             if *self.suspended.borrow() {
                 continue;
             }
-            if let Err(e) = self.finish_legs().await {
+            if let Err(e) = self.finish_legs(files).await {
                 crate::diag::failure("finishing a message's other hubs", &e);
             }
         }
     }
 
-    pub(super) async fn finish_legs(&self) -> Result<()> {
+    pub(super) async fn finish_legs(&self, files: bool) -> Result<()> {
         let up: Vec<String> = self.connected_hubs().into_iter().map(|(u, _, _)| u).collect();
-        for id in self.store.unfinished_sends(&up, unix_ms())? {
+        for id in self.store.unfinished_sends(&up, files, unix_ms())? {
             // an unsend waits for this writer, or this waits for the next round
             let _writer = {
                 let mut writers = self.send_writers.lock().unwrap();
@@ -402,6 +610,9 @@ impl Engine {
             if let Some(m) = self.store.message(&id)? {
                 self.send_legs(&m).await?;
             }
+        }
+        if files {
+            return Ok(());
         }
         let connected = self.connected_hubs();
         for s in self.store.settled_sends(unix_ms())? {

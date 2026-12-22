@@ -116,9 +116,40 @@ impl Store {
         })
     }
 
+    /// Some of the person's devices are on no hub that takes this message.
+    pub(crate) fn note_short(&self, id: &str) -> Result<()> {
+        self.with(|c| c.execute("INSERT OR IGNORE INTO send_short(id) VALUES(?)", [id]).map(|_| ()))
+    }
+
+    /// The upload of the file `local` to `hub`: its id there, and whether the hub has all of it.
+    pub(crate) fn leg_file(&self, id: &str, hub: &str, local: &str) -> Result<Option<(String, bool)>> {
+        self.with(|c| {
+            c.query_row("SELECT hub_id,done FROM leg_files WHERE id=? AND hub=? AND local_id=?", [id, hub, local], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()
+        })
+    }
+
+    pub(crate) fn set_leg_file(&self, id: &str, hub: &str, local: &str, hub_id: &str, done: bool) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "INSERT OR REPLACE INTO leg_files(id,hub,local_id,hub_id,done)
+                 SELECT id,hub,?3,?4,?5 FROM send_legs WHERE id=?1 AND hub=?2",
+                params![id, hub, local, hub_id, done],
+            )
+            .map(|_| ())
+        })
+    }
+
+    /// Its files aren't all there yet: again after a while. The hub was not asked to take the message.
+    pub(crate) fn leg_later(&self, id: &str, hub: &str, at: u64) -> Result<()> {
+        self.with(|c| c.execute("UPDATE send_legs SET retry_at=? WHERE id=? AND hub=? AND state='open'", params![at, id, hub]).map(|_| ()))
+    }
+
     /// Messages some hub already has with a leg due on one of `up`, oldest first. The send queue
     /// itself carries on with one that no hub has yet.
-    pub(crate) fn unfinished_sends(&self, up: &[String], now: u64) -> Result<Vec<String>> {
+    pub(crate) fn unfinished_sends(&self, up: &[String], files: bool, now: u64) -> Result<Vec<String>> {
         self.with(|c| {
             c.execute(
                 "UPDATE send_legs SET state='refused' WHERE state='open' AND (made_ms<=?
@@ -128,9 +159,10 @@ impl Store {
             let mut st = c.prepare(
                 "SELECT DISTINCT l.id FROM send_legs l JOIN messages m USING(id)
                  WHERE l.state='open' AND l.retry_at<=?1 AND m.state NOT IN ('queued','sending')
-                   AND l.hub IN (SELECT value FROM json_each(?2)) ORDER BY m.created_at,m.id LIMIT 32",
+                   AND l.hub IN (SELECT value FROM json_each(?2))
+                   AND EXISTS(SELECT 1 FROM attachments a WHERE a.message_id=m.id)=?3 ORDER BY m.created_at,m.id LIMIT 32",
             )?;
-            let rows = st.query_map(params![now, serde_json::json!(up).to_string()], |r| r.get(0))?;
+            let rows = st.query_map(params![now, serde_json::json!(up).to_string(), files], |r| r.get(0))?;
             rows.collect()
         })
     }
@@ -172,6 +204,12 @@ impl Store {
                     params![hub, received_at, id],
                 )?;
                 tx.execute("DELETE FROM transfer_send_state WHERE message_id=?", [id])?;
+                tx.execute(
+                    "UPDATE attachments SET state='uploaded',error=NULL,hub=?2,upload_confirmed=bytes,
+                            hub_id=(SELECT hub_id FROM leg_files f WHERE f.id=?1 AND f.hub=?2 AND f.local_id=attachments.local_id)
+                      WHERE message_id=?1 AND local_id IN (SELECT local_id FROM leg_files WHERE id=?1 AND hub=?2 AND done=1)",
+                    [id, hub],
+                )?;
             }
             tx.commit()?;
             Ok(if first { LegTaken::First } else { LegTaken::Another })
@@ -281,9 +319,9 @@ mod tests {
         assert_eq!(s.leg_accepted("m", A, "2026-12-22T00:00:01.000Z", Some(&json!({"hub_id": "a"}))).unwrap(), LegTaken::First);
         assert_eq!(s.message("m").unwrap().unwrap().state, "sent");
         // the other one: not yet, then the same request; nobody is told meanwhile
-        assert!(s.unfinished_sends(&up(&[A, B]), 1_001).unwrap().is_empty() && s.settled_sends(1_001).unwrap().is_empty());
-        assert_eq!(s.unfinished_sends(&up(&[A, B]), 9_000).unwrap(), ["m"]);
-        assert!(s.unfinished_sends(&up(&[A]), 9_000).unwrap().is_empty(), "its hub is down");
+        assert!(s.unfinished_sends(&up(&[A, B]), false, 1_001).unwrap().is_empty() && s.settled_sends(1_001).unwrap().is_empty());
+        assert_eq!(s.unfinished_sends(&up(&[A, B]), false, 9_000).unwrap(), ["m"]);
+        assert!(s.unfinished_sends(&up(&[A]), false, 9_000).unwrap().is_empty(), "its hub is down");
         assert_eq!(s.message("m").unwrap().unwrap().delivery.unwrap().waiting.len(), 1, "Message info names the hub it waits for");
         assert_eq!(s.due_legs("m", 9_000).unwrap()[0].request, json!({"n": 2}));
         assert_eq!(s.leg_accepted("m", B, "2026-12-22T00:00:09.000Z", Some(&json!({"hub_id": "b", "accepted_at": "2026-12-22T00:00:09.000Z"}))).unwrap(), LegTaken::Another);
@@ -321,7 +359,7 @@ mod tests {
         s.leg_tried("m", B, 1_000).unwrap();
         assert!(!s.withdraw_legs("m").unwrap());
         s.remove_hub(B).unwrap();
-        assert!(s.unfinished_sends(&up(&[A, B]), 9_000).unwrap().is_empty());
+        assert!(s.unfinished_sends(&up(&[A, B]), false, 9_000).unwrap().is_empty());
         assert!(s.withdraw_legs("m").unwrap());
         s.delete_message("m").unwrap();
         assert_eq!(s.leg_accepted("m", B, "t", None).unwrap(), LegTaken::Gone);

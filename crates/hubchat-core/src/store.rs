@@ -520,6 +520,16 @@ END;
        PRIMARY KEY(contact,thread,hub));",
     // 49: a copy written down for a hub that was down (store_legs.rs).
     "ALTER TABLE send_legs ADD COLUMN owed INTEGER NOT NULL DEFAULT 0;",
+    // 50: one upload per file and hub, and messages that some device can't get (store_legs.rs).
+    "CREATE TABLE leg_files(
+       id       TEXT NOT NULL,
+       hub      TEXT NOT NULL,
+       local_id TEXT NOT NULL,
+       hub_id   TEXT NOT NULL,
+       done     INTEGER NOT NULL,
+       PRIMARY KEY(id,hub,local_id),
+       FOREIGN KEY(id,hub) REFERENCES send_legs(id,hub) ON DELETE CASCADE);
+     CREATE TABLE send_short(id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE);",
 ];
 
 #[path = "store_legs.rs"]

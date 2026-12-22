@@ -60,6 +60,9 @@ impl Store {
             if n==0{return Ok(None)}
             let left:i64=tx.query_row("SELECT count(*) FROM attachments WHERE message_id=?",[mid],|r|r.get(0))?;
             if left==0 && body.trim().is_empty(){return Ok(None)}
+            // planned for several hubs with that file in its signed content: planned again, unless one may have it
+            if tx.query_row("SELECT EXISTS(SELECT 1 FROM send_legs WHERE id=? AND tries>0)",[mid],|r|r.get(0))? {return Ok(None)}
+            tx.execute("DELETE FROM send_legs WHERE id=?",[mid])?;
             tx.execute("UPDATE messages SET state='queued',error=NULL WHERE id=? AND NOT EXISTS(SELECT 1 FROM attachments WHERE message_id=? AND state IN ('failed','cancelled'))",params![mid,mid])?;
             tx.execute("DELETE FROM transfer_send_state WHERE message_id=?",[mid])?;
             transfer_failures::retry(&tx,mid)?;

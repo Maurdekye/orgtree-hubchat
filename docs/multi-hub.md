@@ -31,7 +31,9 @@ about who can be reached there (`Engine::book`, in memory only; asked and heard
 in sync) and picks the hubs. `engine_legs.rs` does the rest.
 
 - **Which hubs.** The fewest that reach every device we know of. One hub, or
-  nothing known: an ordinary send. A message with a file, or a long one, always takes one hub.
+  nothing known: an ordinary send. So is text over 16 MB, and a file that is only
+  on a hub (a forward). A hub that takes less than the text and files together is
+  left out; when a device is only there, Message info says so (`send_short`).
 - **Priority hub** (the pin of earlier versions; user 2026-12-20). It reaches
   all of the person's devices: used alone. Only some: used with the fewest
   others. Down, or reaching none: the smallest set without it
@@ -64,7 +66,17 @@ in sync) and picks the hubs. `engine_legs.rs` does the rest.
 
 ## Files
 
-A message that came through several hubs has its file on each. `file_at` reads it
+**Sending.** Every hub a message takes gets its own upload (`leg_files`), from the
+private copy made when it was written, which stays while a hub still needs it. The
+signed content has each file's name, size and hash. Up to 8 MB together go to all
+the hubs at once. Bigger ones go first to the hub that reaches the most devices;
+the message is sent when that one has it, and the others follow one file at a time
+in a loop of their own. A big upload continues where that hub's copy ends. A full
+disk (507) or a refused file ends that leg; no other hub takes its place. Only
+sending the message itself makes a leg "tried", so taking it back during an upload
+works at once.
+
+**Receiving.** A message that came through several hubs has its file on each. `file_at` reads it
 from the hub it was first seen on, and from another connected one when that hub is
 down or says it is gone (404, 410). A download that has begun waits a minute for
 its own hub, because on another one it starts again. The hash in the signed
