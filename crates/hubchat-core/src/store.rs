@@ -489,8 +489,25 @@ END;
     include_str!("membership_snapshot.sql"),
     // 45: protected positions and replayable direct holder proofs.
     include_str!("route_files.sql"),
-
+    // 46: the hubs one of our messages goes to, when there are several (store_legs.rs).
+    "CREATE TABLE send_legs(
+       id       TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+       hub      TEXT NOT NULL,
+       rank     INTEGER NOT NULL,
+       request  TEXT NOT NULL,
+       state    TEXT NOT NULL DEFAULT 'open',
+       fact     TEXT,
+       told     INTEGER NOT NULL DEFAULT 0,
+       tries    INTEGER NOT NULL DEFAULT 0,
+       retry_at INTEGER NOT NULL DEFAULT 0,
+       made_ms  INTEGER NOT NULL,
+       PRIMARY KEY(id,hub));
+     CREATE INDEX send_legs_open ON send_legs(state,retry_at);",
 ];
+
+#[path = "store_legs.rs"]
+mod store_legs;
+pub(crate) use store_legs::{LegTaken, SendLeg};
 
 #[path = "store_routes.rs"]
 mod store_routes;
@@ -509,7 +526,7 @@ pub(crate) use store_route_pending::PendingCopy;
 pub use store_routes::{RouteEvidence, SignedAcceptance};
 pub use store_routes::trust::enrollment::Comparison;
 pub(crate) use store_routes::trust::enrollment::{Offer,PinState};
-pub(crate) use store_routes::{as_single_hub, is_wire_protected, RemoveCopyOutcome, RouteAnnouncement, RouteKeyObservation, RoutePage, RouteReadAuth};
+pub(crate) use store_routes::{as_single_hub, is_wire_protected, RemoveCopyOutcome, RouteKeyObservation, RoutePage, RouteReadAuth};
 
 pub struct Store {
     con: Mutex<Connection>,

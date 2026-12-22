@@ -79,7 +79,7 @@ pub(super) enum Admission {
     },
 }
 
-pub(super) fn local_uuid(c: &Connection, hub: &str) -> Sql<Option<String>> {
+pub(in crate::store) fn local_uuid(c: &Connection, hub: &str) -> Sql<Option<String>> {
     c.query_row(
         "SELECT value FROM meta WHERE key=?",
         [store_feeds::hub_id_key(hub)],
@@ -88,7 +88,7 @@ pub(super) fn local_uuid(c: &Connection, hub: &str) -> Sql<Option<String>> {
     .optional()
 }
 
-pub(super) fn owner(c: &Connection, hub: &str, address: &str) -> Sql<Option<String>> {
+pub(in crate::store) fn owner(c: &Connection, hub: &str, address: &str) -> Sql<Option<String>> {
     c.query_row(
         "SELECT value FROM meta JOIN roster ON key='picture.peer.' || hub || char(10) || address
         WHERE hub=? AND address=?",

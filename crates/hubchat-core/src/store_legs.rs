@@ -1,0 +1,283 @@
+//! What this device still owes the hubs of a message that goes to several
+//! (docs/multi-hub.md). All legs are written before any is sent, each with the
+//! exact request for its hub; a retry repeats that request.
+use super::*;
+
+/// A leg no hub answered for this long is given up.
+const KEEP_MS: u64 = 7 * 86_400_000;
+
+#[derive(Debug, Clone)]
+pub(crate) struct SendLeg {
+    pub hub: String,
+    pub request: serde_json::Value,
+}
+
+/// A message whose every leg is decided: `facts` go to each hub in `tell`.
+pub(crate) struct Settled {
+    pub id: String,
+    pub facts: Vec<serde_json::Value>,
+    pub tell: Vec<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum LegTaken {
+    /// The first hub that has it: the message is sent.
+    First,
+    Another,
+    /// The message was deleted here meanwhile.
+    Gone,
+}
+
+fn retry_after(tries: u32) -> u64 {
+    (5_000u64 << tries.min(6)).min(300_000)
+}
+
+impl Store {
+    /// Write the legs of a message that is being sent. False: it is no longer.
+    pub(crate) fn save_legs(&self, id: &str, legs: &[(String, serde_json::Value)], now: u64) -> Result<bool> {
+        self.with(|c| {
+            let tx = c.transaction()?;
+            let sending: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM messages WHERE id=? AND outgoing=1 AND state='sending')",
+                [id],
+                |r| r.get(0),
+            )?;
+            if !sending {
+                return Ok(false);
+            }
+            for (rank, (hub, request)) in legs.iter().enumerate() {
+                tx.execute(
+                    "INSERT INTO send_legs(id,hub,rank,request,made_ms) VALUES(?,?,?,?,?)",
+                    params![id, hub, rank as i64, request.to_string(), now],
+                )?;
+            }
+            tx.commit()?;
+            Ok(true)
+        })
+    }
+
+    /// (a leg is open, it was planned for several hubs): it is planned once.
+    pub(crate) fn legs_of(&self, id: &str) -> Result<(bool, bool)> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM send_legs WHERE id=?1 AND state='open'),
+                        EXISTS(SELECT 1 FROM send_legs WHERE id=?1)",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+        })
+    }
+
+    /// The open legs of `id` that are due, best hub first.
+    pub(crate) fn due_legs(&self, id: &str, now: u64) -> Result<Vec<SendLeg>> {
+        self.with(|c| {
+            let mut st = c.prepare("SELECT hub,request FROM send_legs WHERE id=? AND state='open' AND retry_at<=? ORDER BY rank")?;
+            let rows = st.query_map(params![id, now], |r| {
+                Ok(SendLeg {
+                    hub: r.get(0)?,
+                    request: serde_json::from_str(&r.get::<_, String>(1)?).map_err(|_| rusqlite::Error::InvalidQuery)?,
+                })
+            })?;
+            rows.collect()
+        })
+    }
+
+    /// Messages some hub already has whose other legs are due. The send queue
+    /// itself carries on with one that no hub has yet.
+    pub(crate) fn unfinished_sends(&self, now: u64) -> Result<Vec<String>> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE send_legs SET state='refused' WHERE state='open' AND (made_ms<=?
+                    OR NOT EXISTS(SELECT 1 FROM hubs WHERE url=send_legs.hub))",
+                [now.saturating_sub(KEEP_MS)],
+            )?;
+            let mut st = c.prepare(
+                "SELECT DISTINCT l.id FROM send_legs l JOIN messages m USING(id)
+                 WHERE l.state='open' AND l.retry_at<=? AND m.state NOT IN ('queued','sending') LIMIT 32",
+            )?;
+            let rows = st.query_map([now], |r| r.get(0))?;
+            rows.collect()
+        })
+    }
+
+    /// A leg is on its way: from here on its hub may have the message.
+    pub(crate) fn leg_tried(&self, id: &str, hub: &str, now: u64) -> Result<bool> {
+        self.with(|c| {
+            let tries: Option<u32> = c
+                .query_row("SELECT tries FROM send_legs WHERE id=? AND hub=? AND state='open'", [id, hub], |r| r.get(0))
+                .optional()?;
+            let Some(tries) = tries else { return Ok(false) };
+            c.execute(
+                "UPDATE send_legs SET tries=tries+1,retry_at=? WHERE id=? AND hub=?",
+                params![now + retry_after(tries), id, hub],
+            )?;
+            Ok(true)
+        })
+    }
+
+    pub(crate) fn leg_refused(&self, id: &str, hub: &str) -> Result<()> {
+        self.with(|c| c.execute("UPDATE send_legs SET state='refused' WHERE id=? AND hub=? AND state='open'", [id, hub]).map(|_| ()))
+    }
+
+    pub(crate) fn leg_accepted(&self, id: &str, hub: &str, received_at: &str, fact: Option<&serde_json::Value>) -> Result<LegTaken> {
+        self.with(|c| {
+            let tx = c.transaction()?;
+            let state: Option<String> = tx.query_row("SELECT state FROM messages WHERE id=?", [id], |r| r.get(0)).optional()?;
+            let Some(state) = state else { return Ok(LegTaken::Gone) };
+            // without the hub's signed fact there is nothing to tell the others
+            tx.execute(
+                "UPDATE send_legs SET state='accepted',fact=?3,told=(?3 IS NULL),tries=0,retry_at=0 WHERE id=?1 AND hub=?2",
+                params![id, hub, fact.map(|f| f.to_string())],
+            )?;
+            held_by(&tx, id, hub)?;
+            let first = matches!(state.as_str(), "queued" | "sending" | "failed");
+            if first {
+                tx.execute(
+                    "UPDATE messages SET state='sent',hub=?,received_at=?,error=NULL WHERE id=?",
+                    params![hub, received_at, id],
+                )?;
+                tx.execute("DELETE FROM transfer_send_state WHERE message_id=?", [id])?;
+            }
+            tx.commit()?;
+            Ok(if first { LegTaken::First } else { LegTaken::Another })
+        })
+    }
+
+    /// Unsend: legs never tried are dropped. False: a hub that hasn't answered
+    /// may have the message, so it can't be taken back everywhere yet.
+    pub(crate) fn withdraw_legs(&self, id: &str) -> Result<bool> {
+        self.with(|c| {
+            let tx = c.transaction()?;
+            let unsure: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM send_legs WHERE id=? AND state='open' AND tries>0)",
+                [id],
+                |r| r.get(0),
+            )?;
+            if unsure {
+                return Ok(false);
+            }
+            tx.execute("UPDATE send_legs SET state='refused' WHERE id=? AND state='open'", [id])?;
+            tx.commit()?;
+            Ok(true)
+        })
+    }
+
+    /// Every leg decided and some hub not told the final list yet.
+    pub(crate) fn settled_sends(&self, now: u64) -> Result<Vec<Settled>> {
+        self.with(|c| {
+            let ids: Vec<String> = {
+                let mut st = c.prepare(
+                    "SELECT DISTINCT id FROM send_legs l WHERE state='accepted' AND told=0 AND retry_at<=?
+                       AND NOT EXISTS(SELECT 1 FROM send_legs o WHERE o.id=l.id AND o.state='open') LIMIT 32",
+                )?;
+                let rows = st.query_map([now], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+                rows
+            };
+            let mut out = Vec::new();
+            for id in ids {
+                let mut st = c.prepare("SELECT hub,fact,told,retry_at FROM send_legs WHERE id=? AND fact IS NOT NULL ORDER BY rank")?;
+                let rows = st
+                    .query_map([&id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?, r.get::<_, u64>(3)?)))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                let facts = rows.iter().filter_map(|(_, f, _, _)| serde_json::from_str(f).ok()).collect();
+                let tell = rows.into_iter().filter(|(_, _, told, at)| !told && *at <= now).map(|(h, _, _, _)| h).collect();
+                out.push(Settled { id, facts, tell });
+            }
+            Ok(out)
+        })
+    }
+
+    pub(crate) fn told_hub(&self, id: &str, hub: &str, done: bool, now: u64) -> Result<()> {
+        self.with(|c| {
+            let tries: u32 = c
+                .query_row("SELECT tries FROM send_legs WHERE id=? AND hub=?", [id, hub], |r| r.get(0))
+                .optional()?
+                .unwrap_or(0);
+            c.execute(
+                "UPDATE send_legs SET told=?,tries=tries+1,retry_at=? WHERE id=? AND hub=?",
+                params![done, now + retry_after(tries), id, hub],
+            )
+            .map(|_| ())
+        })
+    }
+
+    /// The account's name on `hub` that copies are signed for (its picture owner).
+    pub(crate) fn route_owner(&self, hub: &str, address: &str) -> Result<Option<String>> {
+        self.with(|c| store_routes::owner(c, hub, address))
+    }
+
+    /// The hub's id while its copies can be checked.
+    pub(crate) fn trusted_hub_id(&self, hub: &str) -> Result<Option<String>> {
+        self.with(|c| {
+            let Some(uuid) = store_routes::local_uuid(c, hub)? else { return Ok(None) };
+            Ok(store_routes::trust::enrolled(c, hub, &uuid)?.then_some(uuid))
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    const A: &str = "http://a";
+    const B: &str = "http://b";
+
+    fn sending(s: &Store) {
+        for h in [A, B] {
+            s.add_hub(h, "t").unwrap();
+        }
+        let m = NewOutgoing { id: "m".into(), peer: "p.aaaaaa".into(), body: "x".into(), kind: None, reply_to: None, attachments: vec![] };
+        s.queue_outgoing(&m, "2026-12-22T00:00:00.000Z").unwrap();
+        s.set_state("m", "sending", None).unwrap();
+        assert!(s.save_legs("m", &[(A.into(), json!({"n": 1})), (B.into(), json!({"n": 2}))], 1_000).unwrap());
+    }
+
+    #[test]
+    fn a_leg_repeats_its_request_until_its_hub_answers_and_then_every_holder_is_told() {
+        let s = Store::open_in_memory().unwrap();
+        sending(&s);
+        assert!(s.leg_tried("m", A, 1_000).unwrap() && s.leg_tried("m", B, 1_000).unwrap());
+        assert_eq!(s.leg_accepted("m", A, "2026-12-22T00:00:01.000Z", Some(&json!({"hub_id": "a"}))).unwrap(), LegTaken::First);
+        assert_eq!(s.message("m").unwrap().unwrap().state, "sent");
+        // the other one: not yet, then the same request; nobody is told meanwhile
+        assert!(s.unfinished_sends(1_001).unwrap().is_empty() && s.settled_sends(1_001).unwrap().is_empty());
+        assert_eq!(s.unfinished_sends(9_000).unwrap(), ["m"]);
+        assert_eq!(s.due_legs("m", 9_000).unwrap()[0].request, json!({"n": 2}));
+        assert_eq!(s.leg_accepted("m", B, "2026-12-22T00:00:09.000Z", Some(&json!({"hub_id": "b"}))).unwrap(), LegTaken::Another);
+        assert_eq!(s.message_hubs("m").unwrap(), [A, B]);
+        assert_eq!(s.message("m").unwrap().unwrap().hub.as_deref(), Some(A));
+        let all = s.settled_sends(9_000).unwrap();
+        assert_eq!((all.len(), all[0].facts.len(), &all[0].tell[..]), (1, 2, &[A.to_owned(), B.to_owned()][..]));
+        s.told_hub("m", A, true, 9_000).unwrap();
+        s.told_hub("m", B, false, 9_000).unwrap();
+        assert!(s.settled_sends(9_001).unwrap().is_empty(), "a hub that didn't hear is told later");
+        assert_eq!(s.settled_sends(60_000).unwrap()[0].tell, [B]);
+    }
+
+    #[test]
+    fn refused_everywhere_it_goes_once_more_through_one_hub() {
+        let s = Store::open_in_memory().unwrap();
+        sending(&s);
+        s.leg_refused("m", A).unwrap();
+        assert_eq!(s.legs_of("m").unwrap(), (true, true));
+        s.leg_refused("m", B).unwrap();
+        // nothing open, and never planned again: the ordinary send decides
+        assert_eq!(s.legs_of("m").unwrap(), (false, true));
+        assert_eq!(s.message("m").unwrap().unwrap().state, "sending");
+    }
+
+    #[test]
+    fn taking_back_waits_for_a_hub_that_may_have_it_and_a_removed_hub_is_given_up() {
+        let s = Store::open_in_memory().unwrap();
+        sending(&s);
+        s.leg_tried("m", A, 1_000).unwrap();
+        s.leg_accepted("m", A, "2026-12-22T00:00:01.000Z", None).unwrap();
+        s.leg_tried("m", B, 1_000).unwrap();
+        assert!(!s.withdraw_legs("m").unwrap());
+        s.remove_hub(B).unwrap();
+        assert!(s.unfinished_sends(9_000).unwrap().is_empty());
+        assert!(s.withdraw_legs("m").unwrap());
+        s.delete_message("m").unwrap();
+        assert_eq!(s.leg_accepted("m", B, "t", None).unwrap(), LegTaken::Gone);
+    }
+}

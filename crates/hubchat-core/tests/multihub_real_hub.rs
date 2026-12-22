@@ -1,7 +1,8 @@
 //! One message through two REAL Mail hubs (`HUB_MULTIHUB=1`), read by the
 //! engine the apps run (`Engine::new`): it announces itself, shows the message
 //! once, alerts once, and tells both hubs. The sender is scripted over the
-//! hubs' own API. Needs a hub built with the `multihub` feature:
+//! hubs' own API. Then the engine sends: to a person whose two devices are on
+//! different hubs. Needs a hub built with the `multihub` feature:
 //! `HUBCHAT_TEST_MAILHUB` and `HUBCHAT_TEST_PG` as in feeds_real_hub.rs.
 //! Ignored by default, since a shipped hub lacks that feature: run with
 //! `--ignored`.
@@ -10,7 +11,7 @@
 mod real_hub;
 use hubchat_core::engine::{Engine, Event, Host, HubState};
 use hubchat_core::hub::Profile;
-use hubchat_core::store::Store;
+use hubchat_core::store::{NewOutgoing, Store};
 use hubchat_core::Identity;
 use orgtree_mailhub_routing::wire::{sha256, Content};
 use real_hub::*;
@@ -48,15 +49,19 @@ struct Person {
 }
 
 fn person() -> Person {
+    device(Identity::generate("reader").unwrap(), "reader-pc")
+}
+
+/// One of a person's devices: its own store, their one identity.
+fn device(id: Identity, name: &str) -> Person {
     let dir = tempfile::tempdir().unwrap();
-    let id = Identity::generate("reader").unwrap();
     let host = Arc::new(Seen(Mutex::default(), dir.path().to_owned()));
     let store = Arc::new(Store::open(&dir.path().join("reader.db")).unwrap());
     store.set_meta("identity.address", &id.address()).unwrap();
     let profile = Profile { kind: "person".into(), org_name: "Reader".into(), username: "reader".into(), blurb: String::new() };
     let slug = id.address();
     let engine = Engine::new(store, id, profile, host.clone());
-    engine.set_device("reader-pc", "PC");
+    engine.set_device(name, name);
     engine.start().unwrap();
     Person { engine, host, slug, _dir: dir }
 }
@@ -182,7 +187,7 @@ async fn a_message_through_two_hubs_shows_once_and_survives_one_hub_stopping() {
     s.send(&[&a, &b], &owners, &p.slug, "both-1", "through both").await;
     until("both copies", || holders("both-1") == 2).await;
     assert_eq!(store.message("both-1").unwrap().unwrap().body, "through both");
-    assert_eq!(p.host.alerts("both-1"), 1);
+    until("its alert", || p.host.alerts("both-1") == 1).await;
 
     // Read once here: each hub's sender hears it.
     p.engine.mark_read(&s.slug).await.unwrap();
@@ -204,7 +209,7 @@ async fn a_message_through_two_hubs_shows_once_and_survives_one_hub_stopping() {
     s.send(&[&a, &b], &owners, &p.slug, "both-2", "both again").await;
     until("both copies again", || holders("both-2") == 2).await;
     for id in ["both-1", "one-hub", "both-2"] {
-        assert_eq!(p.host.alerts(id), 1, "{id} alerted once");
+        until("its alert", || p.host.alerts(id) == 1).await;
     }
     p.engine.shutdown();
 }
@@ -218,11 +223,67 @@ async fn a_hub_with_the_switch_off_is_used_as_today() {
     s.register(&hub).await;
     p.engine.add_hub(&hub.addr).unwrap();
     until("the hub", || connected(&p) == 1).await;
+    // mail that is there before the first receive is history, without an alert
+    let first = format!("sync.cursor.http://{}", hub.addr);
+    until("its first receive", || p.engine.store().meta(&first).unwrap().is_some()).await;
     s.post(&hub, "/api/send", json!({"id":"plain","to":p.slug,"body":"ordinary"})).await;
     let store = p.engine.store();
     until("the message", || store.message("plain").unwrap().is_some()).await;
-    assert_eq!(p.host.alerts("plain"), 1);
+    until("its alert", || p.host.alerts("plain") == 1).await;
     assert!(store.route_evidence("plain").unwrap().is_empty());
     assert!(!hubchat_core::HubClient::new(hubchat_core::HubAddress::parse(&hub.addr).unwrap()).healthz().await.unwrap().supports("device_routes_v1"));
     p.engine.shutdown();
+}
+
+fn text(to: &str, id: &str, body: &str) -> NewOutgoing {
+    NewOutgoing { id: id.into(), peer: to.into(), body: body.into(), kind: None, reply_to: None, attachments: vec![] }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a Mail hub built with the multihub feature"]
+async fn our_message_reaches_devices_on_different_hubs_and_can_be_unsent() {
+    let pg = Pg::start("snd");
+    let a = RealHub::start_with(&pg, "snda", ON).await;
+    let mut b = RealHub::start_with(&pg, "sndb", ON).await;
+    let me = device(Identity::generate("writer").unwrap(), "writer-pc");
+    let them = Identity::generate("friend").unwrap();
+    let (desk, phone) = (device(them.clone(), "friend-desk"), device(them, "friend-phone"));
+    me.engine.add_hub(&a.addr).unwrap();
+    me.engine.add_hub(&b.addr).unwrap();
+    desk.engine.add_hub(&a.addr).unwrap();
+    phone.engine.add_hub(&b.addr).unwrap();
+    until("everyone", || connected(&me) == 2 && connected(&desk) == 1 && connected(&phone) == 1).await;
+    // the hubs tell us about the two devices on our next receives
+    tokio::time::sleep(Duration::from_secs(4)).await;
+
+    let got = |p: &Person, id: &str| p.engine.store().message(id).unwrap();
+    me.engine.send(text(&desk.slug, "to-both", "hello, both of you")).await.unwrap();
+    until("both devices", || got(&desk, "to-both").is_some() && got(&phone, "to-both").is_some()).await;
+    until("both hubs noted", || me.engine.store().message_hubs("to-both").unwrap().len() == 2).await;
+    for p in [&desk, &phone] {
+        assert_eq!(got(p, "to-both").unwrap().body, "hello, both of you");
+        until("its alert", || p.host.alerts("to-both") == 1).await;
+        // told the final list: this device knows the hub it isn't on
+        until("the full hub list", || got(p, "to-both").unwrap().delivery.is_some_and(|d| d.complete && d.routes.len() == 2)).await;
+    }
+
+    // Taken back: gone from both.
+    me.engine.cancel_message("to-both").await.unwrap();
+    until("gone from both", || got(&desk, "to-both").is_none() && got(&phone, "to-both").is_none()).await;
+
+    // One hub stops as we send: sent through the other, and the rest follows when it is back.
+    b.stop();
+    me.engine.send(text(&desk.slug, "late", "one hub is down")).await.unwrap();
+    until("the desk", || got(&desk, "late").is_some()).await;
+    let t0 = Instant::now();
+    until("sent, though one hub is down", || !["queued", "sending"].contains(&got(&me, "late").unwrap().state.as_str())).await;
+    assert!(t0.elapsed() < Duration::from_millis(1500), "waited for the hub that is down");
+    b.restart().await;
+    until("the phone, once its hub is back", || got(&phone, "late").is_some()).await;
+    for p in [&desk, &phone] {
+        until("its alert", || p.host.alerts("late") == 1).await;
+    }
+    for p in [&me, &desk, &phone] {
+        p.engine.shutdown();
+    }
 }

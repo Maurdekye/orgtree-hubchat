@@ -217,6 +217,10 @@ impl<'de> Deserialize<'de> for Change {
 pub struct SyncResult {
     #[serde(default)]
     pub route_updates: serde_json::Value,
+    #[serde(default)]
+    pub routes: Option<serde_json::Value>,
+    #[serde(default)]
+    pub push_dedup: Option<serde_json::Value>,
     pub name: String,
     #[serde(default)]
     pub version: Option<String>,
@@ -466,7 +470,7 @@ impl HubClient {
         feeds: Option<&str>,
         feeds_view: Option<&std::collections::BTreeMap<String, String>>,
         route_cursor: Option<&str>,
-        announce: Option<&crate::store::RouteAnnouncement>,
+        members: Option<&serde_json::Map<String, serde_json::Value>>,
     ) -> Result<SyncResult> {
         self.session_work(async {
         let wait = wait_secs.min(crate::hub::POLL_WAIT_SECS);
@@ -501,11 +505,10 @@ impl HubClient {
         if let Some(cursor) = route_cursor {
             body["route_updates"] = cursor.into();
         }
-        // This device shows a message once however many hubs bring it, and is
-        // reachable here (multi-hub-v1 section 2).
-        if let Some(a) = announce {
-            body["receiver_dedup_v1"] = true.into();
-            body["routes"] = serde_json::json!({"advertise": a.nonce, "generation": a.generation.to_string()});
+        // Multi-hub delivery (multi-hub-v1 section 2): this device shows a message
+        // once however many hubs bring it, is reachable here, and asks who else is.
+        for (k, v) in members.into_iter().flatten() {
+            body[k.as_str()] = v.clone();
         }
         // the stream when the hub lists it, the long poll otherwise
         self.carrier.sync(self, me, body, wait).await

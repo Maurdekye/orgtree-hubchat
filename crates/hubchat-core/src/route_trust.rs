@@ -344,8 +344,14 @@ pub(super) fn observe_route_keys_in_tx(
 /// the same on each of the account's hubs, and a number that grows with every
 /// connection. Never logged; it goes with the identity (`wipe`).
 pub(crate) struct RouteAnnouncement {
-    pub nonce: String,
-    pub generation: u64,
+    nonce: [u8; 16],
+    generation: std::num::NonZeroU64,
+}
+
+impl RouteAnnouncement {
+    pub(crate) fn device(&self) -> orgtree_mailhub_routing::sender::Device<'_> {
+        orgtree_mailhub_routing::sender::Device { nonce: &self.nonce, generation: self.generation }
+    }
 }
 
 impl Store {
@@ -356,15 +362,15 @@ impl Store {
             let saved: Option<String> = tx
                 .query_row("SELECT value FROM meta WHERE key=?", [&key], |r| r.get(0))
                 .optional()?;
-            let (nonce, last) = saved
+            let (nonce, last): ([u8; 16], u64) = saved
                 .as_deref()
                 .and_then(|v| v.split_once(' '))
-                .and_then(|(n, g)| Some((n.to_owned(), g.parse::<u64>().ok()?)))
-                .unwrap_or_else(|| (URL_SAFE_NO_PAD.encode(uuid::Uuid::new_v4().as_bytes()), 0));
-            let generation = last + 1;
+                .and_then(|(n, g)| Some((URL_SAFE_NO_PAD.decode(n).ok()?.try_into().ok()?, g.parse::<u64>().ok()?)))
+                .unwrap_or_else(|| (uuid::Uuid::new_v4().into_bytes(), 0));
+            let generation = std::num::NonZeroU64::MIN.saturating_add(last);
             tx.execute(
                 "INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)",
-                params![key, format!("{nonce} {generation}")],
+                params![key, format!("{} {generation}", URL_SAFE_NO_PAD.encode(nonce))],
             )?;
             tx.commit()?;
             Ok(RouteAnnouncement { nonce, generation })

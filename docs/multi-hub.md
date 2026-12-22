@@ -1,6 +1,6 @@
 # One message through several hubs
 
-Receiving only (1.10.0-alpha.3). The hub side is the Mail hub's
+Receiving since 1.10.0-alpha.3, sending since alpha.4. The hub side is the Mail hub's
 `docs/multi-hub-v1.md`. There is no setting: a hub that advertises multi-hub
 delivery on `/healthz` is used for it, any other hub gets the requests it
 always got.
@@ -24,5 +24,24 @@ always got.
 - **Message info.** The missing-routes warning is for a multi-hub message whose
   hub list isn't final, never for an ordinary one.
 
-Tests: `route_first_key_tests.rs`, and `tests/multihub_real_hub.rs` against two
+## Sending
+
+The shared `sender` module (`vendor/mailhub-routing`) keeps what each hub says
+about who can be reached there (`Engine::book`, in memory only; asked and heard
+in sync) and picks the hubs. `engine_legs.rs` does the rest.
+
+- **Which hubs.** The fewest that reach every device we know of. One hub, or
+  nothing known: an ordinary send, through that hub unless the contact is kept
+  on another. A message with a file, or a long one, always takes one hub.
+- **Legs.** Every hub's exact request is written to `send_legs` before any is
+  sent, and a retry repeats it. The first hub to take the message makes it
+  sent; a hub that is away or silent gets it later (`legs_loop`, up to 7 days).
+  A timeout is never a refusal. Refused by all of them: one ordinary send, whose
+  answer the person sees.
+- **Closing.** When no leg is open, each hub that has the message is told the
+  full list (`POST /api/messages/{id}/routes`). Nothing is sent for it again.
+- **Unsend** drops legs never tried. While a hub that didn't answer may have
+  the message, unsending says to try again.
+
+Tests: `store_legs.rs`, `route_first_key_tests.rs`, and `tests/multihub_real_hub.rs` against two
 real hubs (`--ignored`; needs a hub built with the `multihub` feature).

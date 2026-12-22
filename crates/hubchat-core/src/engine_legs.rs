@@ -1,0 +1,279 @@
+//! Sending one message through several hubs (docs/multi-hub.md). The shared
+//! `sender` module knows who can be reached where and picks the hubs; here the
+//! chosen legs are written down, sent, retried and closed. A message with a
+//! file, or a long one, goes through one hub as before.
+use super::*;
+use crate::store::{LegTaken, Message, SendLeg, SendRef};
+use orgtree_mailhub_routing::sender::{self, Choice, Way};
+use orgtree_mailhub_routing::wire::{sha256, Content};
+use serde_json::{json, Value};
+use std::num::NonZeroU64;
+
+const COPIES: [&str; 3] = [engine_enrollment::DEVICE_ROUTES_V1, "message_copies_v1", "push_ids_v1"];
+
+pub(super) type HubRoute = (String, HubClient, u64);
+
+pub(super) enum Plan {
+    /// Through the hub it was going to take.
+    Usual,
+    /// Through this one alone: the recipient's devices are there.
+    Through(HubRoute),
+    /// Legs are written.
+    Several,
+}
+
+enum Answer {
+    Accepted { received_at: String, fact: Option<Value> },
+    Refused,
+    /// No certain answer: the same request again later.
+    Later,
+}
+
+/// One hub this message could take.
+struct Found {
+    route: HubRoute,
+    id: String,
+    to_owner: Option<String>,
+    thread_ref: Option<String>,
+}
+
+impl Engine {
+    /// The common day hubs and devices name their answers by.
+    pub(super) fn route_day(&self) -> u64 {
+        let offsets = self.hubs.lock().unwrap().values().filter_map(|h| h.status.clock_offset_ms).collect();
+        sender::day(unix_ms() as i64, offsets)
+    }
+
+    pub(super) fn route_now(&self) -> u64 {
+        self.born.elapsed().as_millis() as u64
+    }
+
+    /// Which hubs `m` takes, `usual` being the one it takes today. Written
+    /// down when there are several.
+    pub(super) fn plan_send(&self, m: &Message, usual: &HubRoute) -> Result<Plan> {
+        if !m.attachments.is_empty() || m.body.len() as u64 > BODY_INLINE_MAX || !self.route_enrollment_eligible() {
+            return Ok(Plan::Usual);
+        }
+        let Some(sent_at) = m.sent_at.as_deref() else { return Ok(Plan::Usual) };
+        let (contact, thread) = crate::chat::split(&m.peer);
+        let connected = self.connected_hubs();
+        let reach: Vec<String> = self.reaching(&m.peer)?.into_iter().map(|(u, _)| u).collect();
+        // the usual hub first, so it wins a tie
+        let (mut list, others): (Vec<HubRoute>, Vec<HubRoute>) = connected.into_iter().partition(|(u, _, _)| *u == usual.0);
+        list.extend(others.into_iter().filter(|(u, _, _)| reach.contains(u)));
+        let me = self.me.address();
+        let mut from: Option<String> = None;
+        let mut found = Vec::new();
+        for route in list {
+            let url = route.0.as_str();
+            let thread_ref = match thread {
+                None => None,
+                Some(_) => match self.store.thread_send_ref(&m.id, &m.peer, url)? {
+                    SendRef::As(on) => Some(on),
+                    _ if url == usual.0 => return Ok(Plan::Usual),
+                    _ => continue,
+                },
+            };
+            let able = self.hubs.lock().unwrap().get(url).is_some_and(|h| {
+                h.read_grant.is_some() && COPIES.iter().all(|f| h.status.features.iter().any(|x| x == f))
+            });
+            let id = if able { self.store.trusted_hub_id(url)? } else { None };
+            let mine = self.store.route_owner(url, &me)?;
+            let to_owner = match (&id, mine) {
+                (Some(_), Some(mine)) if *from.get_or_insert_with(|| mine.clone()) == mine => self.store.route_owner(url, contact)?,
+                _ => None,
+            };
+            found.push(Found { id: id.unwrap_or_else(|| url.to_owned()), route, to_owner, thread_ref });
+        }
+        let Some(from) = from else { return Ok(Plan::Usual) };
+        let quoted = match &m.reply_to {
+            Some(id) => self.store.message_hubs(id)?,
+            None => Vec::new(),
+        };
+        let recent = self.store.last_send_hub(&m.peer)?;
+        let ways: Vec<Way<'_>> = found
+            .iter()
+            .map(|f| Way {
+                hub: &f.id,
+                endpoint: &f.route.0,
+                quoted: quoted.contains(&f.route.0),
+                recent: recent.as_deref() == Some(f.route.0.as_str()),
+                to_owner: f.to_owner.as_deref(),
+            })
+            .collect();
+        let pin = self.store.send_hub(&m.peer)?;
+        let priority = pin.as_deref().and_then(|p| found.iter().find(|f| f.route.0 == p)).map(|f| f.id.as_str());
+        let (day, now) = (self.route_day(), self.route_now());
+        let choice = self.book.lock().unwrap().choose(&ways, priority, &from, day, now);
+        let legs = match choice {
+            Choice::Usual => return Ok(Plan::Usual),
+            // a contact kept on one hub is never moved to another one alone
+            Choice::One { endpoint, .. } => {
+                return Ok(match found.into_iter().find(|f| f.route.0 == endpoint) {
+                    Some(f) if pin.is_none() && f.route.0 != usual.0 => Plan::Through(f.route),
+                    _ => Plan::Usual,
+                });
+            }
+            Choice::Several(legs) => legs,
+        };
+        let (body, meta) = self.wire_body(m, true)?;
+        if body.len() as u64 > BODY_INLINE_MAX {
+            return Ok(Plan::Usual);
+        }
+        let conversation = thread.map_or_else(|| "main".to_owned(), |t| format!("thread:{t}"));
+        let digest = Content {
+            from_owner: &from,
+            to_owner: &legs[0].to_owner,
+            conversation: &conversation,
+            id: &m.id,
+            kind: m.kind.as_deref(),
+            sent_at,
+            thread_id: None,
+            reply_to: m.reply_to.as_deref(),
+            meta: meta.as_ref().unwrap_or(&Value::Null),
+            body_sha256: &sha256(body.as_bytes()),
+            files: &[],
+        }
+        .digest();
+        // something the signed form can't carry
+        let Ok(digest) = digest else { return Ok(Plan::Usual) };
+        let mut requests = Vec::new();
+        for leg in &legs {
+            let Some(f) = found.iter().find(|f| f.route.0 == leg.endpoint) else { return Ok(Plan::Usual) };
+            let out = Outgoing {
+                id: m.id.clone(),
+                to: contact.to_owned(),
+                body: body.clone(),
+                kind: m.kind.clone(),
+                thread_id: thread.map(str::to_owned),
+                thread_ref: f.thread_ref.clone(),
+                reply_to: m.reply_to.clone(),
+                sent_at: m.sent_at.clone(),
+                meta: meta.clone(),
+                ..Default::default()
+            };
+            let Ok(mut request) = serde_json::to_value(&out) else { return Ok(Plan::Usual) };
+            request["from"] = json!(me);
+            request["copy"] = leg.copy(&conversation, &digest, NonZeroU64::MIN, legs.len());
+            requests.push((f.route.0.clone(), request));
+        }
+        Ok(if self.store.save_legs(&m.id, &requests, unix_ms())? { Plan::Several } else { Plan::Usual })
+    }
+
+    /// Send the due legs of `m` on the hubs that are connected. True: a hub
+    /// has taken it.
+    pub(super) async fn send_legs(&self, m: &Message) -> Result<bool> {
+        let connected = self.connected_hubs();
+        let threaded = crate::chat::thread(&m.peer).is_some();
+        let mut sends = futures_util::stream::FuturesUnordered::new();
+        for leg in self.store.due_legs(&m.id, unix_ms())? {
+            if let Some((_, client, _)) = connected.iter().find(|(u, _, _)| *u == leg.hub) {
+                sends.push(self.send_leg(client.clone(), &m.id, threaded, leg));
+            }
+        }
+        let mut taken = false;
+        // each answer as it comes: a hub that is slow to fail never keeps a sent message "sending"
+        while let Some(answer) = futures_util::StreamExt::next(&mut sends).await {
+            let (hub, answer) = answer?;
+            match answer {
+                Answer::Later => {}
+                Answer::Refused => self.store.leg_refused(&m.id, &hub)?,
+                Answer::Accepted { received_at, fact } => {
+                    taken = true;
+                    if self.store.leg_accepted(&m.id, &hub, &received_at, fact.as_ref())? == LegTaken::Gone {
+                        // deleted while it was on its way: this copy goes too
+                        self.store.queue_deletes(&hub, std::slice::from_ref(&m.id), &now())?;
+                        self.send_deletes_now(std::slice::from_ref(&hub)).await;
+                    }
+                    self.host.event(Event::ChatFilled { peer: m.peer.clone() });
+                    self.host.event(Event::Chat { peer: m.peer.clone() });
+                }
+            }
+        }
+        if taken {
+            self.legs_wake.notify_one();
+        }
+        Ok(taken)
+    }
+
+    async fn send_leg(&self, client: HubClient, id: &str, threaded: bool, leg: SendLeg) -> Result<(String, Answer)> {
+        if !self.store.leg_tried(id, &leg.hub, unix_ms())? {
+            return Ok((leg.hub, Answer::Later));
+        }
+        let path = if threaded { "/api/threads/send" } else { "/api/send" };
+        let sent: Result<Value> = client.post_json(&self.me, path, &leg.request, Duration::from_secs(30)).await;
+        let answer = match sent {
+            Ok(v) => match v["received_at"].as_str() {
+                Some(at) => Answer::Accepted { received_at: at.to_owned(), fact: v["route_facts"]["facts"].get(0).cloned() },
+                None => Answer::Later,
+            },
+            Err(e) if e.is_hub_token() => {
+                self.note_hub_token_failure(&leg.hub, &e);
+                Answer::Later
+            }
+            Err(e) if matches!(e.status(), Some(403 | 404 | 409 | 413 | 422)) => {
+                crate::diag::failure(&format!("a copy was refused by {}", crate::diag::tag("hub", &leg.hub)), &e);
+                Answer::Refused
+            }
+            Err(_) => Answer::Later,
+        };
+        Ok((leg.hub, answer))
+    }
+
+    /// Finish what the send worker left: hubs that were away or didn't answer,
+    /// then the final list of holders for each hub that has the message.
+    pub(super) async fn legs_loop(self: Arc<Self>) {
+        loop {
+            tokio::select! {
+                _ = self.legs_wake.notified() => {}
+                _ = crate::rt::time::sleep(Duration::from_secs(5)) => {}
+            }
+            if self.stopped.load(std::sync::atomic::Ordering::Relaxed) {
+                return;
+            }
+            if *self.suspended.borrow() {
+                continue;
+            }
+            if let Err(e) = self.finish_legs().await {
+                crate::diag::failure("finishing a message's other hubs", &e);
+            }
+        }
+    }
+
+    pub(super) async fn finish_legs(&self) -> Result<()> {
+        for id in self.store.unfinished_sends(unix_ms())? {
+            // an unsend waits for this writer, or this waits for the next round
+            let _writer = {
+                let mut writers = self.send_writers.lock().unwrap();
+                if writers.contains(&id) || self.is_cancelling(&id) {
+                    continue;
+                }
+                writers.insert(id.clone());
+                SendWriter { writers: &self.send_writers, done: &self.send_done, id: id.clone() }
+            };
+            if let Some(m) = self.store.message(&id)? {
+                self.send_legs(&m).await?;
+            }
+        }
+        let connected = self.connected_hubs();
+        for s in self.store.settled_sends(unix_ms())? {
+            let outcomes: Vec<sender::Outcome<'_>> = s.facts.iter().map(sender::Outcome::Accepted).collect();
+            let list = sender::manifest(NonZeroU64::MIN, &outcomes).ok().flatten();
+            for hub in &s.tell {
+                let Some((_, client, _)) = connected.iter().find(|(u, _, _)| u == hub) else { continue };
+                let done = match &list {
+                    // hubs that contradict each other: nothing true to tell
+                    None => true,
+                    Some(list) => {
+                        let path = format!("/api/messages/{}/routes", s.id);
+                        let told: Result<Value> = client.post_json(&self.me, &path, list, Duration::from_secs(20)).await;
+                        // one that no longer has it, or keeps another list, isn't asked again
+                        told.map_or_else(|e| matches!(e.status(), Some(404 | 409 | 422)), |_| true)
+                    }
+                };
+                self.store.told_hub(&s.id, hub, done, unix_ms())?;
+            }
+        }
+        Ok(())
+    }
+}

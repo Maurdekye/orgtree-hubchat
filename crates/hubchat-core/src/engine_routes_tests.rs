@@ -132,7 +132,7 @@ async fn page(e: &Arc<Engine>, hub: &FakeHub, template: &str, uuid: &str) {
         assert_eq!(body["receiver_dedup_v1"], true);
         assert_eq!(body["routes"]["advertise"].as_str().unwrap().len(), 22);
         assert!(body["routes"]["generation"].as_str().unwrap().parse::<u64>().unwrap() > 0);
-        assert!(body["routes"].get("want").is_none() && body.get("push_dedup").is_none());
+        assert_eq!(body["routes"]["want"], true);
     }
     let ack = hub.calls("POST", "/api/receipts");
     assert_eq!(ack.len(), 1);

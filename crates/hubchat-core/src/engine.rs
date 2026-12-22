@@ -422,6 +422,10 @@ pub struct Engine {
     #[cfg(test)]
     allow_open_comparison_fixture: bool,
     enrollment: Mutex<engine_enrollment::Gate>,
+    /// Who can be reached through which hub, as the hubs last said. In memory only.
+    book: Mutex<orgtree_mailhub_routing::sender::Book>,
+    born: crate::rt::Instant,
+    legs_wake: Notify,
     /// Monotonic sequence identifying each freshly minted per-hub `ReadGrant`.
     next_read_grant_seq: std::sync::atomic::AtomicU64,
     store: Arc<Store>,
@@ -587,6 +591,9 @@ impl Engine {
             #[cfg(test)]
             allow_open_comparison_fixture,
             enrollment: Mutex::new(Default::default()),
+            book: Mutex::new(Default::default()),
+            born: crate::rt::Instant::now(),
+            legs_wake: Notify::new(),
             next_read_grant_seq: std::sync::atomic::AtomicU64::new(1),
             feed_pictures_fetching: Mutex::new(std::collections::HashSet::new()),
             feed_room: Mutex::new(Default::default()),
@@ -788,6 +795,8 @@ impl Engine {
         }
         let me = self.clone();
         crate::diag::spawn_engine(async move { me.sender_loop().await });
+        let me = self.clone();
+        crate::diag::spawn_engine(async move { me.legs_loop().await });
         let me = self.clone();
         crate::diag::spawn_engine(async move { me.body_loop().await });
         // notifications that wait for their translation (engine_translation)
@@ -2065,6 +2074,7 @@ impl Engine {
             _ => None,
         };
         let mut counted = false;
+        let mut routes_more = false;
         let mut grant_guard = ReadGrantGuard {
             engine: self,
             url,
@@ -2326,8 +2336,12 @@ impl Engine {
             }
             let view = self.feeds_view_for(url, features);
             // Only a hub whose copies we can check may count this device.
-            let announcing = announce.as_ref().filter(|_| sync_grant.is_some());
-            let announced = announcing.is_some();
+            let asking = announce.as_ref().zip(sync_grant.as_ref()).map(|(a, g)| {
+                let push = features.iter().any(|f| f == "push_ids_v1");
+                let (day, now) = (self.route_day(), self.route_now());
+                self.book.lock().unwrap().ask(&g.hub_id, g.grant_seq, a.device(), push, day, now)
+            });
+            let announced = asking.is_some();
             self.mark_for(url, stop, |s| s.waiting_since_ms = Some(unix_ms()));
             let asked = unix_ms();
             let sync = client
@@ -2341,7 +2355,7 @@ impl Engine {
                     // during the history fetch must still count as news.
                     // A hub counts this device once a receive has finished, so
                     // the first announced one doesn't park either.
-                    if (announced && !counted) || catching_up || reactions_catching_up || reactions_more || threads_more || feeds_more || route_more {
+                    if (announced && (!counted || routes_more)) || catching_up || reactions_catching_up || reactions_more || threads_more || feeds_more || route_more {
                         0
                     } else {
                         crate::hub::POLL_WAIT_SECS
@@ -2356,7 +2370,7 @@ impl Engine {
                     } else {
                         None
                     },
-                    announcing,
+                    asking.as_ref().map(|(members, _)| members),
                 );
             let r = tokio::select! {
                 r = sync => r,
@@ -2426,6 +2440,10 @@ impl Engine {
             };
             registered_again = false;
             counted = announced;
+            let heard_at = self.route_now();
+            routes_more = asking
+                .as_ref()
+                .is_some_and(|(_, asked)| self.book.lock().unwrap().heard(asked, r.routes.as_ref(), r.push_dedup.as_ref(), heard_at));
             if stop.is_cancelled() {
                 break;
             }
@@ -4153,7 +4171,7 @@ impl Engine {
         .await
     }
 
-    async fn send_one_on_inner(&self, id: &str, (url,client,max):(String,HubClient,u64)) -> Result<bool> {
+    async fn send_one_on_inner(&self, id: &str, (mut url,mut client,mut max):(String,HubClient,u64)) -> Result<bool> {
         if client.session_cancelled() { return Ok(false); }
         let (m,_writer)={
             let mut writers=self.send_writers.lock().unwrap();
@@ -4169,6 +4187,23 @@ impl Engine {
             writers.insert(id.to_owned());
             (m,SendWriter{writers:&self.send_writers,done:&self.send_done,id:id.to_owned()})
         };
+        // Several hubs, planned once: the same requests until each has answered. When every one said no,
+        // the message goes once more through one hub, whose answer the person sees.
+        let (mut open, planned) = self.store.legs_of(id)?;
+        if !planned {
+            match self.plan_send(&m, &(url.clone(), client.clone(), max))? {
+                engine_legs::Plan::Usual => {}
+                engine_legs::Plan::Through(other) => (url, client, max) = other,
+                engine_legs::Plan::Several => open = true,
+            }
+        }
+        if open {
+            let taken = self.send_legs(&m).await?;
+            if !taken {
+                self.store.requeue_send(id)?;
+            }
+            return Ok(taken);
+        }
         let total: u64 = m.body.len() as u64 + m.attachments.iter().map(|a| a.bytes).sum::<u64>();
         if !m.attachments.is_empty() && total > max {
             self.fail(
@@ -5629,6 +5664,8 @@ mod engine_reactions;
 mod engine_read_sync;
 #[path = "engine_membership.rs"]
 mod engine_membership;
+#[path = "engine_legs.rs"]
+mod engine_legs;
 #[path = "engine_cancel_send.rs"]
 mod engine_cancel_send;
 pub use engine_cancel_send::{

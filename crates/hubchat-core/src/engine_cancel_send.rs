@@ -324,6 +324,12 @@ impl Engine {
             }
         };
 
+        // hubs it hasn't gone to yet never get it; one that didn't answer may have it
+        if !self.store.withdraw_legs(id)? {
+            self.legs_wake.notify_one();
+            return Err(Error::Refused("Still being sent through another hub. Try again in a moment".into()));
+        }
+
         // Message is on one or more hubs: verify every holding hub is connected
         // and supports `cancel_send` before issuing any hub cancel.
         let mut urls = self.store.message_hubs(id)?;

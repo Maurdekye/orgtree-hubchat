@@ -308,7 +308,7 @@ impl<T: Section> Observations<T> {
     }
 }
 
-#[derive(Default, Serialize)]
+#[derive(Clone, Default, Serialize)]
 pub struct Selectors {
     pub to: Vec<String>,
     pub from: Vec<String>,

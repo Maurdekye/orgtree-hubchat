@@ -5,6 +5,7 @@
 //! that connections, policy and deadlines still hold before dispatch.
 //! Do not persist or log snapshots, plans or in-progress searches.
 pub mod observations;
+pub mod sender;
 pub mod settlement;
 pub mod wire;
 use std::collections::BTreeSet;
