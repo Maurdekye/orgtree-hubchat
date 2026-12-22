@@ -9,6 +9,9 @@ export const ROUTES_INCOMPLETE = "Other routes may still be missing";
 export const DELIVERED_PERSON_NOTE = "Acknowledged by their account";
 export const DELIVERY_EXPLAIN_NOTE =
   "Each named hub accepted this message. A receipt shows their account acknowledged it on at least one hub, not which device displayed it.";
+/** The same while a hub still gets its copy. */
+export const DELIVERY_WAITING_NOTE =
+  "Hubs with a time have this message. The others get it when they can be reached. A receipt shows their account acknowledged it on at least one hub, not which device displayed it.";
 
 /** True for an outgoing message that has not yet been accepted by any hub. */
 export function isUnacceptedOutgoing(m: Pick<Message, "outgoing" | "state">): boolean {

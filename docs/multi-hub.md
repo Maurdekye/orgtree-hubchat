@@ -47,10 +47,28 @@ in sync) and picks the hubs. `engine_legs.rs` does the rest.
   sent; a hub that is away or silent gets it later (`legs_loop`, up to 7 days).
   A timeout is never a refusal. Refused by all of them: one ordinary send, whose
   answer the person sees.
+- **A hub that is down** still counts for the devices it reached. `Engine::hub_lost`
+  tells the shared `Book`, which remembers them for 24 hours, in memory only, and
+  for 5 minutes beyond the hub's first answer (a hub that restarted names nobody
+  until they are back). A device that only such a hub reached is owed a copy there
+  (`send_legs.owed`), sent when it is back; Message info names it as waiting. A
+  remembered device never makes another hub unnecessary. When the app restarts
+  while a hub is down, that hub's devices are unknown until it is back.
+- **A hub that has just come back** is connected before it is recognised. A message
+  waits for that, 30 seconds at most (`Plan::Wait`): sent at once it would go as an
+  ordinary one, through that hub alone.
 - **Closing.** When no leg is open, each hub that has the message is told the
   full list (`POST /api/messages/{id}/routes`). Nothing is sent for it again.
 - **Unsend** drops legs never tried. While a hub that didn't answer may have
   the message, unsending says to try again.
+
+## Files
+
+A message that came through several hubs has its file on each. `file_at` reads it
+from the hub it was first seen on, and from another connected one when that hub is
+down or says it is gone (404, 410). A download that has begun waits a minute for
+its own hub, because on another one it starts again. The hash in the signed
+content decides whether a download is right.
 
 ## Threads
 

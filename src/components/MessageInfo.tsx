@@ -12,6 +12,7 @@ import {
   sentStepView,
   verificationLabel,
   type ResolvedMessageDelivery,
+  DELIVERY_WAITING_NOTE,
   WAITING_FOR_HUB,
 } from "../lib/messageInfo";
 import { forwardHead } from "../lib/forward";
@@ -216,7 +217,7 @@ function SentThrough({
           </div>
         ) : null}
         <div className="help route-info-explain" data-delivery-explain="1">
-          {DELIVERY_EXPLAIN_NOTE}
+          {delivery.waiting.length ? DELIVERY_WAITING_NOTE : DELIVERY_EXPLAIN_NOTE}
         </div>
       </div>
     </div>
