@@ -1,0 +1,1 @@
+Hubchat adds voice notes and can send one message through several Mail hubs, so it still arrives when one is down (needs Mail hub 2.12.0). Update Hubchat on every device you use.
