@@ -532,8 +532,9 @@ mod store_thread_copies;
 mod store_route_files;
 #[path = "store_route_info.rs"]
 mod store_route_info;
+pub(crate) use store_route_files::RouteFile;
 #[cfg(test)]
-pub(crate) use store_route_files::{FileBinding, RouteFile};
+pub(crate) use store_route_files::FileBinding;
 pub use store_route_info::{
     DeliveryOutcome, DeliveryRoute, DeliveryVerification, MessageDelivery,
 };

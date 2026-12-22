@@ -184,6 +184,14 @@ impl RealHub {
             .unwrap_or_else(|e| panic!("start {}: {e}", exe.display()))
     }
 
+    /// Every uploaded file is gone from this hub's disk (its database still lists them).
+    #[allow(dead_code)]
+    pub fn lose_files(&self) -> usize {
+        fn clear(dir: &Path) -> usize {
+            std::fs::read_dir(dir).unwrap().flatten().map(|e| if e.path().is_dir() { clear(&e.path()) } else { std::fs::remove_file(e.path()).is_ok() as usize }).sum()
+        }
+        clear(&self.again.2)
+    }
     pub fn stop(&mut self) {
         if let Some(mut child) = self.child.take() {
             let _ = child.kill();

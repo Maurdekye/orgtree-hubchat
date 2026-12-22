@@ -109,6 +109,31 @@ fn bound(s: &Store, me: &str, hub: &str, local: &str) -> FileBinding {
     p
 }
 
+#[test]
+fn a_file_is_read_from_another_hub_that_has_the_same_one() {
+    let s = Store::open_in_memory().unwrap();
+    prepare(&s, ME);
+    admit_copy(&s, ME, A, message(A, false));
+    let local = ids(&s).remove(0);
+    assert_eq!(s.move_file(ME, ID, &local, B).unwrap(), None, "that hub has no copy yet");
+    admit_copy(&s, ME, B, message(B, false));
+
+    s.begin_download(&local, "p", "d").unwrap();
+    let job = s.download_job(&local).unwrap().unwrap();
+    s.download_checkpoint(&local, job.attempt, &crate::download::DownloadCheckpoint { confirmed: 1, validator: Some("v".into()), updated_ms: 1 }).unwrap();
+    let there = bound(&s, ME, B, &local);
+    assert_eq!(s.move_file(ME, ID, &local, B).unwrap().as_ref(), Some(&there.handle));
+    let a = s.message(ID).unwrap().unwrap().attachments.remove(0);
+    assert_eq!((a.hub.as_deref(), a.hub_id.as_deref()), (Some(B), Some(there.handle.as_str())));
+    let job = s.download_job(&local).unwrap().unwrap();
+    assert_eq!((job.checkpoint.confirmed, job.checkpoint.validator), (0, None), "another hub's bytes don't continue");
+
+    // a hub that no longer has the files isn't asked again; the others stay
+    s.forget_files(ID, A).unwrap();
+    assert_eq!(s.move_file(ME, ID, &local, A).unwrap(), None);
+    assert!(s.move_file(ME, ID, &local, B).unwrap().is_some());
+}
+
 fn unavailable(s: &Store, hub: &str, local: &str) {
     assert!(matches!(
         s.route_file(ME, ID, local, hub).unwrap(),

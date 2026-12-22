@@ -13,7 +13,7 @@ use hubchat_core::engine::{Engine, Event, Host, HubState};
 use hubchat_core::hub::Profile;
 use hubchat_core::store::{NewOutgoing, Store};
 use hubchat_core::Identity;
-use orgtree_mailhub_routing::wire::{sha256, Content};
+use orgtree_mailhub_routing::wire::{sha256, Content, FileDigest};
 use real_hub::*;
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -113,7 +113,11 @@ impl Sender {
         (of(&self.slug), of(reader))
     }
     async fn send(&self, on: &[&RealHub], owners: &(String, String), to: &str, id: &str, body: &str) {
+        self.send_file(on, owners, to, id, body, None).await
+    }
+    async fn send_file(&self, on: &[&RealHub], owners: &(String, String), to: &str, id: &str, body: &str, file: Option<(&str, &[u8])>) {
         let sent_at = "2026-12-20T10:26:00.000Z";
+        let hash = file.map_or_else(String::new, |(_, b)| sha256(b));
         let digest = Content {
             from_owner: &owners.0,
             to_owner: &owners.1,
@@ -125,7 +129,7 @@ impl Sender {
             reply_to: None,
             meta: &Value::Null,
             body_sha256: &sha256(body.as_bytes()),
-            files: &[],
+            files: &file.iter().map(|(name, b)| FileDigest { name, bytes: b.len() as u64, sha256: hash.as_str() }).collect::<Vec<_>>(),
         }
         .digest()
         .unwrap();
@@ -135,7 +139,12 @@ impl Sender {
             copy["push_selectors"] = json!({"to":[],"from":[]});
         }
         for hub in on {
-            self.post(hub, "/api/send", json!({"id":id,"to":to,"sent_at":sent_at,"body":body,"copy":copy})).await;
+            let mut files = vec![];
+            if let Some((name, bytes)) = file {
+                let up = self.http.post(format!("http://{}/api/attachments?name={name}", hub.addr)).header("X-Org-Auth", &self.auth).body(bytes.to_vec()).send().await.unwrap();
+                files.push(up.json::<Value>().await.unwrap()["id"].clone());
+            }
+            self.post(hub, "/api/send", json!({"id":id,"to":to,"sent_at":sent_at,"body":body,"copy":copy,"attachments":files})).await;
         }
     }
     /// The receipt states this hub reports for `id`.
@@ -427,4 +436,50 @@ async fn a_new_thread_is_on_every_shared_hub_and_a_hub_that_was_down_catches_up(
     for p in [&me, &desk, &phone] {
         p.engine.shutdown();
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a Mail hub built with the multihub feature"]
+async fn a_file_comes_from_the_hub_that_has_it() {
+    let pg = Pg::start("fil");
+    let mut hubs = [RealHub::start_with(&pg, "fila", ON).await, RealHub::start_with(&pg, "filb", ON).await];
+    let (p, s) = (person(), Sender::new());
+    for hub in &hubs {
+        s.register(hub).await;
+        p.engine.add_hub(&hub.addr).unwrap();
+    }
+    until("both hubs", || connected(&p) == 2).await;
+    let owners = s.owners(&hubs[0], &p.slug).await;
+    let store = p.engine.store();
+    let bytes: Vec<u8> = (0..700_000u32).map(|i| (i * 7 % 251) as u8).collect();
+    let file = |id: &str| {
+        let m = store.message(id).unwrap().unwrap();
+        assert_eq!(m.attachments.len(), 1, "one message, one file");
+        m.attachments[0].clone()
+    };
+    for id in ["away", "lost"] {
+        s.send_file(&[&hubs[0], &hubs[1]], &owners, &p.slug, id, "look", Some(("one.bin", &bytes))).await;
+        until("both copies", || store.route_evidence(id).unwrap().len() == 2).await;
+    }
+
+    let from = |id: &str, hubs: &[RealHub]| hubs.iter().position(|h| file(id).hub.unwrap().ends_with(&h.addr)).unwrap();
+
+    // the hub it would be read from is down
+    let first = from("away", &hubs);
+    hubs[first].stop();
+    until("one hub away", || connected(&p) == 1).await;
+    p.engine.queue_download("away", &file("away").local_id).unwrap();
+    until("the file from the hub that is up", || file("away").state == "done").await;
+    assert_eq!(std::fs::read(file("away").local_path.unwrap()).unwrap(), bytes);
+    hubs[first].restart().await;
+    until("both hubs again", || connected(&p) == 2).await;
+
+    // the hub it would be read from no longer has it: the other one is asked
+    let first = from("lost", &hubs);
+    assert!(hubs[first].lose_files() > 0);
+    p.engine.queue_download("lost", &file("lost").local_id).unwrap();
+    until("the file from the other hub", || file("lost").state == "done").await;
+    assert_eq!(std::fs::read(file("lost").local_path.unwrap()).unwrap(), bytes);
+    assert_eq!(from("lost", &hubs), 1 - first);
+    p.engine.shutdown();
 }

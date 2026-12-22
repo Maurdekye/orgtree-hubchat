@@ -5307,14 +5307,7 @@ impl Engine {
             .store
             .message(message_id)?
             .ok_or_else(|| Error::Invalid("no such message".into()))?;
-        let a = m
-            .attachments
-            .iter()
-            .find(|a| a.local_id == local_id)
-            .ok_or_else(|| Error::Invalid("no such attachment".into()))?;
-        let (Some(hub_id), Some(hub)) = (a.hub_id.clone(), a.hub.clone().or_else(|| m.hub.clone())) else {
-            return Err(Error::Invalid("not on a hub".into()));
-        };
+        let (hub, hub_id) = self.file_at(message_id, local_id)?;
         let (client, stop) = self
             .hubs
             .lock()
@@ -5358,6 +5351,11 @@ impl Engine {
             }
             Err(e) => {
                 let _ = crate::rt::fs::remove_file(&part).await;
+                drop(_slot);
+                if matches!(e.status(), Some(404 | 410)) && self.file_gone(message_id, local_id, &hub)? {
+                    // another hub has it (each that doesn't is asked once)
+                    return Box::pin(self.fetch_preview(message_id, local_id, dest)).await;
+                }
                 if let Error::Hub { status: 410, .. } = &e {
                     self.store
                         .set_attachment(local_id, "expired", None, None, Some(&e.to_string()))?;

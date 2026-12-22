@@ -199,10 +199,11 @@ impl Engine {
                     {
                         continue;
                     }
-                    if !self.hubs.lock().unwrap().contains_key(hub) {
+                    let hub = self.file_at(mid, lid).map_or_else(|_| hub.clone(), |(hub, _)| hub);
+                    if !self.hubs.lock().unwrap().contains_key(&hub) {
                         continue;
                     }
-                    let Some(permit) = self.file_slots.try_acquire(hub) else {
+                    let Some(permit) = self.file_slots.try_acquire(&hub) else {
                         continue;
                     };
                     let e = self.clone();

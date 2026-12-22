@@ -424,4 +424,26 @@ impl Store {
             Ok(result)
         })
     }
+
+    /// Read this file from `hub` from now on, if that hub has the same one (its verified copy of the message
+    /// names it). What was downloaded so far is another hub's answer, so it starts again. The file's id there.
+    pub(crate) fn move_file(&self, me: &str, id: &str, local: &str, hub: &str) -> Result<Option<String>> {
+        self.with(|c| {
+            let tx = c.transaction()?;
+            let RouteFile::Protected(f) = resolve(&tx, me, id, local, hub)? else { return Ok(None) };
+            tx.execute("UPDATE attachments SET hub=?, hub_id=? WHERE local_id=?", [hub, &f.handle, local])?;
+            tx.execute(
+                "UPDATE download_jobs SET confirmed=0, validator=NULL, digest=NULL
+                  WHERE local_id=? AND state NOT IN ('publishing','exporting','done')",
+                [local],
+            )?;
+            tx.commit()?;
+            Ok(Some(f.handle))
+        })
+    }
+
+    /// `hub` no longer has this message's files.
+    pub(crate) fn forget_files(&self, id: &str, hub: &str) -> Result<()> {
+        self.with(|c| c.execute("DELETE FROM route_file_proofs WHERE id=? AND hub=?", [id, hub]).map(|_| ()))
+    }
 }

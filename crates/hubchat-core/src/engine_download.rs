@@ -136,6 +136,9 @@ async fn publish_file(partial: &std::path::Path, dest: &std::path::Path) -> std:
         crate::rt::fs::hard_link(partial, dest).await
     }
 }
+/// How long a download that has begun waits for its own hub before another one takes over.
+const OWN_HUB_WAIT_MS: u64 = 60_000;
+
 impl Engine {
     pub fn transfer_history(&self, after: &str) -> Result<crate::store::TransferHistoryPage> {
         let mut page = self.store.transfer_history_page(after)?;
@@ -218,6 +221,45 @@ impl Engine {
         self.host.file_work_changed();
         result
     }
+    /// Which hub to read a file from, and its id there. A message that came through several hubs has it on
+    /// each: when the one it was read from is away, a connected one takes over. A download under way waits a
+    /// minute for its own hub first, since on another one it starts again.
+    pub(super) fn file_at(&self, message_id: &str, local_id: &str) -> Result<(String, String)> {
+        let m = self.store.message(message_id)?.ok_or_else(|| Error::Invalid("no such message".into()))?;
+        let a = m.attachments.iter().find(|a| a.local_id == local_id).ok_or_else(|| Error::Invalid("no such attachment".into()))?;
+        let handle = a.hub_id.clone().ok_or_else(|| Error::Invalid("not on a hub".into()))?;
+        let hub = a.hub.clone().or_else(|| m.hub.clone()).ok_or_else(|| Error::Invalid("unknown hub".into()))?;
+        let up = self.hubs.lock().unwrap().get(&hub).is_some_and(|h| h.status.state == HubState::Connected);
+        let begun = || -> Result<bool> {
+            Ok(self.store.download_job(local_id)?.is_some_and(|j| {
+                matches!(j.state.as_str(), "publishing" | "exporting")
+                    || (j.checkpoint.confirmed > 0 && unix_ms().saturating_sub(j.checkpoint.updated_ms) < OWN_HUB_WAIT_MS)
+            }))
+        };
+        if up || begun()? {
+            return Ok((hub, handle));
+        }
+        Ok(self.file_elsewhere(message_id, local_id, &hub)?.unwrap_or((hub, handle)))
+    }
+
+    fn file_elsewhere(&self, message_id: &str, local_id: &str, not: &str) -> Result<Option<(String, String)>> {
+        let me = self.me.address();
+        for (url, _, _) in self.connected_hubs() {
+            if url != not {
+                if let Some(handle) = self.store.move_file(&me, message_id, local_id, &url)? {
+                    return Ok(Some((url, handle)));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// `hub` answered that it no longer has the file. True: another hub does, and it is read from there now.
+    pub(super) fn file_gone(&self, message_id: &str, local_id: &str, hub: &str) -> Result<bool> {
+        self.store.forget_files(message_id, hub)?;
+        Ok(self.file_elsewhere(message_id, local_id, hub)?.is_some())
+    }
+
     pub(super) async fn download_with_slot(
         &self,
         message_id: &str,
@@ -234,15 +276,7 @@ impl Engine {
             .iter()
             .find(|a| a.local_id == local_id)
             .ok_or_else(|| Error::Invalid("no such attachment".into()))?;
-        let hub_id = a
-            .hub_id
-            .clone()
-            .ok_or_else(|| Error::Invalid("not on a hub".into()))?;
-        let hub = a
-            .hub
-            .clone()
-            .or_else(|| m.hub.clone())
-            .ok_or_else(|| Error::Invalid("unknown hub".into()))?;
+        let (hub, hub_id) = self.file_at(message_id, local_id)?;
         let client = self
             .hubs
             .lock()
@@ -363,7 +397,11 @@ impl Engine {
                     ))
                     .await?;
             }
-            self.finish_download(&job, a.bytes, &dir, &a.name).await?;
+            let signed = match self.store.route_file(&self.me.address(), message_id, local_id, &hub)? {
+                crate::store::RouteFile::Protected(f) => Some(f.sha256),
+                _ => None,
+            };
+            self.finish_download(&job, a.bytes, &dir, &a.name, signed.as_deref()).await?;
             self.host.event(Event::Chat { peer: m.peer.clone() });
             let publication = self
                 .store
@@ -372,6 +410,13 @@ impl Engine {
             self.export_download(&publication, &a.name, a.bytes, true).await
         }
         .await;
+        // gone from this hub, but another one has it: the next try reads it there
+        let result = match result {
+            Err(e) if matches!(e.status(), Some(404 | 410)) && self.file_gone(message_id, local_id, &hub)? => {
+                Err(Error::Unreachable("the file is on another hub; trying that one".into()))
+            }
+            r => r,
+        };
         if let Err(ref e) = result {
             crate::diag::failure("download failed", e);
             let state = if matches!(e,Error::FilePaused) || cancel.is_cancelled() || super::engine_scheduler::transient(e) {
@@ -438,6 +483,7 @@ impl Engine {
         total: u64,
         dir: &std::path::Path,
         name: &str,
+        signed: Option<&str>,
     ) -> Result<PathBuf> {
         let part = std::path::Path::new(&job.partial);
         let existing = std::path::Path::new(&job.destination);
@@ -456,7 +502,11 @@ impl Engine {
             }
         }
         let hash = match digest(part, total).await {
-            Ok(hash) if job.state != "publishing" || job.digest.as_ref() == Some(&hash) => hash,
+            Ok(hash)
+                if (job.state != "publishing" || job.digest.as_ref() == Some(&hash)) && signed.is_none_or(|s| s == hash) =>
+            {
+                hash
+            }
             _ => {
                 self.store
                     .reset_damaged_download(&job.local_id, job.attempt)?;
@@ -2083,7 +2133,7 @@ mod tests {
             std::fs::write(&part, b"abc").unwrap();
             let e = fixture(store.clone(), dir.path(), url);
             let j = store.begin_download(&lid, &part.to_string_lossy(), &dest.to_string_lossy()).unwrap();
-            e.finish_download(&j, 3, dir.path(), "proof.bin").await.unwrap();
+            e.finish_download(&j, 3, dir.path(), "proof.bin", None).await.unwrap();
             let j = store.download_job(&lid).unwrap().unwrap();
             // Simulate an indexer opening the published file without read sharing.
             let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&j.destination).unwrap();

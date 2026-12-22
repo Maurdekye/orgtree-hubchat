@@ -34,9 +34,7 @@ impl Engine {
         if a.state == "expired" {
             return Err(Error::Hub { status: 410, detail: "no longer on the hub".into() });
         }
-        let (Some(_hub_id), Some(hub)) = (a.hub_id.clone(), a.hub.clone().or_else(|| m.hub.clone())) else {
-            return Err(Error::Invalid("not on a hub".into()));
-        };
+        let (hub, _) = self.file_at(message_id, local_id)?;
         if !self.hubs.lock().unwrap().contains_key(&hub) {
             return Err(Error::Invalid(format!("hub {hub} was removed")));
         }
@@ -102,16 +100,6 @@ impl Engine {
         if a.state == "expired" {
             return Err(Error::Hub { status: 410, detail: "no longer on the hub".into() });
         }
-        let (Some(hub_id), Some(hub)) = (a.hub_id.clone(), a.hub.clone().or_else(|| m.hub.clone())) else {
-            return Err(Error::Invalid("not on a hub".into()));
-        };
-        let (client, stop) = self
-            .hubs
-            .lock()
-            .unwrap()
-            .get(&hub)
-            .map(|h| (h.client.clone(), h.stop.clone()))
-            .ok_or_else(|| Error::Invalid(format!("hub {hub} was removed")))?;
         let Some(want) = span(range, a.bytes, MEDIA_CHUNK_BYTES) else {
             return Ok(MediaAnswer::Unsatisfiable { total: Some(a.bytes) });
         };
@@ -122,28 +110,40 @@ impl Engine {
         {
             return Err(Error::Cancelled);
         }
-        let got = tokio::select! {
-            biased;
-            _ = suspended.changed() => Err(Error::Cancelled),
-            _ = async {
-                match cancel {
-                    Some(c) => c.cancelled().await,
-                    None => std::future::pending::<()>().await,
+        loop {
+            let (hub, hub_id) = self.file_at(message_id, local_id)?;
+            let (client, stop) = self
+                .hubs
+                .lock()
+                .unwrap()
+                .get(&hub)
+                .map(|h| (h.client.clone(), h.stop.clone()))
+                .ok_or_else(|| Error::Invalid(format!("hub {hub} was removed")))?;
+            let got = tokio::select! {
+                biased;
+                _ = suspended.changed() => Err(Error::Cancelled),
+                _ = async {
+                    match cancel {
+                        Some(c) => c.cancelled().await,
+                        None => std::future::pending::<()>().await,
+                    }
+                } => Err(Error::Cancelled),
+                result = stop.run(client.get_range(&self.me, &hub_id, want, a.bytes)) => result,
+            };
+            return match got {
+                Ok(Ranged::Bytes { span, total, body }) => Ok(MediaAnswer::Part { content_type, span, total, body }),
+                Ok(Ranged::Unsatisfiable { total }) => Ok(MediaAnswer::Unsatisfiable { total }),
+                // each hub that no longer has it is asked once
+                Err(e) if matches!(e.status(), Some(404 | 410)) && self.file_gone(message_id, local_id, &hub)? => continue,
+                Err(e) => {
+                    if let Error::Hub { status: 410, .. } = &e {
+                        self.store
+                            .set_attachment(local_id, "expired", None, None, Some(&e.to_string()))?;
+                        self.host.event(Event::Chat { peer: m.peer.clone() });
+                    }
+                    Err(e)
                 }
-            } => Err(Error::Cancelled),
-            result = stop.run(client.get_range(&self.me, &hub_id, want, a.bytes)) => result,
-        };
-        match got {
-            Ok(Ranged::Bytes { span, total, body }) => Ok(MediaAnswer::Part { content_type, span, total, body }),
-            Ok(Ranged::Unsatisfiable { total }) => Ok(MediaAnswer::Unsatisfiable { total }),
-            Err(e) => {
-                if let Error::Hub { status: 410, .. } = &e {
-                    self.store
-                        .set_attachment(local_id, "expired", None, None, Some(&e.to_string()))?;
-                    self.host.event(Event::Chat { peer: m.peer.clone() });
-                }
-                Err(e)
-            }
+            };
         }
     }
 }
