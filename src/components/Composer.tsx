@@ -42,7 +42,7 @@ import { addReplies, setReplies } from "../lib/answers";
 import { isSketchName, registerBox, requestSketch, type Made } from "../lib/sketch";
 import { FeedAvatar, KindGlyph, PeerAvatar, useOs, usePlatform, useWeb } from "./ui";
 import { completeFeedMention, feedListQueries, feedMentionToken, rankFeedMentions, type FeedMentionRow } from "../lib/feedRefs";
-import { useFeedPicture } from "../lib/pictures";
+import { useFeedPicture, useOnScreen } from "../lib/pictures";
 import type { PictureMeta } from "../api";
 import { refreshKey, useRestoredRefreshState, useRefreshState } from "../lib/refresh";
 import { sendsOnEnter, useEnterKey } from "../lib/enterKey";
@@ -156,8 +156,11 @@ function useFeedFind(q: string | null): readonly FeedMentionRow[] | null {
 }
 
 function FeedMentionAvatar({ f, quiet }: { f: FeedMentionRow; quiet?: boolean }) {
-  const src = useFeedPicture(f.key, f.picture as PictureMeta | null);
-  return <FeedAvatar name={f.name} slug={f.slug} size={24} src={src} state={f.own ? f.state : null} quiet={quiet} />;
+  // a found feed (not in your list): its picture by the hub's picture_at, asked once its row is on screen (K68)
+  const [av, setAv] = useState<HTMLSpanElement | null>(null);
+  const onScreen = useOnScreen(f.own ? null : av?.closest(".mention-item") ?? null);
+  const src = useFeedPicture(f.key, f.picture as PictureMeta | null, f.own ? undefined : { at: f.picture_at, onScreen });
+  return <FeedAvatar ref={setAv} name={f.name} slug={f.slug} size={24} src={src} state={f.own ? f.state : null} quiet={quiet} />;
 }
 
 export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos, onRemoveReply, onUnpick, onCancelReply, onSent, ref, off, of, via, onUnsendLast, draftQuestion = null, onChangeQuestion, feed }: Props) {

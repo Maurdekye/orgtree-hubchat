@@ -451,6 +451,11 @@ pub struct Engine {
     download_publication: tokio::sync::Mutex<()>,
     file_slots: Arc<transfer_slots::TransferSlots>,
     preview_slots: tokio::sync::Semaphore,
+    /// K68: the picture requests for feeds this device holds no row for, two
+    /// on their way at once on the device (not shared with `preview_slots`).
+    pub(crate) unlisted_picture_slots: tokio::sync::Semaphore,
+    /// K68: one such request per feed at a time (key -> its gate).
+    pub(crate) unlisted_picture_gates: Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     read_receipts: std::sync::atomic::AtomicBool,
     /// This installation's (device_id, device_name) for v2 sync.
     device: Mutex<(String, String)>,
@@ -616,6 +621,8 @@ impl Engine {
             download_publication: tokio::sync::Mutex::new(()),
             file_slots: Arc::new(transfer_slots::TransferSlots::default()),
             preview_slots: tokio::sync::Semaphore::new(2),
+            unlisted_picture_slots: tokio::sync::Semaphore::new(2),
+            unlisted_picture_gates: Mutex::new(std::collections::HashMap::new()),
             read_receipts: std::sync::atomic::AtomicBool::new(true),
             active: std::sync::atomic::AtomicBool::new(false),
             open_thread: Mutex::new(None),

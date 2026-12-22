@@ -1847,3 +1847,208 @@ async fn k63_a_first_posts_mark_waits_while_its_list_is_owed_and_goes_after_it_o
     assert_eq!(k63_row(&e).1.as_deref(), Some("2026-12-17T11:10:00.000Z"), "its post's time, not the hub's visit");
     e.shutdown();
 }
+
+// ------------------------------------------------------------ K68: the picture of a feed that isn't in your list
+
+/// A hub that answers every request: the list (`GET /api/feeds`), a resolve
+/// and the picture, each feed's picture by `pic(feed_id, nth request of it)`.
+/// Each picture answer is held `hold_ms`; it counts what is on its way at
+/// once and the most there ever were.
+struct PicHub {
+    asked: Mutex<Vec<String>>,
+    now: std::sync::atomic::AtomicUsize,
+    most: std::sync::atomic::AtomicUsize,
+}
+
+impl PicHub {
+    fn pictures_of(&self, feed: &str) -> usize {
+        self.asked.lock().unwrap().iter().filter(|f| *f == feed).count()
+    }
+    fn pictures(&self) -> usize {
+        self.asked.lock().unwrap().len()
+    }
+}
+
+async fn pic_hub(
+    list: Value,
+    head: Value,
+    hold_ms: u64,
+    pic: impl Fn(&str, usize) -> Answer + Send + Sync + 'static,
+) -> (HubClient, Arc<PicHub>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client = HubClient::new(HubAddress::parse(&listener.local_addr().unwrap().to_string()).unwrap());
+    let hub = Arc::new(PicHub { asked: Mutex::new(vec![]), now: 0.into(), most: 0.into() });
+    let (h, pic) = (hub.clone(), Arc::new(pic));
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = listener.accept().await else { return };
+            let (h, pic, list, head) = (h.clone(), pic.clone(), list.clone(), head.clone());
+            tokio::spawn(async move {
+                use std::sync::atomic::Ordering::SeqCst;
+                let mut buf = Vec::new();
+                while !buf.ends_with(b"\r\n\r\n") {
+                    let mut b = [0u8];
+                    if s.read_exact(&mut b).await.is_err() {
+                        return;
+                    }
+                    buf.push(b[0]);
+                }
+                let line = String::from_utf8_lossy(&buf).lines().next().unwrap_or_default().to_owned();
+                let target = line.split(' ').nth(1).unwrap_or_default().to_owned();
+                let (path, qs) = target.split_once('?').unwrap_or((&target, ""));
+                let feed = qs.split('&').find_map(|kv| kv.strip_prefix("feed_id=")).unwrap_or_default().to_owned();
+                let answer = match path {
+                    "/api/feeds" => Answer::Json(200, list),
+                    "/api/feeds/resolve" => Answer::Json(200, head),
+                    "/api/feeds/picture" => {
+                        let nth = {
+                            let mut a = h.asked.lock().unwrap();
+                            a.push(feed.clone());
+                            a.iter().filter(|f| **f == feed).count()
+                        };
+                        let on = h.now.fetch_add(1, SeqCst) + 1;
+                        h.most.fetch_max(on, SeqCst);
+                        tokio::time::sleep(std::time::Duration::from_millis(hold_ms)).await;
+                        h.now.fetch_sub(1, SeqCst);
+                        pic(&feed, nth)
+                    }
+                    _ => Answer::Json(404, json!({"detail": "not found"})),
+                };
+                if let Answer::Json(status, v) = answer {
+                    let b = v.to_string();
+                    let msg = format!("HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len());
+                    let _ = s.write_all(msg.as_bytes()).await;
+                }
+            });
+        }
+    });
+    (client, hub)
+}
+
+const P1: &str = "2026-12-19T10:00:00.000Z";
+const P2: &str = "2026-12-19T11:00:00.000Z";
+const REV1: &str = "00000000000000000001-1234567890abcdef1234567890abcdef";
+const REV2: &str = "00000000000000000002-1234567890abcdef1234567890abcdef";
+
+fn feed_events(cap: &Capture) -> usize {
+    cap.0.lock().unwrap().iter().filter(|e| matches!(e, Event::Feeds | Event::Feed { .. })).count()
+}
+
+/// K68 proof 1: found feeds and chips carry `picture_at`, listed or not; null
+/// when the hub names none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn k68_found_feeds_and_chips_carry_picture_at_listed_or_not() {
+    let (e, s, _cap, _me) = setup();
+    // build is in this device's list (a row); ops and plain are not
+    let row: HubFeed = serde_json::from_value(json!({ "id": "build", "name": "Build", "state": { "mode": "off", "listed": true, "rev": "1" } })).unwrap();
+    s.hear_feed(URL, HUB_ID, &row).unwrap();
+    let list = json!({ "items": [
+        { "id": "build", "name": "Build", "picture_at": P1, "state": { "mode": "off", "listed": true, "rev": "1" } },
+        { "id": "ops", "name": "Ops", "picture_at": P2 },
+        { "id": "plain", "name": "Plain", "picture_at": null },
+    ], "next": null });
+    let head = json!({ "feed": { "id": "ops", "name": "Ops", "picture_at": P2 }, "head": "4" });
+    let (client, _hub) = pic_hub(list, head, 0, |_, _| Answer::Json(404, json!({}))).await;
+    attach(&e, client);
+    let found = e.find_feeds("").await.unwrap();
+    let at = |slug: &str| found.hits.iter().find(|h| h.slug == slug).map(|h| (h.listed, h.picture_at.clone()));
+    assert_eq!(at("build"), Some((true, Some(P1.to_owned()))), "{found:?}");
+    assert_eq!(at("ops"), Some((false, Some(P2.to_owned()))));
+    assert_eq!(at("plain"), Some((false, None)));
+    let refs = e.feed_refs(&[(format!("@feed:{}/ops", &HUB_ID.replace('-', "")[..8]), None)]).await.unwrap();
+    assert_eq!((refs[0].status.as_str(), refs[0].picture_at.as_deref(), refs[0].picture.is_none()), ("found", Some(P2), true), "{refs:?}");
+}
+
+/// K68 proof 2 and 5: a feed this device holds no row for. The first call asks
+/// once and keeps; the same or an earlier `picture_at` asks nothing; a later
+/// one asks once more; a clear is kept and not asked again. Nothing of it
+/// fires a `feeds` or `feed` event.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn k68_a_feed_without_a_row_is_asked_once_per_picture_at_and_kept_quietly() {
+    let (e, s, cap, me) = setup();
+    let png = one_px_png();
+    let p = png.clone();
+    let (client, hub) = pic_hub(json!({}), json!({}), 0, move |_, nth| match nth {
+        1 => picture_answer(REV1, P1, Some("team.123abc"), Some(&p)),
+        _ => picture_answer(REV2, P2, Some("team.123abc"), None),
+    })
+    .await;
+    attach(&e, client);
+    let ops = feed_key(HUB_ID, "ops");
+    let call = |at: &str| {
+        let (e, ops, at) = (e.clone(), ops.clone(), at.to_owned());
+        async move { e.feed_write_call("hc_feed_picture", &json!({ "key": ops, "pictureAt": at })).await.unwrap() }
+    };
+    let got = call(P1).await;
+    assert_eq!((got["revision"].as_str(), got["sha256"].as_str()), (Some(REV1), Some(sha(&png).as_str())));
+    assert_eq!(hub.pictures_of("ops"), 1);
+    assert_eq!(call(P1).await, got, "the same picture_at: served from what was kept");
+    assert_eq!(call("2026-12-19T09:00:00.000Z").await, got, "an earlier one too");
+    assert_eq!(hub.pictures_of("ops"), 1, "no second request");
+    assert_eq!(call(P2).await, Value::Null, "a later picture_at asks again: a clear");
+    assert_eq!(hub.pictures_of("ops"), 2);
+    assert_eq!(call(P2).await, Value::Null, "the clear is kept");
+    assert_eq!(hub.pictures_of("ops"), 2, "and not asked again");
+    assert!(s.feeds(&me).unwrap().iter().all(|f| f.slug != "ops"), "no row was made");
+    assert_eq!(feed_events(&cap), 0, "no feeds or feed event for a feed without a row");
+}
+
+/// K68 proof 6: without `picture_at` a feed without a row is asked as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn k68_without_picture_at_a_feed_without_a_row_is_asked_as_before() {
+    let (e, _s, _cap, _me) = setup();
+    let png = one_px_png();
+    let (client, hub) = pic_hub(json!({}), json!({}), 0, move |_, _| picture_answer(REV1, P1, None, Some(&png))).await;
+    attach(&e, client);
+    let ops = feed_key(HUB_ID, "ops");
+    e.feed_write_call("hc_feed_picture", &json!({ "key": ops })).await.unwrap();
+    e.feed_write_call("hc_feed_picture", &json!({ "key": ops, "picture_at": null })).await.unwrap();
+    assert_eq!(hub.pictures_of("ops"), 2);
+}
+
+/// K68 proof 3: many calls for different feeds at once never have more than
+/// two picture requests on their way; two calls for one feed make one request.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn k68_picture_requests_for_feeds_without_a_row_are_paced_two_at_a_time_and_one_per_feed() {
+    let (e, _s, _cap, _me) = setup();
+    let png = one_px_png();
+    let (client, hub) = pic_hub(json!({}), json!({}), 300, move |_, _| picture_answer(REV1, P1, None, Some(&png))).await;
+    attach(&e, client);
+    let mut calls = vec![];
+    for slug in ["a1", "a2", "a3", "a4", "a5", "a6", "a1"] {
+        let e = e.clone();
+        calls.push(tokio::spawn(async move {
+            e.feed_write_call("hc_feed_picture", &json!({ "key": feed_key(HUB_ID, slug), "picture_at": P1 })).await.unwrap()
+        }));
+    }
+    for c in calls {
+        assert!(c.await.unwrap()["data"].is_string(), "each call gets the picture");
+    }
+    assert_eq!(hub.most.load(std::sync::atomic::Ordering::SeqCst), 2, "at most two on their way at once (and the cap was reached)");
+    assert_eq!(hub.pictures(), 6, "six feeds, six requests");
+    assert_eq!(hub.pictures_of("a1"), 1, "two calls for one feed, one request");
+}
+
+/// K68 proof 4: with 80 pictures kept for feeds of the list, keeping one for
+/// a feed without a row drops none of theirs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn k68_a_picture_kept_for_a_feed_without_a_row_never_pushes_out_a_listed_feeds() {
+    let (e, s, _cap, me) = setup();
+    let png = one_px_png();
+    let record = crate::pictures::from_png(crate::pictures::next_revision(None).unwrap(), png.clone(), 1).unwrap();
+    for i in 0..80 {
+        let slug = format!("l{i}");
+        let f: HubFeed = serde_json::from_value(json!({ "id": slug, "state": { "mode": "off", "listed": true, "rev": "1" } })).unwrap();
+        s.hear_feed(URL, HUB_ID, &f).unwrap();
+        s.keep_feed_picture_for_test(&me, HUB_ID, &slug, &record);
+    }
+    let (client, hub) = pic_hub(json!({}), json!({}), 0, move |_, _| picture_answer(REV1, P1, None, Some(&png))).await;
+    attach(&e, client);
+    e.feed_write_call("hc_feed_picture", &json!({ "key": feed_key(HUB_ID, "ops"), "picture_at": P1 })).await.unwrap();
+    assert_eq!(hub.pictures_of("ops"), 1);
+    let lost: Vec<String> = (0..80)
+        .map(|i| format!("l{i}"))
+        .filter(|slug| s.feed_picture_kept(&me, HUB_ID, slug).unwrap().kept.is_none())
+        .collect();
+    assert!(lost.is_empty(), "listed feeds' pictures pushed out: {lost:?}");
+}

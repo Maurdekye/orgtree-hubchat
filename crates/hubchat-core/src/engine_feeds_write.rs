@@ -143,7 +143,11 @@ impl Engine {
                 };
                 Ok(serde_json::to_value(self.feed_set_picture(arg(args, "key")?, data, crop).await?).unwrap_or(Value::Null))
             }
-            "hc_feed_picture" => Ok(serde_json::to_value(self.feed_picture(arg(args, "key")?).await?).unwrap_or(Value::Null)),
+            "hc_feed_picture" => {
+                // the window's name is `pictureAt` (as `freshCopy`); `picture_at` is taken too
+                let at = args.get("pictureAt").or_else(|| args.get("picture_at")).and_then(Value::as_str);
+                Ok(serde_json::to_value(self.feed_picture_at(arg(args, "key")?, at).await?).unwrap_or(Value::Null))
+            }
             "hc_feed_cancel_transfer" => {
                 self.feed_cancel_transfer(arg(args, "key")?, arg(args, "id")?, arg(args, "file")?)?;
                 Ok(Value::Null)
@@ -710,6 +714,93 @@ impl Engine {
     /// (never set, cleared, or masked for a filtered setter, K29): null.
     /// When the hub can't be asked, the kept picture is served.
     pub async fn feed_picture(&self, key: &str) -> Result<Option<PictureRecord>> {
+        self.feed_picture_at(key, None).await
+    }
+
+    /// `feedPicture(key, picture_at)` (K68): `picture_at`, the found feed's or
+    /// chip's word, lets a feed this device holds no row for be served from
+    /// what is kept. Without it, as `feed_picture`.
+    pub async fn feed_picture_at(&self, key: &str, picture_at: Option<&str>) -> Result<Option<PictureRecord>> {
+        if let Some(at) = picture_at {
+            let (hub_id, slug) = feed_of(key).ok_or_else(|| Error::Invalid("not a feed key".into()))?;
+            if self.store().feed_picture_kept(&self.me().address(), hub_id, slug)?.row.is_none() {
+                return self.unlisted_feed_picture(key, hub_id, slug, at).await;
+            }
+        }
+        self.listed_feed_picture(key).await
+    }
+
+    /// K68: the picture of a feed this device holds no row for, asked with
+    /// the found feed's or chip's `picture_at`. What is kept serves while its
+    /// time isn't earlier; else the hub is asked once (one request per feed,
+    /// two at once on the device) and the answer kept, a clear too, at the
+    /// later of its time and `picture_at`. No row changes, no event fires.
+    async fn unlisted_feed_picture(&self, key: &str, hub_id: &str, slug: &str, at: &str) -> Result<Option<PictureRecord>> {
+        if self.stopped.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
+        let owner = self.me().address();
+        let shown = |r: PictureRecord| r.data.is_some().then_some(r);
+        let fresh = |k: &crate::store::FeedPictureKept| k.kept.as_ref().filter(|(_, t)| t.as_str() >= at).map(|(r, _)| r.clone());
+        if let Some(r) = fresh(&self.store().feed_picture_kept(&owner, hub_id, slug)?) {
+            return Ok(shown(r));
+        }
+        let gate = self.unlisted_picture_gates.lock().unwrap().entry(key.to_owned()).or_default().clone();
+        let answer: Result<Option<PictureRecord>> = async {
+            let _one = gate.lock().await;
+            // a call for the same feed that went first may have kept it
+            let kept = self.store().feed_picture_kept(&owner, hub_id, slug)?;
+            if let Some(r) = fresh(&kept) {
+                return Ok(shown(r));
+            }
+            let fallback = kept.kept.map(|(r, _)| r);
+            let Some((_, client, _)) = self.feed_route(hub_id)? else { return Ok(fallback.and_then(shown)) };
+            let _slot = self.unlisted_picture_slots.acquire().await.map_err(|_| Error::Cancelled)?;
+            match client.feed_picture(self.me(), hub_id, slug).await {
+                Ok(p) => {
+                    let record = match p.revision {
+                        // never had one: kept as a clear, so it isn't asked again
+                        None => PictureRecord {
+                            meta: PictureMeta { picture_owner: None, revision: String::new(), sha256: None, width: 0, height: 0, bytes: 0 },
+                            data: None,
+                        },
+                        Some(revision) => {
+                            let bytes = u32::try_from(p.bytes).map_err(|_| Error::Invalid("Invalid feed picture".into()))?;
+                            let record = PictureRecord {
+                                meta: PictureMeta { picture_owner: None, revision, sha256: p.sha256, width: p.width, height: p.height, bytes },
+                                data: p.data,
+                            };
+                            // size, digest and PNG checked before anything is kept
+                            record.decoded()?;
+                            record
+                        }
+                    };
+                    let kept_at = p.at.filter(|t| t.as_str() > at).unwrap_or_else(|| at.to_owned());
+                    self.store().keep_unlisted_feed_picture(&owner, hub_id, slug, &record, &kept_at)?;
+                    Ok(shown(record))
+                }
+                Err(FeedFail::Later(e)) => match fallback {
+                    Some(r) => Ok(shown(r)),
+                    None => Err(e),
+                },
+                Err(FeedFail::Refused(f)) if f.status == 404 || f.status == 410 => {
+                    self.store().drop_feed_picture(&owner, hub_id, slug)?;
+                    Ok(None)
+                }
+                Err(FeedFail::Refused(f)) => Err(Error::Refused(refusal_words(&f))),
+            }
+        }
+        .await;
+        let mut gates = self.unlisted_picture_gates.lock().unwrap();
+        if gates.get(key).is_some_and(|g| Arc::ptr_eq(g, &gate) && Arc::strong_count(g) == 2) {
+            gates.remove(key);
+        }
+        answer
+    }
+
+    /// `feedPicture` as before K68: a feed of the list (or any feed asked
+    /// without `picture_at`).
+    async fn listed_feed_picture(&self, key: &str) -> Result<Option<PictureRecord>> {
         if self.stopped.load(std::sync::atomic::Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }

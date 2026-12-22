@@ -43,6 +43,13 @@ test("the list: your own feeds first, then the other feeds on your hubs; typing 
   assert.deepEqual(rankFeedMentions(own, null, "").map((f) => f.key), ["#a/shop-app", "#a/release-notes"], "before the hubs answered, your own");
 });
 
+test("K68: a found feed keeps its hub picture time; your own feeds don't ask by one", () => {
+  const ownAt = own.map((f) => ({ ...f, picture_at: "2026-12-19T10:00:00Z" }));
+  const foundAt = found.map((f) => ({ ...f, picture_at: f.slug === "design" ? "2026-12-19T11:00:00Z" : null }));
+  const rows = rankFeedMentions(ownAt, foundAt, "");
+  assert.deepEqual(rows.map((f) => [f.key, f.picture_at]), [["#a/shop-app", null], ["#a/release-notes", null], ["#b/design", "2026-12-19T11:00:00Z"], ["#b/shopping", null]]);
+});
+
 test("a pick inserts the full mention, then a space; what is sent is always the @feed: form", () => {
   const t = feedMentionToken("see #sho", 8)!;
   assert.deepEqual(completeFeedMention("see #sho", t, "@feed:aaaaaaaa/shop-app"), { text: "see @feed:aaaaaaaa/shop-app ", caret: 28 });

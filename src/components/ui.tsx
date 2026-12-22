@@ -1,6 +1,6 @@
 // Small shared pieces: platform context, avatar, address, chips, dialogs.
 import { lockBadge } from "../lib/lockdown";
-import { createContext, useContext, useEffect, useId, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyEvent, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useId, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyEvent, type ReactNode, type Ref } from "react";
 import QRCode from "qrcode";
 import type { Contact, HubStatus, Message, PictureMeta, Thread } from "../api";
 import { usePicture, useThreadPicture } from "../lib/pictures";
@@ -87,11 +87,11 @@ export const FEED_BADGE_QUIET = FEED_QUIET_LINE;
  *  bell in a hollow ring while you only inspect, a bell on a solid disc once subscribed. `state` null: no badge (a
  *  mention chip, New chat's search hits). `src`: the picture's data, from the feed picture hook. `quiet`: `Feed.references_only`
  *  (5b): the same bell, the mode in its tooltip. */
-export function FeedAvatar({ name, slug, size, src, state, quiet }: { name: string | null | undefined; slug: string; size: number; src?: string | null; state?: FeedBadgeState | null; quiet?: boolean }) {
+export function FeedAvatar({ name, slug, size, src, state, quiet, ref }: { name: string | null | undefined; slug: string; size: number; src?: string | null; state?: FeedBadgeState | null; quiet?: boolean; ref?: Ref<HTMLSpanElement> }) {
   const fallback = avatarFallback("person", name || slug, true);
   const [failed, setFailed] = useState<string | null>(null);
   return (
-    <span className={"av s" + size + " " + fallback.cls}>
+    <span ref={ref} className={"av s" + size + " " + fallback.cls}>
       {src && src !== failed ? <img src={src} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} onError={() => setFailed(src)} /> : fallback.text}
       {state ? <i className={"fst " + (state === "subscribed" ? "sub" : "inspect")} title={state === "subscribed" && quiet ? FEED_BADGE_QUIET : FEED_BADGE_TITLE[state]}><Icon name={state === "subscribed" ? "bell" : "bell_off"} /></i> : null}
     </span>

@@ -1387,6 +1387,41 @@ struct KeptFeedPicture {
     at: String,
 }
 
+/// At most 80 feeds' pictures are kept (as for threads). Over that, the
+/// oldest kept for feeds with no row here go first (K68); the oldest of the
+/// others only when a feed with a row is being kept (`rows_too`).
+fn trim_feed_pictures(tx: &rusqlite::Transaction, rows_too: bool) -> rusqlite::Result<()> {
+    const KEEP: usize = 80;
+    let kept: Vec<(i64, String)> = tx
+        .prepare("SELECT rowid, key FROM meta WHERE key LIKE 'feed_picture.data.%' ORDER BY rowid")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut over = kept.len().saturating_sub(KEEP);
+    if over == 0 {
+        return Ok(());
+    }
+    let (mut rowless, mut with_row) = (vec![], vec![]);
+    for (rowid, key) in kept {
+        let mut parts = key.trim_start_matches("feed_picture.data.").splitn(3, '\n');
+        let (_owner, hub_id, slug) = (parts.next(), parts.next().unwrap_or_default(), parts.next().unwrap_or_default());
+        let has_row: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM feeds WHERE hub_id=? AND slug=?)", [hub_id, slug], |r| r.get(0))?;
+        if has_row {
+            with_row.push(rowid)
+        } else {
+            rowless.push(rowid)
+        }
+    }
+    let order = rowless.into_iter().chain(if rows_too { with_row } else { vec![] });
+    for rowid in order {
+        if over == 0 {
+            break;
+        }
+        tx.execute("DELETE FROM meta WHERE rowid=?", [rowid])?;
+        over -= 1;
+    }
+    Ok(())
+}
+
 /// Where a feed picture is kept: per identity and feed, as a thread's is.
 fn feed_picture_data_key(owner: &str, hub_id: &str, slug: &str) -> String {
     format!("feed_picture.data.{owner}\n{hub_id}\n{slug}")
@@ -1435,10 +1470,7 @@ impl Store {
                 "INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                 params![feed_picture_data_key(owner, hub_id, slug), kept],
             )?;
-            tx.execute(
-                "DELETE FROM meta WHERE key IN (SELECT key FROM meta WHERE key LIKE 'feed_picture.data.%' ORDER BY rowid DESC LIMIT -1 OFFSET 80)",
-                [],
-            )?;
+            trim_feed_pictures(&tx, true)?;
             let moved = tx.execute(
                 "UPDATE feeds SET picture_meta=?3, picture_by=?4, picture_at=?5 WHERE hub_id=?1 AND slug=?2
                    AND (picture_at IS NULL OR picture_at<=?5)
@@ -1448,6 +1480,22 @@ impl Store {
             )?;
             tx.commit()?;
             Ok(moved > 0)
+        })
+    }
+
+    /// K68: keep the picture (or a clear's record) of a feed this device
+    /// holds no row for, at `at`. It moves no row, and never pushes out the
+    /// picture of a feed that has one.
+    pub(crate) fn keep_unlisted_feed_picture(&self, owner: &str, hub_id: &str, slug: &str, record: &crate::pictures::PictureRecord, at: &str) -> Result<()> {
+        let kept = serde_json::to_string(&KeptFeedPicture { record: record.clone(), at: at.to_owned() }).unwrap_or_default();
+        self.with(|c| {
+            let tx = c.transaction()?;
+            tx.execute(
+                "INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                params![feed_picture_data_key(owner, hub_id, slug), kept],
+            )?;
+            trim_feed_pictures(&tx, false)?;
+            tx.commit()
         })
     }
 

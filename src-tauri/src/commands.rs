@@ -1900,8 +1900,8 @@ pub async fn hc_feed_files(key: String, before: Option<String>) -> R<serde_json:
 }
 
 #[tauri::command]
-pub async fn hc_feed_picture(key: String) -> R<serde_json::Value> {
-    feed_call("hc_feed_picture", serde_json::json!({ "key": key })).await
+pub async fn hc_feed_picture(key: String, picture_at: Option<String>) -> R<serde_json::Value> {
+    feed_call("hc_feed_picture", serde_json::json!({ "key": key, "pictureAt": picture_at })).await
 }
 
 #[tauri::command]
