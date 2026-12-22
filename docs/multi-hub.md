@@ -102,8 +102,16 @@ the name are the same.
   on. What a hub still owes is in `thread_copies`; that hub's sync makes it
   (`tell_thread_copies`), with the same `op` each time, and the shared `need`
   decides. It ends when the hub has the thread, whoever made it, or clearly
-  says no. Only the device that made the thread does this, and a thread a hub
-  removed isn't made there again. Threads from before aren't copied.
+  says no; a refusal holds for a day.
+- **An old thread** (user 2026-12-22) spreads when somebody writes in it:
+  `spread_thread` owes it to every hub with multi-hub delivery that knows the same
+  person and doesn't have it, also one that dropped its copy (hubs clean up closed,
+  empty threads). The message waits 3 seconds at most for the connected ones. Older
+  messages stay where they are. A closed thread isn't copied until it is open again.
+- **A hub that still owes the thread** counts as one that is down: when a device is
+  only there, the message is owed to it (`thread_owing`), without the thread's id,
+  which `send_leg` takes from the copy once it is made (`thread_there`). Refused for
+  good, the copy is dropped, and Message info says a device may not get the message.
 - **Close and reopen** go to every hub that has the thread. A hub that is down
   is told when it is back, unless something newer was heard from another one.
 - **How old it is** (`age_ms`) goes with a copy of a thread, a close or reopen,
