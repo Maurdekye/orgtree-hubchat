@@ -174,8 +174,8 @@ impl Seen {
     }
 }
 
-/// What one account sees of its contacts' devices, per hub. In memory only: never store,
-/// log or share it between accounts.
+/// What one account sees of its contacts' devices, per hub. In memory only, except for
+/// [`Book::people`]: never store, log or share it between accounts.
 #[derive(Default)]
 pub struct Book {
     seen: BTreeMap<String, Seen>,
@@ -296,6 +296,33 @@ impl Book {
         seen.paused_until = 0;
     }
 
+    /// Everyone who counts as being on `hub`: their owner, and whether an old app is among
+    /// their devices that are open. This account is in the list as well; keep it too. Only this
+    /// may be stored, after each answer and in place of the hub's last list, never a device's
+    /// name. Call [`Self::restore`] first after a restart, or the stored list is lost.
+    pub fn people(&self, hub: &str, day: u64, now_ms: u64) -> Vec<(String, bool)> {
+        let Some(seen) = self.seen.get(hub) else { return Vec::new() };
+        let mut owners: BTreeSet<&String> = seen.before.devices.keys().collect();
+        owners.extend(seen.routes.rows().into_iter().flat_map(|(_, rows)| rows.keys()));
+        let on = |o: &String| {
+            let t = seen.there(o, true, day, now_ms)?;
+            let any = t.unmatched || t.unsafe_live || t.closed_legacy || !(t.live.is_empty() && t.old.is_empty() && t.closed.is_empty());
+            any.then(|| (o.clone(), t.unsafe_live))
+        };
+        owners.into_iter().filter_map(on).collect()
+    }
+
+    /// One entry of [`Self::people`] from before a restart, before the first [`Self::ask`]. Their
+    /// devices have no names any more, so this hub gets a copy of every message to them, until
+    /// it has answered and its devices had time to come back. Leave out what is older than 30
+    /// days, and an entry of another hub that now has this address.
+    pub fn restore(&mut self, hub: &str, owner: &str, old_app: bool, now_ms: u64) {
+        let days = self.seen.entry(hub.into()).or_default().before.devices.entry(owner.into()).or_default();
+        // no day has this number
+        days.retain(|d| d.epoch != 0);
+        days.push(Named { epoch: 0, devices: BTreeMap::new(), unsafe_live: old_app, closed: BTreeSet::new(), closed_legacy: true, heard_ms: now_ms });
+    }
+
     /// The hub was removed or lost the feature: nothing is owed to it any more.
     pub fn forget(&mut self, hub: &str) {
         self.seen.remove(hub);
@@ -332,15 +359,15 @@ impl Book {
         (*epoch == day).then_some(entries)
     }
 
-    /// Each browser to the first of these hubs that knows it. False: one of the first `must`
-    /// hubs doesn't say which browsers it knows.
-    fn alerts(&self, hubs: &[&Target], must: usize, from: &str, to: &str, day: u64, now_ms: u64) -> (Vec<Selectors>, bool) {
+    /// Each browser to the first of these hubs that knows it. False: one of them doesn't say
+    /// which browsers it knows.
+    fn alerts(&self, hubs: &[&Target], from: &str, to: &str, day: u64, now_ms: u64) -> (Vec<Selectors>, bool) {
         let mut claimed = [BTreeSet::new(), BTreeSet::new()];
         let mut complete = true;
-        let legs = hubs.iter().enumerate().map(|(i, t)| {
+        let legs = hubs.iter().map(|t| {
             let mut take = |role: usize, owner: &str| {
                 let known = self.browsers(&t.hub, owner, day, now_ms);
-                complete &= known.is_some() || i >= must;
+                complete &= known.is_some();
                 known.into_iter().flatten().filter(|e| claimed[role].insert(&e.group)).map(|e| e.selector.clone()).collect()
             };
             Selectors { to: take(0, to), from: take(1, from) }
@@ -352,8 +379,9 @@ impl Book {
     /// Choose the hubs of one message from `ways`, in the app's usual order. `size` is the
     /// text and the files together, in bytes; a hub that takes less is left out, and the
     /// devices only it reaches make the choice incomplete. Several are
-    /// chosen only when all name the same recipient, everyone there shows a message once,
-    /// and each browser gets its alert from exactly one of them.
+    /// chosen only when all name the same recipient and everyone there shows a message once.
+    /// Each browser gets its alert from one of them; a hub that hasn't said which browsers it
+    /// knows gives none, and comes after those that have.
     ///
     /// A device that only a hub that is down reached is owed a copy there ([`Leg::owed`]),
     /// as long as a usable hub can take the message now.
@@ -458,7 +486,7 @@ impl Book {
                             && risk.iter().all(|r| !twice(r, &self.safety(w, Some(&t), from_owner, day, now_ms)))
                     })
             };
-            let (push, known) = self.alerts(&[only], 1, from_owner, to, day, now_ms);
+            let (push, known) = self.alerts(&[only], from_owner, to, day, now_ms);
             let open = (known && plan.mode == Mode::Cover && ways.iter().any(other)).then(|| Leg {
                 hub: only.hub.clone(),
                 endpoint: only.endpoint.clone(),
@@ -473,15 +501,13 @@ impl Book {
         if legs.len() < 2 {
             return Choice::Usual;
         }
-        // Unless every browser is known, one could be left without its alert. That counts
-        // only among the hubs that would share the message anyway: a missed alert is better
-        // than a missed message.
-        let must = if plan.selected.len() > 1 { plan.selected.len() } else { 0 };
+        // A hub that hasn't said which browsers it knows alerts none of them: a missed alert is
+        // better than a missed message. It comes after those that have, so that a browser one
+        // of them alerts isn't given to it as well when it says so later (`late_push`).
+        let quiet = |t: &Target| [to, from_owner].iter().any(|o| self.browsers(&t.hub, o, day, now_ms).is_none());
+        legs.sort_by_key(|(t, _, owed)| (*owed, quiet(t)));
         let hubs: Vec<_> = legs.iter().map(|(t, ..)| t).collect();
-        let (push, known) = self.alerts(&hubs, must, from_owner, to, day, now_ms);
-        if !known {
-            return Choice::Usual;
-        }
+        let (push, _) = self.alerts(&hubs, from_owner, to, day, now_ms);
         let leg = |((t, reaches, owed), push): ((Target, usize, bool), Selectors)| Leg {
             hub: t.hub,
             endpoint: t.endpoint,
@@ -595,7 +621,7 @@ pub enum Choice {
     /// message shouldn't wait for this hub if it gives no clear answer ([`Book::stand_in`]).
     /// Settle it like any other once the hub has it.
     One { hub: String, endpoint: String, complete: bool, open: Option<Leg> },
-    /// Send a copy through each, in rank order. Store all of them before sending any.
+    /// Send a copy through each, in this order. Store all of them before sending any.
     /// `complete` as above.
     Several { legs: Vec<Leg>, complete: bool },
 }
