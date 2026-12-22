@@ -308,9 +308,13 @@ impl Engine {
         let (contact, thread) = crate::chat::split(&m.peer);
         let connected = self.connected_hubs();
         let reach: Vec<String> = self.reaching(&m.peer)?.into_iter().map(|(u, _)| u).collect();
+        let owing = match thread {
+            Some(t) => self.store.thread_owing(contact, t)?,
+            None => Vec::new(),
+        };
         // the usual hub first, so it wins a tie
         let (mut list, others): (Vec<HubRoute>, Vec<HubRoute>) = connected.into_iter().partition(|(u, _, _)| *u == usual.0);
-        list.extend(others.into_iter().filter(|(u, _, _)| reach.contains(u)));
+        list.extend(others.into_iter().filter(|(u, _, _)| reach.contains(u) || owing.contains(u)));
         for (url, _, _) in &list {
             if self.unsettled(url)? {
                 return Ok(Plan::Wait);
@@ -319,10 +323,6 @@ impl Engine {
         let mut list: Vec<(HubRoute, bool)> = list.into_iter().map(|r| (r, true)).collect();
         list.extend(self.hubs_away().into_iter().map(|r| (r, false)));
         let mut ways = Vec::new();
-        let owing = match thread {
-            Some(t) => self.store.thread_owing(contact, t)?,
-            None => Vec::new(),
-        };
         for (route, up) in list {
             let thread_ref = match thread {
                 None => None,

@@ -1042,3 +1042,103 @@ async fn an_old_thread_spreads_with_the_next_message() {
         p.engine.shutdown();
     }
 }
+
+/// What an old thread keeps on its way to another hub, and what keeps it off: its picture goes along, an address
+/// that is somebody else there never gets it, and a hub that takes only so many a minute gets the rest later.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a Mail hub built with the multihub feature"]
+async fn an_old_thread_keeps_its_picture_its_owner_and_a_hubs_limit() {
+    let pg = Pg::start("keep");
+    let a = RealHub::start_with(&pg, "keepa", ON).await;
+    let b = RealHub::start_with(&pg, "keepb", ON).await;
+    let me = device(Identity::generate("writer").unwrap(), "writer-pc");
+    let them = Identity::generate("friend").unwrap();
+    let (desk, phone) = (device(them.clone(), "friend-desk"), device(them, "friend-phone"));
+    me.engine.add_hub(&a.addr).unwrap();
+    desk.engine.add_hub(&a.addr).unwrap();
+    until("the first hub", || connected(&me) == 1 && connected(&desk) == 1).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let them = desk.slug.clone();
+    let hubs = |p: &Person, with: &str, name: &str| p.engine.store().thread_hubs(with, name).unwrap().len();
+    let got = |p: &Person, id: &str| p.engine.store().message(id).unwrap();
+    let key = |name: &str| hubchat_core::chat::key(&them, Some(name));
+    let many: Vec<String> = (0..34).map(|n| format!("many-{n}")).collect();
+    for name in ["pic", "owned"].into_iter().chain(many.iter().map(String::as_str)) {
+        let t0 = Instant::now();
+        while let Err(e) = me.engine.create_thread(&them, name).await {
+            assert!(t0.elapsed() < Duration::from_secs(90), "{name}: {e}");
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    }
+    let mut png = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut png, 1, 1);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header().unwrap().write_image_data(&[30, 144, 255, 255]).unwrap();
+    }
+    let pic = me.engine.set_thread_picture(&them, "pic", None, Some((png, 1))).await.unwrap();
+
+    me.engine.add_hub(&b.addr).unwrap();
+    phone.engine.add_hub(&b.addr).unwrap();
+    until("everyone", || connected(&me) == 2 && connected(&phone) == 1).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+
+    // somebody else has the address on the second hub: the thread stays off it
+    let second = me.engine.hub_statuses().into_iter().map(|h| h.url).find(|u| u.contains(&b.addr)).unwrap();
+    let owner = format!("picture.peer.{second}\n{them}");
+    let real = me.engine.store().meta(&owner).unwrap().expect("the owner is known there");
+    me.engine.store().set_meta(&owner, &"f".repeat(64)).unwrap();
+    me.engine.send(text(&key("owned"), "stranger", "not for them")).await.unwrap();
+    until("the desk", || got(&desk, "stranger").is_some()).await;
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert_eq!(me.engine.store().meta(&owner).unwrap().unwrap(), "f".repeat(64), "still somebody else");
+    assert_eq!((hubs(&me, &them, "owned"), hubs(&phone, &me.slug, "owned")), (1, 0));
+    assert!(got(&phone, "stranger").is_none());
+    me.engine.store().set_meta(&owner, &real).unwrap();
+    me.engine.send(text(&key("owned"), "same", "the same person after all")).await.unwrap();
+    until("the phone", || got(&phone, "same").is_some()).await;
+    assert_eq!(hubs(&me, &them, "owned"), 2);
+
+    // the picture goes along
+    me.engine.send(text(&key("pic"), "pic", "with a picture")).await.unwrap();
+    until("the phone", || got(&phone, "pic").is_some()).await;
+    let t0 = Instant::now();
+    let there = loop {
+        if let Some(p) = phone.engine.thread_picture(&me.slug, "pic").await.unwrap() {
+            break p;
+        }
+        assert!(t0.elapsed() < Duration::from_secs(20), "no picture");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    };
+    assert_eq!((there.meta.sha256, there.meta.revision), (pic.meta.sha256, pic.meta.revision));
+
+    // more at once than the hub takes in a minute: none waits for that, and all get there
+    let t0 = Instant::now();
+    for name in &many {
+        me.engine.send(text(&key(name), &format!("m-{name}"), "one of many")).await.unwrap();
+    }
+    let all = |p: &Person| many.iter().filter(|n| got(p, &format!("m-{n}")).is_some()).count();
+    until("the desk has them all", || all(&desk) == many.len()).await;
+    println!("many: at the desk after {} ms; {} on the phone then", t0.elapsed().as_millis(), all(&phone));
+    let desk_ms = t0.elapsed();
+    while all(&phone) < many.len() {
+        if t0.elapsed() > Duration::from_secs(150) {
+            for n in many.iter().filter(|n| got(&phone, &format!("m-{n}")).is_none()) {
+                let m = got(&me, &format!("m-{n}")).unwrap();
+                println!("DIAG {n}: hubs {} state {} delivery {:?}", hubs(&me, &them, n), m.state, m.delivery);
+            }
+            panic!("{} of {} on the phone", all(&phone), many.len());
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    println!("many: on the phone after {} ms", t0.elapsed().as_millis());
+    assert!(desk_ms < Duration::from_secs(15), "{desk_ms:?}");
+    for name in &many {
+        assert_eq!(hubs(&me, &them, name), 2, "{name}");
+        assert_eq!((desk.host.alerts(&format!("m-{name}")), phone.host.alerts(&format!("m-{name}"))), (1, 1), "{name}");
+    }
+    for p in [&me, &desk, &phone] {
+        p.engine.shutdown();
+    }
+}
