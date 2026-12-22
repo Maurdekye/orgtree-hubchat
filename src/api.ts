@@ -343,6 +343,8 @@ export interface MessageDelivery {
   partial_unsend: boolean;
   /** Names of the hubs that still get a copy from this device. */
   waiting?: string[];
+  /** Some of the person's devices may never get it. */
+  short?: boolean;
 }
 
 export interface Message {

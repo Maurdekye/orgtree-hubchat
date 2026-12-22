@@ -428,6 +428,8 @@ pub struct Engine {
     unsettled: Mutex<HashMap<String, u64>>,
     born: crate::rt::Instant,
     legs_wake: Notify,
+    /// The same for messages with files, which have a loop of their own.
+    file_legs_wake: Notify,
     /// Monotonic sequence identifying each freshly minted per-hub `ReadGrant`.
     next_read_grant_seq: std::sync::atomic::AtomicU64,
     store: Arc<Store>,
@@ -602,6 +604,7 @@ impl Engine {
             unsettled: Mutex::default(),
             born: crate::rt::Instant::now(),
             legs_wake: Notify::new(),
+            file_legs_wake: Notify::new(),
             next_read_grant_seq: std::sync::atomic::AtomicU64::new(1),
             feed_pictures_fetching: Mutex::new(std::collections::HashSet::new()),
             feed_room: Mutex::new(Default::default()),
@@ -806,7 +809,9 @@ impl Engine {
         let me = self.clone();
         crate::diag::spawn_engine(async move { me.sender_loop().await });
         let me = self.clone();
-        crate::diag::spawn_engine(async move { me.legs_loop().await });
+        crate::diag::spawn_engine(async move { me.legs_loop(false).await });
+        let me = self.clone();
+        crate::diag::spawn_engine(async move { me.legs_loop(true).await });
         let me = self.clone();
         crate::diag::spawn_engine(async move { me.body_loop().await });
         // notifications that wait for their translation (engine_translation)

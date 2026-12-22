@@ -51,7 +51,7 @@ impl Store {
         })
     }
     pub(crate) fn staging_in_use(&self, path: &str) -> Result<bool> {
-        self.with(|c|c.query_row("SELECT EXISTS(SELECT 1 FROM attachments a JOIN messages m ON m.id=a.message_id WHERE a.staged_path=?1 AND m.state IN ('queued','sending','failed')) OR EXISTS(SELECT 1 FROM feed_files f JOIN feed_outbox o ON o.id=f.post_id AND o.hub_id=f.hub_id AND o.slug=f.slug WHERE f.staged_path=?1)",[path],|r|r.get(0)))
+        self.with(|c|c.query_row("SELECT EXISTS(SELECT 1 FROM attachments a JOIN messages m ON m.id=a.message_id WHERE a.staged_path=?1 AND (m.state IN ('queued','sending','failed') OR EXISTS(SELECT 1 FROM send_legs l WHERE l.id=m.id AND l.state='open'))) OR EXISTS(SELECT 1 FROM feed_files f JOIN feed_outbox o ON o.id=f.post_id AND o.hub_id=f.hub_id AND o.slug=f.slug WHERE f.staged_path=?1)",[path],|r|r.get(0)))
     }
     pub(crate) fn staging_directory_referenced(&self, prefix: &str) -> Result<bool> {
         self.with(|c|c.query_row("SELECT EXISTS(SELECT 1 FROM attachments WHERE substr(staged_path,1,length(?1))=?1) OR EXISTS(SELECT 1 FROM feed_files WHERE substr(staged_path,1,length(?1))=?1)",[prefix],|r|r.get(0)))

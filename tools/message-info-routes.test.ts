@@ -174,7 +174,8 @@ test("a hub that still gets a copy is named apart from the hubs that have the me
   });
   const d = resolveMessageDelivery(m, []);
   assert.deepEqual([d.routes.map((r) => r.name), d.waiting], [["Alpha"], ["Beta"]]);
-  assert.deepEqual(resolveMessageDelivery(msg({ outgoing: true, state: "sent" }), []).waiting, []);
+  const plain = resolveMessageDelivery(msg({ outgoing: true, state: "sent" }), []);
+  assert.deepEqual([plain.waiting, plain.short, d.short], [[], false, false]);
 });
 
 test("core projection preserves its selected alias and refuses unverified HubStatus name override", () => {

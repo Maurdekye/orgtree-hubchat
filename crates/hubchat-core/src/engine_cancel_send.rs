@@ -332,7 +332,7 @@ impl Engine {
 
         // hubs it hasn't gone to yet never get it; one that didn't answer may have it
         if !self.store.withdraw_legs(id)? {
-            self.legs_wake.notify_one();
+            self.wake_legs();
             return Err(Error::Refused("Still being sent through another hub. Try again in a moment".into()));
         }
 

@@ -11,7 +11,7 @@
 mod real_hub;
 use hubchat_core::engine::{Engine, Event, Host, HubState};
 use hubchat_core::hub::Profile;
-use hubchat_core::store::{NewOutgoing, Store};
+use hubchat_core::store::{NewAttachment, NewOutgoing, Store};
 use hubchat_core::Identity;
 use orgtree_mailhub_routing::wire::{sha256, Content, FileDigest};
 use real_hub::*;
@@ -558,6 +558,237 @@ async fn a_device_whose_only_hub_was_down_misses_nothing() {
     until("the next one", || got(&phone, "after").is_some()).await;
     assert!(got(&phone, "regret").is_none());
     for p in [&me, &desk, &phone] {
+        p.engine.shutdown();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a Mail hub built with the multihub feature"]
+async fn our_file_reaches_devices_on_different_hubs() {
+    let pg = Pg::start("fsn");
+    let a = RealHub::start_with(&pg, "fsna", ON).await;
+    let mut b = RealHub::start_with(&pg, "fsnb", ON).await;
+    let me = device(Identity::generate("writer").unwrap(), "writer-pc");
+    let them = Identity::generate("friend").unwrap();
+    let (desk, phone) = (device(them.clone(), "friend-desk"), device(them, "friend-phone"));
+    me.engine.add_hub(&a.addr).unwrap();
+    me.engine.add_hub(&b.addr).unwrap();
+    desk.engine.add_hub(&a.addr).unwrap();
+    phone.engine.add_hub(&b.addr).unwrap();
+    until("everyone", || connected(&me) == 2 && connected(&desk) == 1 && connected(&phone) == 1).await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let got = |p: &Person, id: &str| p.engine.store().message(id).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let make = |name: &str, len: u32| {
+        let bytes: Vec<u8> = (0..len).map(|i| (i.wrapping_mul(31) >> 3) as u8).collect();
+        let path = dir.path().join(name);
+        std::fs::write(&path, &bytes).unwrap();
+        (NewAttachment { name: name.into(), bytes: len as u64, source: path.to_string_lossy().into_owned() }, bytes)
+    };
+    let (small, small_bytes) = make("small one.bin", 300_000);
+    let (big, big_bytes) = make("big.bin", 10_000_000);
+    let send = |id: &str, files: Vec<NewAttachment>| {
+        let mut m = text(&desk.slug, id, "with files");
+        m.attachments = files;
+        me.engine.send(m)
+    };
+    // whole on that device, from its own hub, once
+    let whole = |p: &'static str, who: &Person, id: &'static str, want: Vec<Vec<u8>>| {
+        let (engine, host) = (who.engine.clone(), who.host.clone());
+        async move {
+            until(p, || engine.store().message(id).unwrap().is_some()).await;
+            let files = engine.store().message(id).unwrap().unwrap().attachments;
+            assert_eq!(files.len(), want.len());
+            for f in &files {
+                engine.queue_download(id, &f.local_id).unwrap();
+            }
+            let now = || engine.store().message(id).unwrap().unwrap().attachments;
+            until("its files", || now().iter().all(|f| f.state == "done")).await;
+            for (f, want) in now().iter().zip(&want) {
+                assert!(std::fs::read(f.local_path.as_ref().unwrap()).unwrap() == *want, "{p}: other bytes");
+            }
+            until("its alert", || host.alerts(id) == 1).await;
+        }
+    };
+    let sent = |id: &str| !["queued", "sending"].contains(&got(&me, id).unwrap().state.as_str());
+
+    send("two-small", vec![small.clone(), small.clone()]).await.unwrap();
+    whole("the desk", &desk, "two-small", vec![small_bytes.clone(), small_bytes.clone()]).await;
+    whole("the phone", &phone, "two-small", vec![small_bytes.clone(), small_bytes.clone()]).await;
+    send("one-big", vec![big.clone()]).await.unwrap();
+    whole("the desk", &desk, "one-big", vec![big_bytes.clone()]).await;
+    whole("the phone", &phone, "one-big", vec![big_bytes.clone()]).await;
+    for id in ["two-small", "one-big"] {
+        until("both hubs", || got(&me, id).unwrap().delivery.unwrap().waiting.is_empty()).await;
+        let m = got(&me, id).unwrap();
+        assert_eq!((m.delivery.unwrap().routes.len(), m.attachments[0].state.as_str()), (2, "uploaded"), "{id}");
+    }
+
+    // taken back: gone from both
+    me.engine.cancel_message("one-big").await.unwrap();
+    until("gone from both", || got(&desk, "one-big").is_none() && got(&phone, "one-big").is_none()).await;
+
+    // one hub is down: sent at once, and the file follows from our own copy when it is back
+    b.stop();
+    until("one hub away", || connected(&me) == 1).await;
+    send("file-later", vec![big]).await.unwrap();
+    until("sent", || sent("file-later")).await;
+    whole("the desk", &desk, "file-later", vec![big_bytes.clone()]).await;
+    std::fs::remove_file(dir.path().join("big.bin")).unwrap();
+    b.restart().await;
+    whole("the phone", &phone, "file-later", vec![big_bytes]).await;
+
+    // taken back before the other hub had it
+    b.stop();
+    until("one hub away", || connected(&me) == 1).await;
+    send("file-regret", vec![small]).await.unwrap();
+    until("sent", || sent("file-regret")).await;
+    let draft = me.engine.cancel_message("file-regret").await.unwrap();
+    assert_eq!((draft.attachments.len(), draft.missing_attachments.len()), (1, 0), "the file is back in the box");
+    b.restart().await;
+    me.engine.send(text(&desk.slug, "after", "the next one")).await.unwrap();
+    until("the next one", || got(&phone, "after").is_some()).await;
+    assert!(got(&phone, "file-regret").is_none());
+    for p in [&me, &desk, &phone] {
+        p.engine.shutdown();
+    }
+}
+
+/// A way to `hub` that breaks or stalls: what `limit` lets through goes on, then `Cut` drops the
+/// connection (once), `Stall` keeps it and moves nothing more.
+struct Relay {
+    addr: String,
+    limit: Arc<std::sync::atomic::AtomicU64>,
+    moved: Arc<std::sync::atomic::AtomicU64>,
+    cut: Arc<std::sync::atomic::AtomicBool>,
+}
+impl Relay {
+    async fn to(hub: &RealHub) -> Relay {
+        use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let r = Relay {
+            addr: l.local_addr().unwrap().to_string(),
+            limit: Arc::new(AtomicU64::new(u64::MAX)),
+            moved: Arc::default(),
+            cut: Arc::new(AtomicBool::new(false)),
+        };
+        let (there, limit, moved, cut) = (hub.addr.clone(), r.limit.clone(), r.moved.clone(), r.cut.clone());
+        tokio::spawn(async move {
+            while let Ok((c, _)) = l.accept().await {
+                let Ok(h) = tokio::net::TcpStream::connect(&there).await else { continue };
+                let (mut cr, mut cw) = c.into_split();
+                let (mut hr, mut hw) = h.into_split();
+                let (limit, moved, cut) = (limit.clone(), moved.clone(), cut.clone());
+                let back = tokio::spawn(async move { let _ = tokio::io::copy(&mut hr, &mut cw).await; });
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 64 * 1024];
+                    while let Ok(n) = cr.read(&mut buf).await {
+                        if n == 0 {
+                            break;
+                        }
+                        if moved.fetch_add(n as u64, SeqCst) > limit.load(SeqCst) {
+                            if cut.load(SeqCst) {
+                                limit.store(u64::MAX, SeqCst);
+                                back.abort();
+                                return;
+                            }
+                            while moved.load(SeqCst) > limit.load(SeqCst) {
+                                tokio::time::sleep(Duration::from_millis(100)).await;
+                            }
+                        }
+                        if hw.write_all(&buf[..n]).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        r
+    }
+    fn after(&self, bytes: u64, cut: bool) {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.cut.store(cut, SeqCst);
+        self.moved.store(0, SeqCst);
+        self.limit.store(bytes, SeqCst);
+    }
+    fn moved(&self) -> u64 {
+        self.moved.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a Mail hub built with the multihub feature"]
+async fn a_file_goes_on_where_it_broke_off_and_a_hub_too_small_for_it_is_left_out() {
+    let pg = Pg::start("brk");
+    let a = RealHub::start_with(&pg, "brka", ON).await;
+    let b = RealHub::start_with(&pg, "brkb", ON).await;
+    let small = RealHub::start_with(&pg, "brkc", &[("HUB_MULTIHUB", "1"), ("HUB_MAX_FILE_BYTES", "1000000")]).await;
+    let relay = Relay::to(&b).await;
+    let me = device(Identity::generate("writer").unwrap(), "writer-pc");
+    let them = Identity::generate("friend").unwrap();
+    let (desk, phone) = (device(them.clone(), "friend-desk"), device(them.clone(), "friend-phone"));
+    me.engine.add_hub(&a.addr).unwrap();
+    me.engine.add_hub(&relay.addr).unwrap();
+    me.engine.add_hub(&small.addr).unwrap();
+    desk.engine.add_hub(&a.addr).unwrap();
+    phone.engine.add_hub(&b.addr).unwrap();
+    until("everyone", || connected(&me) == 3 && connected(&desk) == 1 && connected(&phone) == 1).await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let got = |p: &Person, id: &str| p.engine.store().message(id).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let bytes: Vec<u8> = (0..30_000_000u32).map(|i| (i.wrapping_mul(31) >> 3) as u8).collect();
+    let path = dir.path().join("big.bin");
+    std::fs::write(&path, &bytes).unwrap();
+    let send = |id: &str| {
+        let mut m = text(&desk.slug, id, "a big one");
+        m.attachments = vec![NewAttachment { name: "big.bin".into(), bytes: bytes.len() as u64, source: path.to_string_lossy().into_owned() }];
+        me.engine.send(m)
+    };
+    let state = |id: &str| got(&me, id).unwrap().state;
+
+    relay.after(18_000_000, true);
+    send("broke").await.unwrap();
+    until("sent", || !["queued", "sending"].contains(&state("broke").as_str())).await;
+    until("the desk", || got(&desk, "broke").is_some()).await;
+    until("the phone", || got(&phone, "broke").is_some()).await;
+    let lid = got(&phone, "broke").unwrap().attachments[0].local_id.clone();
+    phone.engine.queue_download("broke", &lid).unwrap();
+    until("the whole file", || got(&phone, "broke").unwrap().attachments[0].state == "done").await;
+    assert!(std::fs::read(got(&phone, "broke").unwrap().attachments[0].local_path.as_ref().unwrap()).unwrap() == bytes);
+    assert!(relay.moved() < 45_000_000, "sent from the start again: {}", relay.moved());
+    assert!(!got(&me, "broke").unwrap().delivery.unwrap().short);
+
+    // taken back while the other hub is still getting the file
+    relay.after(12_000_000, false);
+    send("regret").await.unwrap();
+    until("sent", || !["queued", "sending"].contains(&state("regret").as_str())).await;
+    until("the other upload is under way", || relay.moved() > 12_000_000).await;
+    let t0 = Instant::now();
+    me.engine.cancel_message("regret").await.unwrap();
+    println!("taken back in {} ms", t0.elapsed().as_millis());
+    assert!(t0.elapsed() < Duration::from_secs(10));
+    relay.after(u64::MAX, false);
+    until("gone from the desk", || got(&desk, "regret").is_none()).await;
+    me.engine.send(text(&desk.slug, "after", "the next one")).await.unwrap();
+    until("the next one", || got(&phone, "after").is_some()).await;
+    assert!(got(&phone, "regret").is_none());
+
+    // their third device is only on a hub that doesn't take files this big
+    let tablet = device(them, "friend-tablet");
+    tablet.engine.add_hub(&small.addr).unwrap();
+    until("the tablet", || connected(&tablet) == 1).await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    send("too-big").await.unwrap();
+    until("the desk", || got(&desk, "too-big").is_some()).await;
+    until("the phone", || got(&phone, "too-big").is_some()).await;
+    until("no more to do", || got(&me, "too-big").unwrap().delivery.unwrap().waiting.is_empty()).await;
+    assert!(got(&me, "too-big").unwrap().delivery.unwrap().short, "Message info says a device may not get it");
+    assert!(got(&tablet, "too-big").is_none());
+    me.engine.send(text(&desk.slug, "text", "words fit")).await.unwrap();
+    until("the tablet's text", || got(&tablet, "text").is_some()).await;
+    assert!(!got(&me, "text").unwrap().delivery.unwrap().short);
+    for p in [&me, &desk, &phone, &tablet] {
         p.engine.shutdown();
     }
 }

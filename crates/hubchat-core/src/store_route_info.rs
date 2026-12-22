@@ -90,6 +90,9 @@ pub struct MessageDelivery {
     /// The names of the hubs that still get a copy from this device (store_legs.rs).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub waiting: Vec<String>,
+    /// True when some of the person's devices may never get it: no hub they are on takes it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub short: bool,
 }
 
 fn valid_uuid(s: &str) -> bool {
@@ -736,6 +739,7 @@ fn routed_delivery(c: &Connection, msg: &Message, digest: &str) -> Sql<MessageDe
         legacy: false,
         partial_unsend,
         waiting: Vec::new(),
+        short: false,
     })
 }
 
@@ -872,6 +876,7 @@ fn legacy_delivery(c: &Connection, msg: &Message) -> Sql<MessageDelivery> {
         legacy: true,
         partial_unsend: false,
         waiting: Vec::new(),
+        short: false,
     })
 }
 
@@ -897,6 +902,13 @@ impl Store {
                     let (name, url) = row?;
                     info.waiting.push(name.and_then(|n| valid_local_name(&n)).unwrap_or_else(|| sanitize_legacy_fallback_url(&url)));
                 }
+            }
+            if msg.outgoing {
+                info.short = c.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM send_short WHERE id=?1) OR EXISTS(SELECT 1 FROM send_legs WHERE id=?1 AND state='refused')",
+                    [&msg.id],
+                    |r| r.get(0),
+                )?;
             }
             Ok(info)
         })
