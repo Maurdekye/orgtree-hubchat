@@ -37,6 +37,10 @@ impl Carrier {
         0
     }
 
+    pub(crate) async fn open_early(&self, _client: &HubClient, _me: &Identity) {}
+
+    pub(crate) async fn leave(&self) {}
+
     pub(crate) async fn note_health(&self, _health: &crate::hub::Health) {}
 
     pub(crate) async fn sync(&self, client: &HubClient, me: &Identity, body: Value, wait: u64) -> Result<SyncResult> {

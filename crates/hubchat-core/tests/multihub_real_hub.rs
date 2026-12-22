@@ -861,6 +861,162 @@ impl Silent {
     }
 }
 
+/// A way to `hub` that, while it is `shut`, breaks every second /healthz request: a session starts,
+/// and the check of the hub's key after it fails.
+struct Checked {
+    addr: String,
+    shut: Arc<std::sync::atomic::AtomicBool>,
+    drop: tokio::sync::broadcast::Sender<()>,
+}
+impl Checked {
+    async fn to(hub: &RealHub) -> Checked {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let s = Checked { addr: l.local_addr().unwrap().to_string(), shut: Arc::new(AtomicBool::new(false)), drop: tokio::sync::broadcast::channel(4).0 };
+        let (there, shut, drop, asked) = (hub.addr.clone(), s.shut.clone(), s.drop.clone(), Arc::new(AtomicUsize::new(0)));
+        tokio::spawn(async move {
+            while let Ok((c, _)) = l.accept().await {
+                let Ok(h) = tokio::net::TcpStream::connect(&there).await else { continue };
+                let (shut, mut end, asked) = (shut.clone(), drop.subscribe(), asked.clone());
+                tokio::spawn(async move {
+                    let (mut cr, mut cw) = c.into_split();
+                    let (mut hr, mut hw) = h.into_split();
+                    let (mut up, mut down) = (vec![0u8; 64 * 1024], vec![0u8; 64 * 1024]);
+                    loop {
+                        tokio::select! {
+                            _ = end.recv() => return,
+                            n = cr.read(&mut up) => {
+                                let Ok(n @ 1..) = n else { return };
+                                if up[..n].starts_with(b"GET /healthz") && shut.load(SeqCst) && asked.fetch_add(1, SeqCst) % 2 == 1 {
+                                    return;
+                                }
+                                if hw.write_all(&up[..n]).await.is_err() { return }
+                            }
+                            n = hr.read(&mut down) => {
+                                let Ok(n @ 1..) = n else { return };
+                                if cw.write_all(&down[..n]).await.is_err() { return }
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        s
+    }
+}
+
+/// One of my hubs is connected, but the check of its key fails for a while. A message still gets to
+/// the devices that are only there.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a Mail hub built with the multihub feature"]
+async fn a_message_reaches_a_hub_whose_key_is_being_checked_again() {
+    let pg = Pg::start("chk");
+    let a = RealHub::start_with(&pg, "chka", ON).await;
+    let mut b = RealHub::start_with(&pg, "chkb", ON).await;
+    let way = Checked::to(&a).await;
+    let me = device(Identity::generate("writer").unwrap(), "writer-pc");
+    let them = Identity::generate("friend").unwrap();
+    let (desk, phone) = (device(them.clone(), "friend-desk"), device(them, "friend-phone"));
+    me.engine.add_hub(&way.addr).unwrap();
+    me.engine.add_hub(&b.addr).unwrap();
+    desk.engine.add_hub(&a.addr).unwrap();
+    phone.engine.add_hub(&b.addr).unwrap();
+    until("everyone", || connected(&me) == 2 && connected(&desk) == 1 && connected(&phone) == 1).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let slug = desk.slug.clone();
+    let got = |p: &Person, id: &str| p.engine.store().message(id).unwrap();
+    me.engine.send(text(&slug, "before", "to both")).await.unwrap();
+    until("both devices", || got(&desk, "before").is_some() && got(&phone, "before").is_some()).await;
+
+    way.shut.store(true, std::sync::atomic::Ordering::SeqCst);
+    way.drop.send(()).unwrap();
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(connected(&me), 2, "connected all the while");
+    let t0 = Instant::now();
+    me.engine.send(text(&slug, "meanwhile", "to both again")).await.unwrap();
+    until("both devices", || got(&desk, "meanwhile").is_some() && got(&phone, "meanwhile").is_some()).await;
+    println!("meanwhile: there after {} ms", t0.elapsed().as_millis());
+    // and with the other hub off as well: it is owed its copy
+    b.stop();
+    until("one hub away", || connected(&me) == 1).await;
+    me.engine.send(text(&slug, "both-odd", "one is off, one is being checked")).await.unwrap();
+    until("the desk", || got(&desk, "both-odd").is_some()).await;
+    b.restart().await;
+    until("the phone", || got(&phone, "both-odd").is_some()).await;
+    way.shut.store(false, std::sync::atomic::Ordering::SeqCst);
+    for p in [&desk, &phone] {
+        until("the final list of hubs", || got(p, "meanwhile").unwrap().delivery.is_some_and(|d| d.complete && d.routes.len() == 2)).await;
+        assert_eq!(p.host.alerts("meanwhile"), 1);
+    }
+    for p in [&me, &desk, &phone] {
+        p.engine.shutdown();
+    }
+}
+
+/// A hub takes connections and never answers while many messages to somebody on it are under way.
+/// Mail to other people goes on, and copies for a third hub too.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a Mail hub built with the multihub feature"]
+async fn a_silent_hub_holds_up_nobody_elses_mail() {
+    let pg = Pg::start("hol");
+    let a = RealHub::start_with(&pg, "hola", ON).await;
+    let b = RealHub::start_with(&pg, "holb", ON).await;
+    let way = Silent::to(&b).await;
+    let me = device(Identity::generate("writer").unwrap(), "writer-pc");
+    let them = Identity::generate("friend").unwrap();
+    let (desk, phone) = (device(them.clone(), "friend-desk"), device(them, "friend-phone"));
+    let (rob, only) = (device(Identity::generate("rob").unwrap(), "rob-desk"), device(Identity::generate("only").unwrap(), "only-desk"));
+    me.engine.add_hub(&a.addr).unwrap();
+    me.engine.add_hub(&way.addr).unwrap();
+    for p in [&desk, &rob] {
+        p.engine.add_hub(&a.addr).unwrap();
+    }
+    for p in [&phone, &only] {
+        p.engine.add_hub(&b.addr).unwrap();
+    }
+    until("everyone", || connected(&me) == 2 && [&desk, &phone, &rob, &only].iter().all(|p| connected(p) == 1)).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let got = |p: &Person, id: &str| p.engine.store().message(id).unwrap();
+    way.go(Quiet::Never);
+    // somebody who is only on the silent hub, and somebody who is on both
+    for n in 0..10 {
+        me.engine.send(text(&only.slug, &format!("only-{n}"), "waits")).await.unwrap();
+    }
+    for n in 0..40 {
+        me.engine.send(text(&desk.slug, &format!("pat-{n}"), "one of many")).await.unwrap();
+    }
+    for n in 0..5 {
+        let (t0, id) = (Instant::now(), format!("rob-{n}"));
+        me.engine.send(text(&rob.slug, &id, "for somebody else")).await.unwrap();
+        until("the other person", || got(&rob, &id).is_some()).await;
+        println!("{id}: there after {} ms", t0.elapsed().as_millis());
+        assert!(t0.elapsed() < Duration::from_secs(4), "{id}: {:?}", t0.elapsed());
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+    let t0 = Instant::now();
+    while !(0..40).all(|n| got(&desk, &format!("pat-{n}")).is_some()) {
+        assert!(t0.elapsed() < Duration::from_secs(60), "the desk is on a hub that answers");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    println!("the desk has all after {} ms more", t0.elapsed().as_millis());
+    way.go(Quiet::No);
+    let t0 = Instant::now();
+    while !(0..40).all(|n| got(&phone, &format!("pat-{n}")).is_some()) || !(0..10).all(|n| got(&only, &format!("only-{n}")).is_some()) {
+        assert!(t0.elapsed() < Duration::from_secs(120), "everything once the hub answers again");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    println!("the phone has all after {} ms", t0.elapsed().as_millis());
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    for n in 0..40 {
+        let id = format!("pat-{n}");
+        assert_eq!((desk.host.alerts(&id), phone.host.alerts(&id)), (1, 1), "{id}");
+    }
+    for p in [&me, &desk, &phone, &rob, &only] {
+        p.engine.shutdown();
+    }
+}
+
 /// One hub is enough, and goes silent just as it is handed the message (user 2026-12-20: a hub
 /// that is down doesn't hold a message up).
 #[tokio::test(flavor = "multi_thread")]
@@ -1267,6 +1423,115 @@ async fn a_closed_device_misses_nothing() {
     for p in [&desk, &phone] {
         assert_eq!(p.engine.store().chat(&me.slug, None, None, 50).unwrap().iter().filter(|m| m.id == "main").count(), 1);
     }
+    for p in [&me, &desk, &phone] {
+        p.engine.shutdown();
+    }
+}
+
+/// The app restarts while a hub is off, with messages still queued: the device that is only on that hub
+/// gets every one of them later, once.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a Mail hub built with the multihub feature"]
+async fn a_restart_while_a_hub_is_off_forgets_nobody() {
+    let pg = Pg::start("rst");
+    let a = RealHub::start_with(&pg, "rsta", ON).await;
+    let mut b = RealHub::start_with(&pg, "rstb", ON).await;
+    let id = Identity::generate("writer").unwrap();
+    let me = device(id.clone(), "writer-pc");
+    let them = Identity::generate("friend").unwrap();
+    let (desk, phone) = (device(them.clone(), "friend-desk"), device(them, "friend-phone"));
+    me.engine.add_hub(&a.addr).unwrap();
+    me.engine.add_hub(&b.addr).unwrap();
+    desk.engine.add_hub(&a.addr).unwrap();
+    phone.engine.add_hub(&b.addr).unwrap();
+    until("everyone", || connected(&me) == 2 && connected(&desk) == 1 && connected(&phone) == 1).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let slug = desk.slug.clone();
+    let got = |p: &Person, id: &str| p.engine.store().message(id).unwrap();
+    b.stop();
+    until("one hub away", || connected(&me) == 1).await;
+    let ids: Vec<String> = (0..30).map(|n| format!("rst-{n:02}")).collect();
+    for id in &ids[..20] {
+        me.engine.send(text(&slug, id, "before the restart")).await.unwrap();
+    }
+    me.engine.shutdown();
+    let dir = me._dir;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let me = open(dir, id, "writer-pc");
+    println!("queued at the restart: {}", ids[..20].iter().filter(|id| ["queued", "sending"].contains(&got(&me, id).unwrap().state.as_str())).count());
+    for id in &ids[20..] {
+        me.engine.send(text(&slug, id, "after the restart")).await.unwrap();
+    }
+    let t0 = Instant::now();
+    until("the desk", || ids.iter().all(|id| got(&desk, id).is_some())).await;
+    println!("the desk has all after {} ms", t0.elapsed().as_millis());
+    b.restart().await;
+    let t0 = Instant::now();
+    while !ids.iter().all(|id| got(&phone, id).is_some()) {
+        let missing: Vec<&String> = ids.iter().filter(|id| got(&phone, id).is_none()).collect();
+        assert!(t0.elapsed() < Duration::from_secs(90), "never on the phone: {missing:?}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    for id in &ids {
+        assert_eq!((desk.host.alerts(id), phone.host.alerts(id)), (1, 1), "{id}");
+    }
+    for p in [&me, &desk, &phone] {
+        p.engine.shutdown();
+    }
+}
+
+/// A phone that was closed catches up at once: what was unsent meanwhile is gone, and every new message is
+/// there, in order.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a Mail hub built with the multihub feature"]
+async fn a_closed_device_catches_up_at_once_and_drops_what_was_unsent() {
+    let pg = Pg::start("off");
+    let a = RealHub::start_with(&pg, "offa", ON).await;
+    let b = RealHub::start_with(&pg, "offb", ON).await;
+    let me = device(Identity::generate("writer").unwrap(), "writer-pc");
+    let them = Identity::generate("friend").unwrap();
+    let (desk, phone) = (device(them.clone(), "friend-desk"), device(them.clone(), "friend-phone"));
+    me.engine.add_hub(&a.addr).unwrap();
+    me.engine.add_hub(&b.addr).unwrap();
+    desk.engine.add_hub(&a.addr).unwrap();
+    phone.engine.add_hub(&b.addr).unwrap();
+    until("everyone", || connected(&me) == 2 && connected(&desk) == 1 && connected(&phone) == 1).await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let slug = desk.slug.clone();
+    let got = |p: &Person, id: &str| p.engine.store().message(id).unwrap();
+    let hubs = |id: &str| me.engine.store().message_hubs(id).unwrap().len();
+    for id in ["kept", "unsent"] {
+        me.engine.send(text(&slug, id, "before the phone was closed")).await.unwrap();
+        until("both devices", || got(&desk, id).is_some() && got(&phone, id).is_some() && hubs(id) == 2).await;
+    }
+    phone.engine.shutdown();
+    let dir = phone._dir;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    me.engine.cancel_message("unsent").await.unwrap();
+    // named against the alphabet, so an order by id shows
+    let many: Vec<String> = (0..30).map(|n| format!("late-{:02}", 99 - n)).collect();
+    for id in &many {
+        me.engine.send(text(&slug, id, "while the phone was closed")).await.unwrap();
+    }
+    let t0 = Instant::now();
+    while !many.iter().all(|id| hubs(id) == 2) {
+        assert!(t0.elapsed() < Duration::from_secs(60), "not on both hubs: {:?}", many.iter().map(|id| { let m = got(&me, id).unwrap(); (id.clone(), hubs(id), m.state, m.delivery.map(|d| (d.routes.len(), d.waiting.len(), d.complete, d.short))) }).collect::<Vec<_>>());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    println!("on both hubs after {} ms", t0.elapsed().as_millis());
+    until("gone from the desk", || got(&desk, "unsent").is_none()).await;
+
+    let phone = open(dir, them, "friend-phone");
+    let t0 = Instant::now();
+    until("the phone", || many.iter().all(|id| got(&phone, id).is_some())).await;
+    println!("caught up after {} ms", t0.elapsed().as_millis());
+    assert!(t0.elapsed() < Duration::from_secs(8), "{:?}", t0.elapsed());
+    until("unsent there too", || got(&phone, "unsent").is_none()).await;
+    assert!(got(&phone, "kept").is_some());
+    until("the alerts", || many.iter().all(|id| phone.host.alerts(id) == 1)).await;
+    let order: Vec<String> = phone.host.0.lock().unwrap().iter().filter_map(|e| match e { Event::Incoming { id, .. } => Some(id.clone()), _ => None }).collect();
+    assert_eq!(order, many, "in the order they were sent");
     for p in [&me, &desk, &phone] {
         p.engine.shutdown();
     }

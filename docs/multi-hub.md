@@ -19,6 +19,21 @@ always got.
   to and its copies lose their multi-hub fields as they arrive
   (`single_hub_view`), so everything after treats them as ordinary mail; held
   copies are released the same way. The saved key coming back ends it.
+- **The read grant** (`mint_read_grant`). Taking in a hub's multi-hub mail needs a
+  check of its key on this connection. The stream is opened first, because the grant
+  holds for one connection. It lapses with the connection or the token; an answer
+  that was on its way then isn't taken in, and the next session hears it again from
+  the same cursor (`start_over`). After three in a row it long-polls instead of using
+  the stream, and mail goes on without waiting for a grant (`cut_short`).
+- **Without a grant.** A request for it that failed is made again after 1, 5, 15, 60,
+  300 and then every 900 seconds; a refused key isn't asked again until `/healthz`
+  changes. Ordinary mail goes on meanwhile. New multi-hub messages wait in
+  `route_pending` (at most 256 per hub). A deletion, a read mark or a message past a
+  full list is refused, and the place is noted (`sync.refused_from.<url>`). With a grant,
+  sync goes back there, then takes in everything that waits. The hub sends the same
+  changes again and each counts once.
+- **An open hub with an old token.** What an open hub thinks of a token still saved for
+  it doesn't matter.
 - **Removing a hub.** When its last address goes, the next first connection may
   bring another key. Until then the old key still checks what old messages say.
 - **Message info.** The missing-routes warning is for a multi-hub message whose
@@ -54,14 +69,26 @@ in sync) and picks the hubs. `engine_legs.rs` does the rest.
   for 5 minutes beyond the hub's first answer (a hub that restarted names nobody
   until they are back). A device that only such a hub reached is owed a copy there
   (`send_legs.owed`), sent when it is back; Message info names it as waiting. A
-  remembered device never makes another hub unnecessary. When the app restarts
-  while a hub is down, that hub's devices are unknown until it is back.
+  remembered device never makes another hub unnecessary.
+- **After a restart** it is still known who had a device on which hub
+  (`route_people`: the hub's id, the person's owner token, whether an old app was among
+  their open devices, and when; never a device). It is replaced after each answer of the
+  hub, counts for 30 days, and is given back to the `Book` before the first receive. A
+  message waits up to 30 seconds after the start for a hub the person is on that is being
+  connected to; a hub that is off is owed a copy.
+- **A silent hub** holds up nobody else's mail. Once one hub has a message, the send
+  worker gives the others one second and leaves them to `finish_hub`, which runs for
+  each hub on its own and stops at the first message that hub doesn't answer. A text
+  message under way for half a second gives up its lane in `sender_loop`.
 - **A closed device** (Mail hub 2.12.0-alpha.4): a hub names, apart from the open ones,
   the devices that got mail there in the last 30 days and aren't shown as open. When no
   chosen hub reaches such a device, every hub that names it gets a copy too, last in line.
   A hub with a closed device it can't name (an old app, or one not seen since the hub's
   update) always gets one, so an old app on two hubs may show a message twice. Closed and
   Invisible look the same in that list: never show it.
+- **A hub without a grant** that is connected and whose key is known counts as one that
+  is down: its devices are owed a copy (`unchecked`). Left out, it lost messages for
+  devices that are only there. Between two sessions a message waits (`hub_restarts`).
 - **A hub that has just come back** is connected before it is recognised. A message
   waits for that, 30 seconds at most (`Plan::Wait`): sent at once it would go as an
   ordinary one, through that hub alone.

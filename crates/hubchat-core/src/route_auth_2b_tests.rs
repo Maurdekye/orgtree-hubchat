@@ -848,7 +848,12 @@ async fn routes_2b_a2_post_wait_revocation_identical_healthz_reprobe_cross_alias
         assert!(s.message("m-sync-race").unwrap().is_none());
         assert_eq!(
             table_count(&s, "SELECT count(*) FROM route_pending WHERE id='m-sync-race'"),
-            1
+            0
+        );
+        assert_eq!(
+            s.meta(&cursor_key(url)).unwrap().as_deref(),
+            Some("1-0-0000000000000000"),
+            "nothing of that answer is taken in: the next session hears it again"
         );
         assert!(s.message("m-held").unwrap().is_some());
         assert_eq!(table_count(&s, "SELECT count(*) FROM route_removed"), 0);
@@ -1329,7 +1334,7 @@ async fn routes_2b_a2_post_wait_revocation_identical_healthz_reprobe_cross_alias
         assert!(s.upsert_synced(url, &me, &ord_422).unwrap());
         assert_eq!(
             s.meta(&cursor_key(url)).unwrap().as_deref(),
-            Some("2-0-0000000000000000")
+            Some("1-0-0000000000000000")
         );
         hub.push("POST", "/api/sync", 422, r#"{"detail":"unknown cursor"}"#);
         let end_422 = tokio::time::timeout(
@@ -1702,3 +1707,6 @@ async fn routes_2b_a3_two_hub_same_id_isolation_and_ordinary_progress_both_order
         assert_eq!(hub_b.calls("GET", "/api/messages/m-shared/body").len(), 1);
     }
 }
+
+#[path = "route_grant_tests.rs"]
+mod grant;

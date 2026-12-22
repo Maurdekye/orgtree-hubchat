@@ -173,6 +173,35 @@ impl Carrier {
         self.apply_health(&mut g, health);
     }
 
+    /// Open the stream before the first request. A read grant holds for one
+    /// connection: asked for before the stream was open, it lapsed with the
+    /// first answer. What fails here is left to `sync`, which meets it again.
+    pub(crate) async fn open_early(&self, client: &HubClient, me: &Identity) {
+        let mut g = self.inner.lock().await;
+        if !g.probed || !self.use_stream(&g) {
+            return;
+        }
+        if g.conn.as_ref().is_some_and(|c| c.token_fp != client.access_token_fingerprint()) {
+            self.replace_connection(&mut g, None, true);
+        }
+        if g.conn.is_some() {
+            return;
+        }
+        match self.open(client, me, &mut g).await {
+            Err(Opening::Unauthorized(_)) => g.unauthorized_once = false,
+            Err(Opening::Failed(reason, after)) => self.fall_back_for(&mut g, &reason, after),
+            _ => {}
+        }
+    }
+
+    /// The stream keeps ending under its requests: long poll for a while.
+    pub(crate) async fn leave(&self) {
+        let mut g = self.inner.lock().await;
+        if self.use_stream(&g) {
+            self.fall_back_for(&mut g, "unstable", None);
+        }
+    }
+
     /// `HubClient::sync`: the request body and the wait, carried by whichever
     /// carrier the state machine picks. Returns what the HTTP route returns.
     pub(crate) async fn sync(&self, client: &HubClient, me: &Identity, mut body: Value, mut wait: u64) -> Result<SyncResult> {

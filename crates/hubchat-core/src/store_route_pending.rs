@@ -1,7 +1,11 @@
 //! Deferred copies are not visible or acknowledged. A capped queue holds
 //! the original live/history and privacy decisions across cursor advances.
-//! A full queue fails admission so the hub retains the previous cursor.
+//! A full queue takes no more: the engine notes where, and hears it again.
 use super::*;
+
+pub(crate) const WAITING_FULL: &str = "Deferred message capacity reached";
+/// How many due copies one look brings.
+pub(crate) const DUE_AT_ONCE: usize = 8;
 
 pub(crate) struct PendingCopy {
     pub token: String,
@@ -38,8 +42,17 @@ pub(super) fn defer(
     offset: i64,
     live: bool,
     delivery: Option<&Delivery<'_>>,
-) -> rusqlite::Result<()> {
+) -> rusqlite::Result<bool> {
     let raw = serde_json::to_string(m).map_err(|_| rusqlite::Error::InvalidQuery)?;
+    let full: bool = tx.query_row(
+        "SELECT count(*)>=256 OR coalesce(sum(length(CAST(envelope AS BLOB))),0)+?3>16777216
+        FROM route_pending WHERE hub=?1 AND id<>?2",
+        params![hub, m.env.id, raw.len() as i64],
+        |r| r.get(0),
+    )?;
+    if full {
+        return Ok(false);
+    }
     let token = uuid::Uuid::new_v4().to_string();
     let d = delivery;
     let key = store_feeds::hub_id_key(hub);
@@ -69,19 +82,15 @@ pub(super) fn defer(
         params![hub,m.env.id,key,token,m.content_digest,raw,offset,live,d.map(|d|d.at),
             d.is_some_and(|d|d.public_reads),d.is_some_and(|d|d.latch_unread),
             d.is_some_and(|d|d.notify),d.is_some_and(|d|d.quiet),m.body_bytes.is_some(),incarnation])?;
-    let full: bool = tx.query_row(
-        "SELECT count(*)>256 OR coalesce(sum(length(CAST(envelope AS BLOB))),0)>16777216
-        FROM route_pending WHERE hub=?",
-        [hub],
-        |r| r.get(0),
-    )?;
-    if full {
-        return Err(rusqlite::Error::SqliteFailure(
-            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_FULL),
-            Some("Deferred message capacity reached".into()),
-        ));
-    }
-    Ok(())
+    Ok(true)
+}
+
+/// What a full queue says where nothing would bring the message again.
+pub(super) fn full() -> rusqlite::Error {
+    rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_FULL),
+        Some(WAITING_FULL.into()),
+    )
 }
 
 /// Retire only proved mismatches. Absence of catalog data remains retryable.
@@ -244,9 +253,9 @@ impl Store {
             "SELECT token,envelope,received_offset,live,ack_at,public_reads,latch,notify,quiet
             FROM route_pending p JOIN meta u ON u.key='hub.hub_id.'||p.hub
             WHERE p.hub=? AND (p.uuid='' OR p.uuid=u.value) AND retry_at<=? AND long_body=?
-            ORDER BY retry_at,id LIMIT 8",
+            ORDER BY retry_at,p.rowid LIMIT ?",
         )?;
-        let rows = st.query_map(params![hub, now, long], pending_row)?;
+        let rows = st.query_map(params![hub, now, long, DUE_AT_ONCE as i64], pending_row)?;
         rows.collect()
     }
 

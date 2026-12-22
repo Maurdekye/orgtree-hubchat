@@ -530,6 +530,13 @@ END;
        PRIMARY KEY(id,hub,local_id),
        FOREIGN KEY(id,hub) REFERENCES send_legs(id,hub) ON DELETE CASCADE);
      CREATE TABLE send_short(id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE);",
+    // 51: who had a device on a hub when it last answered, for after a restart (store_legs.rs).
+    "CREATE TABLE route_people(
+       hub_id   TEXT NOT NULL,
+       owner    TEXT NOT NULL,
+       old_app  INTEGER NOT NULL,
+       heard_ms INTEGER NOT NULL,
+       PRIMARY KEY(hub_id,owner));",
 ];
 
 #[path = "store_legs.rs"]
@@ -553,11 +560,11 @@ pub use store_route_info::{
 };
 #[path = "store_route_pending.rs"]
 mod store_route_pending;
-pub(crate) use store_route_pending::PendingCopy;
+pub(crate) use store_route_pending::{PendingCopy, DUE_AT_ONCE, WAITING_FULL};
 pub use store_routes::{RouteEvidence, SignedAcceptance};
 pub use store_routes::trust::enrollment::Comparison;
 pub(crate) use store_routes::trust::enrollment::{Offer,PinState};
-pub(crate) use store_routes::{as_single_hub, is_wire_protected, RemoveCopyOutcome, RouteKeyObservation, RoutePage, RouteReadAuth};
+pub(crate) use store_routes::{as_single_hub, is_wire_protected, RemoveCopyOutcome, RouteAnnouncement, RouteKeyObservation, RoutePage, RouteReadAuth};
 
 pub struct Store {
     con: Mutex<Connection>,
@@ -661,6 +668,9 @@ pub(crate) struct UpsertOutcome {
     /// True when this inserted a brand-new unread incoming message.
     pub(crate) fresh_unread: bool,
     pub(crate) accepted: bool,
+    /// Neither stored nor kept waiting (the waiting list is full): the hub
+    /// has to send it again.
+    pub(crate) withheld: bool,
     /// True when an existing message gained a new hub copy in `message_hubs`.
     pub(crate) hub_added_to_existing: bool,
     /// The chat key (`messages.peer`) where the message lives after the upsert.
@@ -1654,7 +1664,7 @@ impl Store {
             let tx = c.transaction()?;
             tx.execute_batch(
                 "DELETE FROM membership_reads; DELETE FROM routed_mail; DELETE FROM route_removed; DELETE FROM route_retired;
-                 DELETE FROM route_endpoints; DELETE FROM route_keys; DELETE FROM route_trust; DELETE FROM route_cursors;
+                 DELETE FROM route_endpoints; DELETE FROM route_keys; DELETE FROM route_trust; DELETE FROM route_cursors; DELETE FROM route_people;
                  DELETE FROM pending_reactions; DELETE FROM message_reaction_hubs; DELETE FROM message_reactions;
                  DELETE FROM attachments; DELETE FROM messages; DELETE FROM roster; DELETE FROM hubs;
                  DELETE FROM drafts; DELETE FROM notification_replies; DELETE FROM meta; DELETE FROM closed_dms;
@@ -1852,6 +1862,7 @@ impl Store {
         let skipped = || UpsertOutcome {
             deferred_live: None,
             accepted: false,
+            withheld: false,
             fresh_unread: false,
             hub_added_to_existing: false,
             peer: peer.to_owned(),
@@ -1937,7 +1948,12 @@ impl Store {
                 Admission::Legacy => (at, false, false),
                 Admission::Pending => {
                     if retry.is_none() {
-                        store_route_pending::defer(&sp, hub, me, m, offset_ms, live, delivery.as_ref())?;
+                        if !store_route_pending::defer(&sp, hub, me, m, offset_ms, live, delivery.as_ref())? {
+                            if !live {
+                                return Err(store_route_pending::full());
+                            }
+                            return Ok(UpsertOutcome { withheld: true, ..skipped() });
+                        }
                         sp.commit()?;
                     }
                     return Ok(skipped());
@@ -2115,6 +2131,7 @@ impl Store {
         sp.commit()?;
         Ok(UpsertOutcome {
             accepted: true,
+            withheld: false,
             deferred_live: prior.map(|p| (p.notify, p.quiet)),
             fresh_unread: fresh && !outgoing && !already_seen && !m.read_by_reader(),
             hub_added_to_existing: !fresh && hub_added,
@@ -2301,6 +2318,7 @@ impl Store {
             )?;
             // what was paged back from it is gone too: page again
             tx.execute("DELETE FROM history_marks WHERE hub=?", [hub])?;
+            tx.execute("DELETE FROM meta WHERE key=?", [refused_key(hub)])?;
             store_reactions::forget_hub(&tx, hub)?;
             tx.execute("DELETE FROM meta WHERE key=?", [store_reactions::reactions_cursor_key(hub)])?;
             relabel(&tx, hub)?;
@@ -2931,6 +2949,13 @@ pub(crate) fn cursor_key(url: &str) -> String {
     format!("sync.cursor.{url}")
 }
 
+/// The oldest sync position from which something was refused for lack of a
+/// read grant (a deletion, a message past a full waiting list): sync goes
+/// back to it once there is one.
+pub(crate) fn refused_key(url: &str) -> String {
+    format!("sync.refused_from.{url}")
+}
+
 /// Where this device's copy of the hub's mail begins (lazy history).
 pub(crate) fn start_key(url: &str) -> String {
     format!("sync.start_ms.{url}")
@@ -3003,6 +3028,7 @@ pub(crate) fn language_said_key(url: &str) -> String {
 fn forget_hub_sync(tx: &rusqlite::Transaction, url: &str) -> rusqlite::Result<()> {
     for key in [
         cursor_key(url),
+        refused_key(url),
         start_key(url),
         later_key(url),
         chats_key(url),

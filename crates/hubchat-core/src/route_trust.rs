@@ -226,6 +226,7 @@ pub(in crate::store) fn forget_unbound(tx: &Connection, uuid: &str) -> Sql<()> {
     )?;
     if !bound {
         tx.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,'1')", [forgotten_key(uuid)])?;
+        tx.execute("DELETE FROM route_people WHERE hub_id=?", [uuid])?;
     }
     Ok(())
 }

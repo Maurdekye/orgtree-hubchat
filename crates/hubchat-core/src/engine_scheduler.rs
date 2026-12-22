@@ -1,6 +1,11 @@
 //! One bounded owner for queued sends and explicit download requests.
 use super::*;
 use std::collections::HashMap;
+/// How many text messages are on their way at once at most, those waiting for a slow hub included.
+const TEXTS_MAX: usize = 32;
+/// A message on its way for this long no longer keeps the next one waiting.
+const LANE_FREE: Duration = Duration::from_millis(500);
+
 pub(super) fn transient(e: &Error) -> bool {
     matches!(e, Error::Unreachable(_) | Error::LocalBusy | Error::HubToken { .. })
         || e.status()
@@ -10,6 +15,9 @@ impl Engine {
     pub(super) async fn sender_loop(self: Arc<Self>) {
         crate::staging::sweep_task(self.host.staging_dir(), self.store.clone()).await;
         let mut workers = crate::rt::task::JoinSet::new();
+        // text messages, and when each was begun
+        let mut texts = crate::rt::task::JoinSet::new();
+        let mut begun = HashMap::<crate::rt::task::Id, crate::rt::Instant>::new();
         let mut active = HashMap::<crate::rt::task::Id, String>::new();
         let mut clean_at = crate::rt::Instant::now();
         let mut send_cursor: Option<(String, String)> = None;
@@ -20,9 +28,16 @@ impl Engine {
             while let Some(result) = workers.try_join_next_with_id() {
                 self.reap_worker(&mut active, result);
             }
+            while let Some(result) = texts.try_join_next_with_id() {
+                self.reap_worker(&mut active, result);
+            }
+            begun.retain(|id, _| active.contains_key(id));
             if self.stopped.load(std::sync::atomic::Ordering::Relaxed) {
                 // shutdown cancels sockets. Do not abort a filesystem publication.
                 while let Some(result) = workers.join_next_with_id().await {
+                    self.reap_worker(&mut active, result);
+                }
+                while let Some(result) = texts.join_next_with_id().await {
                     self.reap_worker(&mut active, result);
                 }
                 return;
@@ -35,13 +50,18 @@ impl Engine {
             self.deliver_transfer_failures(unix_ms()).await;
             self.deliver_feed_transfer_failures(unix_ms()).await;
             let mut more = false;
+            // a lane is taken by a message that was begun just now: one that waits for a hub
+            // that doesn't answer holds up nobody else
+            let lane = |begun: &HashMap<crate::rt::task::Id, crate::rt::Instant>| {
+                begun.len() < TEXTS_MAX && begun.values().filter(|at| at.elapsed() < LANE_FREE).count() < 3
+            };
             if !*suspended.borrow_and_update() {
                 if downloads_first {
                     more |= self.launch_downloads(&mut workers, &mut active, &mut download_cursor);
                 }
                 // Leave one control lane beside the two file workers. Ordinary
                 // mail to another peer can proceed on a hub busy transferring.
-                if workers.len() < 3 {
+                if workers.len() < 3 || lane(&begun) {
                     if let Ok(rows) = self.store.send_heads(
                         send_cursor
                             .as_ref()
@@ -50,7 +70,7 @@ impl Engine {
                     ) {
                         more |= rows.len() == 64;
                         for m in &rows {
-                            if workers.len() >= 3 {
+                            if workers.len() >= 3 && !lane(&begun) {
                                 break;
                             }
                             send_cursor = Some((m.created_at.clone(), m.id.clone()));
@@ -67,6 +87,9 @@ impl Engine {
                                     a.state != "uploaded" || a.hub.as_deref() != Some(&route.0)
                                 });
                             if files && self.file_work_paused() { continue; }
+                            if if files { workers.len() >= 3 } else { !lane(&begun) } {
+                                continue;
+                            }
                             let permit = if files {
                                 let Some(p) = self.file_slots.try_acquire(&route.0) else {
                                     continue;
@@ -79,7 +102,8 @@ impl Engine {
                             let e = self.clone();
                             let id = m.id.clone();
                             let hub = route.0.clone();
-                            let task = workers.spawn(async move {
+                            let set = if files { &mut workers } else { &mut texts };
+                            let task = set.spawn(async move {
                                 let _permit = permit;
                                 match e.send_one_on(&id, route).await {
                                     Ok(false) => {
@@ -104,6 +128,9 @@ impl Engine {
                                 if changes_file_demand { e.host.file_work_changed(); }
                             });
                             active.insert(task.id(), key);
+                            if !files {
+                                begun.insert(task.id(), crate::rt::Instant::now());
+                            }
                         }
                         if rows.len() < 64 {
                             send_cursor = None;
@@ -123,10 +150,11 @@ impl Engine {
             }
             tokio::select! {
                 result=workers.join_next_with_id(), if !workers.is_empty()=>{if let Some(result)=result{self.reap_worker(&mut active,result);}},
+                result=texts.join_next_with_id(), if !texts.is_empty()=>{if let Some(result)=result{self.reap_worker(&mut active,result);}},
                 _=self.queue_changed.notified()=>{},
                 _=self.file_slots.changed.notified()=>{},
                 _=suspended.changed()=>{},
-                _=crate::rt::time::sleep(if more {Duration::from_millis(1)} else {Duration::from_secs(2)})=>{},
+                _=crate::rt::time::sleep(if more {Duration::from_millis(1)} else if begun.is_empty() {Duration::from_secs(2)} else {LANE_FREE/2})=>{},
             }
         }
     }

@@ -368,6 +368,10 @@ struct HubRuntime {
     read_grant: Option<engine_enrollment::ReadGrant>,
 }
 
+/// After this many answers in a row that came too late for their read grant,
+/// sync stops asking for them again.
+const CUT_SHORT_MAX: u32 = 3;
+
 /// A request the hub hasn't answered for this long is parked: the hub
 /// answers at once when it has news, so there is none.
 const PARKED_AFTER_MS: u64 = 5000;
@@ -426,6 +430,14 @@ pub struct Engine {
     book: Mutex<orgtree_mailhub_routing::sender::Book>,
     /// Hubs that are connected but not recognised again yet, and since when (engine_legs.rs).
     unsettled: Mutex<HashMap<String, u64>>,
+    /// Hubs that had said who is there before this start (`restore_people`).
+    kept_hubs: Mutex<std::collections::HashSet<String>>,
+    /// What was last kept of who is on a hub, and when (`keep_people`).
+    people: Mutex<HashMap<String, (u64, Vec<(String, bool)>)>>,
+    /// The hubs whose owed copies are being sent now, and whether it is those with files.
+    finishing: Mutex<std::collections::HashSet<(String, bool)>>,
+    /// How many answers in a row weren't taken in because the read grant went meanwhile, by hub.
+    cut_short: Mutex<HashMap<String, u32>>,
     born: crate::rt::Instant,
     legs_wake: Notify,
     /// The same for messages with files, which have a loop of their own.
@@ -602,6 +614,10 @@ impl Engine {
             enrollment: Mutex::new(Default::default()),
             book: Mutex::new(Default::default()),
             unsettled: Mutex::default(),
+            finishing: Mutex::default(),
+            kept_hubs: Mutex::default(),
+            people: Mutex::default(),
+            cut_short: Mutex::default(),
             born: crate::rt::Instant::now(),
             legs_wake: Notify::new(),
             file_legs_wake: Notify::new(),
@@ -798,6 +814,7 @@ impl Engine {
 
     /// Start a task per stored hub plus the sender. Call once, inside a runtime.
     pub fn start(self: &Arc<Self>) -> Result<()> {
+        self.restore_people()?;
         let hubs = self.store.hubs()?;
         tracing::info!(hubs = hubs.len(), enabled = hubs.iter().filter(|h| h.enabled).count(), "engine starting");
         for h in hubs {
@@ -1660,6 +1677,7 @@ impl Engine {
             let Some(outcome) = outcome else {
                 failures = 0;
                 prefetched = None;
+                self.hub_restarts(&url);
                 self.mark_for(&url, &stop, |s| s.waiting_since_ms = None);
                 // If an out-of-band send/transfer already marked this hub `TokenRequired`,
                 // enter the token-hold pause loop instead of hammering `/api/register`.
@@ -1687,6 +1705,7 @@ impl Engine {
                 Ok(SessionEnd::Stopped) => return, // stopped
                 Ok(SessionEnd::Reprobe(next_health)) => {
                     failures = 0;
+                    self.hub_restarts(&url);
                     prefetched = next_health;
                     self.mark_for(&url, &stop, |s| s.waiting_since_ms = None);
                     continue;
@@ -2077,7 +2096,9 @@ impl Engine {
         // so passive `route.keys_required.<url>` latching and existing-pin
         // suspension run even when default-off or unauthorized. Protected
         // reads require a freshly minted per-hub `ReadGrant`.
-        let mut grant = self.try_mint_read_grant(url, stop, health).await?;
+        client.open_stream(&self.me).await;
+        let mut again = engine_enrollment::AskAgain::default();
+        let mut grant = again.hear(self.mint_read_grant(url, stop, health).await?);
         self.hub_settled(url)?;
         if grant.is_none() {
             self.release_single_hub(client, url).await?;
@@ -2085,12 +2106,7 @@ impl Engine {
         if stop.is_cancelled() {
             return Ok(SessionEnd::Stopped);
         }
-        let mut announce = match grant {
-            Some(_) if features.iter().any(|f| f == engine_enrollment::DEVICE_ROUTES_V1) => {
-                Some(self.store.next_route_announcement(&self.me.address())?)
-            }
-            _ => None,
-        };
+        let mut announce = self.grant_begins(url, features, grant.as_ref())?;
         let mut counted = false;
         let mut routes_more = false;
         let mut grant_guard = ReadGrantGuard {
@@ -2098,10 +2114,6 @@ impl Engine {
             url,
             grant_seq: grant.as_ref().map(|g| g.grant_seq),
         };
-        self.store.membership_session(
-            url,
-            grant.as_ref().is_some_and(|g| g.features.unread_membership),
-        )?;
         let mut needs_reprobe = false;
         let mut route_more = false;
         let mut session_version = health.version.clone();
@@ -2114,6 +2126,15 @@ impl Engine {
         let me = self.me.address();
         let (device_id, device_name) = self.device();
         let mut cursor = self.store.meta(&key)?;
+        // back to where something was refused, now that it can be taken in
+        let refused = crate::store::refused_key(url);
+        let mut going_back = false;
+        if grant.is_some() {
+            if let Some(from) = self.store.meta(&refused)? {
+                cursor = Some(from);
+                going_back = true;
+            }
+        }
         // History (from the beginning, until a page without `more`) is not
         // news: it raises no notifications.
         let mut catching_up = cursor.is_none();
@@ -2168,6 +2189,32 @@ impl Engine {
                 grant_guard.grant_seq = None;
                 needs_reprobe = true;
             }
+            if needs_reprobe && grant.is_none() && !registered_again {
+                // Without it nothing this hub sends could be taken in.
+                return self.start_over(client, url, stop, health).await;
+            }
+            if grant.is_none() && !needs_reprobe && again.wait().is_some_and(|d| d.is_zero()) {
+                // the request for the grant failed before
+                let mint = match self.reprobe_health(client, url, stop, health, false).await {
+                    Ok(Some(fresh)) => return Ok(SessionEnd::Reprobe(Some(fresh))),
+                    Ok(None) => self.mint_read_grant(url, stop, health).await?,
+                    Err(e) if e.is_hub_token() => return Err(e),
+                    Err(_) => engine_enrollment::Mint::Later,
+                };
+                grant = again.hear(mint);
+                if stop.is_cancelled() {
+                    return Ok(SessionEnd::Stopped);
+                }
+                if let Some(g) = &grant {
+                    grant_guard.grant_seq = Some(g.grant_seq);
+                    announce = self.grant_begins(url, features, grant.as_ref())?;
+                    counted = false;
+                    if let Some(from) = self.store.meta(&refused)? {
+                        cursor = Some(from);
+                        going_back = true;
+                    }
+                }
+            }
             self.send_queued_deletes(client, url, features, unix_ms(), grant.as_ref())
                 .await?;
             // our status, when this hub is owed it (engine_status); a pick
@@ -2203,7 +2250,10 @@ impl Engine {
                 .into_iter()
                 .chain(self.store.next_thread_copy_at(url)?)
                 .min()
-                .map(|at| Duration::from_millis((at - (unix_ms() as i64)).max(50) as u64));
+                .map(|at| Duration::from_millis((at - (unix_ms() as i64)).max(50) as u64))
+                .into_iter()
+                .chain(again.wait().map(|d| d.max(Duration::from_millis(50))))
+                .min();
             let first_page = cursor.is_none();
             // the feed on screen, when this connection follows it (V5.1)
             room.borrow_and_update();
@@ -2477,6 +2527,9 @@ impl Engine {
             routes_more = asking
                 .as_ref()
                 .is_some_and(|(_, asked)| self.book.lock().unwrap().heard(asked, r.routes.as_ref(), r.push_dedup.as_ref(), heard_at));
+            if let Some((_, g)) = asking.as_ref().zip(sync_grant.as_ref()).filter(|_| r.routes.is_some() && !routes_more) {
+                self.keep_people(&g.hub_id)?;
+            }
             if stop.is_cancelled() {
                 break;
             }
@@ -2485,7 +2538,7 @@ impl Engine {
                 .as_ref()
                 .filter(|g| {
                     reconnected
-                        || ver_changed
+                        || (ver_changed && self.cut_short(url) < CUT_SHORT_MAX)
                         || r.reset
                         || !self.grant_still_valid(g).unwrap_or(false)
                 })
@@ -2498,6 +2551,21 @@ impl Engine {
                 needs_reprobe = true;
                 route = None;
             }
+            if needs_reprobe && sync_grant.is_none() && !r.reset && !r.typing_only {
+                // The grant went while this answer was on its way. That can
+                // happen every time (a proxy that ends each stream, an old
+                // /healthz kept in between): then mail goes on without it.
+                let cut = self.cut_short(url) + 1;
+                self.cut_short.lock().unwrap().insert(url.to_owned(), cut);
+                if cut <= CUT_SHORT_MAX {
+                    if cut == CUT_SHORT_MAX {
+                        client.leave_stream().await;
+                    }
+                    return self.start_over(client, url, stop, health).await;
+                }
+            }
+            // what this answer brings and can't be taken in without a grant
+            let mut missed = false;
             // thread news first (engine_threads): the threads this answer's
             // mail is in are known before it is stored
             if let Some(news) = &r.threads {
@@ -2649,6 +2717,9 @@ impl Engine {
                             if hub_ms(&m.env.received_at).is_some_and(|t| t <= start)
                                 && self.store.message(&m.env.id)?.is_none()
                             {
+                                missed |= sync_grant.is_none()
+                                    && m.read_by_reader()
+                                    && (crate::store::is_wire_protected(m) || self.store.is_any_route_table_id(&m.env.id)?);
                                 if let Some(key) =
                                     self.read_elsewhere(url, &me, m, sync_grant.as_ref())?
                                 {
@@ -2668,8 +2739,7 @@ impl Engine {
                         let offset = self.offset(url);
                         let auth_out = if protected {
                             if let Some(g) = sync_grant.as_ref() {
-                                Some((
-                                    g.grant_seq,
+                                Some(
                                     self.commit_authorized_read(g, |tx| {
                                         crate::store::Store::upsert_synced_with_visibility_outcome_tx(
                                             tx,
@@ -2685,7 +2755,7 @@ impl Engine {
                                             },
                                         )
                                     })?,
-                                ))
+                                )
                             } else {
                                 None
                             }
@@ -2693,23 +2763,8 @@ impl Engine {
                             None
                         };
                         let outcome = match auth_out {
-                            Some((_, Some(outcome))) => outcome,
-                            Some((seq, None)) => {
-                                self.clear_read_grant(url, seq);
-                                grant = None;
-                                sync_grant = None;
-                                grant_guard.grant_seq = None;
-                                needs_reprobe = true;
-                                route = None;
-                                self.store.upsert_live_synced_at_outcome_with_auth(
-                                    url,
-                                    &me,
-                                    m,
-                                    offset,
-                                    delivery,
-                                    crate::store::RouteReadAuth::Unauthorized,
-                                )?
-                            }
+                            Some(Some(outcome)) => outcome,
+                            Some(None) => return self.start_over(client, url, stop, health).await,
                             None => self.store.upsert_live_synced_at_outcome_with_auth(
                                 url,
                                 &me,
@@ -2720,6 +2775,7 @@ impl Engine {
                             )?,
                         };
                         if !outcome.accepted {
+                            missed |= outcome.withheld;
                             if m.body_bytes.is_some() && (!protected || sync_grant.is_some()) {
                                 self.body_changed.notify_one();
                             }
@@ -2767,15 +2823,11 @@ impl Engine {
                     }
                     crate::hub_v2::Change::Deleted { id, from, thread } => {
                         to_deliver.retain(|(mid, _, _, _)| mid != id);
-                        // Option B: protected withdrawals on an unauthorized hub
-                        // are refused without tombstones, custody mutations, UI
-                        // event leaks, or speculative withdrawal-replay metadata;
-                        // ordinary sync cursor advances independently (protected
-                        // paths stay dormant in production until Mail hub supplies
-                        // an authoritative withdrawal/reset reconciliation contract).
+                        // Without a grant a withdrawal of a protected message is
+                        // refused and changes nothing here. The place is noted
+                        // (`missed`), and sync goes back to it with a grant.
                         let auth_res = if let Some(g) = sync_grant.as_ref() {
-                            Some((
-                                g.grant_seq,
+                            Some(
                                 self.commit_authorized_read(g, |tx| {
                                     crate::store::Store::remove_synced_copy_tx(
                                         tx,
@@ -2786,25 +2838,13 @@ impl Engine {
                                         },
                                     )
                                 })?,
-                            ))
+                            )
                         } else {
                             None
                         };
                         let outcome = match auth_res {
-                            Some((_, Some(out))) => out,
-                            Some((seq, None)) => {
-                                self.clear_read_grant(url, seq);
-                                grant = None;
-                                sync_grant = None;
-                                grant_guard.grant_seq = None;
-                                needs_reprobe = true;
-                                route = None;
-                                self.store.remove_synced_copy_with_auth(
-                                    url,
-                                    id,
-                                    crate::store::RouteReadAuth::Unauthorized,
-                                )?
-                            }
+                            Some(Some(out)) => out,
+                            Some(None) => return self.start_over(client, url, stop, health).await,
                             None => self.store.remove_synced_copy_with_auth(
                                 url,
                                 id,
@@ -2812,7 +2852,7 @@ impl Engine {
                             )?,
                         };
                         match outcome {
-                            crate::store::RemoveCopyOutcome::UnauthorizedRefused => {}
+                            crate::store::RemoveCopyOutcome::UnauthorizedRefused => missed = true,
                             crate::store::RemoveCopyOutcome::SiblingSurvived { peer } => {
                                 if let Some(peer) = peer {
                                     filled_peers.insert(peer);
@@ -2880,7 +2920,8 @@ impl Engine {
                     crate::hub_v2::Change::Other => {}
                 }
             }
-            let retry_invalid = if let Some(g) = sync_grant.as_ref() {
+            // while sync goes back, a waiting copy may be about to be withdrawn
+            let retry_invalid = if let Some(g) = sync_grant.as_ref().filter(|_| !going_back || !r.more) {
                 if !self.retry_inline_copies(url, g)? {
                     Some(g.grant_seq)
                 } else {
@@ -3005,6 +3046,20 @@ impl Engine {
                     }
                 }
             }
+            if missed {
+                let Some(from) = cursor.as_deref() else {
+                    return Err(Error::Store("messages wait for the hub's key check".into()));
+                };
+                if self.store.meta(&refused)?.is_none() {
+                    self.store.set_meta(&refused, from)?;
+                }
+            } else if going_back && !r.more {
+                self.store.delete_meta(&refused)?;
+            }
+            going_back &= r.more;
+            if sync_grant.is_some() {
+                self.cut_short.lock().unwrap().remove(url);
+            }
             // Persist the cursor only after everything before it is stored.
             self.store.set_meta(&key, &r.cursor)?;
             cursor = Some(r.cursor);
@@ -3049,6 +3104,10 @@ impl Engine {
                 if self.store.meta(&chats_key(url))?.is_some() {
                     self.take_chat_list(client, url, sync_grant.as_ref())
                         .await?;
+                    if sync_grant.is_none() && again.wait().is_some() {
+                        // some of it may need the grant: once more then
+                        self.store.set_meta(&chats_key(url), "1")?;
+                    }
                 }
                 if let Some(g) = sync_grant.as_ref() {
                     self.refresh_membership(client, url, Some(g)).await?;
@@ -3087,6 +3146,43 @@ impl Engine {
             }
         }
         Ok(SessionEnd::Stopped)
+    }
+
+    /// The read grant went while an answer was on its way or being taken in.
+    /// The rest of that answer isn't used and the cursor stays, so the next
+    /// session hears it again with a grant of its own.
+    async fn start_over(
+        &self,
+        client: &HubClient,
+        url: &str,
+        stop: &CancelFlag,
+        health: &crate::hub::Health,
+    ) -> Result<SessionEnd> {
+        let fresh = self.reprobe_health(client, url, stop, health, true).await?;
+        Ok(fresh.map_or(SessionEnd::Stopped, |h| SessionEnd::Reprobe(Some(h))))
+    }
+
+    fn cut_short(&self, url: &str) -> u32 {
+        self.cut_short.lock().unwrap().get(url).copied().unwrap_or(0)
+    }
+
+    /// What starts with a read grant: this device's announcement, where the
+    /// hub takes one. Without a grant, what must not go on.
+    fn grant_begins(
+        &self,
+        url: &str,
+        features: &[String],
+        grant: Option<&engine_enrollment::ReadGrant>,
+    ) -> Result<Option<crate::store::RouteAnnouncement>> {
+        self.store.membership_session(url, grant.is_some_and(|g| g.features.unread_membership))?;
+        if grant.is_none() {
+            return Ok(None);
+        }
+        self.body_changed.notify_one();
+        if !features.iter().any(|f| f == engine_enrollment::DEVICE_ROUTES_V1) {
+            return Ok(None);
+        }
+        Ok(Some(self.store.next_route_announcement(&self.me.address())?))
     }
 
     /// A hub's `now` against our clock around the request: the offset is
@@ -3151,7 +3247,7 @@ impl Engine {
             if let Some(m) = last.as_deref() {
                 if !m.env.body.starts_with(crate::link::LINK_MESSAGE_PREFIX) {
                     let protected = crate::store::is_wire_protected(m);
-                    let outcome = self.history_copy(url, &me, m, offset, grant)?;
+                    let outcome = self.listed_copy(url, &me, m, offset, grant)?;
                     if outcome.accepted {
                         if outcome.hub_added_to_existing {
                             holder_filled = Some(outcome.peer);
@@ -4255,7 +4351,7 @@ impl Engine {
             }
         }
         if open {
-            let taken = self.send_legs(&m).await?;
+            let taken = self.send_legs(&m, None).await?;
             if !taken {
                 self.store.requeue_send(id)?;
             }
@@ -5157,6 +5253,30 @@ impl Engine {
         Ok(outcome)
     }
 
+    /// `history_copy` for a chat's newest message as a list names it. A full
+    /// waiting list leaves it out; its chat can still be listed.
+    fn listed_copy(
+        &self,
+        url: &str,
+        me: &str,
+        m: &crate::hub_v2::SyncedMessage,
+        offset: i64,
+        grant: Option<&engine_enrollment::ReadGrant>,
+    ) -> Result<crate::store::UpsertOutcome> {
+        match self.history_copy(url, me, m, offset, grant) {
+            Err(Error::Store(e)) if e.contains(crate::store::WAITING_FULL) => Ok(crate::store::UpsertOutcome {
+                deferred_live: None,
+                accepted: false,
+                withheld: true,
+                fresh_unread: false,
+                hub_added_to_existing: false,
+                peer: m.chat_key(me),
+            }),
+            other => other,
+        }
+    }
+
+    /// Every copy that waits and is due, in the order it came.
     fn retry_inline_copies(
         &self,
         url: &str,
@@ -5166,36 +5286,42 @@ impl Engine {
             return Ok(false);
         }
         let now = unix_ms();
-        let Some(rows) = self.commit_authorized_read(grant, |tx| {
-            crate::store::Store::due_copies_tx(
-                tx,
-                url,
-                now,
-                false,
-                crate::store::RouteReadAuth::Authorized {
-                    uuid: &grant.hub_id,
-                },
-            )
-        })?
-        else {
-            return Ok(false);
-        };
-        for pending in rows {
-            if self
-                .commit_authorized_read(grant, |tx| {
-                    crate::store::Store::postpone_copy_tx(tx, &pending.token, unix_ms() + 1)
-                })?
-                .is_none()
-            {
+        loop {
+            let Some(rows) = self.commit_authorized_read(grant, |tx| {
+                crate::store::Store::due_copies_tx(
+                    tx,
+                    url,
+                    now,
+                    false,
+                    crate::store::RouteReadAuth::Authorized {
+                        uuid: &grant.hub_id,
+                    },
+                )
+            })?
+            else {
                 return Ok(false);
-            }
-            if !self.finish_pending_copy(url, grant, &pending)? {
-                if !self.grant_still_valid(grant)? {
+            };
+            let last = rows.len() < crate::store::DUE_AT_ONCE;
+            for pending in rows {
+                // past `now`, so this look doesn't meet it twice
+                if self
+                    .commit_authorized_read(grant, |tx| {
+                        crate::store::Store::postpone_copy_tx(tx, &pending.token, unix_ms().max(now) + 1)
+                    })?
+                    .is_none()
+                {
                     return Ok(false);
                 }
+                if !self.finish_pending_copy(url, grant, &pending)? {
+                    if !self.grant_still_valid(grant)? {
+                        return Ok(false);
+                    }
+                }
+            }
+            if last {
+                return Ok(true);
             }
         }
-        Ok(true)
     }
 
     fn finish_pending_copy(

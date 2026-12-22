@@ -15,11 +15,10 @@ pub(crate) struct SendLeg {
     pub owed: bool,
 }
 
-/// A message whose every leg is decided: `facts` go to each hub in `tell`.
+/// A message whose every leg is decided: `facts` go to each hub that has it.
 pub(crate) struct Settled {
     pub id: String,
     pub facts: Vec<serde_json::Value>,
-    pub tell: Vec<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -30,6 +29,9 @@ pub(crate) enum LegTaken {
     /// The message was deleted here meanwhile.
     Gone,
 }
+
+/// How long somebody counts as being on a hub that doesn't say so now (as the shared `Book`).
+const PEOPLE_MS: u64 = 30 * 86_400_000;
 
 fn retry_after(tries: u32) -> u64 {
     (5_000u64 << tries.min(6)).min(300_000)
@@ -292,26 +294,28 @@ impl Store {
         })
     }
 
-    /// Every leg decided and some hub not told the final list yet.
-    pub(crate) fn settled_sends(&self, now: u64) -> Result<Vec<Settled>> {
+    /// `hub` hasn't said yes or no yet.
+    pub(crate) fn leg_waits(&self, id: &str, hub: &str) -> Result<bool> {
+        self.with(|c| c.query_row("SELECT EXISTS(SELECT 1 FROM send_legs WHERE id=? AND hub=? AND state='open')", [id, hub], |r| r.get(0)))
+    }
+
+    /// Every leg decided and `hub` not told the final list yet.
+    pub(crate) fn settled_sends(&self, hub: &str, now: u64) -> Result<Vec<Settled>> {
         self.with(|c| {
             let ids: Vec<String> = {
                 let mut st = c.prepare(
-                    "SELECT DISTINCT id FROM send_legs l WHERE state='accepted' AND told=0 AND retry_at<=?
+                    "SELECT id FROM send_legs l WHERE hub=? AND state='accepted' AND told=0 AND retry_at<=? AND fact IS NOT NULL
                        AND NOT EXISTS(SELECT 1 FROM send_legs o WHERE o.id=l.id AND o.state='open') LIMIT 32",
                 )?;
-                let rows = st.query_map([now], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+                let rows = st.query_map(params![hub, now], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
                 rows
             };
             let mut out = Vec::new();
             for id in ids {
-                let mut st = c.prepare("SELECT hub,fact,told,retry_at FROM send_legs WHERE id=? AND fact IS NOT NULL ORDER BY rank")?;
-                let rows = st
-                    .query_map([&id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?, r.get::<_, u64>(3)?)))?
-                    .collect::<rusqlite::Result<Vec<_>>>()?;
-                let facts = rows.iter().filter_map(|(_, f, _, _)| serde_json::from_str(f).ok()).collect();
-                let tell = rows.into_iter().filter(|(_, _, told, at)| !told && *at <= now).map(|(h, _, _, _)| h).collect();
-                out.push(Settled { id, facts, tell });
+                let mut st = c.prepare("SELECT fact FROM send_legs WHERE id=? AND fact IS NOT NULL ORDER BY rank")?;
+                let rows = st.query_map([&id], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+                let facts = rows.iter().filter_map(|f| serde_json::from_str(f).ok()).collect();
+                out.push(Settled { id, facts });
             }
             Ok(out)
         })
@@ -334,6 +338,28 @@ impl Store {
     /// The account's name on `hub` that copies are signed for (its picture owner).
     pub(crate) fn route_owner(&self, hub: &str, address: &str) -> Result<Option<String>> {
         self.with(|c| store_routes::owner(c, hub, address))
+    }
+
+    /// Who is on the hub `id`, by what it said now, in place of what it said before (`Book::people`).
+    pub(crate) fn keep_people(&self, id: &str, people: &[(String, bool)], now: u64) -> Result<()> {
+        self.with(|c| {
+            let tx = c.transaction()?;
+            tx.execute("DELETE FROM route_people WHERE hub_id=?", [id])?;
+            for (owner, old_app) in people {
+                tx.execute("INSERT INTO route_people(hub_id,owner,old_app,heard_ms) VALUES(?,?,?,?)", params![id, owner, old_app, now])?;
+            }
+            tx.commit()
+        })
+    }
+
+    /// What `keep_people` kept, by hub: (hub id, owner, an old app is among their devices).
+    pub(crate) fn kept_people(&self, now: u64) -> Result<Vec<(String, String, bool)>> {
+        self.with(|c| {
+            c.execute("DELETE FROM route_people WHERE heard_ms<=?", [now.saturating_sub(PEOPLE_MS)])?;
+            let mut st = c.prepare("SELECT hub_id,owner,old_app FROM route_people ORDER BY hub_id,owner")?;
+            let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            rows.collect()
+        })
     }
 
     /// The hub's id while its copies can be checked.
@@ -376,7 +402,7 @@ mod tests {
         assert_eq!(s.leg_accepted("m", A, "2026-12-22T00:00:01.000Z", Some(&json!({"hub_id": "a"}))).unwrap(), LegTaken::First);
         assert_eq!(s.message("m").unwrap().unwrap().state, "sent");
         // the other one: not yet, then the same request; nobody is told meanwhile
-        assert!(s.unfinished_sends(&up(&[A, B]), false, 1_001).unwrap().is_empty() && s.settled_sends(1_001).unwrap().is_empty());
+        assert!(s.unfinished_sends(&up(&[A, B]), false, 1_001).unwrap().is_empty() && s.settled_sends(A, 1_001).unwrap().is_empty());
         assert_eq!(s.unfinished_sends(&up(&[A, B]), false, 9_000).unwrap(), ["m"]);
         assert!(s.unfinished_sends(&up(&[A]), false, 9_000).unwrap().is_empty(), "its hub is down");
         assert_eq!(s.message("m").unwrap().unwrap().delivery.unwrap().waiting.len(), 1, "Message info names the hub it waits for");
@@ -387,12 +413,29 @@ mod tests {
         assert_eq!(times, [Some("2026-12-22T00:00:01.000Z"), Some("2026-12-22T00:00:09.000Z")], "Message info names both, with their times");
         assert_eq!(s.message_hubs("m").unwrap(), [A, B]);
         assert_eq!(s.message("m").unwrap().unwrap().hub.as_deref(), Some(A));
-        let all = s.settled_sends(9_000).unwrap();
-        assert_eq!((all.len(), all[0].facts.len(), &all[0].tell[..]), (1, 2, &[A.to_owned(), B.to_owned()][..]));
+        for hub in [A, B] {
+            let all = s.settled_sends(hub, 9_000).unwrap();
+            assert_eq!((all.len(), all[0].facts.len()), (1, 2), "{hub}");
+        }
+        assert!(!s.leg_waits("m", A).unwrap());
         s.told_hub("m", A, true, 9_000).unwrap();
         s.told_hub("m", B, false, 9_000).unwrap();
-        assert!(s.settled_sends(9_001).unwrap().is_empty(), "a hub that didn't hear is told later");
-        assert_eq!(s.settled_sends(60_000).unwrap()[0].tell, [B]);
+        assert!(s.settled_sends(B, 9_001).unwrap().is_empty(), "a hub that didn't hear is told later");
+        assert_eq!((s.settled_sends(A, 60_000).unwrap().len(), s.settled_sends(B, 60_000).unwrap().len()), (0, 1));
+    }
+
+    #[test]
+    fn who_was_on_a_hub_is_kept_for_thirty_days_and_replaced_by_its_next_answer() {
+        let s = Store::open_in_memory().unwrap();
+        let day = 86_400_000;
+        let all = |s: &Store, at: u64| s.kept_people(at).unwrap();
+        s.keep_people("a", &[("pat".into(), false), ("rob".into(), true)], 100 * day).unwrap();
+        s.keep_people("b", &[("pat".into(), false)], 110 * day).unwrap();
+        s.keep_people("a", &[("pat".into(), false)], 120 * day).unwrap();
+        assert_eq!(all(&s, 121 * day), [("a".into(), "pat".into(), false), ("b".into(), "pat".into(), false)], "rob left");
+        assert_eq!(all(&s, 141 * day), [("a".into(), "pat".into(), false)], "hub b said nothing for 30 days");
+        s.keep_people("a", &[], 142 * day).unwrap();
+        assert!(all(&s, 142 * day).is_empty());
     }
 
     #[test]
@@ -495,9 +538,9 @@ mod tests {
         s.leg_tried("m", B, 2_000).unwrap();
         s.leg_accepted("m", B, "2026-12-22T00:00:02.000Z", Some(&json!({"hub_id": "b"}))).unwrap();
         assert!(!s.add_legs("m", &[leg("http://c", 3, false)], 3_000).unwrap(), "one has it");
-        assert!(s.settled_sends(3_000).unwrap().is_empty());
+        assert!(s.settled_sends(B, 3_000).unwrap().is_empty());
         s.leg_accepted("m", A, "2026-12-22T00:00:03.000Z", Some(&json!({"hub_id": "a"}))).unwrap();
-        assert_eq!(s.settled_sends(3_000).unwrap()[0].facts.len(), 2);
+        assert_eq!(s.settled_sends(A, 3_000).unwrap()[0].facts.len(), 2);
         assert!(!s.add_legs("m", &[leg("http://c", 3, false)], 3_000).unwrap(), "final");
     }
 }

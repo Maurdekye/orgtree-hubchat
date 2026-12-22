@@ -32,6 +32,8 @@ const SETTLE_MS: u64 = 30_000;
 const TOGETHER_MAX: u64 = 8 * 1024 * 1024;
 /// How long a hub may take to answer before others are asked to take the message too.
 const SILENT_MS: u64 = 10_000;
+/// How long the others may still take once a hub has the message. Then they are `finish_hub`'s.
+const REST_MS: u64 = 1_000;
 /// How long until a hub is looked at again that still owes the thread (`thread_copied` wakes it sooner).
 const THREAD_AGAIN_MS: u64 = 30_000;
 /// How long until files that didn't get through are tried again.
@@ -157,12 +159,59 @@ impl Engine {
         self.store.set_meta(&done, "yes")
     }
 
+    /// Who had a device where, as the hubs last said before this start. Before the first receive.
+    pub(super) fn restore_people(&self) -> Result<()> {
+        let kept = self.store.kept_people(unix_ms())?;
+        let now = self.route_now();
+        let mut book = self.book.lock().unwrap();
+        let mut hubs = self.kept_hubs.lock().unwrap();
+        for (hub, owner, old_app) in kept {
+            book.restore(&hub, &owner, old_app, now);
+            hubs.insert(hub);
+        }
+        Ok(())
+    }
+
+    /// The hub `id` has answered who is there: kept for the next start. Written when it changed, and
+    /// once an hour for its age.
+    pub(super) fn keep_people(&self, id: &str) -> Result<()> {
+        let (day, now) = (self.route_day(), self.route_now());
+        let people = self.book.lock().unwrap().people(id, day, now);
+        let mut kept = self.people.lock().unwrap();
+        if kept.get(id).is_some_and(|(at, had)| *had == people && now < at + 3_600_000) {
+            return Ok(());
+        }
+        self.store.keep_people(id, &people, unix_ms())?;
+        kept.insert(id.to_owned(), (now, people));
+        Ok(())
+    }
+
+    /// Just after a start: a hub that `contact` is on is being connected to for the first time.
+    fn starting(&self, contact: &str) -> Result<bool> {
+        if self.route_now() >= SETTLE_MS {
+            return Ok(false);
+        }
+        let hubs: Vec<String> = {
+            let hubs = self.hubs.lock().unwrap();
+            hubs.values().filter(|h| h.status.state == HubState::Connecting && h.status.features.is_empty() && h.status.error.is_none()).map(|h| h.status.url.clone()).collect()
+        };
+        for url in hubs {
+            if self.store.trusted_hub_id(&url)?.is_some() && self.store.route_owner(&url, contact)?.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Hubs that are down but took copies when they were last there.
     fn hubs_away(&self) -> Vec<HubRoute> {
+        let kept = self.kept_hubs.lock().unwrap().clone();
+        // not connected yet since the start: what it offers isn't known, but that it did is
+        let before = |url: &str| self.store.trusted_hub_id(url).ok().flatten().is_some_and(|id| kept.contains(&id));
         let hubs = self.hubs.lock().unwrap();
         hubs.values()
             .filter(|h| !matches!(h.status.state, HubState::Connected | HubState::Disabled))
-            .filter(|h| COPIES.iter().all(|f| h.status.features.iter().any(|x| x == f)))
+            .filter(|h| COPIES.iter().all(|f| h.status.features.iter().any(|x| x == f)) || (h.status.features.is_empty() && before(&h.status.url)))
             .map(|h| (h.status.url.clone(), h.client.clone(), h.status.max_attachment_bytes))
             .collect()
     }
@@ -180,6 +229,21 @@ impl Engine {
         })
     }
 
+    /// `url` is connected and takes copies, but there is no read grant yet: what it says about devices
+    /// can't be used now. Who was there is remembered, so it takes its copy all the same.
+    fn unchecked(&self, url: &str) -> Result<bool> {
+        let without = self.hubs.lock().unwrap().get(url).is_some_and(|h| {
+            h.read_grant.is_none() && COPIES.iter().all(|f| h.status.features.iter().any(|x| x == f))
+        });
+        Ok(without && self.store.trusted_hub_id(url)?.is_some())
+    }
+
+    /// A session with `url` ended to start again at once: until it is recognised, messages wait
+    /// (`unsettled`).
+    pub(super) fn hub_restarts(&self, url: &str) {
+        self.unsettled.lock().unwrap().insert(url.to_owned(), self.route_now());
+    }
+
     /// `peer` has a priority hub, and `hub` is another one without multi-hub
     /// delivery: nothing of theirs goes there on its own.
     pub(super) fn kept_off(&self, peer: &str, hub: &str) -> bool {
@@ -193,7 +257,7 @@ impl Engine {
         let mut found = Vec::new();
         for (route, thread_ref, up) in list {
             let url = route.0.as_str();
-            let id = if !up || self.takes_copies(url) { self.store.trusted_hub_id(url)? } else { None };
+            let id = if !up || self.takes_copies(url) || self.unchecked(url)? { self.store.trusted_hub_id(url)? } else { None };
             let mine = self.store.route_owner(url, &me)?;
             let to_owner = match (&id, mine) {
                 (Some(_), Some(mine)) if *from.get_or_insert_with(|| mine.clone()) == mine => self.store.route_owner(url, contact)?,
@@ -346,6 +410,9 @@ impl Engine {
             Some(t) => self.store.thread_owing(contact, t)?,
             None => Vec::new(),
         };
+        if self.starting(contact)? {
+            return Ok(Plan::Wait);
+        }
         // the usual hub first, so it wins a tie
         let (mut list, others): (Vec<HubRoute>, Vec<HubRoute>) = connected.into_iter().partition(|(u, _, _)| *u == usual.0);
         list.extend(others.into_iter().filter(|(u, _, _)| reach.contains(u) || owing.contains(u)));
@@ -364,7 +431,7 @@ impl Engine {
                     SendRef::As(on) => Some(on),
                     _ if route.0 == usual.0 => return Ok(Plan::Usual),
                     // it gets the thread later, and then a copy for the devices only it reaches
-                    _ if owing.contains(&route.0) && (!up || self.takes_copies(&route.0)) => {
+                    _ if owing.contains(&route.0) && (!up || self.takes_copies(&route.0) || self.unchecked(&route.0)?) => {
                         ways.push((route, None, false));
                         continue;
                     }
@@ -456,12 +523,13 @@ impl Engine {
 
     /// Send the due legs of `m` on the hubs that are connected. True: a hub
     /// has taken it.
-    pub(super) async fn send_legs(&self, m: &Message) -> Result<bool> {
+    pub(super) async fn send_legs(&self, m: &Message, only: Option<&str>) -> Result<bool> {
         let connected = self.connected_hubs();
         let due: Vec<(HubClient, SendLeg)> = self
             .store
             .due_legs(&m.id, unix_ms())?
             .into_iter()
+            .filter(|l| only.is_none_or(|hub| l.hub == hub))
             .filter_map(|l| connected.iter().find(|(u, _, _)| *u == l.hub).map(|(_, c, _)| (c.clone(), l)))
             .collect();
         if m.attachments.is_empty() {
@@ -522,13 +590,17 @@ impl Engine {
         // whether others may still be asked to stand in, and when
         let mut may_add = m.attachments.is_empty();
         let mut asked_at = self.route_now();
+        let mut taken_at = None;
         // each answer as it comes: a hub that is slow to fail never keeps a sent message "sending"
         loop {
             let left = (asked_at + SILENT_MS).saturating_sub(self.route_now());
+            let rest = taken_at.map(|at: u64| (at + REST_MS).saturating_sub(self.route_now()));
             let next = tokio::select! {
                 biased;
                 next = futures_util::StreamExt::next(&mut sends), if !sends.is_empty() => next,
-                _ = crate::rt::time::sleep(Duration::from_millis(left)), if may_add && !sends.is_empty() => None,
+                // a file on its way isn't broken off for this
+                _ = crate::rt::time::sleep(Duration::from_millis(rest.unwrap_or(0))), if rest.is_some() && stops.is_empty() && !sends.is_empty() => break,
+                _ = crate::rt::time::sleep(Duration::from_millis(left)), if may_add && !taken && !sends.is_empty() => None,
                 else => None,
             };
             // silent for too long, or nobody left to answer
@@ -562,6 +634,7 @@ impl Engine {
                 Answer::Refused => self.store.leg_refused(&m.id, &hub)?,
                 Answer::Accepted { received_at, fact } => {
                     taken = true;
+                    taken_at.get_or_insert_with(|| self.route_now());
                     if self.store.leg_accepted(&m.id, &hub, &received_at, fact.as_ref())? == LegTaken::Gone {
                         // deleted while it was on its way: this copy goes too
                         self.store.queue_deletes(&hub, std::slice::from_ref(&m.id), &now())?;
@@ -766,15 +839,34 @@ impl Engine {
             if *self.suspended.borrow() {
                 continue;
             }
-            if let Err(e) = self.finish_legs(files).await {
-                crate::diag::failure("finishing a message's other hubs", &e);
+            // each hub on its own: one that never answers holds up nobody else
+            for (url, client, _) in self.connected_hubs() {
+                let key = (url.clone(), files);
+                if !self.finishing.lock().unwrap().insert(key.clone()) {
+                    continue;
+                }
+                let me = self.clone();
+                crate::rt::spawn(async move {
+                    let again = me.finish_hub(&url, &client, files).await;
+                    me.finishing.lock().unwrap().remove(&key);
+                    match again {
+                        Ok(true) => me.wake_legs(),
+                        Ok(false) => {}
+                        Err(e) => crate::diag::failure("finishing a message's other hubs", &e),
+                    }
+                });
             }
         }
     }
 
-    pub(super) async fn finish_legs(&self, files: bool) -> Result<()> {
-        let up: Vec<String> = self.connected_hubs().into_iter().map(|(u, _, _)| u).collect();
-        for id in self.store.unfinished_sends(&up, files, unix_ms())? {
+    /// What `hub` still owes: its copies, then the final list of holders for each message it has.
+    /// It stops at the first one the hub doesn't answer. True: there may be more now.
+    async fn finish_hub(&self, hub: &str, client: &HubClient, files: bool) -> Result<bool> {
+        let mut done = 0;
+        for id in self.store.unfinished_sends(&[hub.to_owned()], files, unix_ms())? {
+            if self.stopped.load(std::sync::atomic::Ordering::Relaxed) || *self.suspended.borrow() {
+                return Ok(false);
+            }
             // an unsend waits for this writer, or this waits for the next round
             let _writer = {
                 let mut writers = self.send_writers.lock().unwrap();
@@ -785,31 +877,36 @@ impl Engine {
                 SendWriter { writers: &self.send_writers, done: &self.send_done, id: id.clone() }
             };
             if let Some(m) = self.store.message(&id)? {
-                self.send_legs(&m).await?;
+                self.send_legs(&m, Some(hub)).await?;
             }
+            // still due later: it said nothing, and wouldn't about the next one
+            if self.store.leg_waits(&id, hub)? {
+                return Ok(false);
+            }
+            done += 1;
         }
         if files {
-            return Ok(());
+            return Ok(done > 0);
         }
-        let connected = self.connected_hubs();
-        for s in self.store.settled_sends(unix_ms())? {
+        for s in self.store.settled_sends(hub, unix_ms())? {
             let outcomes: Vec<sender::Outcome<'_>> = s.facts.iter().map(sender::Outcome::Accepted).collect();
             let list = sender::manifest(NonZeroU64::MIN, &outcomes).ok().flatten();
-            for hub in &s.tell {
-                let Some((_, client, _)) = connected.iter().find(|(u, _, _)| u == hub) else { continue };
-                let done = match &list {
-                    // hubs that contradict each other: nothing true to tell
-                    None => true,
-                    Some(list) => {
-                        let path = format!("/api/messages/{}/routes", s.id);
-                        let told: Result<Value> = client.post_json(&self.me, &path, list, Duration::from_secs(20)).await;
-                        // one that no longer has it, or keeps another list, isn't asked again
-                        told.map_or_else(|e| matches!(e.status(), Some(404 | 409 | 422)), |_| true)
-                    }
-                };
-                self.store.told_hub(&s.id, hub, done, unix_ms())?;
+            let (said, end) = match &list {
+                // hubs that contradict each other: nothing true to tell
+                None => (true, false),
+                Some(list) => {
+                    let path = format!("/api/messages/{}/routes", s.id);
+                    let told: Result<Value> = client.post_json(&self.me, &path, list, Duration::from_secs(20)).await;
+                    // one that no longer has it, or keeps another list, isn't asked again
+                    told.map_or_else(|e| (matches!(e.status(), Some(404 | 409 | 422)), e.status().is_none()), |_| (true, false))
+                }
+            };
+            self.store.told_hub(&s.id, hub, said, unix_ms())?;
+            if end {
+                return Ok(false);
             }
+            done += 1;
         }
-        Ok(())
+        Ok(done > 0)
     }
 }

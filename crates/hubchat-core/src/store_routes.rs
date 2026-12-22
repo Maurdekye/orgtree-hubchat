@@ -47,10 +47,8 @@ pub(crate) struct RemovedMsg {
     pub has_heavy_work: bool,
 }
 
-/// Explicit 4-way outcome for `Change::Deleted` custody removal (Option B:
-/// unit `UnauthorizedRefused` with zero speculative withdrawal replay metadata;
-/// protected paths remain dormant in production until Mail hub supplies an
-/// authoritative withdrawal/reset reconciliation contract).
+/// What came of removing one hub's copy (`Change::Deleted`). Refused: nothing changed
+/// here, and the engine hears it again once there is a read grant.
 #[derive(Debug)]
 pub(crate) enum RemoveCopyOutcome {
     UnauthorizedRefused,

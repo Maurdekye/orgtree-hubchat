@@ -690,7 +690,7 @@ impl Engine {
                         let protected = crate::store::is_wire_protected(&m);
                         // A reconnect can finish a pending live delivery here.
                         // Preserve its saved alert decision and wake the receipt drain.
-                        let outcome = self.history_copy(url, &me, &m, offset, grant)?;
+                        let outcome = self.listed_copy(url, &me, &m, offset, grant)?;
                         if outcome.accepted {
                             if outcome.hub_added_to_existing {
                                 self.host.event(Event::ChatFilled { peer: outcome.peer });

@@ -738,6 +738,12 @@ impl HubClient {
     /// Keep the carrier's cached `/healthz` metadata aligned with `Engine::session`.
     pub(crate) async fn note_health(&self, health: &Health) { self.carrier.note_health(health).await; }
 
+    /// Open the stream now, when it is what `sync` would use.
+    pub(crate) async fn open_stream(&self, me: &Identity) { self.carrier.open_early(self, me).await; }
+
+    /// Carry `sync` by long polling for a while.
+    pub(crate) async fn leave_stream(&self) { self.carrier.leave().await; }
+
     /// Monotonic counter incremented when the stream carrier drops or reconnects.
     pub(crate) async fn carrier_epoch(&self) -> u64 { self.carrier.epoch().await }
 
@@ -916,15 +922,9 @@ impl HubClient {
                 {
                     return Err(Error::NotAHub("incomplete verification health".into()));
                 }
-            } else if let Some(tok) = raw_obj.get("token").filter(|v| !v.is_null()) {
-                let valid = tok
-                    .as_object()
-                    .and_then(|o| o.get("valid"))
-                    .and_then(serde_json::Value::as_bool);
-                if valid != Some(true) {
-                    return Err(Error::NotAHub("incomplete verification health".into()));
-                }
             }
+            // an open hub asks for no token, so what it thinks of an old one
+            // still saved for it decides nothing
             Ok(h)
         })
         .await

@@ -40,6 +40,48 @@ pub(super) struct ReadGrant {
     pub(super) features: ReadGrantFeatures,
 }
 
+/// What asking a hub for a read grant came to.
+pub(super) enum Mint {
+    Granted(ReadGrant),
+    /// The hub doesn't offer it, or its key is refused. Only another
+    /// `/healthz` answer changes that.
+    No,
+    /// The request failed, or the connection changed meanwhile: worth asking again.
+    Later,
+}
+
+/// Seconds until a hub is asked again after such a failure; the last repeats.
+const ASK_AGAIN_SECS: [u64; 6] = [1, 5, 15, 60, 300, 900];
+
+#[derive(Default)]
+pub(super) struct AskAgain {
+    at: Option<Instant>,
+    tries: usize,
+}
+impl AskAgain {
+    /// Takes in what asking came to: the grant, if there is one.
+    pub(super) fn hear(&mut self, mint: Mint) -> Option<ReadGrant> {
+        self.at = None;
+        match mint {
+            Mint::Granted(g) => {
+                self.tries = 0;
+                return Some(g);
+            }
+            Mint::No => self.tries = 0,
+            Mint::Later => {
+                let secs = ASK_AGAIN_SECS[self.tries.min(ASK_AGAIN_SECS.len() - 1)];
+                self.tries += 1;
+                self.at = Some(Instant::now() + Duration::from_secs(secs));
+            }
+        }
+        None
+    }
+    /// How long until the hub is to be asked again; None: not at all.
+    pub(super) fn wait(&self) -> Option<Duration> {
+        self.at.map(|at| at.saturating_duration_since(Instant::now()))
+    }
+}
+
 #[derive(Serialize)]
 pub struct Verification {
     pub status: &'static str,
@@ -237,14 +279,14 @@ impl Engine {
     /// per-hub `ReadGrant` via one bounded strict `/healthz` probe only when
     /// eligible and R1-capable. This session is registered, so that probe is
     /// also where a hub's key is remembered on its first connection, or
-    /// accepted again. Fails closed to `Ok(None)` without disrupting ordinary
-    /// sync; a hub whose key changed unsigned continues as a single hub.
-    pub(super) async fn try_mint_read_grant(
+    /// accepted again. Without a grant ordinary sync goes on; a hub whose key
+    /// changed unsigned continues as a single hub.
+    pub(super) async fn mint_read_grant(
         &self,
         url: &str,
         stop: &CancelFlag,
         health: &crate::hub::Health,
-    ) -> Result<Option<ReadGrant>> {
+    ) -> Result<Mint> {
         self.clear_read_grant_for_stop(url, stop);
         let key_obs = self.store.observe_route_keys_status(url, health)?;
         if !key_obs.verified {
@@ -260,19 +302,19 @@ impl Engine {
             self.host.event(Event::Hub { url: url.to_owned() });
         }
         if !self.route_enrollment_eligible() || !health.supports(RETAINED_COPY_READS_V1) {
-            return Ok(None);
+            return Ok(Mint::No);
         }
         let learn = !key_obs.verified;
         if learn && health.route_keys.is_null() {
-            return Ok(None);
+            return Ok(Mint::No);
         }
         let Some(health_hub_id) = health.hub_id.as_deref().filter(|s| !s.is_empty()) else {
-            return Ok(None);
+            return Ok(Mint::No);
         };
         let pre = {
             let hubs = self.hubs.lock().unwrap();
             let Some(rt) = hubs.get(url) else {
-                return Ok(None);
+                return Ok(Mint::Later);
             };
             if !self.route_enrollment_eligible()
                 || self.stopped.load(std::sync::atomic::Ordering::Relaxed)
@@ -286,15 +328,15 @@ impl Engine {
                     .iter()
                     .any(|f| f == RETAINED_COPY_READS_V1)
             {
-                return Ok(None);
+                return Ok(Mint::Later);
             }
             let account = self.me.address();
             let device = self.device().0;
             if device.is_empty() {
-                return Ok(None);
+                return Ok(Mint::No);
             }
             let Ok(guard) = self.read_guard(url, rt) else {
-                return Ok(None);
+                return Ok(Mint::Later);
             };
             let binding = guard.stamp();
             let db_ok = rt
@@ -303,25 +345,25 @@ impl Engine {
                 .transpose()?
                 .unwrap_or(false);
             if !db_ok && !learn {
-                return Ok(None);
+                return Ok(Mint::No);
             }
             (rt.client.clone(), rt.status.secure, account, device, binding)
         };
         let (client, pre_secure, account, device, pre_binding) = pre;
         let Ok(strict_health) = stop.run(client.signed_in_health()).await else {
-            return Ok(None);
+            return Ok(Mint::Later);
         };
         if strict_health.secure != pre_secure
             || strict_health.hub_id.as_deref() != Some(health_hub_id)
             || !strict_health.supports(RETAINED_COPY_READS_V1)
         {
-            return Ok(None);
+            return Ok(Mint::Later);
         }
         let (grant, trust_changed) = {
             let mut hubs = self.hubs.lock().unwrap();
             let db_check = {
                 let Some(rt) = hubs.get(url) else {
-                    return Ok(None);
+                    return Ok(Mint::Later);
                 };
                 if !self.route_enrollment_eligible()
                     || self.stopped.load(std::sync::atomic::Ordering::Relaxed)
@@ -338,13 +380,13 @@ impl Engine {
                     || self.me.address() != account
                     || self.device().0 != device
                 {
-                    return Ok(None);
+                    return Ok(Mint::Later);
                 }
                 let Ok(guard) = self.read_guard(url, rt) else {
-                    return Ok(None);
+                    return Ok(Mint::Later);
                 };
                 if guard.stamp() != pre_binding {
-                    return Ok(None);
+                    return Ok(Mint::Later);
                 }
                 rt.stop.while_active(|| {
                     if learn {
@@ -373,7 +415,7 @@ impl Engine {
                 })
             };
             let Some(db_res) = db_check else {
-                return Ok(None);
+                return Ok(Mint::Later);
             };
             let (obs2, db_valid) = db_res?;
             if !db_valid {
@@ -419,7 +461,20 @@ impl Engine {
         if trust_changed {
             self.host.event(Event::Hub { url: url.to_owned() });
         }
-        Ok(grant)
+        Ok(grant.map_or(Mint::No, Mint::Granted))
+    }
+
+    #[cfg(test)]
+    pub(super) async fn try_mint_read_grant(
+        &self,
+        url: &str,
+        stop: &CancelFlag,
+        health: &crate::hub::Health,
+    ) -> Result<Option<ReadGrant>> {
+        Ok(match self.mint_read_grant(url, stop, health).await? {
+            Mint::Granted(g) => Some(g),
+            Mint::No | Mint::Later => None,
+        })
     }
 
     pub(super) fn invalidate_comparison(&self, url: &str) {
