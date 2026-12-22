@@ -1134,7 +1134,7 @@ pub fn hc_take_pending_chat() -> R<Option<String>> {
     Ok(core::get()?.platform().take_pending_chat())
 }
 
-/// The hub picker: the chat's pinned hub, Automatic's choice, the next hub
+/// The hub picker: the contact's priority hub, Automatic's choice, the next hub
 /// and the hubs that list the peer.
 #[tauri::command]
 pub async fn hc_send_route(peer: String) -> R<hubchat_core::engine::SendRoute> {

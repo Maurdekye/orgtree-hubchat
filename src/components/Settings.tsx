@@ -512,7 +512,7 @@ function Hubs() {
         </div>
       </Sec>
       <Sec title="How sending picks a hub">
-        <div className={"help" + (platform === "android" ? " pad" : "")}>When someone is on more than one of your hubs, Hubchat sends through an enabled, connected hub that lists them. Disabled hubs keep their settings and history on this device. Messages pinned to one wait until you enable it. Their address is the same everywhere.</div>
+        <div className={"help" + (platform === "android" ? " pad" : "")}>When someone is on more than one of your hubs, Hubchat sends through an enabled, connected hub that lists them. Disabled hubs keep their settings and history on this device. Messages to someone whose priority hub is disabled go through another hub that reaches them, or wait until you enable it. Their address is the same everywhere.</div>
       </Sec>
       {tokHub ? <HubTokenModal h={tokHub} onClose={() => setTokHub(null)} /> : null}
       {rm ? (

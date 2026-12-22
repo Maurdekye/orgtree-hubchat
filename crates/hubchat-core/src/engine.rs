@@ -4027,17 +4027,17 @@ impl Engine {
         Ok(())
     }
 
-    /// A pinned hub is used only while it is connected and lists the peer;
-    /// otherwise the chat's messages wait for it rather than going another
-    /// way (user 2026-10-09 08:41Z: "say so plainly instead of silently
-    /// switching").
+    /// The contact's priority hub is used while it is connected and lists the
+    /// peer. Otherwise the message goes through others that are known to reach
+    /// them (`priority_route`); with no such hub, or people without multi-hub
+    /// delivery, it waits for that hub (user 2026-10-09 08:41Z).
     fn route(&self, peer: &str, connected: &[(String, HubClient, u64)]) -> Result<Route> {
         self.route_among(peer, connected, None)
     }
 
     /// `route`, among `only` of the hubs that reach the chat (a queued thread message: the hubs that still
-    /// hold the thread it was queued for, `Store::thread_send_hubs`). The pin is kept: a pinned hub that is
-    /// not among them is waited for, as a pinned hub that is away is.
+    /// hold the thread it was queued for, `Store::thread_send_hubs`). A priority hub that is
+    /// not among them counts as one that is away.
     fn route_among(&self, peer: &str, connected: &[(String, HubClient, u64)], only: Option<&[String]>) -> Result<Route> {
         // a thread's messages go only through a hub that holds the thread
         let mut reaching = self.reaching(peer)?;
@@ -4047,18 +4047,16 @@ impl Engine {
         let last = self.store.last_send_hub(peer)?;
         let pinned = self.store.send_hub(peer)?;
         let automatic = pick_hub(connected, &reaching, last.as_deref());
-        let next = match &pinned {
-            Some(p) if reaching.iter().any(|(u, _)| u == p) => {
-                connected.iter().find(|(u, _, _)| u == p).cloned()
-            }
-            Some(_) => None,
-            None => automatic.clone(),
+        let (next, known) = match &pinned {
+            Some(p) => self.priority_route(peer, p, connected, &reaching)?,
+            None => (automatic.clone(), false),
         };
         Ok(Route {
             pinned,
             automatic,
             next,
             reaching,
+            known,
         })
     }
 
@@ -4134,6 +4132,12 @@ impl Engine {
     /// through that hub and waits while it is away: the file exists nowhere
     /// else, not even on this device. Every other message: the chat's route.
     pub(super) fn route_of(&self, m: &Message, connected: &[(String, HubClient, u64)]) -> Result<Option<(String, HubClient, u64)>> {
+        let next = self.free_route_of(m, connected)?;
+        // handed to a hub already: its plan stays (docs/multi-hub.md)
+        Ok(self.begun_route(m, next.as_ref().map(|r| r.0.as_str()), connected)?.unwrap_or(next))
+    }
+
+    fn free_route_of(&self, m: &Message, connected: &[(String, HubClient, u64)]) -> Result<Option<(String, HubClient, u64)>> {
         let only = m.attachments.iter().find(|a| a.state == "uploaded" && a.staged_path.is_none() && a.source.is_none()).and_then(|a| a.hub.as_deref());
         if let Some(hub) = only {
             // Re-check the contact's current pin at drain time: never bypass the pin
@@ -4173,14 +4177,27 @@ impl Engine {
 
     async fn send_one_on_inner(&self, id: &str, (mut url,mut client,mut max):(String,HubClient,u64)) -> Result<bool> {
         if client.session_cancelled() { return Ok(false); }
+        let Some(m) = self.store.message(id)? else { return Ok(false) };
+        // the priority hub as it is now, checked again before each step below
+        let pin = self.store.send_hub(&m.peer)?;
+        if pin.as_deref().is_some_and(|p| p != url) && self.route_of(&m, &self.connected_hubs())?.is_none_or(|r| r.0 != url) {
+            return Ok(false);
+        }
+        let known = match &pin {
+            Some(_) => self.route(&m.peer, &self.connected_hubs())?.known,
+            None => false,
+        };
+        let changed = |url: &str| -> Result<bool> {
+            let now = self.store.send_hub(&m.peer)?;
+            Ok(now != pin && now.is_some_and(|p| p != url))
+        };
         let (m,_writer)={
             let mut writers=self.send_writers.lock().unwrap();
             // A duplicate launch is handled without changing the active worker's queue state.
             if writers.contains(id) || self.is_cancelling(id) {return Ok(true);}
             let Some(m)=self.store.message(id)? else{return Ok(false)};
             if !m.outgoing || !matches!(m.state.as_str(),"queued"|"sending") {return Ok(false)}
-            // Re-check current contact pin at drain time before starting any upload or send.
-            if self.store.send_hub(&m.peer)?.as_deref().is_some_and(|p| p != url) {
+            if changed(&url)? {
                 return Ok(false);
             }
             self.store.set_state(id,"sending",None)?;
@@ -4234,7 +4251,7 @@ impl Engine {
         }
         let mut hub_ids = Vec::new();
         for a in &m.attachments {
-            if self.store.send_hub(&m.peer)?.as_deref().is_some_and(|p| p != url) {
+            if changed(&url)? {
                 self.store.requeue_send(id)?;
                 return Ok(false);
             }
@@ -4389,7 +4406,7 @@ impl Engine {
             .get(&url)
             .is_some_and(|h| h.status.features.iter().any(|f| f == "long_messages"));
         if long_ok && body.len() as u64 > BODY_INLINE_MAX {
-            if self.store.send_hub(&m.peer)?.as_deref().is_some_and(|p| p != url) {
+            if changed(&url)? {
                 self.store.requeue_send(id)?;
                 return Ok(false);
             }
@@ -4464,14 +4481,21 @@ impl Engine {
             let _ = self.store.requeue_send(id);
             return Ok(true);
         }
-        if self.store.send_hub(&m.peer)?.as_deref().is_some_and(|p| p != url) {
+        if changed(&url)? {
             self.store.requeue_send(id)?;
             return Ok(false);
+        }
+        if pin.is_some() {
+            self.store.hand_over(id, &url, known)?;
         }
         let sent = match thread {
             Some(_) => client.send_in_thread(&self.me, &out).await,
             None => client.send(&self.me, &out).await,
         };
+        // a clear answer, or never reached: the next try may go another way
+        if pin.is_some() && sent.as_ref().err().is_none_or(Error::surely_not_taken) {
+            self.store.not_handed(id)?;
+        }
         match sent {
             Ok(r) => {
                 if !self.store.mark_sent(id, &url, &r.received_at)? {
@@ -4996,7 +5020,7 @@ impl Engine {
                 Some(pin) => {
                     let on_pin = hub.as_deref() == Some(pin)
                         || self.store.message_hubs(&id)?.iter().any(|u| u == pin);
-                    on_pin.then(|| pin.to_owned())
+                    if on_pin { Some(pin.to_owned()) } else { hub.filter(|h| self.takes_copies(h)) }
                 }
                 None => hub,
             };
@@ -5019,7 +5043,7 @@ impl Engine {
             }
         }
         for (hub, items) in by_hub {
-            if self.store.send_hub(peer)?.as_deref().is_some_and(|p| p != hub) {
+            if self.kept_off(peer, &hub) {
                 continue;
             }
             if let Some(c) = clients.get(&hub) {
@@ -5027,7 +5051,7 @@ impl Engine {
             }
         }
         let unloaded: Vec<_> = match pinned.as_deref() {
-            Some(pin) => unloaded.into_iter().filter(|u| u.hub == pin).collect(),
+            Some(_) => unloaded.into_iter().filter(|u| !self.kept_off(peer, &u.hub)).collect(),
             None => unloaded,
         };
         self.read_unloaded(peer, &unloaded, &clients).await;
@@ -5406,6 +5430,8 @@ struct Route {
     automatic: Option<(String, HubClient, u64)>,
     next: Option<(String, HubClient, u64)>,
     reaching: Vec<(String, bool)>,
+    /// A hub told us about this person's devices (asked only for one with a priority hub).
+    known: bool,
 }
 
 /// Which connected hub a message to a peer goes through (B1: a stable

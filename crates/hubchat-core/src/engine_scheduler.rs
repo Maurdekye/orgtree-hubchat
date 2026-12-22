@@ -83,7 +83,10 @@ impl Engine {
                                 let _permit = permit;
                                 match e.send_one_on(&id, route).await {
                                     Ok(false) => {
-                                        if e.store.send_hub(&m_peer(&e, &id)).ok().flatten().as_deref().is_some_and(|p| p != hub) {
+                                        let other = e.store.message(&id).ok().flatten()
+                                            .and_then(|m| e.route_of(&m, &e.connected_hubs()).ok().flatten())
+                                            .is_some_and(|r| r.0 != hub);
+                                        if other {
                                             e.queue_changed.notify_one();
                                         } else {
                                             let _ = e.store.defer_send(&id, &hub, unix_ms());

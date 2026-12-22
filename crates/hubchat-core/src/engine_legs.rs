@@ -48,7 +48,96 @@ impl Engine {
         self.born.elapsed().as_millis() as u64
     }
 
-    /// Which hubs `m` takes, `usual` being the one it takes today. Written
+    /// `url` takes copies of a message, and what it says about devices is known.
+    pub(super) fn takes_copies(&self, url: &str) -> bool {
+        self.hubs.lock().unwrap().get(url).is_some_and(|h| {
+            h.read_grant.is_some() && COPIES.iter().all(|f| h.status.features.iter().any(|x| x == f))
+        })
+    }
+
+    /// `peer` has a priority hub, and `hub` is another one without multi-hub
+    /// delivery: nothing of theirs goes there on its own.
+    pub(super) fn kept_off(&self, peer: &str, hub: &str) -> bool {
+        self.store.send_hub(peer).ok().flatten().is_some_and(|p| p != hub) && !self.takes_copies(hub)
+    }
+
+    /// `list` as the planner wants it, and our own owner token on those hubs.
+    fn found(&self, contact: &str, list: Vec<(HubRoute, Option<String>)>) -> Result<(Vec<Found>, Option<String>)> {
+        let me = self.me.address();
+        let mut from: Option<String> = None;
+        let mut found = Vec::new();
+        for (route, thread_ref) in list {
+            let url = route.0.as_str();
+            let id = if self.takes_copies(url) { self.store.trusted_hub_id(url)? } else { None };
+            let mine = self.store.route_owner(url, &me)?;
+            let to_owner = match (&id, mine) {
+                (Some(_), Some(mine)) if *from.get_or_insert_with(|| mine.clone()) == mine => self.store.route_owner(url, contact)?,
+                _ => None,
+            };
+            found.push(Found { id: id.unwrap_or_else(|| url.to_owned()), route, to_owner, thread_ref });
+        }
+        Ok((found, from))
+    }
+
+    fn choose(&self, found: &[Found], from: &str, quoted: &[String], recent: Option<&str>, priority: Option<&str>) -> Choice {
+        let ways: Vec<Way<'_>> = found
+            .iter()
+            .map(|f| Way {
+                hub: &f.id,
+                endpoint: &f.route.0,
+                quoted: quoted.contains(&f.route.0),
+                recent: recent == Some(f.route.0.as_str()),
+                to_owner: f.to_owner.as_deref(),
+            })
+            .collect();
+        let priority = priority.and_then(|p| found.iter().find(|f| f.route.0 == p)).map(|f| f.id.as_str());
+        let (day, now) = (self.route_day(), self.route_now());
+        self.book.lock().unwrap().choose(&ways, priority, from, day, now)
+    }
+
+    /// The hub a chat with a priority hub uses now (user 2026-12-20): that
+    /// one, unless it is down or reaches none of the person's devices and
+    /// another one is known to reach some. None: wait for it. Also whether
+    /// any hub told us about their devices.
+    pub(super) fn priority_route(&self, peer: &str, priority: &str, connected: &[HubRoute], reaching: &[(String, bool)]) -> Result<(Option<HubRoute>, bool)> {
+        let recent = self.store.last_send_hub(peer)?;
+        let first = pick_hub(connected, reaching, recent.as_deref()).map(|r| r.0);
+        let mut list: Vec<HubRoute> = connected.iter().filter(|(u, _, _)| reaching.iter().any(|(r, _)| r == u)).cloned().collect();
+        list.sort_by_key(|(u, _, _)| (u != priority, Some(u) != first.as_ref(), u.clone()));
+        let usable = list.iter().find(|(u, _, _)| u == priority).cloned();
+        let (found, from) = self.found(crate::chat::contact(peer), list.into_iter().map(|r| (r, None)).collect())?;
+        let Some(from) = from else { return Ok((usable, false)) };
+        let reaches = |f: &&Found| matches!(self.choose(std::slice::from_ref(*f), &from, &[], None, None), Choice::One { .. });
+        let known = found.iter().any(|f| reaches(&f));
+        // online there without a device we know of: an older app
+        if usable.is_some() && reaching.iter().any(|(u, online)| u == priority && *online) {
+            return Ok((usable, known));
+        }
+        let url = match self.choose(&found, &from, &[], recent.as_deref(), Some(priority)) {
+            Choice::One { endpoint, .. } => endpoint,
+            Choice::Several(legs) if usable.is_none() => legs[0].endpoint.clone(),
+            Choice::Usual if usable.is_none() => match found.iter().find(reaches) {
+                Some(f) => f.route.0.clone(),
+                None => return Ok((None, known)),
+            },
+            _ => return Ok((usable, known)),
+        };
+        Ok((found.into_iter().find(|f| f.route.0 == url).map(|f| f.route), known))
+    }
+
+    /// The hub that a message already handed to one stays with: its open
+    /// legs, or the one hub that may have it. None: nobody has it yet.
+    pub(super) fn begun_route(&self, m: &Message, next: Option<&str>, connected: &[HubRoute]) -> Result<Option<Option<HubRoute>>> {
+        let at = |url: &str| connected.iter().find(|(u, _, _)| u == url).cloned();
+        if self.store.legs_of(&m.id)?.0 {
+            return Ok(Some(self.store.due_legs(&m.id, unix_ms())?.iter().find_map(|l| at(&l.hub))));
+        }
+        let Some((hub, planned)) = self.store.handed(&m.id)? else { return Ok(None) };
+        let stays = planned || next != self.store.send_hub(&m.peer)?.as_deref();
+        Ok((stays && next != Some(&hub) && self.hubs.lock().unwrap().contains_key(&hub)).then(|| at(&hub)))
+    }
+
+    /// Which hubs `m` takes, `usual` being the one its chat uses now. Written
     /// down when there are several.
     pub(super) fn plan_send(&self, m: &Message, usual: &HubRoute) -> Result<Plan> {
         if !m.attachments.is_empty() || m.body.len() as u64 > BODY_INLINE_MAX || !self.route_enrollment_eligible() {
@@ -61,56 +150,33 @@ impl Engine {
         // the usual hub first, so it wins a tie
         let (mut list, others): (Vec<HubRoute>, Vec<HubRoute>) = connected.into_iter().partition(|(u, _, _)| *u == usual.0);
         list.extend(others.into_iter().filter(|(u, _, _)| reach.contains(u)));
-        let me = self.me.address();
-        let mut from: Option<String> = None;
-        let mut found = Vec::new();
+        let mut ways = Vec::new();
         for route in list {
-            let url = route.0.as_str();
             let thread_ref = match thread {
                 None => None,
-                Some(_) => match self.store.thread_send_ref(&m.id, &m.peer, url)? {
+                Some(_) => match self.store.thread_send_ref(&m.id, &m.peer, &route.0)? {
                     SendRef::As(on) => Some(on),
-                    _ if url == usual.0 => return Ok(Plan::Usual),
+                    _ if route.0 == usual.0 => return Ok(Plan::Usual),
                     _ => continue,
                 },
             };
-            let able = self.hubs.lock().unwrap().get(url).is_some_and(|h| {
-                h.read_grant.is_some() && COPIES.iter().all(|f| h.status.features.iter().any(|x| x == f))
-            });
-            let id = if able { self.store.trusted_hub_id(url)? } else { None };
-            let mine = self.store.route_owner(url, &me)?;
-            let to_owner = match (&id, mine) {
-                (Some(_), Some(mine)) if *from.get_or_insert_with(|| mine.clone()) == mine => self.store.route_owner(url, contact)?,
-                _ => None,
-            };
-            found.push(Found { id: id.unwrap_or_else(|| url.to_owned()), route, to_owner, thread_ref });
+            ways.push((route, thread_ref));
         }
+        let (found, from) = self.found(contact, ways)?;
         let Some(from) = from else { return Ok(Plan::Usual) };
         let quoted = match &m.reply_to {
             Some(id) => self.store.message_hubs(id)?,
             None => Vec::new(),
         };
         let recent = self.store.last_send_hub(&m.peer)?;
-        let ways: Vec<Way<'_>> = found
-            .iter()
-            .map(|f| Way {
-                hub: &f.id,
-                endpoint: &f.route.0,
-                quoted: quoted.contains(&f.route.0),
-                recent: recent.as_deref() == Some(f.route.0.as_str()),
-                to_owner: f.to_owner.as_deref(),
-            })
-            .collect();
         let pin = self.store.send_hub(&m.peer)?;
-        let priority = pin.as_deref().and_then(|p| found.iter().find(|f| f.route.0 == p)).map(|f| f.id.as_str());
-        let (day, now) = (self.route_day(), self.route_now());
-        let choice = self.book.lock().unwrap().choose(&ways, priority, &from, day, now);
+        let choice = self.choose(&found, &from, &quoted, recent.as_deref(), pin.as_deref());
         let legs = match choice {
             Choice::Usual => return Ok(Plan::Usual),
-            // a contact kept on one hub is never moved to another one alone
             Choice::One { endpoint, .. } => {
                 return Ok(match found.into_iter().find(|f| f.route.0 == endpoint) {
-                    Some(f) if pin.is_none() && f.route.0 != usual.0 => Plan::Through(f.route),
+                    // on its priority hub although no device we know of is there: `priority_route` says why
+                    Some(f) if f.route.0 != usual.0 && pin.as_deref() != Some(usual.0.as_str()) => Plan::Through(f.route),
                     _ => Plan::Usual,
                 });
             }
@@ -153,7 +219,7 @@ impl Engine {
                 ..Default::default()
             };
             let Ok(mut request) = serde_json::to_value(&out) else { return Ok(Plan::Usual) };
-            request["from"] = json!(me);
+            request["from"] = json!(self.me.address());
             request["copy"] = leg.copy(&conversation, &digest, NonZeroU64::MIN, legs.len());
             requests.push((f.route.0.clone(), request));
         }

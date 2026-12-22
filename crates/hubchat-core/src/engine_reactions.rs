@@ -152,7 +152,9 @@ impl Engine {
             None => None,
         };
         if let Some(pin) = pinned.as_deref() {
-            hubs_holding.retain(|u| u == pin);
+            // not on the priority hub: a hub with multi-hub delivery brought it, and takes the reaction
+            let there = hubs_holding.iter().any(|u| u == pin);
+            hubs_holding.retain(|u| if there { u == pin } else { self.takes_copies(u) });
             if hubs_holding.is_empty() {
                 return Err(Error::Invalid(format!(
                     "This message isn't on {}.",
@@ -201,7 +203,7 @@ impl Engine {
         features: &[String],
     ) -> Result<()> {
         let now = unix_ms() as i64;
-        let pending = self.store.drainable_pending_reactions_for_hub(url, now)?;
+        let pending = self.store.drainable_pending_reactions_for_hub(url, now, self.takes_copies(url))?;
         if pending.is_empty() {
             return Ok(());
         }
@@ -239,8 +241,10 @@ impl Engine {
             // Re-check current pin immediately before each network POST (pin may
             // have changed while an earlier item awaited its HTTP round-trip).
             let cur_pin = self.store.send_hub(&peer)?;
-            if cur_pin.as_deref().is_some_and(|p| p != url) {
-                continue;
+            if let Some(p) = cur_pin.as_deref().filter(|p| *p != url) {
+                if !self.takes_copies(url) || self.store.message_held_on_hub(&item.message_id, p)? {
+                    continue;
+                }
             }
             let pinned_here = cur_pin.as_deref() == Some(url);
             if pinned_here && !self.store.message_held_on_hub(&item.message_id, url)? {

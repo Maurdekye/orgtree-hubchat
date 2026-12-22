@@ -287,3 +287,87 @@ async fn our_message_reaches_devices_on_different_hubs_and_can_be_unsent() {
         p.engine.shutdown();
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a Mail hub built with the multihub feature"]
+async fn a_priority_hub_goes_first_and_others_help_or_stand_in() {
+    let pg = Pg::start("pri");
+    let mut a = RealHub::start_with(&pg, "pria", ON).await;
+    let b = RealHub::start_with(&pg, "prib", ON).await;
+    let url = |h: &RealHub| format!("http://{}", h.addr);
+    let me = device(Identity::generate("writer").unwrap(), "writer-pc");
+    let them = Identity::generate("friend").unwrap();
+    let (desk, phone) = (device(them.clone(), "friend-desk"), device(them, "friend-phone"));
+    for p in [&me, &desk] {
+        p.engine.add_hub(&a.addr).unwrap();
+        p.engine.add_hub(&b.addr).unwrap();
+    }
+    phone.engine.add_hub(&b.addr).unwrap();
+    until("everyone", || connected(&me) == 2 && connected(&desk) == 2 && connected(&phone) == 1).await;
+    // the hubs tell us about the devices on our next receives
+    let settle = || tokio::time::sleep(Duration::from_secs(4));
+    settle().await;
+    me.engine.set_send_hub(&desk.slug, Some(&url(&a))).unwrap();
+    let next = || me.engine.send_route(&desk.slug).unwrap().next;
+    let got = |p: &Person, id: &str| p.engine.store().message(id).unwrap();
+    let on = |id: &str| {
+        let mut hubs = me.engine.store().message_hubs(id).unwrap();
+        hubs.sort();
+        hubs
+    };
+    let mut both = vec![url(&a), url(&b)];
+    both.sort();
+    // sent, and on both of their devices with one alert each; the hubs that took it
+    let send = |id: &'static str| {
+        let (me, desk, phone) = (&me, &desk, &phone);
+        async move {
+            me.engine.send(text(&desk.slug, id, id)).await.unwrap();
+            for p in [desk, phone] {
+                until(id, || got(p, id).is_some()).await;
+                until("its alert", || p.host.alerts(id) == 1).await;
+            }
+            until("sent", || got(me, id).unwrap().state != "sending").await;
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            assert_eq!((desk.host.alerts(id), phone.host.alerts(id)), (1, 1), "{id}");
+        }
+    };
+
+    // it reaches only one of the two devices: used, with the other hub
+    send("some").await;
+    assert_eq!(on("some"), both);
+    // it reaches them all: used alone
+    phone.engine.add_hub(&a.addr).unwrap();
+    until("the phone on both", || connected(&phone) == 2).await;
+    settle().await;
+    send("all").await;
+    assert_eq!(on("all"), [url(&a)]);
+
+    // it is down, the other one reaches everyone: that one alone, at once, and only once
+    a.stop();
+    let t0 = Instant::now();
+    send("down").await;
+    assert!(t0.elapsed() < Duration::from_secs(10), "waited for the hub that is down");
+    assert_eq!(on("down"), [url(&b)]);
+    assert_eq!(next(), Some(url(&b)));
+    a.restart().await;
+    until("everyone again", || connected(&me) == 2 && connected(&desk) == 2 && connected(&phone) == 2).await;
+    until("the priority hub again", || next() == Some(url(&a))).await;
+    settle().await;
+    assert_eq!(on("down"), [url(&b)], "sent once more");
+    assert_eq!((desk.host.alerts("down"), phone.host.alerts("down")), (1, 1));
+
+    // it lists them, but none of their devices is there any more
+    for p in [&desk, &phone] {
+        p.engine.remove_hub(&url(&a), false).await.unwrap();
+    }
+    let t0 = Instant::now();
+    while next() != Some(url(&b)) {
+        assert!(t0.elapsed() < Duration::from_secs(150), "still on a hub without their devices");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    send("none").await;
+    assert_eq!(on("none"), [url(&b)]);
+    for p in [&me, &desk, &phone] {
+        p.engine.shutdown();
+    }
+}

@@ -26,7 +26,7 @@ export interface ReactionAttributionRow {
 
 export interface ReactGateContext {
   hubs: readonly HubStatus[];
-  /** Contact's pinned hub URL (`route?.pinned`), or null/undefined for Automatic. */
+  /** Contact's priority hub URL (`route?.pinned`), or null/undefined for Automatic. */
   pinnedHub?: string | null;
   local: boolean;
   blocked: boolean;
@@ -189,6 +189,11 @@ export function canReactOn(m: Message, ctx: ReactGateContext): ReactGateResult {
   if (ctx.pinnedHub) {
     const pin = ctx.pinnedHub;
     if (!msgHubs.includes(pin)) {
+      // another hub with multi-hub delivery brought it, and takes the reaction
+      const others = msgHubs.map((u) => byUrl.get(u)).filter((h) => h?.features.includes("message_copies_v1"));
+      const evs = others.map((h) => evaluateHubForReactions(h, h!.url));
+      if (evs.some((e) => e.ok)) return { ok: true };
+      if (evs.length) return { ok: false, needsHubUpdate: true, reason: evs[0].reason };
       const label = hubLabel(byUrl.get(pin), pin);
       return { ok: false, needsHubUpdate: true, reason: `This message isn't on ${label}.` };
     }

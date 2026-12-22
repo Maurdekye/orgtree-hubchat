@@ -77,6 +77,16 @@ impl Error {
         }
     }
 
+    /// The hub surely didn't take what this request carried: it said no, or
+    /// was never reached. False: it may have.
+    pub(crate) fn surely_not_taken(&self) -> bool {
+        match self {
+            Error::Unreachable(why) => why.ends_with(NO_CONNECTION),
+            Error::Hub { status, .. } => *status < 500,
+            _ => self.is_hub_token(),
+        }
+    }
+
     pub fn is_hub_token(&self) -> bool {
         matches!(self, Error::HubToken { .. })
     }
@@ -89,12 +99,27 @@ impl Error {
     }
 }
 
+/// Ends the text of an `Unreachable` whose request never left this device.
+const NO_CONNECTION: &str = " (no connection)";
+
+#[cfg(not(target_arch = "wasm32"))]
+fn no_connection(e: &reqwest::Error) -> bool {
+    e.is_connect()
+}
+/// A browser doesn't say.
+#[cfg(target_arch = "wasm32")]
+fn no_connection(_: &reqwest::Error) -> bool {
+    false
+}
+
 impl From<reqwest::Error> for Error {
     fn from(e: reqwest::Error) -> Self {
         if e.is_decode() {
             Error::NotAHub(e.to_string())
         } else if let Some(why) = certificate_refused(&e) {
             Error::Unreachable(why)
+        } else if no_connection(&e) {
+            Error::Unreachable(format!("{e}{NO_CONNECTION}"))
         } else {
             Error::Unreachable(e.to_string())
         }

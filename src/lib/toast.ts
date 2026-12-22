@@ -11,7 +11,9 @@ export function toast(text: string): void {
   const t = { id: ++seq, text };
   list = [...list.slice(-2), t];
   emit();
-  setTimeout(() => { list = list.filter((x) => x !== t); emit(); }, 2600);
+  // a sentence stays long enough to be read
+  const ms = Math.min(8000, Math.max(2600, 1200 + 60 * text.length));
+  setTimeout(() => { list = list.filter((x) => x !== t); emit(); }, ms);
 }
 
 export function useToasts(): Toast[] {

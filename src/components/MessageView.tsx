@@ -248,7 +248,7 @@ function ReactionBar({ m, gate, onReact }: { m: Message; gate: ReactGateResult; 
             : reactionTooltip(p, snap.byAddr, me, interactive);
           const waitTip = pend
             ? pend.not_on_pinned_hub
-              ? " · Waiting: this message isn't on the pinned hub"
+              ? " · Waiting: this message isn't on the priority hub"
               : " · Waiting to send"
             : "";
           return (
@@ -279,7 +279,7 @@ function ReactionBar({ m, gate, onReact }: { m: Message; gate: ReactGateResult; 
         })}
         {extraPending.map((pend) => {
           const waitTip = pend.not_on_pinned_hub
-            ? "Waiting: this message isn't on the pinned hub"
+            ? "Waiting: this message isn't on the priority hub"
             : "Waiting to send";
           const label = pend.op === "remove"
             ? "Removing your reaction · " + waitTip

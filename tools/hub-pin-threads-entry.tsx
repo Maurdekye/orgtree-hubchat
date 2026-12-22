@@ -134,7 +134,7 @@ async function run() {
   // Open the hub picker inside thread `pat.abcdef/design` with Home inherited from main chat's pin.
   if (platform === "desktop") {
     const chip = document.querySelector<HTMLButtonElement>(".chip.hubchip.pick");
-    check("desktop thread header shows interactive pinned hub chip", !!chip && chip.classList.contains("pinned") && /via Home · pinned/.test(chip.textContent || ""), { text: chip?.textContent, cls: chip?.className });
+    check("desktop thread header shows interactive pinned hub chip", !!chip && chip.classList.contains("pinned") && /via Home · priority/.test(chip.textContent || ""), { text: chip?.textContent, cls: chip?.className });
     chip?.click();
     await settle(120);
   } else {
@@ -142,7 +142,7 @@ async function run() {
     more?.click();
     await settle(120);
     const sendThrough = [...document.querySelectorAll<HTMLButtonElement>(".sheet .mi")].find((b) => /Send through/.test(b.textContent || ""));
-    check("android thread menu offers Send through with inherited pin", !!sendThrough && /Home · pinned/.test(sendThrough.textContent || ""), { text: sendThrough?.textContent });
+    check("android thread menu offers Send through with inherited pin", !!sendThrough && /Home · priority/.test(sendThrough.textContent || ""), { text: sendThrough?.textContent });
     sendThrough?.click();
     await settle(120);
   }
@@ -158,7 +158,7 @@ async function run() {
     homeChecked: homeRow?.getAttribute("aria-checked"),
     officeChecked: officeRow?.getAttribute("aria-checked"),
   });
-  check("selected hub in thread is labelled as following the main chat's pin", /following main chat/i.test(homeRow?.textContent || ""), { homeText: homeRow?.textContent });
+  check("selected hub in thread is labelled as following the main chat's pin", /priority, as in the main chat/i.test(homeRow?.textContent || ""), { homeText: homeRow?.textContent });
   check("thread picker explains pin applies to main chat and all threads", /main chat and all threads/i.test(noteText), { noteText });
 
   // Leave picker open for screenshot capture; post-capture interactions verify changing pin and single-hub threads.
@@ -206,7 +206,7 @@ async function run() {
     const oneHome = oneRadios.find((b) => b.querySelector("b")?.textContent === "Home");
     const oneOffice = oneRadios.find((b) => b.querySelector("b")?.textContent === "Office");
     pcheck("single-hub thread picker shows inherited pin and notes other hub will move open threads",
-      oneHome?.getAttribute("aria-checked") === "true" && /following main chat/i.test(oneHome?.textContent || "") && /will move open threads here/i.test(oneOffice?.textContent || ""),
+      oneHome?.getAttribute("aria-checked") === "true" && /priority, as in the main chat/i.test(oneHome?.textContent || "") && /will move open threads here/i.test(oneOffice?.textContent || ""),
       { homeText: oneHome?.textContent, officeText: oneOffice?.textContent });
 
     // Close picker cleanly before verifying reaction pin-wait state.

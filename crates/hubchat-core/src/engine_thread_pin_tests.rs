@@ -1148,3 +1148,53 @@ async fn thread_picture_get_retry_rechecks_current_pin_mid_flight() {
     e.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Multi-hub, "a plan stays" (docs/multi-hub.md): a message the priority hub
+/// may have taken is asked of that hub only; one it surely didn't get is free.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_a_priority_hub_may_have_never_goes_through_another_one() {
+    let dir = std::env::temp_dir().join(format!("hc-handed-{}", uuid::Uuid::new_v4().simple()));
+    let (e, _host) = new_engine(dir);
+    // takes the request, never answers; and one that isn't there
+    let mute = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mute_url = format!("http://{}", mute.local_addr().unwrap());
+    let task = tokio::spawn(async move {
+        while let Ok((mut s, _)) = mute.accept().await {
+            let _ = tokio::io::AsyncReadExt::read(&mut s, &mut [0u8; 4096]).await;
+        }
+    });
+    let gone = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gone_url = format!("http://{}", gone.local_addr().unwrap());
+    drop(gone);
+    for url in [&mute_url, &gone_url] {
+        attach_hub(&e, url, "Hub", HubState::Connected, all_features());
+        e.store.set_roster(url, &[roster_pat(true)]).unwrap();
+    }
+
+    e.set_send_hub(PAT, Some(&gone_url)).unwrap();
+    queue_msg(&e.store, "free", PAT, vec![]);
+    let _ = e.send_one("free").await;
+    assert_eq!(e.store.handed("free").unwrap(), None);
+
+    e.set_send_hub(PAT, Some(&mute_url)).unwrap();
+    queue_msg(&e.store, "held", PAT, vec![]);
+    let _ = e.send_one("held").await;
+    assert_eq!(e.store.handed("held").unwrap(), Some((mute_url.clone(), false)));
+
+    // it went by what the hubs said about their devices, and the other hub would be next now
+    e.store.hand_over("held", &mute_url, true).unwrap();
+    e.set_send_hub(PAT, Some(&gone_url)).unwrap();
+    let route = |id: &str| e.route_of(&e.store.message(id).unwrap().unwrap(), &e.connected_hubs()).unwrap().map(|r| r.0);
+    assert_eq!(route("held").as_deref(), Some(mute_url.as_str()));
+    assert_eq!(route("free").as_deref(), Some(gone_url.as_str()));
+    set_hub_state(&e, &mute_url, HubState::Disconnected);
+    assert_eq!(route("held"), None, "waits for the hub that may have it");
+    // without that knowledge the person's choice of another hub moves it, as before
+    e.store.hand_over("held", &mute_url, false).unwrap();
+    assert_eq!(route("held").as_deref(), Some(gone_url.as_str()));
+    // removed here: free again
+    e.store.hand_over("held", &mute_url, true).unwrap();
+    e.hubs.lock().unwrap().remove(&mute_url);
+    assert_eq!(route("held").as_deref(), Some(gone_url.as_str()));
+    task.abort();
+}

@@ -503,6 +503,11 @@ END;
        made_ms  INTEGER NOT NULL,
        PRIMARY KEY(id,hub));
      CREATE INDEX send_legs_open ON send_legs(state,retry_at);",
+    // 47: the one hub that may have a message for somebody with a priority hub (store_legs.rs).
+    "CREATE TABLE send_handed(
+       id    TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+       hub   TEXT NOT NULL,
+       known INTEGER NOT NULL);",
 ];
 
 #[path = "store_legs.rs"]

@@ -641,7 +641,7 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onOpenFeed, onL
       </div>,
     );
   } else if (waiting && route?.pinned && !route.next) {
-    // a pinned hub that can't reach them (or doesn't hold this thread): say why, never switch on our own
+    // the priority hub can't reach them (or doesn't hold this thread) and no other one can stand in: say why
     const pin = hubName(hubs, route.pinned);
     const onPin = !threadName || route.hubs.some((h) => h.url === route.pinned);
     const contactOnPin = (route.contact_hubs?.length ? route.contact_hubs : route.hubs).some((h) => h.url === route.pinned);
@@ -733,7 +733,7 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onOpenFeed, onL
   else if (threadInfo?.of && !box.current.of) box.current.of = threadInfo.of;
   else if (threadInfo?.of && box.current.of !== threadInfo.of) box.current = { peer, of: threadInfo.of, n: box.current.n + 1 };
   noteThreadOf(peer, threadInfo?.of);
-  const composer = <Composer key={box.current.n} of={box.current.of} via={route?.pinned ?? route?.next ?? null} ref={comp} peer={peer} c={c} hubs={hubs} msgs={msgs} replies={replies} picked={picked} cardState={cardState} pos={pos} onRemoveReply={(id) => removeReply(peer, id)} onUnpick={(id) => unpick(peer, [id])} onCancelReply={() => setReplies(peer, [])}
+  const composer = <Composer key={box.current.n} of={box.current.of} via={route?.next ?? route?.pinned ?? null} ref={comp} peer={peer} c={c} hubs={hubs} msgs={msgs} replies={replies} picked={picked} cardState={cardState} pos={pos} onRemoveReply={(id) => removeReply(peer, id)} onUnpick={(id) => unpick(peer, [id])} onCancelReply={() => setReplies(peer, [])}
     draftQuestion={pending.draft_question ?? null} onChangeQuestion={(q) => setDraftQuestion(peer, q)}
     onSent={(m) => { sentDraftAnswers(peer, m); feed.follow(); refresh(); }} onUnsendLast={unsendLast} off={off} />;
   // either side blocks the other (Mail hub 2.6.0): the composer gives way to the bar that says so
@@ -929,7 +929,7 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onOpenFeed, onL
           onMouseDown={() => { if (hlRef.current) leaveHl(); }}
           onBlur={(e) => { if (hlRef.current && document.hasFocus() && !e.currentTarget.contains(e.relatedTarget as Node | null)) leaveHl(); }}><div className="tl-inner" ref={feed.content}>{rows}{typingNow ? <TypingRow name={name} /> : null}</div></div>
         {jumpBtn}
-        {dragging ? <DropZone lim={limitFor(c, hubs, threadName ? threadInfo?.hubs ?? [] : null, route?.pinned ?? route?.next)} /> : null}
+        {dragging ? <DropZone lim={limitFor(c, hubs, threadName ? threadInfo?.hubs ?? [] : null, route?.next ?? route?.pinned)} /> : null}
       </div>
       {sel.length ? (
         <div className="selbar" role="toolbar" aria-label="Selected messages">

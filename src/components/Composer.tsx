@@ -72,7 +72,7 @@ interface Props {
   ref?: Ref<ComposerApi>;
   /** For a thread: which thread the box is on (`Thread.of`; undefined until its hubs are known). */
   of?: string;
-  /** The hub this chat's next message takes, as the core says it: the hub it is pinned to (also while a message
+  /** The hub this chat's next message takes, as the core says it: its priority hub (also while a message
    *  waits for that hub), else the one Automatic picks (`SendRoute`). A thread on several hubs shows that hub's
    *  size limit (second review batch, finding 1). */
   via?: string | null;

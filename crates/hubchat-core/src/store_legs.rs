@@ -68,6 +68,21 @@ impl Store {
         })
     }
 
+    /// `id` is about to go to `hub` alone: from here on that hub may have it.
+    /// `known`: chosen by what the hubs said about the person's devices.
+    pub(crate) fn hand_over(&self, id: &str, hub: &str, known: bool) -> Result<()> {
+        self.with(|c| c.execute("INSERT OR REPLACE INTO send_handed(id,hub,known) VALUES(?,?,?)", params![id, hub, known]).map(|_| ()))
+    }
+
+    /// The hub said yes or no.
+    pub(crate) fn not_handed(&self, id: &str) -> Result<()> {
+        self.with(|c| c.execute("DELETE FROM send_handed WHERE id=?", [id]).map(|_| ()))
+    }
+
+    pub(crate) fn handed(&self, id: &str) -> Result<Option<(String, bool)>> {
+        self.with(|c| c.query_row("SELECT hub,known FROM send_handed WHERE id=?", [id], |r| Ok((r.get(0)?, r.get(1)?))).optional())
+    }
+
     /// The open legs of `id` that are due, best hub first.
     pub(crate) fn due_legs(&self, id: &str, now: u64) -> Result<Vec<SendLeg>> {
         self.with(|c| {

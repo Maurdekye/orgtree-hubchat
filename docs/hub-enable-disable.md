@@ -7,7 +7,7 @@ drafts, explicit routing pins, queued messages and transfer checkpoints.
 
 User approved this policy on 2026-10-12 through coordinator lead-astra. Ordinary
 messages and notification replies still enter the durable outbox when only a
-disabled route exists, displaying Waiting. An explicit pin never silently moves;
+disabled route exists, displaying Waiting. A priority hub is replaced only by a multi-hub hub known to reach the person;
 Automatic can use another enabled hub. Re-enable starts normal registration and
 sync and wakes eligible queue/transfer work. Dispatched requests cannot be
 recalled; transport cancellation is best effort. Disable does not unregister the

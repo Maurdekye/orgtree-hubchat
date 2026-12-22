@@ -110,14 +110,16 @@ A close or reopen is sent with the revision the thread had when it was picked. I
 in the meantime the hub refuses it, the thread keeps the state it has, and the app says so once ("The thread … was
 reopened on the other side in the meantime, so it stays open.").
 
-### Hub pinning and moving threads
+### Priority hub and moving threads
+
+The contact's pin is its **priority hub** since 1.10.0 (docs/multi-hub.md, "Priority hub"); below, "pin" means that setting.
 
 When two or more hubs list a contact (or a pin points to a hub outside the contact's current hubs), open the hub picker
 from the main chat or any thread: click the `via <hub>` chip in the desktop conversation header, or open the `⋮` menu
 and tap **Send through…** on Android (`src/components/HubPicker.tsx`).
 
 - **Contact-wide, per-device pin:** choosing a hub (or **Automatic**) changes routing for the main chat and every
-  thread with that contact on this device only. Inside a thread, the pinned hub is labelled `"Following main chat's pin"`.
+  thread with that contact on this device only. Inside a thread, the chosen hub is labelled `"Priority, as in the main chat"`.
   Switching the pin queues moves for every currently **open** thread of that contact not yet held on the target hub
   (active thread first, then threads with queued messages); closed threads stay untouched until explicitly reopened.
 - **Old hub untouched, queued sends drain:** moving creates or adopts the thread on the target hub (reopening an
@@ -126,7 +128,7 @@ and tap **Send through…** on Android (`src/components/HubPicker.tsx`).
   old messages and previously sent attachments are **not** uploaded to the new hub, and unsent outgoing messages
   (`queued`, `sending`, or `failed`) plus staged attachments gain the new hub's thread id so queued sends go out on the
   new pin even while the old hub is down.
-- **Three move states and Use Automatic:** pins never silently fall back to another hub. While a pinned hub does not
+- **Three move states and Use Automatic:** another hub stands in only when it holds the thread and is known to reach the person. Otherwise, while a pinned hub does not
   yet hold an open thread (`src/components/Conversation.tsx`), the thread shows one of three banners — **moving**
   (`"Moving this thread to <hub>…"`), **waiting** (target hub disconnected or disabled on this device), or **refused**
   (`"Can't move this thread to <hub>: <reason>"`, e.g. hub older than 2.7.0 without thread support, contact not listed,

@@ -1,6 +1,6 @@
 # One message through several hubs
 
-Receiving since 1.10.0-alpha.3, sending since alpha.4. The hub side is the Mail hub's
+Since 1.10.0-alpha.3. The hub side is the Mail hub's
 `docs/multi-hub-v1.md`. There is no setting: a hub that advertises multi-hub
 delivery on `/healthz` is used for it, any other hub gets the requests it
 always got.
@@ -31,8 +31,17 @@ about who can be reached there (`Engine::book`, in memory only; asked and heard
 in sync) and picks the hubs. `engine_legs.rs` does the rest.
 
 - **Which hubs.** The fewest that reach every device we know of. One hub, or
-  nothing known: an ordinary send, through that hub unless the contact is kept
-  on another. A message with a file, or a long one, always takes one hub.
+  nothing known: an ordinary send. A message with a file, or a long one, always takes one hub.
+- **Priority hub** (the pin of earlier versions; user 2026-12-20). It reaches
+  all of the person's devices: used alone. Only some: used with the fewest
+  others. Down, or reaching none: the smallest set without it
+  (`priority_route`). Nothing known about their devices, or an older app of
+  theirs online there: it alone, and the message waits while it is away.
+- **A plan stays.** A message handed to one hub for somebody with a priority
+  hub is noted first (`send_handed`). Until that hub says no, or was surely
+  never reached, only it is asked again, so no second hub gets an ordinary
+  copy. This holds when the hub was chosen by known devices, or another hub
+  would stand in now; else a changed priority hub takes the message, as before.
 - **Legs.** Every hub's exact request is written to `send_legs` before any is
   sent, and a retry repeats it. The first hub to take the message makes it
   sent; a hub that is away or silent gets it later (`legs_loop`, up to 7 days).

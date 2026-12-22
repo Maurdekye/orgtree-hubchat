@@ -600,17 +600,19 @@ impl Store {
     /// - Contact pinned to `hub`: drains every queued reaction for messages held on `hub`
     ///   (even if originally queued under another hub before the pin changed), deduped per
     ///   `(message_id, emoji)`.
-    /// - Contact pinned elsewhere (or pinned to `hub` when `hub` does not hold the message):
+    /// - Contact pinned elsewhere: with `copies` (the hub has multi-hub delivery), those queued
+    ///   for `hub` whose message the priority hub doesn't have. Otherwise
     ///   returns nothing; the reaction stays queued in a visible waiting state.
     pub fn drainable_pending_reactions_for_hub(
         &self,
         hub: &str,
         now_ms: i64,
+        copies: bool,
     ) -> Result<Vec<(PendingReaction, String, bool)>> {
         self.with(|c| {
             let mut st = c.prepare(
                 "SELECT p.hub, p.message_id, p.emoji, p.op, p.tries, p.last_err, p.next_at,
-                        m.peer, ch.hub IS NOT NULL AS is_pinned
+                        m.peer, ch.hub IS ?1 AS is_pinned
                  FROM pending_reactions p
                  JOIN messages m ON m.id = p.message_id
                  LEFT JOIN chat_hub ch ON ch.peer = m.contact
@@ -621,11 +623,13 @@ impl Store {
                            EXISTS(SELECT 1 FROM message_hubs mh WHERE mh.id = p.message_id AND mh.hub = ?1)
                            OR m.hub = ?1
                          ))
+                     OR (?3 AND ch.hub <> ?1 AND p.hub = ?1
+                         AND NOT EXISTS(SELECT 1 FROM message_hubs mh WHERE mh.id = p.message_id AND mh.hub = ch.hub))
                    )
                  ORDER BY p.next_at ASC, p.message_id ASC, p.emoji ASC,
                           CASE WHEN p.hub = ?1 THEN 0 ELSE 1 END ASC",
             )?;
-            let rows = st.query_map(params![hub, now_ms], |r| {
+            let rows = st.query_map(params![hub, now_ms, copies], |r| {
                 Ok((
                     PendingReaction {
                         hub: r.get(0)?,

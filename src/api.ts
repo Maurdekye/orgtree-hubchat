@@ -310,7 +310,7 @@ export interface Reaction {
   at: string;
 }
 
-/** One locally queued reaction waiting to send on a message (e.g. while pinned hub is away or lacks the message). */
+/** One locally queued reaction waiting to send on a message (e.g. while the priority hub is away or lacks the message). */
 export interface PendingReaction {
   emoji: string;
   op: "add" | "remove";
@@ -506,7 +506,7 @@ export interface Contact {
   locked?: "open" | "closed" | null;
 }
 
-/** Status of an automatic thread move onto a newly pinned hub. */
+/** Status of an automatic thread move onto a new priority hub. */
 export interface ThreadMoveStatus {
   hub: string;
   state: "moving" | "waiting" | "refused";
@@ -515,18 +515,18 @@ export interface ThreadMoveStatus {
 
 /** Where a chat's messages go (the hub picker, hc_send_route). */
 export interface SendRoute {
-  /** The hub this contact (its main chat and all its threads) is pinned to; null = Automatic. */
+  /** The hub this contact (its main chat and all its threads) uses first (their priority hub); null = Automatic. */
   pinned: string | null;
   /** The hub Automatic would use now (null: none can, it waits). */
   automatic: string | null;
-  /** The hub the next message goes through (null: it waits). */
+  /** The hub the next message goes through (null: it waits): not `pinned` while another one stands in for it. */
   next: string | null;
   /** My hubs that can carry this chat's messages, by address; `busy`: online there, but busy (Mail hub 2.3.0); `dnd`: on
    *  Do not disturb there (busy too). */
   hubs: { url: string; online: boolean; busy?: boolean; dnd?: boolean }[];
   /** For a thread, all of my hubs whose directory lists the contact (empty/absent for main chats). */
   contact_hubs?: { url: string; online: boolean; busy?: boolean; dnd?: boolean }[];
-  /** For a thread pinned to a hub that does not yet hold it: state of the automatic move. */
+  /** For a thread whose priority hub does not yet hold it: state of the automatic move. */
   thread_move?: ThreadMoveStatus | null;
 }
 
@@ -1250,7 +1250,7 @@ export const makeApi = ({ invoke, listen, mediaUrl }: Transport) => ({
   download: (messageId: string, localId: string, freshCopy = false) => invoke<void>("hc_download", { messageId, localId, freshCopy }),
   markRead: (peer: string) => invoke<void>("hc_mark_read", { peer }),
   sendRoute: (peer: string) => invoke<SendRoute>("hc_send_route", { peer }),
-  /** Pin a chat to a hub; null = Automatic. */
+  /** Set a contact's priority hub; null = Automatic. */
   setSendHub: (peer: string, hub: string | null) => invoke<void>("hc_set_send_hub", { peer, hub }),
   deleteMessage: (id: string) => invoke<void>("hc_delete_message", { id }),
   cancelMessage: (id: string) => invoke<CancelMessageResult>("hc_cancel_message", { id }),

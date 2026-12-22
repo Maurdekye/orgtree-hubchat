@@ -101,7 +101,7 @@ impl Engine {
         let me = self.me.address();
         for u in unloaded {
             // Re-check current contact pin at drain time before paging or posting receipts.
-            if self.store.send_hub(peer).ok().flatten().as_deref().is_some_and(|p| p != u.hub) {
+            if self.kept_off(peer, &u.hub) {
                 continue;
             }
             let Some(client) = clients.get(&u.hub) else { continue };
@@ -115,7 +115,7 @@ impl Engine {
             };
             let mut owed = u.count;
             for _ in 0..PAGES {
-                if self.store.send_hub(peer).ok().flatten().as_deref().is_some_and(|p| p != u.hub) {
+                if self.kept_off(peer, &u.hub) {
                     break;
                 }
                 let Ok(page) = client.history_in(&self.me, crate::chat::contact(peer), scope, &before, PAGE).await else { break };
@@ -137,7 +137,7 @@ impl Engine {
                     items.push((m.env.id.clone(), state, t.clone()));
                 }
                 owed -= items.len() as i64;
-                if self.store.send_hub(peer).ok().flatten().as_deref().is_some_and(|p| p != u.hub) {
+                if self.kept_off(peer, &u.hub) {
                     break;
                 }
                 if !items.is_empty() && client.receipts(&self.me, &items).await.is_err() {
