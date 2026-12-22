@@ -25,6 +25,7 @@ import { chatLinkTarget } from "../lib/chatlink";
 import { usePendingLink } from "../lib/visibility";
 import { isSetupLink, scanSetup, startSetup, useLinkInstead } from "../lib/setup";
 import { FINISH_IDENTITY_NOTICE, isMismatchRefusal } from "../lib/mismatchFlow";
+import { unsent } from "../lib/voice";
 import { stoppedText, unreachedText } from "../lib/signOut";
 import { formatCode } from "./LinkDevice";
 import { openGuide } from "./Guide";
@@ -117,6 +118,7 @@ export function LostKey({ lost, err, onPick }: { lost: KeyLost; err?: string | n
     setBusy(true);
     try {
       const missed = await api.signOut();
+      unsent.clear();
       await refreshAll();
       const note = unreachedText(missed, device);
       if (note) toast(note);

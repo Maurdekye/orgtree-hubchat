@@ -16,6 +16,7 @@ import { displayName, hubCls, hubStatusText, hubSummary, hubVersion } from "../l
 import { classifyCredentialInput, parseHubInviteLink, tokenRequiredStatusText } from "../lib/secureHubs";
 import { blockNeedsUpdate, canBlock, unblock } from "./Block";
 import { refreshAll, refreshDirectory, refreshState, useSnap } from "../lib/store";
+import { unsent } from "../lib/voice";
 import { signOutText, unreachedText } from "../lib/signOut";
 import { setThemePref, useThemePref, type ThemePref } from "../lib/theme";
 import { setEnterKey, useEnterKey } from "../lib/enterKey";
@@ -589,6 +590,7 @@ function SignOut() {
     setBusy(true);
     try {
       const missed = await api.signOut();
+      unsent.clear();
       await refreshAll();
       const note = unreachedText(missed, word);
       if (note) toast(note);

@@ -8,8 +8,10 @@ A voice note never uses keyboard dictation, sends text or answers a question.
 
 ## Lifetime and transport
 
-- One VoiceNote per peer and thread identity. Leaving the conversation
-  releases its recording and preview. Hidden documents stop hands-free
+- One VoiceNote per peer and thread identity. Leaving the conversation ends
+  a recording under way; it and an unsent preview wait there (`unsent`, in
+  memory only) until sent, discarded, signed out or the app ends. A send
+  under way goes on. Hidden documents stop hands-free
   recording and cancel an active press. A delayed microphone grant after
   cancellation immediately releases its tracks. Never send on release,
   interruption, timeout or page hide.

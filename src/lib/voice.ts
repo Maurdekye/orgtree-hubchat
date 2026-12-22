@@ -23,6 +23,15 @@ export const tooLarge = "Voice note too large. Try a shorter recording.";
 const unavailable = "Recording unavailable. Use a secure connection and a browser with audio recording.";
 const denied = "Microphone blocked. Allow microphone access in app or site settings, then retry.";
 
+/** A recording and what became of it. */
+export interface Take {
+  id: string; capture?: ReturnType<typeof recordVoice>; started?: boolean; clip?: Clip; source?: string;
+  sending?: boolean; sent?: boolean; failed?: string; error?: string; tell?: () => void;
+}
+/** Recordings left unsent when their chat was closed, by chat; in memory
+ *  only, until sent, discarded or the app ends. */
+export const unsent = new Map<string, Take>();
+
 export function pauseOthers(except?: HTMLMediaElement) {
   document.querySelectorAll<HTMLMediaElement>("audio, video").forEach(m => {
     if (m !== except && !m.paused) m.pause();

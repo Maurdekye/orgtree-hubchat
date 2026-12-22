@@ -2,11 +2,10 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { api, newId } from "../api";
 import { Icon } from "../lib/icons";
 import { errText } from "../lib/native";
-import { holdMs, pauseOthers, recordVoice, tooLarge, type Clip } from "../lib/voice";
+import { holdMs, pauseOthers, recordVoice, tooLarge, unsent, type Take } from "../lib/voice";
 import { VoicePlayer, voiceTime } from "./VoicePlayer";
 
 type Props = { peer: string; of?: string; disabled: boolean; limit: number; queued: () => void };
-type Take = { id: string; capture?: ReturnType<typeof recordVoice>; clip?: Clip; source?: string; sending?: boolean };
 
 // Mobile Chromium can synthesize a click at the release coordinates,
 // targeting a different control (including Send) after the row changed.
@@ -37,27 +36,42 @@ export function VoiceNote({ peer, of, disabled, limit, queued }: Props) {
   const [elapsed, setElapsed] = useState(0);
   const [holding, setHolding] = useState(false);
   const clip = active.current?.clip;
+  const chat = JSON.stringify([peer, of]);
   const reset = () => {
     active.current?.capture?.dispose();
     active.current = null;
+    unsent.delete(chat);
     press.current = null;
     setHolding(false); setError(""); setElapsed(0); setPhase("idle");
   };
+  /** Shows `take` here: its later steps may end after another chat was opened. */
+  function show(take: Take) {
+    active.current = take;
+    take.tell = () => {
+      if (active.current !== take) return;
+      if (take.sent) return reset();
+      setElapsed(0);
+      if (take.failed) {
+        setError(take.failed); setPhase("error"); active.current = null;
+        return;
+      }
+      setError(take.error ?? "");
+      setPhase(take.sending ? "sending" : take.clip ? "preview" : take.started ? "recording" : "waiting");
+    };
+    take.tell();
+  }
   function begin() {
     if (disabled || active.current || document.hidden) return;
     pauseOthers();
     const take: Take = { id: newId() };
-    active.current = take;
-    setPhase("waiting"); setError("");
-    take.capture = recordVoice(limit, () => setPhase("recording"), result => {
-      if (active.current !== take) return;
+    show(take);
+    take.capture = recordVoice(limit, () => { take.started = true; take.tell?.(); }, result => {
       take.capture = undefined;
-      setElapsed(0);
       if (typeof result === "string") {
-        setError(result); setPhase("error"); active.current = null;
-      } else {
-        take.clip = result; setPhase("preview");
-      }
+        take.failed = result;
+        if (unsent.get(chat) === take) unsent.delete(chat);
+      } else take.clip = result;
+      take.tell?.();
     });
   }
   async function send() {
@@ -65,24 +79,25 @@ export function VoiceNote({ peer, of, disabled, limit, queued }: Props) {
     if (!take?.clip || take.sending || disabled || press.current) return;
     if (take.clip.blob.size > limit) return setError(tooLarge);
     const { name, blob } = take.clip;
-    take.sending = true;
+    take.sending = true; take.error = undefined;
     audio.current?.pause();
-    setPhase("sending"); setError("");
+    take.tell?.();
     try {
       const data = take.source ? null : new Uint8Array(await blob.arrayBuffer());
-      if (active.current !== take) return;
       if (data) take.source = await api.savePasted(name, data);
-      if (active.current !== take || !take.source) return;
+      if (!take.source) throw Error("Couldn't save the recording. Try again.");
       // Queue directly. Text sends save and clear the draft, consume replies
       // and commit answer picks. A voice note must do none of those things.
       await api.send({ id: take.id, peer, of, body: "", kind: null, reply_to: null,
         attachments: [{ name, bytes: blob.size, source: take.source }] });
-      if (active.current === take) reset();
+      take.sent = true;
+      if (unsent.get(chat) === take) unsent.delete(chat);
       queued();
     } catch (e) {
-      if (active.current !== take) return;
-      take.sending = false; setError(errText(e)); setPhase("preview");
+      take.error = errText(e);
     }
+    take.sending = false;
+    take.tell?.();
   }
   useLayoutEffect(() => {
     if (phase !== "recording") return;
@@ -97,9 +112,19 @@ export function VoiceNote({ peer, of, disabled, limit, queued }: Props) {
     player.src = url;
     return () => { player.pause(); player.removeAttribute("src"); player.load(); URL.revokeObjectURL(url); };
   }, [clip]);
-  useLayoutEffect(() => () => {
-    active.current?.capture?.dispose();
-    active.current = null;
+  // What wasn't sent stays with its chat, as its text and files do. A
+  // recording still under way ends here and waits as a preview.
+  useLayoutEffect(() => {
+    const left = unsent.get(chat);
+    if (left) show(left);
+    return () => {
+      const take = active.current;
+      active.current = null;
+      if (!take) return;
+      if (!take.clip && !take.started) return take.capture?.dispose();
+      unsent.set(chat, take);
+      take.capture?.stop();
+    };
   }, []);
   useLayoutEffect(() => {
     const hidden = () => {
