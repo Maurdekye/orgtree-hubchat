@@ -17,6 +17,7 @@ import { useSnap } from "../lib/store";
 import { useHubChipsFit } from "../lib/useHubChipsFit";
 import { HubChips } from "./HubChips";
 import { HubHelpLink } from "./HubHelp";
+import { HubsAway } from "./HubsAway";
 import { chatMenu } from "./ChatList";
 import { FeedHitRow, openFeedHit } from "./NewChat";
 import { Addr, KindGlyph, Modal, ModalHead, PeerAvatar, pressKeys, usePlatform, useSeenTick } from "./ui";
@@ -148,15 +149,10 @@ export function Directory({ onOpen, onOpenFeed, onClose, onBack, onInfo }: { onO
       {hubs.length > 1 ? <><span className="fsep" />{platform === "desktop" ? <span className="flabel">Hubs</span> : null}{hchip("all", platform === "android" ? "All hubs" : "All")}{hubs.map((h) => hchip(h.url, h.name))}</> : null}
     </>
   );
-  const stale = hubs.filter((h) => h.state !== "connected");
   const body = (
     <>
       {!hubs.length ? <div className={platform === "android" ? "empty" : "list-empty"}><b>No hubs</b>Add a hub to see who is on it.<div className="hubhelp-cta"><HubHelpLink label="Don't have a mail hub?" /></div></div> : null}
-      {stale.map((h) => (
-        <div key={h.url} className="note-card warn" style={{ margin: platform === "android" ? "6px 20px 10px" : "0 0 10px" }}>
-          <Icon name="cloud_off" /><div><b>{h.state === "disabled" ? h.name + " is disabled on this device." : "Can't reach " + h.name + "."}</b> Its part of the list may be out of date; status is unknown for anyone only on {h.name}. {h.state !== "disabled" ? <HubHelpLink /> : null}</div>
-        </div>
-      ))}
+      <HubsAway hubs={hubs} />
       {sec("Online now", online)}{sec("Busy now", busy)}{sec("Do not disturb", dnd)}{sec("Seen in the last 7 days", recent)}{sec("Not seen in over 7 days", quiet)}
       {feedSec}
       {hubs.length && kf === "feeds" && fx.browse && !feeds.length && !unanswered.length ? (

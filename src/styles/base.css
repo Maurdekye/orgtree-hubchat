@@ -479,6 +479,15 @@ input:focus-visible, textarea:focus-visible { outline: none; }
 .banner.warn .ic { color: var(--warn); }
 .banner b { color: var(--ink-strong); font-weight: 600; }
 .banner .btn { height: 28px; padding: 0 10px; font-size: 12.5px; margin-left: auto; }
+/* one line for the hubs that aren't connected (HubsAway.tsx), its explanation below it */
+.hubs-away { font-size: 12.5px; color: var(--dim); }
+.ha-line { display: flex; width: 100%; align-items: center; gap: 8px; min-height: 32px; padding: 4px 6px; border: 0; border-radius: var(--r-md); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.ha-line .ic { flex: none; width: 18px; height: 18px; }
+.ha-t { flex: 1; min-width: 0; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; line-height: 1.35; }
+.ha-line b { font-weight: 600; color: var(--ink); }
+.hubs-away.warn .ha-line > .ic:first-child { color: var(--warn); }
+.ha-more { padding: 0 6px 6px 32px; line-height: 1.45; overflow-wrap: anywhere; }
+.ha-more p { margin: 0 0 4px; }
 .note-card { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border-radius: var(--r-md); background: var(--panel-2); border: 1px solid var(--line-soft); font-size: 12.5px; color: var(--dim); }
 .note-card .ic { width: 18px; height: 18px; color: var(--dim); margin-top: 1px; }
 .note-card.warn { background: var(--warn-soft); border-color: transparent; color: var(--ink); }

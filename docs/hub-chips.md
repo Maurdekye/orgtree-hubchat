@@ -56,3 +56,9 @@ info's subscribers. `ContactRow` is the only place that draws hub chips on a con
 
 Mounted check: `tools/proof-hubchips.mjs` (desktop at 760 px with the 352 px Feed info panel, Android at 360 and
 320 px).
+
+## Hubs that aren't connected, in the Directory
+
+One line above the list names every such hub (`HubsAway.tsx`, user 2026-12-22: a card per hub was too large): "Not
+connected:" with a warning colour, then "Off:" without one. Two lines at most, then an ellipsis.
+Pressing it says what that means for the list, with every name in full. Mounted check: `tools/proof-hubsaway.mjs`.

@@ -193,6 +193,8 @@
 .spin { width: 20px; height: 20px; border-radius: 50%; border: 2.5px solid var(--line); border-top-color: var(--accent); animation: spin .8s linear infinite; flex: none; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .note-card { margin: 4px 20px 12px; font-size: 13.5px; }
+.hubs-away { margin: 0 14px; font-size: 13.5px; }
+.ha-line { min-height: 40px; }
 /* Samsung's notification steps: close under the note above, the button as
    wide as the notes */
 .pad.samsung-hide { padding-top: 0; }

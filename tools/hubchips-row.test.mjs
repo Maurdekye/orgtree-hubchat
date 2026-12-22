@@ -275,6 +275,7 @@ function makeStubs() {
     directoryFeeds: { dirFeedRows: () => [], feedsCountLine: () => "", mergeFeedHits: (a) => a, unansweredFeedHubs: () => [] },
     store: { useSnap: () => ({ directory: [], feeds: [], state: { hubs: [] } }) },
     HubHelp: { useBackCloses: () => {}, HubHelpLink: () => null },
+    HubsAway: { HubsAway: () => null },
     ChatList: { chatMenu: () => {} },
     NewChat: { FeedHitRow: () => null, openFeedHit: () => {} },
     threads: { heldHubs: () => ({ next: null, hubs: [] }) },
