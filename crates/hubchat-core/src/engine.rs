@@ -3328,8 +3328,9 @@ impl Engine {
         if self.scope_on(url, peer)?.is_none() {
             return Ok(());
         }
-        let mut added = 0;
-        let mut holders_changed = false;
+        // A page can bring nothing new and still show messages this device
+        // already had (the history floor drops), so any page tells the window.
+        let mut paged = false;
         for _ in 0..FILL_PAGES {
             let mark = self.store.history_mark(url, peer)?.unwrap_or_default();
             // done, or already back to the range the chat shows: no request
@@ -3339,14 +3340,13 @@ impl Engine {
             let Some(step) = self.history_page(url, client, peer, start, &mark, FILL_PAGE).await? else {
                 break;
             };
-            added += step.added;
-            holders_changed |= step.holders_changed;
+            paged = true;
             let reached = step.oldest_ms.is_some_and(|t| t - self.offset(url) <= target);
             if step.done || reached {
                 break;
             }
         }
-        if added > 0 || holders_changed {
+        if paged {
             self.host.event(Event::ChatFilled { peer: peer.into() });
         }
         Ok(())

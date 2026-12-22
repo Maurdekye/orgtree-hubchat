@@ -370,7 +370,9 @@ export function useMessages(peer: string | null, page = PAGE) {
       let hubs: OlderPage | null = null;
       if (older.length < page) {
         hubs = await api.loadOlder(peer);
-        if (hubs.added || hubs.more.length) older = await api.chat(peer, { before, limit: page });
+        // Read again also when they brought nothing new: messages this device
+        // already had were held back until the hubs' history was known.
+        older = await api.chat(peer, { before, limit: page });
       }
       setData((prev) => (prev.peer !== peer ? prev : {
         ...prev,
