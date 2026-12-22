@@ -54,7 +54,11 @@ fn person() -> Person {
 
 /// One of a person's devices: its own store, their one identity.
 fn device(id: Identity, name: &str) -> Person {
-    let dir = tempfile::tempdir().unwrap();
+    open(tempfile::tempdir().unwrap(), id, name)
+}
+
+/// The same with what it had stored before.
+fn open(dir: tempfile::TempDir, id: Identity, name: &str) -> Person {
     let host = Arc::new(Seen(Mutex::default(), dir.path().to_owned()));
     let store = Arc::new(Store::open(&dir.path().join("reader.db")).unwrap());
     store.set_meta("identity.address", &id.address()).unwrap();
@@ -1207,15 +1211,63 @@ async fn our_message_through_two_hubs_shows_as_delivered_and_read() {
     assert_eq!(db.execute("UPDATE messages SET state='sent',fetched_at=NULL,delivered_at=NULL,read_at=NULL WHERE outgoing=1", []).unwrap(), 4);
     db.execute("DELETE FROM meta WHERE key LIKE 'marks.caught_up.%'", []).unwrap();
     drop(db);
-    let host = Arc::new(Seen(Mutex::default(), me._dir.path().to_owned()));
-    let profile = Profile { kind: "person".into(), org_name: "Reader".into(), username: "reader".into(), blurb: String::new() };
-    let engine = Engine::new(Arc::new(Store::open(&file).unwrap()), id, profile, host);
-    engine.set_device("writer-pc", "writer-pc");
-    engine.start().unwrap();
+    let me = open(me._dir, id, "writer-pc");
+    let engine = &me.engine;
     let now = |id: &str| engine.store().message(id).unwrap().unwrap().state;
     until("caught up", || all.map(now) == before).await;
     engine.shutdown();
     for p in [&desk, &phone] {
+        p.engine.shutdown();
+    }
+}
+
+/// A phone that is closed, on a hub none of its owner's open devices use, has everything when it is opened again.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a Mail hub built with the multihub feature"]
+async fn a_closed_device_misses_nothing() {
+    let pg = Pg::start("cls");
+    let a = RealHub::start_with(&pg, "clsa", ON).await;
+    let b = RealHub::start_with(&pg, "clsb", ON).await;
+    let me = device(Identity::generate("writer").unwrap(), "writer-pc");
+    let them = Identity::generate("friend").unwrap();
+    let (desk, phone) = (device(them.clone(), "friend-desk"), device(them.clone(), "friend-phone"));
+    me.engine.add_hub(&a.addr).unwrap();
+    me.engine.add_hub(&b.addr).unwrap();
+    desk.engine.add_hub(&a.addr).unwrap();
+    phone.engine.add_hub(&b.addr).unwrap();
+    until("everyone", || connected(&me) == 2 && connected(&desk) == 1 && connected(&phone) == 1).await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let slug = desk.slug.clone();
+    let got = |p: &Person, id: &str| p.engine.store().message(id).unwrap();
+    me.engine.create_thread(&slug, "plan").await.unwrap();
+    until("the thread on both hubs", || me.engine.store().thread_hubs(&slug, "plan").unwrap().len() == 2).await;
+
+    // closed for longer than any hub still shows it as open
+    phone.engine.shutdown();
+    let dir = phone._dir;
+    tokio::time::sleep(Duration::from_secs(150)).await;
+    let big = std::iter::repeat_n(b'x', 9 << 20).collect::<Vec<_>>();
+    let file = me._dir.path().join("big.bin");
+    std::fs::write(&file, &big).unwrap();
+    let source = file.to_string_lossy().into_owned();
+    me.engine.send(text(&slug, "main", "while the phone is closed")).await.unwrap();
+    me.engine.send(text(&hubchat_core::chat::key(&slug, Some("plan")), "thread", "in a thread")).await.unwrap();
+    me.engine
+        .send(NewOutgoing { attachments: vec![NewAttachment { name: "big.bin".into(), bytes: big.len() as u64, source }], ..text(&slug, "file", "a large file") })
+        .await
+        .unwrap();
+    let ids = ["main", "thread", "file"];
+    until("the open device", || ids.iter().all(|i| got(&desk, i).is_some())).await;
+    // the hub of the closed one has them too, without anything left to wait for
+    until("both hubs", || ids.iter().all(|i| me.engine.store().message_hubs(i).unwrap().len() == 2)).await;
+    assert!(ids.iter().all(|i| { let d = got(&me, i).unwrap().delivery.unwrap(); d.waiting.is_empty() && !d.short }));
+
+    let phone = open(dir, them, "friend-phone");
+    until("the phone", || ids.iter().all(|i| got(&phone, i).is_some())).await;
+    for p in [&desk, &phone] {
+        assert_eq!(p.engine.store().chat(&me.slug, None, None, 50).unwrap().iter().filter(|m| m.id == "main").count(), 1);
+    }
+    for p in [&me, &desk, &phone] {
         p.engine.shutdown();
     }
 }

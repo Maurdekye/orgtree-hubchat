@@ -50,12 +50,18 @@ in sync) and picks the hubs. `engine_legs.rs` does the rest.
   A timeout is never a refusal. Refused by all of them: one ordinary send, whose
   answer the person sees.
 - **A hub that is down** still counts for the devices it reached. `Engine::hub_lost`
-  tells the shared `Book`, which remembers them for 24 hours, in memory only, and
+  tells the shared `Book`, which remembers them for 30 days, in memory only, and
   for 5 minutes beyond the hub's first answer (a hub that restarted names nobody
   until they are back). A device that only such a hub reached is owed a copy there
   (`send_legs.owed`), sent when it is back; Message info names it as waiting. A
   remembered device never makes another hub unnecessary. When the app restarts
   while a hub is down, that hub's devices are unknown until it is back.
+- **A closed device** (Mail hub 2.12.0-alpha.4): a hub names, apart from the open ones,
+  the devices that got mail there in the last 30 days and aren't shown as open. When no
+  chosen hub reaches such a device, every hub that names it gets a copy too, last in line.
+  A hub with a closed device it can't name (an old app, or one not seen since the hub's
+  update) always gets one, so an old app on two hubs may show a message twice. Closed and
+  Invisible look the same in that list: never show it.
 - **A hub that has just come back** is connected before it is recognised. A message
   waits for that, 30 seconds at most (`Plan::Wait`): sent at once it would go as an
   ordinary one, through that hub alone.

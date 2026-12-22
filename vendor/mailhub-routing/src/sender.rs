@@ -22,8 +22,8 @@ const OLD_LIMIT: u64 = 25 * 1024 * 1024;
 /// A hub whose answer couldn't be used (clocks around midnight) is asked again after this.
 const PAUSE_MS: u64 = 60_000;
 /// How long a contact's devices count as reached by a hub that can't say so now: as long as
-/// a sleeping phone does.
-const REMEMBER_MS: u64 = 24 * 60 * 60 * 1000;
+/// a hub goes on naming a device that is closed.
+const REMEMBER_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 /// A hub that restarted knows nobody until each device asks it again. For this long after its
 /// first answer on a new connection, a device missing from its answers still counts.
 const RETURN_MS: u64 = 5 * 60 * 1000;
@@ -72,6 +72,8 @@ struct Named {
     /// alias: when the hub last named it
     devices: BTreeMap<String, u64>,
     unsafe_live: bool,
+    closed: BTreeSet<String>,
+    closed_legacy: bool,
     heard_ms: u64,
 }
 
@@ -85,6 +87,11 @@ struct There {
     /// devices under another day's names, which nothing can be compared with
     unmatched: bool,
     unsafe_live: bool,
+    /// the account's devices that aren't open here. They may have left this hub for good, so
+    /// they too only add a copy.
+    closed: BTreeSet<String>,
+    /// some have no name here: an old app, or a device not seen since the hub was updated
+    closed_legacy: bool,
 }
 
 impl Seen {
@@ -108,12 +115,14 @@ impl Seen {
         for (owner, r) in rows {
             let days = self.before.devices.entry(owner.clone()).or_default();
             let i = days.iter().position(|d| d.epoch == r.epoch()).unwrap_or_else(|| {
-                days.push(Named { epoch: r.epoch(), devices: BTreeMap::new(), unsafe_live: false, heard_ms: 0 });
+                days.push(Named { epoch: r.epoch(), devices: BTreeMap::new(), unsafe_live: false, closed: BTreeSet::new(), closed_legacy: false, heard_ms: 0 });
                 days.len() - 1
             });
             let day = &mut days[i];
             day.heard_ms = self.heard_ms;
             day.unsafe_live = r.unsafe_live;
+            day.closed = r.closed.iter().cloned().collect();
+            day.closed_legacy = r.closed_legacy;
             day.devices.extend(r.devices.iter().map(|d| (d.clone(), self.heard_ms)));
         }
     }
@@ -126,36 +135,42 @@ impl Seen {
 
     fn there(&self, owner: &str, usable: bool, day: u64, now_ms: u64) -> Option<There> {
         let mut known = false;
+        let (mut closed, mut closed_legacy) = (BTreeSet::new(), false);
         let (mut live, mut old, mut unsafe_live, mut elsewhen) = (BTreeSet::new(), BTreeSet::new(), false, 0);
         if let Some(r) = self.routes.get(owner, day, now_ms).filter(|_| usable) {
             known = true;
             unsafe_live = r.unsafe_live;
             live.extend(r.devices.iter().cloned());
+            closed.extend(r.closed.iter().cloned());
+            closed_legacy = r.closed_legacy;
         }
-        let mut add = |epoch: u64, named: Vec<&String>, old_app: bool| {
+        let mut add = |epoch: u64, named: Vec<&String>, old_app: bool, shut: Vec<&String>, old_shut: bool| {
             known = true;
             unsafe_live |= old_app;
+            closed_legacy |= old_shut;
             if epoch == day {
                 old.extend(named.into_iter().filter(|d| !live.contains(*d)).cloned());
+                closed.extend(shut.into_iter().cloned());
             } else {
-                elsewhen = elsewhen.max(named.len());
+                elsewhen = elsewhen.max(named.into_iter().chain(shut).collect::<BTreeSet<_>>().len());
             }
         };
         if let Some((_, rows)) = self.routes.rows() {
             // a row that ran out without a new answer is the last word, not an empty one
             if let Some(r) = rows.get(owner).filter(|_| now_ms < self.heard_ms.saturating_add(REMEMBER_MS)) {
-                add(r.epoch(), r.devices.iter().collect(), r.unsafe_live);
+                add(r.epoch(), r.devices.iter().collect(), r.unsafe_live, r.closed.iter().collect(), r.closed_legacy);
             }
         }
         if !usable || self.returning(now_ms) {
             for d in self.before.devices.get(owner).into_iter().flatten().filter(|d| now_ms < d.heard_ms.saturating_add(REMEMBER_MS)) {
                 let named = d.devices.iter().filter(|(_, at)| now_ms < at.saturating_add(REMEMBER_MS)).map(|(a, _)| a).collect();
-                add(d.epoch, named, d.unsafe_live);
+                add(d.epoch, named, d.unsafe_live, d.closed.iter().collect(), d.closed_legacy);
             }
         }
         // as many as before under today's names are the same ones
-        let unmatched = elsewhen > live.len() + old.len();
-        known.then_some(There { live, old, unmatched, unsafe_live })
+        closed.retain(|d| !live.contains(d) && !old.contains(d));
+        let unmatched = elsewhen > live.len() + old.len() + closed.len();
+        known.then_some(There { live, old, unmatched, unsafe_live, closed, closed_legacy })
     }
 }
 
@@ -268,7 +283,7 @@ impl Book {
     }
 
     /// The connection to this hub ended, or a request to it failed: call this even when the
-    /// session number stays the same. Who was there is remembered for 24 hours, and beyond
+    /// session number stays the same. Who was there is remembered for 30 days, and beyond
     /// the hub's first answers after it is back.
     pub fn lost(&mut self, hub: &str, now_ms: u64) {
         let Some(seen) = self.seen.get_mut(hub) else { return };
@@ -342,6 +357,12 @@ impl Book {
     ///
     /// A device that only a hub that is down reached is owed a copy there ([`Leg::owed`]),
     /// as long as a usable hub can take the message now.
+    ///
+    /// A device that isn't open on any chosen hub gets a copy on every hub that names it as
+    /// closed: nobody can say through which it will be back. Those hubs come after the others
+    /// and count no device in [`Leg::reaches`]. An old app that is closed may then show the
+    /// message twice, which is better than another device missing it. A hub that can't name a
+    /// closed device always gets a copy.
     pub fn choose(
         &self,
         ways: &[Way<'_>],
@@ -395,9 +416,13 @@ impl Book {
         let mut legs: Vec<(Target, usize, bool)> = plan.selected.iter().map(|t| (t.clone(), devices(&t.hub), false)).collect();
         let mut covered: BTreeSet<&str> = BTreeSet::new();
         let mut risk: Vec<Safety> = Vec::new();
+        let mut names_closed = false;
         for r in routes.iter().filter(|r| plan.selected.iter().any(|t| t.hub == r.hub)) {
             covered.extend(r.snapshot.iter().flat_map(|s| s.devices.iter().map(String::as_str)));
             risk.push(r.safety);
+            if let Some(t) = ways.iter().find(|w| w.hub == r.hub).and_then(|w| self.there(w, to, day, now_ms)) {
+                names_closed |= t.closed_legacy || !t.closed.is_empty();
+            }
         }
         let mut complete = plan.uncovered.is_empty() && plan.mode != Mode::Limited;
         // Who else is remembered to have a device that no chosen hub names now. First the hubs
@@ -409,7 +434,9 @@ impl Book {
             .filter_map(|w| Some((w, self.there(w, to, day, now_ms)?)))
             .collect();
         for (w, there) in &old {
-            if (!w.usable && !taken.insert(w.hub)) || !(there.unmatched || there.old.iter().any(|d| !covered.contains(d.as_str()))) {
+            let missed = |devices: &BTreeSet<String>| devices.iter().any(|d| !covered.contains(d.as_str()));
+            let needed = there.unmatched || missed(&there.old) || missed(&there.closed) || there.closed_legacy;
+            if (!w.usable && !taken.insert(w.hub)) || !needed {
                 continue;
             }
             let s = self.safety(w, Some(there), from_owner, day, now_ms);
@@ -420,7 +447,7 @@ impl Book {
             risk.push(s);
             legs.push((Target { hub: w.hub.into(), endpoint: w.endpoint.into() }, there.live.len() + there.old.len(), !w.usable));
         }
-        if let ([(only, reaches, _)], true) = (legs.as_slice(), plan.mode != Mode::Store) {
+        if let ([(only, reaches, _)], true) = (legs.as_slice(), plan.mode != Mode::Store || names_closed) {
             // Another hub could take over: everyone shows it once, and names a device this one reaches.
             let other = |w: &Way<'_>| {
                 w.hub != only.hub

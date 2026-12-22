@@ -13,6 +13,10 @@ pub struct Receiver {
     epoch: u64,
     pub devices: Vec<String>,
     pub unsafe_live: bool,
+    /// devices of the account that aren't shown as open: closed or Invisible, never which
+    pub(crate) closed: Vec<String>,
+    /// an old app is among them
+    pub(crate) closed_legacy: bool,
     pub expires_ms: u64,
 }
 
@@ -94,6 +98,10 @@ struct ReceiverRow {
     devices: Vec<Device>,
     legacy_present: bool,
     all_duplicate_safe: bool,
+    #[serde(default)]
+    closed: Vec<String>,
+    #[serde(default)]
+    closed_legacy: bool,
 }
 #[derive(Deserialize)]
 struct BrowserRow {
@@ -113,7 +121,7 @@ pub trait Section: Clone {
 impl Section for Receiver {
     fn parse(value: Value, epoch: u64, start: u64, mut expires_ms: u64) -> Result<Self, Invalid> {
         let row: ReceiverRow = serde_json::from_value(value).map_err(|_| Invalid::Page)?;
-        if row.devices.len() > 100 {
+        if row.devices.len() > 100 || row.closed.len() > 100 || !row.closed.iter().all(|a| token(a)) {
             return Err(Invalid::Page);
         }
         let mut devices = vec![];
@@ -129,6 +137,8 @@ impl Section for Receiver {
             devices,
             expires_ms,
             unsafe_live: row.legacy_present && !row.all_duplicate_safe,
+            closed: row.closed,
+            closed_legacy: row.closed_legacy,
         })
     }
     fn deadline_ms(&self) -> u64 {

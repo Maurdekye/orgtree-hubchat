@@ -35,7 +35,8 @@ pub enum Need {
 
 /// Whether `hub` needs the thread that the other `places` hold.
 ///
-/// Don't ask about a hub that removed the thread: it isn't made there again.
+/// A hub that dropped its copy counts as one that never had it: forget the copy, and ask
+/// again when someone writes in the thread.
 pub fn need(hub: &str, places: &[Place<'_>]) -> Need {
     let Some(target) = places.iter().find(|p| p.hub == hub && p.copy.is_none()) else { return Need::Nothing };
     let holders: Vec<_> = places.iter().filter_map(|p| Some((p, p.copy?))).collect();
