@@ -52,5 +52,24 @@ in sync) and picks the hubs. `engine_legs.rs` does the rest.
 - **Unsend** drops legs never tried. While a hub that didn't answer may have
   the message, unsending says to try again.
 
+## Threads
+
+A thread is the same one on two hubs when the contact, their verified owner and
+the name are the same.
+
+- **A new thread** is made on the usual hub, then on every other hub it can be
+  on. What a hub still owes is in `thread_copies`; that hub's sync makes it
+  (`tell_thread_copies`), with the same `op` each time, and the shared `need`
+  decides. It ends when the hub has the thread, whoever made it, or clearly
+  says no. Only the device that made the thread does this, and a thread a hub
+  removed isn't made there again. Threads from before aren't copied.
+- **Close and reopen** go to every hub that has the thread. A hub that is down
+  is told when it is back, unless something newer was heard from another one.
+- **How old it is** (`age_ms`) goes with a copy of a thread, a close or reopen,
+  and a message's copy, worked out again for each try: a hub orders them by
+  when they were decided or written, not by when they arrive.
+- **Hubs without `message_copies_v1`** get no copies of a thread, and a
+  reopen stays with the priority hub as before.
+
 Tests: `store_legs.rs`, `route_first_key_tests.rs`, and `tests/multihub_real_hub.rs` against two
 real hubs (`--ignored`; needs a hub built with the `multihub` feature).

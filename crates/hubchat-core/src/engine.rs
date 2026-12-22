@@ -2169,6 +2169,8 @@ impl Engine {
             // move open threads onto this hub when pinned here (engine_threads)
             let roster_ready = cursor.is_some() || !self.store.hub_roster_empty(url)?;
             self.tell_thread_moves(client, url, features, roster_ready).await?;
+            // and the copies of threads made here that this hub still owes
+            self.tell_thread_copies(client, url, features, roster_ready).await?;
             // and the threads closed or reopened here (engine_threads)
             self.tell_threads(client, url, features).await?;
             // and the reactions queued here (engine_reactions)
@@ -2176,6 +2178,9 @@ impl Engine {
             let next_move_wait: Option<Duration> = self
                 .store
                 .next_thread_move_at(url)?
+                .into_iter()
+                .chain(self.store.next_thread_copy_at(url)?)
+                .min()
                 .map(|at| Duration::from_millis((at - (unix_ms() as i64)).max(50) as u64));
             let first_page = cursor.is_none();
             // the feed on screen, when this connection follows it (V5.1)

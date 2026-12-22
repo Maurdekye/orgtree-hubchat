@@ -262,9 +262,13 @@ impl Engine {
         Ok(taken)
     }
 
-    async fn send_leg(&self, client: HubClient, id: &str, threaded: bool, leg: SendLeg) -> Result<(String, Answer)> {
+    async fn send_leg(&self, client: HubClient, id: &str, threaded: bool, mut leg: SendLeg) -> Result<(String, Answer)> {
         if !self.store.leg_tried(id, &leg.hub, unix_ms())? {
             return Ok((leg.hub, Answer::Later));
+        }
+        // how old it is by now: a late copy doesn't reopen a thread that was closed since
+        if let (true, Some(at)) = (threaded, leg.request["sent_at"].as_str().and_then(crate::store::history_ms)) {
+            leg.request["copy"]["age_ms"] = json!((unix_ms() as i64 - at).max(0));
         }
         let path = if threaded { "/api/threads/send" } else { "/api/send" };
         let sent: Result<Value> = client.post_json(&self.me, path, &leg.request, Duration::from_secs(30)).await;

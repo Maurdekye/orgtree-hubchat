@@ -330,7 +330,7 @@ fn held_elsewhere(tx: &rusqlite::Transaction<'_>, hub: &str, contact: &str, thre
 }
 
 /// Returns whether an earlier thread of the name was dissolved (its history joined the main conversation).
-fn put(tx: &rusqlite::Transaction<'_>, hub: &str, t: &HubThread) -> rusqlite::Result<bool> {
+pub(super) fn put(tx: &rusqlite::Transaction<'_>, hub: &str, t: &HubThread) -> rusqlite::Result<bool> {
     let inc_owner = t.peer_owner.as_deref().filter(|s| crate::pictures::valid_owner(s));
     let inc_pic = t.picture.as_ref().and_then(|p| {
         let mut p = p.clone();
@@ -1045,6 +1045,16 @@ impl Store {
         })
     }
 
+    /// When the close or reopen `hub` is owed was picked here.
+    pub(crate) fn thread_owed_at(&self, hub: &str, contact: &str, thread: &str) -> Result<Option<i64>> {
+        self.with(|c| {
+            let at: Option<Option<String>> = c
+                .query_row("SELECT owed_at FROM threads WHERE hub=? AND contact=? AND thread=?", [hub, contact, thread], |r| r.get(0))
+                .optional()?;
+            Ok(at.flatten().as_deref().and_then(history_ms))
+        })
+    }
+
     /// The names of the threads `hub` holds with anyone: (contact, thread).
     pub fn hub_threads(&self, hub: &str) -> Result<Vec<(String, String)>> {
         self.with(|c| {
@@ -1435,7 +1445,7 @@ impl Store {
     }
 }
 
-fn expand_thread_ids_tx(tx: &rusqlite::Transaction<'_>, contact: &str, thread: &str, target_hub: &str, target_id: &str) -> rusqlite::Result<()> {
+pub(super) fn expand_thread_ids_tx(tx: &rusqlite::Transaction<'_>, contact: &str, thread: &str, target_hub: &str, target_id: &str) -> rusqlite::Result<()> {
     let key = crate::chat::key(contact, Some(thread));
     let rows: Vec<(String, Option<String>)> = {
         let mut st = tx.prepare(

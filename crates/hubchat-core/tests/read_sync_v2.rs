@@ -126,7 +126,7 @@ async fn both_live_with(thread: Option<&str>, receipts: bool) {
     let ac = raw(&hub, &alex, "alex").await;
     raw(&hub, &bob, "bob").await;
     if let Some(t) = thread {
-        ac.create_thread(&alex, &bob.address(), t, &uid("op")).await.map_err(|_| "create").unwrap();
+        ac.create_thread(&alex, &bob.address(), t, &uid("op"), None).await.map_err(|_| "create").unwrap();
     }
     let key = chat::key(&alex.address(), thread);
     let (pc, phone) = (device(&bob, &uid("pc-")), device(&bob, &uid("phone-")));
@@ -191,7 +191,7 @@ async fn one_from_now_with(thread: Option<&str>, phone_reads: bool, receipts: bo
     let ac = raw(&hub, &alex, "alex").await;
     raw(&hub, &bob, "bob").await;
     if let Some(t) = thread {
-        ac.create_thread(&alex, &bob.address(), t, &uid("op")).await.map_err(|_| "create").unwrap();
+        ac.create_thread(&alex, &bob.address(), t, &uid("op"), None).await.map_err(|_| "create").unwrap();
     }
     let key = chat::key(&alex.address(), thread);
     let pc = device(&bob, &uid("pc-"));

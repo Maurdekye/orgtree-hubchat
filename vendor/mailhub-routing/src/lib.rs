@@ -7,6 +7,7 @@
 pub mod observations;
 pub mod sender;
 pub mod settlement;
+pub mod threads;
 pub mod wire;
 use std::collections::BTreeSet;
 

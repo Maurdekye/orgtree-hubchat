@@ -270,7 +270,7 @@ async fn a_device_that_kept_thread_mail_flat_sorts_it_into_its_threads_once() {
     let ac = raw(&hub, &alex, "alex").await;
     let bc = raw(&hub, &bob, "bob").await;
     // a thread with mail both ways, and mail in the main conversation
-    bc.create_thread(&bob, &alex_at, "release-notes", &uid("op")).await.map_err(|_| "create").unwrap();
+    bc.create_thread(&bob, &alex_at, "release-notes", &uid("op"), None).await.map_err(|_| "create").unwrap();
     send_plain(&bc, &bob, &alex_at, "main one").await;
     send_in(&bc, &bob, &alex_at, "release-notes", "thread one").await;
     send_in(&ac, &alex, &bob_at, "release-notes", "thread two").await;
@@ -325,14 +325,14 @@ async fn a_new_device_knows_every_thread_closed_ones_too_and_pages_each_by_itsel
     let (alex_at, bob_at) = (alex.address(), bob.address());
     let ac = raw(&hub, &alex, "alex").await;
     let bc = raw(&hub, &bob, "bob").await;
-    bc.create_thread(&bob, &alex_at, "open-one", &uid("op")).await.map_err(|_| "create").unwrap();
-    bc.create_thread(&bob, &alex_at, "closed-one", &uid("op")).await.map_err(|_| "create").unwrap();
+    bc.create_thread(&bob, &alex_at, "open-one", &uid("op"), None).await.map_err(|_| "create").unwrap();
+    bc.create_thread(&bob, &alex_at, "closed-one", &uid("op"), None).await.map_err(|_| "create").unwrap();
     for i in 0..60 {
         send_in(&bc, &bob, &alex_at, "open-one", &format!("open {i:02}")).await;
     }
     send_in(&bc, &bob, &alex_at, "closed-one", "said before it closed").await;
     send_plain(&bc, &bob, &alex_at, "main").await;
-    bc.set_thread_state(&bob, &alex_at, "closed-one", false, None, None).await.unwrap();
+    bc.set_thread_state(&bob, &alex_at, "closed-one", false, None, None, None).await.unwrap();
     let _ = ac;
 
     // a device new to the hub: it starts from now (lazy history), yet knows
@@ -381,8 +381,8 @@ async fn the_same_thread_on_two_hubs_is_one_row_and_a_close_goes_to_both() {
     until("both connected", 30, || connected(&a, &one) && connected(&a, &two)).await;
     until("the directory", 30, || a.send_route(&bob_at).is_ok_and(|r| r.hubs.len() == 2)).await;
 
-    b1.create_thread(&bob, &alex_at, "release-notes", &uid("op")).await.map_err(|_| "create").unwrap();
-    b2.create_thread(&bob, &alex_at, "release-notes", &uid("op")).await.map_err(|_| "create").unwrap();
+    b1.create_thread(&bob, &alex_at, "release-notes", &uid("op"), None).await.map_err(|_| "create").unwrap();
+    b2.create_thread(&bob, &alex_at, "release-notes", &uid("op"), None).await.map_err(|_| "create").unwrap();
     until("one row, two hubs", 30, || a.threads().unwrap().first().is_some_and(|t| t.hubs.len() == 2)).await;
     assert_eq!(a.threads().unwrap().len(), 1);
     assert_eq!(thread_open(&a, &bob_at, "release-notes"), Some(true));
@@ -391,20 +391,20 @@ async fn the_same_thread_on_two_hubs_is_one_row_and_a_close_goes_to_both() {
     // closes the merged row even while hub two still holds an older open copy
     // (user 2026-12-08 ruling #3)
     tokio::time::sleep(Duration::from_secs(1)).await;
-    b1.set_thread_state(&bob, &alex_at, "release-notes", false, None, None).await.unwrap();
+    b1.set_thread_state(&bob, &alex_at, "release-notes", false, None, None, None).await.unwrap();
     until("hub one's newer close wins", 30, || thread_open(&a, &bob_at, "release-notes") == Some(false)).await;
 
     // a newer reopen on hub two overrides hub one's older close: hub two is
     // still open (so a bare state="open" is a no-op leaving its old state_at),
     // so transition hub two closed -> open to stamp an observably newer state_at
-    b2.set_thread_state(&bob, &alex_at, "release-notes", false, None, None).await.unwrap();
+    b2.set_thread_state(&bob, &alex_at, "release-notes", false, None, None, None).await.unwrap();
     tokio::time::sleep(Duration::from_secs(1)).await;
-    b2.set_thread_state(&bob, &alex_at, "release-notes", true, None, None).await.unwrap();
+    b2.set_thread_state(&bob, &alex_at, "release-notes", true, None, None, None).await.unwrap();
     until("hub two's newer reopen wins", 30, || thread_open(&a, &bob_at, "release-notes") == Some(true)).await;
 
     // reopen hub one too so both hubs hold the thread open before testing that
     // a local close goes out to both hubs
-    b1.set_thread_state(&bob, &alex_at, "release-notes", true, None, None).await.unwrap();
+    b1.set_thread_state(&bob, &alex_at, "release-notes", true, None, None, None).await.unwrap();
     until("both hubs open in store", 30, || {
         let hubs = a.store().thread_hubs(&bob_at, "release-notes").unwrap();
         hubs.len() == 2 && hubs.iter().all(|h| h.open)

@@ -223,8 +223,13 @@ impl HubClient {
 
     /// Make an open, empty thread with `with`. `op` makes a repeat of the
     /// same request safe (the hub answers with the thread it already made).
-    pub async fn create_thread(&self, me: &Identity, with: &str, thread: &str, op: &str) -> std::result::Result<HubThread, Refused> {
-        self.thread_post(me, "/api/threads", &serde_json::json!({ "with": with, "thread": thread, "op": op })).await
+    pub async fn create_thread(&self, me: &Identity, with: &str, thread: &str, op: &str, age_ms: Option<i64>) -> std::result::Result<HubThread, Refused> {
+        let mut body = serde_json::json!({ "with": with, "thread": thread, "op": op });
+        // a copy of a thread another hub has: how old its newest state is
+        if let Some(age) = age_ms {
+            body["age_ms"] = age.into();
+        }
+        self.thread_post(me, "/api/threads", &body).await
     }
 
     /// Close or reopen a thread, for both sides. Asking for the state it
@@ -233,10 +238,14 @@ impl HubClient {
     /// revision and otherwise answers with the thread as it is now, which
     /// comes back here unchanged (the caller sees that its state is not the
     /// one it asked for).
-    pub async fn set_thread_state(&self, me: &Identity, with: &str, thread: &str, open: bool, if_rev: Option<i64>, thread_ref: Option<&str>) -> Result<HubThread> {
+    pub async fn set_thread_state(&self, me: &Identity, with: &str, thread: &str, open: bool, if_rev: Option<i64>, thread_ref: Option<&str>, age_ms: Option<i64>) -> Result<HubThread> {
         let mut body = serde_json::json!({ "with": with, "thread": thread, "state": if open { "open" } else { "closed" } });
         if let Some(rev) = if_rev {
             body["if_rev"] = rev.into();
+        }
+        // how long ago the person decided: hubs with multi-hub delivery order by that, not by `if_rev`
+        if let Some(age) = age_ms {
+            body["age_ms"] = age.into();
         }
         // the id of the thread the choice was made about: a thread made later under the same name starts at
         // the same revision, and is another thread (the hub refuses it as unknown, 422)

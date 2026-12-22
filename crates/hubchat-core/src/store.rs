@@ -508,6 +508,16 @@ END;
        id    TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
        hub   TEXT NOT NULL,
        known INTEGER NOT NULL);",
+    // 48: hubs that still need a thread made here (store_thread_copies.rs).
+    "CREATE TABLE thread_copies(
+       contact   TEXT NOT NULL,
+       thread    TEXT NOT NULL,
+       hub       TEXT NOT NULL REFERENCES hubs(url) ON DELETE CASCADE,
+       thread_of TEXT NOT NULL,
+       op        TEXT NOT NULL,
+       tries     INTEGER NOT NULL DEFAULT 0,
+       next_at   INTEGER NOT NULL DEFAULT 0,
+       PRIMARY KEY(contact,thread,hub));",
 ];
 
 #[path = "store_legs.rs"]
@@ -516,6 +526,8 @@ pub(crate) use store_legs::{LegTaken, SendLeg};
 
 #[path = "store_routes.rs"]
 mod store_routes;
+#[path = "store_thread_copies.rs"]
+mod store_thread_copies;
 #[path = "store_route_files.rs"]
 mod store_route_files;
 #[path = "store_route_info.rs"]
@@ -2753,7 +2765,7 @@ fn show_local_outgoing(tx: &rusqlite::Connection, peer: &str, at: &str) -> rusql
     Ok(())
 }
 
-fn history_ms(at: &str) -> Option<i64> {
+pub(crate) fn history_ms(at: &str) -> Option<i64> {
     humantime::parse_rfc3339_weak(at).ok()
         .and_then(|t| t.duration_since(std::time::SystemTime::UNIX_EPOCH).ok())
         .and_then(|d| i64::try_from(d.as_millis()).ok())

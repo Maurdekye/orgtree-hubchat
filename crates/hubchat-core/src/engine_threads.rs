@@ -40,6 +40,7 @@ use crate::hub_v2::SyncedMessage;
 use crate::pictures::{from_png, next_revision, PictureRecord};
 use crate::store::{threads_cursor_key, threads_refile_key, Thread};
 use crate::{chat, Error, HubClient, Result};
+use orgtree_mailhub_routing::threads::{need, Kept, Need, Place};
 
 /// Threads per page of a hub's thread list.
 const LIST_PAGE: u32 = 200;
@@ -129,8 +130,8 @@ impl Engine {
         }
         let connected = self.connected_hubs();
         let route = self.route(contact, &connected)?;
-        let (url, client) = if let Some(pin) = route.pinned.as_deref() {
-            // A pinned contact's threads route strictly through the pinned hub: never silently fall back.
+        let (url, client) = if let Some(pin) = route.pinned.as_deref().filter(|p| route.next.as_ref().is_none_or(|n| n.0 == *p)) {
+            // On the priority hub, unless another one stands in for it (`priority_route`).
             let Some((u, c, _)) = connected.iter().find(|(u, _, _)| u == pin).cloned() else {
                 let disabled = !self.store.hub_enabled(pin).unwrap_or(true);
                 return Err(Error::Invalid(
@@ -166,13 +167,18 @@ impl Engine {
             chosen
         };
         let op = uuid::Uuid::new_v4().simple().to_string();
-        let (made, existed) = match client.create_thread(&self.me, contact, name, &op).await {
+        let (made, existed) = match client.create_thread(&self.me, contact, name, &op, None).await {
             Ok(t) => (t, false),
             Err(Refused::Exists(t)) => (*t, true),
             Err(Refused::RateLimited { detail, .. }) => return Err(Error::Hub { status: 429, detail }),
             Err(Refused::Other(e)) => return Err(e),
         };
         self.store.put_thread(&url, &made)?;
+        if !existed {
+            // our other hubs get it from their own syncs
+            self.store.owe_thread_copies(contact, name, &url)?;
+            self.status_wake.notify_waiters();
+        }
         self.host.event(Event::Threads);
         let thread = self.thread_of(contact, name)?.ok_or_else(|| Error::Invalid("the hub answered with another thread".into()))?;
         Ok(Created { thread, existed })
@@ -235,7 +241,7 @@ impl Engine {
         if !features.iter().any(|f| f == FEATURE_PICTURES) {
             return;
         }
-        if self.store.send_hub(contact).ok().flatten().as_deref() != Some(url) {
+        if self.kept_off(contact, url) {
             return;
         }
         let owner = self.me.address();
@@ -338,7 +344,7 @@ impl Engine {
                 continue;
             }
             self.host.event(Event::Chat { peer: key.clone() });
-            let hub_thread = match client.create_thread(&self.me, &m.contact, &m.thread, &m.op).await {
+            let hub_thread = match client.create_thread(&self.me, &m.contact, &m.thread, &m.op, None).await {
                 Ok(t) => t,
                 Err(Refused::Exists(existing)) => {
                     let want_open = !self.store.thread_has_pending_close(&m.contact, &m.thread)?;
@@ -348,7 +354,7 @@ impl Engine {
                             continue;
                         }
                         match client
-                            .set_thread_state(&self.me, &m.contact, &m.thread, true, Some(existing.rev), Some(&existing.id))
+                            .set_thread_state(&self.me, &m.contact, &m.thread, true, Some(existing.rev), Some(&existing.id), None)
                             .await
                         {
                             Ok(reopened) => reopened,
@@ -426,6 +432,82 @@ impl Engine {
         Ok(())
     }
 
+    /// Make the copies of our new threads that `url` still owes (docs/multi-hub.md, "Threads"; its sync
+    /// calls this before each request). The shared `need` decides; a hub's clear no ends it.
+    pub(super) async fn tell_thread_copies(&self, client: &HubClient, url: &str, features: &[String], roster_ready: bool) -> Result<()> {
+        for copy in self.store.due_thread_copies(url, super::unix_ms() as i64)? {
+            let holders = self.store.thread_holders(&copy.contact, &copy.thread)?;
+            let owner = self.store.route_owner(url, &copy.contact)?;
+            let owners: Vec<Option<String>> = holders
+                .iter()
+                .map(|h| Ok(match &h.owner {
+                    Some(o) => Some(o.clone()),
+                    None => self.store.route_owner(&h.hub, &copy.contact)?,
+                }))
+                .collect::<Result<_>>()?;
+            // another address of a hub that has it already
+            let id = self.store.trusted_hub_id(url)?;
+            let twin = id.is_some() && holders.iter().any(|h| h.hub != url && self.store.trusted_hub_id(&h.hub).ok().flatten() == id);
+            // Some(false) once it is clear; a key or read grant may still be on its way
+            let able = if !features.iter().any(|f| f == FEATURE) || !features.iter().any(|f| f == "message_copies_v1") {
+                Some(false)
+            } else {
+                (roster_ready && self.takes_copies(url) && id.is_some()).then_some(true)
+            };
+            let mut places: Vec<Place<'_>> = holders
+                .iter()
+                .zip(&owners)
+                .map(|(h, o)| Place { hub: &h.hub, able: Some(true), owner: o.as_deref(), copy: Some(Kept { open: h.open, state_at_ms: h.state_at_ms }) })
+                .collect();
+            if !holders.iter().any(|h| h.hub == url) {
+                places.push(Place { hub: url, able, owner: owner.as_deref(), copy: None });
+            }
+            match need(url, &places) {
+                _ if twin => {
+                    self.store.forget_thread_copy(&copy, url)?;
+                    continue;
+                }
+                Need::Nothing => {
+                    self.store.forget_thread_copy(&copy, url)?;
+                    continue;
+                }
+                Need::Wait => {
+                    self.store.thread_copy_tried(&copy, url, super::unix_ms() as i64, 0)?;
+                    continue;
+                }
+                Need::Make => {}
+            }
+            let now = super::unix_ms() as i64;
+            let age = holders.iter().filter_map(|h| h.state_at_ms).max().map(|at| (now - at).max(0));
+            self.store.thread_copy_tried(&copy, url, now, 0)?;
+            let made = match client.create_thread(&self.me, &copy.contact, &copy.thread, &copy.op, age).await {
+                Ok(t) => t,
+                // it is there, whoever made it
+                Err(Refused::Exists(t)) => *t,
+                Err(Refused::RateLimited { retry_after_secs, .. }) => {
+                    self.store.thread_copy_tried(&copy, url, super::unix_ms() as i64, retry_after_secs.max(1) as i64 * 1000)?;
+                    break;
+                }
+                Err(Refused::Other(e)) => match e.status() {
+                    Some(401) | None => return Err(e),
+                    Some(400..=499) => {
+                        crate::diag::failure(&format!("no copy of a thread on {}", crate::diag::tag("hub", url)), &e);
+                        self.store.forget_thread_copy(&copy, url)?;
+                        continue;
+                    }
+                    Some(_) => continue,
+                },
+            };
+            if self.store.thread_copied(&copy, url, &made)? {
+                self.host.event(Event::Threads);
+                self.host.event(Event::Chat { peer: chat::key(&copy.contact, Some(&copy.thread)) });
+                self.queue_changed.notify_one();
+                self.mirror_thread_picture_to_hub(client, url, features, &copy.contact, &copy.thread, &made).await;
+            }
+        }
+        Ok(())
+    }
+
     /// Tell the hub the closes and reopens it is owed (its sync calls this
     /// before each request). Taken: its word is kept and nothing is owed.
     /// Refused (a 4xx: a block, a lockdown, a thread it no longer has): owed
@@ -447,10 +529,10 @@ impl Engine {
                     continue;
                 }
                 // Re-check current contact pin at drain time:
-                // - Reopen (`open == true`) is strictly pinned (never reopen on an off-pin hub).
+                // - Reopen (`open == true`): the priority hub, and every holding hub with multi-hub delivery.
                 // - Explicit Close (`open == false`) converges across all connected holding hubs
                 //   (user 2026-12-08 ruling #3).
-                if o.2 && self.store.send_hub(&o.0)?.as_deref().is_some_and(|p| p != url) {
+                if o.2 && self.kept_off(&o.0, url) {
                     waits.insert((o.0, o.1));
                     continue;
                 }
@@ -472,7 +554,7 @@ impl Engine {
     /// the hub failed, or that were not this pass's to ask.
     async fn tell_owed(&self, client: &HubClient, url: &str, able: bool, owed: Vec<(String, String, bool, Option<i64>, String)>, waits: &mut std::collections::HashSet<(String, String)>) -> Result<()> {
         for (contact, thread, open, rev, id) in owed {
-            if open && self.store.send_hub(&contact)?.as_deref().is_some_and(|p| p != url) {
+            if open && self.kept_off(&contact, url) {
                 waits.insert((contact, thread));
                 continue;
             }
@@ -488,7 +570,12 @@ impl Engine {
             if !self.store.claim_thread_telling(url, &contact, &thread, &id, open, rev)? {
                 continue;
             }
-            match client.set_thread_state(&self.me, &contact, &thread, open, rev, Some(&id)).await {
+            let age = if self.takes_copies(url) {
+                self.store.thread_owed_at(url, &contact, &thread)?.map(|at| (super::unix_ms() as i64 - at).max(0))
+            } else {
+                None
+            };
+            match client.set_thread_state(&self.me, &contact, &thread, open, rev, Some(&id), age).await {
                 Ok(t) => {
                     // the thread changed on the hub since the choice was made here: the hub's state
                     // stands, and the reader is told that theirs was not applied
@@ -497,7 +584,7 @@ impl Engine {
                     }
                 }
                 Err(e) => match e.status() {
-                    Some(400..=499) => {
+                    Some(400..=428 | 430..=499) => {
                         self.store.thread_state_told(url, &contact, &thread, &id, open, None)?;
                     }
                     Some(_) => {

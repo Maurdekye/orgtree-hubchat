@@ -371,3 +371,54 @@ async fn a_priority_hub_goes_first_and_others_help_or_stand_in() {
         p.engine.shutdown();
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a Mail hub built with the multihub feature"]
+async fn a_new_thread_is_on_every_shared_hub_and_a_hub_that_was_down_catches_up() {
+    let pg = Pg::start("thr");
+    let a = RealHub::start_with(&pg, "thra", ON).await;
+    let mut b = RealHub::start_with(&pg, "thrb", ON).await;
+    let me = device(Identity::generate("writer").unwrap(), "writer-pc");
+    let them = Identity::generate("friend").unwrap();
+    let (desk, phone) = (device(them.clone(), "friend-desk"), device(them, "friend-phone"));
+    me.engine.add_hub(&a.addr).unwrap();
+    me.engine.add_hub(&b.addr).unwrap();
+    desk.engine.add_hub(&a.addr).unwrap();
+    phone.engine.add_hub(&b.addr).unwrap();
+    until("everyone", || connected(&me) == 2 && connected(&desk) == 1 && connected(&phone) == 1).await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let them = desk.slug.clone();
+    // what each hub last said of the thread here
+    let on = |p: &Person, with: &str, name: &str| -> Vec<bool> { p.engine.store().thread_hubs(with, name).unwrap().iter().map(|h| h.open).collect() };
+
+    let made = me.engine.create_thread(&them, "plan").await.unwrap();
+    assert!(!made.existed);
+    until("the copy", || on(&me, &them, "plan") == [true, true]).await;
+    until("both devices see it", || on(&desk, &me.slug, "plan") == [true] && on(&phone, &me.slug, "plan") == [true]).await;
+    assert_eq!(me.engine.threads().unwrap().len(), 1, "one thread");
+
+    let key = hubchat_core::chat::key(&them, Some("plan"));
+    let mine = hubchat_core::chat::key(&me.slug, Some("plan"));
+    me.engine.send(text(&key, "in-plan", "for both of you")).await.unwrap();
+    for p in [&desk, &phone] {
+        until("the thread's message", || p.engine.store().message("in-plan").unwrap().is_some_and(|m| m.peer == mine)).await;
+        until("its alert", || p.host.alerts("in-plan") == 1).await;
+    }
+
+    // closed, and another thread made, while one hub is down
+    b.stop();
+    me.engine.set_thread_open(&them, "plan", false).unwrap();
+    until("closed on the other", || on(&desk, &me.slug, "plan") == [false]).await;
+    until("one hub away", || connected(&me) == 1).await;
+    me.engine.create_thread(&them, "later").await.unwrap();
+    assert_eq!(on(&me, &them, "later"), [true]);
+    b.restart().await;
+    until("closed there too", || on(&phone, &me.slug, "plan") == [false]).await;
+    until("made there too", || on(&phone, &me.slug, "later") == [true] && on(&me, &them, "later") == [true, true]).await;
+    assert_eq!(on(&me, &them, "plan"), [false, false]);
+    me.engine.set_thread_open(&them, "plan", true).unwrap();
+    until("open again on both", || on(&desk, &me.slug, "plan") == [true] && on(&phone, &me.slug, "plan") == [true]).await;
+    for p in [&me, &desk, &phone] {
+        p.engine.shutdown();
+    }
+}

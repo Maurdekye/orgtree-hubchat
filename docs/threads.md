@@ -102,7 +102,8 @@ When a thread is held on more than one hub:
 - **Convergence** merges `open` across hubs by the latest clock-offset-normalized `state_at` (open wins exact ties).
   If a newer reopen arrives on another hub while Hubchat still holds an older unconfirmed close (`owed`) for an offline
   hub, `put` clears that stale close debt so reconnecting the offline hub does not re-close the thread.
-- **Reopen** routes strictly via the contact's current hub pin (never reopening on an off-pin hub). If the contact is
+- **Reopen** goes to the contact's priority hub, and to every other hub with multi-hub delivery that has the thread
+  (`docs/multi-hub.md`, "Threads"); an older hub that isn't the priority hub is never asked. If the contact is
   pinned to a hub that does not yet hold the closed thread, explicitly reopening lazily queues a move onto the pinned
   hub (creating it there, or adopting an existing copy and reopening it if closed and no local close is pending).
 
