@@ -14,8 +14,15 @@ export const earlier = (a: Message, b: Message) => a.created_at < b.created_at |
  *  deleted ones out. */
 export function mergeWindow(prev: Message[], fresh: Message[], limit: number = WINDOW): Message[] {
   if (fresh.length < limit) return fresh;
-  const first = fresh[0];
-  return [...prev.filter((m) => earlier(m, first)), ...fresh];
+  return joinRead(prev, fresh[0], fresh);
+}
+
+/** `fresh`, read from `from` on, after the older rows shown. A message's time can move earlier while a chat syncs, so
+ *  a row shown before may also be in the read: it is there once (2026-12-23: the same message twice, and React left
+ *  the second one on the page for good). */
+export function joinRead(prev: Message[], from: Message, fresh: Message[]): Message[] {
+  const read = new Set(fresh.map((m) => m.id));
+  return [...prev.filter((m) => earlier(m, from) && !read.has(m.id)), ...fresh];
 }
 
 /** A re-read's rows, with every row whose message didn't change kept as the

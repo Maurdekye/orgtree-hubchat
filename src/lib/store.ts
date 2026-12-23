@@ -19,7 +19,7 @@ import {
 import { errText } from "./native";
 import { shownThread, threadOf } from "./chatkey";
 import { toast } from "./toast";
-import { earlier, focusGained, mergeWindow, readPlan, reuseSame, sameRows, WINDOW } from "./chatwindow";
+import { focusGained, joinRead, mergeWindow, readPlan, reuseSame, sameRows, WINDOW } from "./chatwindow";
 import { Outgoing, withLocal } from "./outgoing";
 
 export interface Snap {
@@ -315,7 +315,8 @@ export function useMessages(peer: string | null, page = PAGE) {
     const oldest = d.peer === peer && d.msgs.length ? d.msgs[0] : null;
     const win = d.peer === peer && readPlan({ windowed: windowed.current, forceFull: forceFull.current }, d.msgs.length) === "window";
     windowed.current = forceFull.current = false;
-    (win ? api.chat(peer, { limit: WINDOW }) : oldest ? api.chat(peer, { from: oldest, limit: 5000 }) : api.chat(peer, { limit: page })).then((msgs) => {
+    // at the chat's start the read has no lower end: a message that syncs late can belong before the first one shown
+    (win ? api.chat(peer, { limit: WINDOW }) : oldest ? api.chat(peer, { from: d.more ? oldest : undefined, limit: 5000 }) : api.chat(peer, { limit: page })).then((msgs) => {
       if (!live) return;
       setData((prev) => {
         if (prev.peer === peer) msgs = reuseSame(prev.msgs, msgs);
@@ -326,7 +327,7 @@ export function useMessages(peer: string | null, page = PAGE) {
         // fewer than a page: the hubs may still hold older ones (lazy history)
         if (!oldest || prev.peer !== peer) return { peer, msgs, loaded: true, more: true, unreachable: [], error: "" };
         // an older page that arrived meanwhile stays
-        return same([...prev.msgs.filter((m) => earlier(m, oldest)), ...msgs]);
+        return same(joinRead(prev.msgs, oldest, msgs));
       });
     }, (e) => {
       console.warn("hc_chat", e);
