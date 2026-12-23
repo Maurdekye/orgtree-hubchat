@@ -122,12 +122,16 @@ in sync) and picks the hubs. `engine_legs.rs` does the rest.
   message was unsent, and only a checked hub counts. The message goes with all its
   copies, and later copies are dropped, without a time limit
   (`route_removed.sender`, `taken_back`), unless somebody has read it. A different
-  sender's message under the same ID changes nothing. "Delete for me" names no
+  sender's message under the same ID changes nothing, nor does one under the ID of a
+  message of our own (`foreign`). "Delete for me" names no
   sender: for a message somebody sent us it stays that hub's copy only. For our own a
   hub says only that it is gone, so it goes here, unless it was read.
 - **We don't delete our copy on the other hubs**: another of our devices may have read
   it there, and a delete would take it away. Known limit: a device that is only on such
-  a hub shows the message until the sender's app has asked that hub.
+  a hub shows the message until the sender's app has asked that hub. Another: if the
+  sender's app closes in the seconds after the first hub confirmed and before the rest
+  is saved, nobody asks the other hubs. The message then goes for the sender, but their
+  copies stay.
 
 ## Files
 

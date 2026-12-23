@@ -308,7 +308,7 @@ impl Engine {
             match step {
                 Step::Local(m) => {
                     let draft = self.build_unsent_draft(&m).await;
-                    let lids = self.store.unsent(id, "", &[], &[])?;
+                    let lids = self.store.unsent(id, "", &[], &[])?.unwrap_or_default();
                     self.cancel_transfers(&lids);
                     self.host.file_work_changed();
                     self.clean_staging().await;
@@ -402,11 +402,9 @@ impl Engine {
                 .or_else(|| self.store.message(id).ok().flatten().and_then(|cur| cur.read_at))
                 .or_else(|| m.read_at.clone())
                 .filter(|s| !s.is_empty());
-            if !by.is_empty() {
-                // the news from the hub that took it back must not remove it here
-                self.store.set_state(id, "read", None)?;
-                self.host.event(Event::Chat { peer: m.peer });
-            }
+            // news from a hub that took it back must not remove it here, though its answer may have been lost
+            self.store.set_state(id, "read", None)?;
+            self.host.event(Event::Chat { peer: m.peer });
             let silent = already_read_refusal_is_silent(read_at.as_deref(), r.hub_now_ms, system_now_ms());
             return Err(Error::CancelAlreadyRead { detail: r.detail, read_at, hub_now_ms: r.hub_now_ms, silent });
         }
@@ -416,7 +414,10 @@ impl Engine {
         }
 
         let draft = self.build_unsent_draft(&m).await;
-        let lids = self.store.unsent(id, &self.me.address(), &by, &later)?;
+        let Some(lids) = self.store.unsent(id, &self.me.address(), &by, &later)? else {
+            let read_at = self.store.message(id)?.and_then(|m| m.read_at);
+            return Err(Error::CancelAlreadyRead { detail: "Already read, so it can't be unsent".into(), read_at, hub_now_ms: None, silent: false });
+        };
         self.cancel_transfers(&lids);
         self.host.file_work_changed();
         self.clean_staging().await;

@@ -647,3 +647,56 @@ fn routes_our_message_unsent_on_another_device_goes_unless_it_was_read() {
     s.remove_synced_copy(A, "m1").unwrap();
     assert!(s.message("m1").unwrap().is_some());
 }
+
+/// The recipient knows our message's ID and unsends a message of their own under it on another hub.
+#[test]
+fn routes_the_recipients_unsend_under_our_messages_id_changes_nothing() {
+    // on a device that heard of it from the hub
+    let s = Store::open_in_memory().unwrap();
+    setup_pinned(&s);
+    let echo = serde_json::from_value(copy(A)).unwrap();
+    s.upsert_synced_authorized_for_test(A, THEM, &echo, 0, false).unwrap();
+    s.take_back_synced_copy(B, "m1", Some(ME)).unwrap();
+    assert_eq!(s.message_hubs("m1").unwrap(), [A]);
+    s.upsert_synced_authorized_for_test(A, THEM, &echo, 0, false).unwrap();
+    assert!(s.message("m1").unwrap().is_some());
+    // on the device that sent it
+    let s = Store::open_in_memory().unwrap();
+    setup_pinned(&s);
+    let m = NewOutgoing { id: "m1".into(), peer: ME.into(), body: "x".into(), kind: None, reply_to: None, attachments: vec![] };
+    s.queue_outgoing(&m, "2026-12-20T00:00:00.000Z").unwrap();
+    s.mark_sent("m1", A, "2026-12-20T00:00:08.000Z").unwrap();
+    assert!(!s.routed("m1").unwrap());
+    s.take_back_synced_copy(B, "m1", Some(ME)).unwrap();
+    assert!(s.message("m1").unwrap().is_some());
+    // POSITIVE CONTROL: our own unsend names nobody
+    s.remove_synced_copy(B, "m1").unwrap();
+    assert!(s.message("m1").unwrap().is_none());
+}
+
+#[test]
+fn routes_a_waiting_copy_of_an_unsent_message_ends_and_a_read_one_still_comes() {
+    for long in [true, false] {
+        let s = Store::open_in_memory().unwrap();
+        setup_pinned(&s);
+        let mut m = copy(B);
+        if long {
+            m["body_bytes"] = json!(m["body"].as_str().unwrap().len());
+        } else {
+            m["attachments"][0]["sha256"] = Value::Null;
+        }
+        assert!(!admit(&s, B, m));
+        let p = s.due_copies(B, 0, long).unwrap().pop().unwrap();
+        s.take_back_synced_copy(A, "m1", Some(THEM)).unwrap();
+        if long {
+            assert!(!s.body_candidate(B, ME, &p).unwrap(), "its text isn't fetched");
+        } else {
+            assert!(!s.retry_copy(B, ME, &p).unwrap().accepted);
+        }
+        assert!(s.due_copies(B, u64::MAX >> 1, long).unwrap().is_empty(), "long: {long}");
+        let mut read = copy(B);
+        read["read_at"] = json!("2026-12-20T00:01:00.000Z");
+        admit(&s, B, read);
+        assert!(s.message("m1").unwrap().is_some(), "long: {long}");
+    }
+}

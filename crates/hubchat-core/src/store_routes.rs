@@ -449,8 +449,7 @@ pub(super) fn admit(
             return Ok(Admission::Skip);
         }
     }
-    let read = old.as_ref().is_some_and(|o| o.5.is_some()) || if e.from == me { m.read_at.is_some() } else { m.read_by_reader() };
-    if !exists && store_unsend::taken_back(c, me, &e.from, &e.id, read)? {
+    if store_unsend::taken_back(c, hub, me, m)? {
         return Ok(Admission::Skip);
     }
     // Authorization gate: zero production `!requires_pin` bypass.
@@ -825,6 +824,9 @@ impl Store {
             )
             .optional()?;
         let uuid = local_uuid(&sp, hub)?;
+        // A hub names the sender only of what somebody else sent us. Under the ID of our own
+        // message, or of another person's, that is a different message.
+        let foreign = msg_row.as_ref().is_some_and(|m| from.is_some_and(|f| m.outgoing || crate::chat::contact(&m.peer) != f));
 
         match auth {
             RouteReadAuth::Unauthorized => {
@@ -832,7 +834,7 @@ impl Store {
                     return Ok(RemoveCopyOutcome::UnauthorizedRefused);
                 }
                 if let Some(removed_row) = msg_row {
-                    if store_unsend::read_elsewhere(&sp, hub, id)? {
+                    if foreign || store_unsend::read_elsewhere(&sp, hub, id)? {
                         sp.commit()?;
                         return Ok(RemoveCopyOutcome::SiblingSurvived { peer: Some(removed_row.peer) });
                     }
@@ -855,7 +857,7 @@ impl Store {
                 if uuid.as_deref() != Some(auth_uuid) || !trust::enrolled(&sp, hub, auth_uuid)? {
                     return Ok(RemoveCopyOutcome::UnauthorizedRefused);
                 }
-                if !routed && msg_row.is_some() {
+                if !routed && msg_row.is_some() && !foreign {
                     let ours = msg_row.as_ref().is_some_and(|m| m.outgoing);
                     if ours && store_unsend::read_elsewhere(&sp, hub, id)? {
                         sp.commit()?;
@@ -882,6 +884,10 @@ impl Store {
                      ON CONFLICT(id,uuid,hub) DO UPDATE SET sender=coalesce(sender,excluded.sender)",
                     params![id, auth_uuid, from],
                 )?;
+                if foreign {
+                    sp.commit()?;
+                    return Ok(RemoveCopyOutcome::SiblingSurvived { peer: msg_row.map(|m| m.peer) });
+                }
                 if routed {
                     // unsent, and nobody has read it: every hub's copy goes
                     let unsent: bool = sp.query_row(

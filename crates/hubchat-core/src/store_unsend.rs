@@ -3,15 +3,23 @@ use super::*;
 
 /// Was this message taken back before this copy came? `route_removed.sender` says whose message a hub
 /// said was unsent; for our own a hub says only that it is gone there. Not once somebody has read it.
-pub(super) fn taken_back(c: &rusqlite::Connection, me: &str, from: &str, id: &str, read: bool) -> rusqlite::Result<bool> {
-    if read {
+/// A copy still waiting to be checked or fetched goes; its ID isn't retired, since it may yet be read.
+pub(super) fn taken_back(c: &rusqlite::Connection, hub: &str, me: &str, m: &SyncedMessage) -> rusqlite::Result<bool> {
+    let e = &m.env;
+    if if e.from == me { m.read_at.is_some() } else { m.read_by_reader() } {
         return Ok(false);
     }
-    c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM route_removed WHERE id=?1 AND (sender=?2 OR (sender IS NULL AND ?2=?3)))",
-        [id, from, me],
+    let gone = c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM route_removed WHERE id=?1 AND (sender=?2 OR (sender IS NULL AND ?2=?3)))
+            AND NOT EXISTS(SELECT 1 FROM messages WHERE id=?1)
+            AND NOT EXISTS(SELECT 1 FROM routed_mail WHERE id=?1 AND read_kind IS NOT NULL)",
+        [&e.id, &e.from, me],
         |r| r.get(0),
-    )
+    )?;
+    if gone {
+        c.execute("DELETE FROM route_pending WHERE hub=? AND id=?", [hub, &e.id])?;
+    }
+    Ok(gone)
 }
 
 /// One of our own messages is gone on `hub`, and was read: it stays for the other hubs that have it.
@@ -31,10 +39,14 @@ pub(super) fn read_elsewhere(c: &rusqlite::Connection, hub: &str, id: &str) -> r
 impl Store {
     /// Our own message `id` was unsent: it goes here, and each of `ask` (hub, not before) is still to be
     /// asked (`pending_deletes`). `by`: the hubs that confirmed; none for one no hub had. Returns its
-    /// attachments' local ids, so that active transfers can be cancelled.
-    pub fn unsent(&self, id: &str, me: &str, by: &[String], ask: &[(String, u64)]) -> Result<Vec<String>> {
+    /// attachments' local ids, so that active transfers can be cancelled. None: a hub's news said meanwhile
+    /// that it was read, so it stays.
+    pub fn unsent(&self, id: &str, me: &str, by: &[String], ask: &[(String, u64)]) -> Result<Option<Vec<String>>> {
         self.with(|c| {
             let tx = c.transaction()?;
+            if tx.query_row("SELECT EXISTS(SELECT 1 FROM messages WHERE id=? AND (state='read' OR read_at IS NOT NULL))", [id], |r| r.get(0))? {
+                return Ok(None);
+            }
             let lids = attachment_ids(&tx, "a.message_id=?", id)?;
             for hub in by {
                 // a hub whose copies can't be checked has none
@@ -52,7 +64,7 @@ impl Store {
             }
             tx.execute("DELETE FROM messages WHERE id=?", [id])?;
             tx.commit()?;
-            Ok(lids)
+            Ok(Some(lids))
         })
     }
 

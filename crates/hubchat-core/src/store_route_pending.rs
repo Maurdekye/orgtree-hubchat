@@ -307,6 +307,9 @@ impl Store {
             retire(tx, hub, &p.message.env.id, Some(&p.token))?;
             return Ok(false);
         }
+        if store_unsend::taken_back(tx, hub, me, &p.message)? {
+            return Ok(false);
+        }
         store_routes::body_candidate(tx, hub, me, p, auth)
     }
 

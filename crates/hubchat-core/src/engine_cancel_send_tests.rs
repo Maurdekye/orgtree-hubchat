@@ -1111,3 +1111,44 @@ async fn news_of_the_unsend_waits_for_the_hub_still_being_asked() {
         assert_eq!(s.message("m").unwrap().is_some(), read);
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn somebody_elses_unsend_under_our_messages_id_leaves_it_on_an_ordinary_hub_too() {
+    let (hubs, _e, s) = on_two_hubs("m", [HubState::Connected, HubState::Connected]).await;
+    s.take_back_synced_copy(&hubs[1].url, "m", Some(PEER)).unwrap();
+    assert!(s.message("m").unwrap().is_some());
+}
+
+/// The first hub took it back but its answer was lost; its news still comes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn already_read_stays_when_the_other_hubs_answer_was_lost() {
+    let (hubs, e, s) = on_two_hubs("m", [HubState::Connected, HubState::Connected]).await;
+    answers(&hubs[0], "m", 503, "{}");
+    answers(&hubs[1], "m", 409, READ);
+    assert!(matches!(e.cancel_message("m").await, Err(Error::CancelAlreadyRead { .. })));
+    s.take_back_synced_copy(&hubs[0].url, "m", None).unwrap();
+    assert_eq!(s.message("m").unwrap().expect("it stays").state, "read");
+}
+
+/// The second hub's sync says that it was read while that hub is being asked, and then it doesn't answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_read_heard_while_the_hubs_are_asked_stops_the_unsend() {
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", silent.local_addr().unwrap());
+    let hub = FakeHub::start().await;
+    let (e, _, s) = make_engine(&hub.url);
+    s.add_hub(&url, "t0").unwrap();
+    seed_outgoing(&s, "m", Some(&hub.url), "delivered");
+    s.with_for_test(|c| c.execute("INSERT INTO message_hubs(id,hub) VALUES('m',?)", [&url])).unwrap();
+    for u in [&hub.url, &url] {
+        attach_hub(&e, u, "office", HubState::Connected, &["sync", CANCEL_SEND]);
+    }
+    let asking = tokio::spawn({
+        let e = e.clone();
+        async move { e.cancel_message("m").await }
+    });
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    s.set_state("m", "read", None).unwrap();
+    assert!(matches!(asking.await.unwrap(), Err(Error::CancelAlreadyRead { .. })));
+    assert!(s.message("m").unwrap().is_some());
+}
