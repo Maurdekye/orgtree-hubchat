@@ -81,8 +81,38 @@ fn ways<'a>(found: &'a [Found], quoted: &[String], recent: Option<&str>) -> Vec<
         .collect()
 }
 
-/// A hub this message could take, the thread's id there, and whether it is connected.
-type Could = (HubRoute, Option<String>, bool);
+/// One of our hubs as it was when a plan was begun. A plan asks once, for all of them: a hub that
+/// connects or is recognised meanwhile would otherwise be in none of its lists, and miss the message.
+#[derive(Clone)]
+struct HubNow {
+    route: HubRoute,
+    up: bool,
+    /// Switched off here.
+    off: bool,
+    /// It offers what copies need.
+    copies: bool,
+    /// What it says about devices can be used.
+    grant: bool,
+    /// What it offers isn't known: it wasn't connected since the start.
+    unsaid: bool,
+    /// Being connected to for the first time since the start.
+    first: bool,
+}
+
+/// A hub this message could take, and the thread's id there.
+type Could = (HubNow, Option<String>);
+
+#[cfg(test)]
+thread_local! {
+    /// What a test lets happen right after the hubs were read.
+    pub(super) static MEANWHILE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+#[cfg(test)]
+fn meanwhile() {
+    if let Some(f) = MEANWHILE.with(|m| m.borrow_mut().take()) {
+        f();
+    }
+}
 
 impl Engine {
     /// The common day hubs and devices name their answers by.
@@ -120,9 +150,10 @@ impl Engine {
 
     /// A hub with multi-hub delivery that is connected but not recognised again yet: a message sent now
     /// would go there as an ordinary one, and miss the devices on the other hubs.
-    fn unsettled(&self, url: &str) -> Result<bool> {
+    fn unsettled(&self, hub: &HubNow) -> Result<bool> {
+        let url = hub.route.0.as_str();
         let recent = self.unsettled.lock().unwrap().get(url).is_some_and(|at| self.route_now() < at + SETTLE_MS);
-        Ok(recent && !self.takes_copies(url) && self.store.trusted_hub_id(url)?.is_some())
+        Ok(recent && !(hub.grant && hub.copies) && self.store.trusted_hub_id(url)?.is_some())
     }
 
     /// Up to 1.10.0-alpha.5 the marks of a message sent as a signed copy were lost, and a hub tells them
@@ -186,40 +217,70 @@ impl Engine {
         Ok(())
     }
 
+    /// All our hubs, read at one moment.
+    fn hubs_now(&self) -> Vec<HubNow> {
+        let now = self
+            .hubs
+            .lock()
+            .unwrap()
+            .values()
+            .map(|h| HubNow {
+                route: (h.status.url.clone(), h.client.clone(), h.status.max_attachment_bytes),
+                up: h.status.state == HubState::Connected,
+                off: h.status.state == HubState::Disabled,
+                copies: COPIES.iter().all(|f| h.status.features.iter().any(|x| x == f)),
+                grant: h.read_grant.is_some(),
+                unsaid: h.status.features.is_empty(),
+                first: h.status.state == HubState::Connecting && h.status.features.is_empty() && h.status.error.is_none(),
+            })
+            .collect();
+        #[cfg(test)]
+        meanwhile();
+        now
+    }
+
     /// Just after a start: a hub that `contact` is on is being connected to for the first time.
-    fn starting(&self, contact: &str) -> Result<bool> {
+    fn starting(&self, hubs: &[HubNow], contact: &str) -> Result<bool> {
         if self.route_now() >= SETTLE_MS {
             return Ok(false);
         }
-        let hubs: Vec<String> = {
-            let hubs = self.hubs.lock().unwrap();
-            hubs.values().filter(|h| h.status.state == HubState::Connecting && h.status.features.is_empty() && h.status.error.is_none()).map(|h| h.status.url.clone()).collect()
-        };
-        for url in hubs {
-            if self.store.trusted_hub_id(&url)?.is_some() && self.store.route_owner(&url, contact)?.is_some() {
+        for h in hubs.iter().filter(|h| h.first) {
+            let url = h.route.0.as_str();
+            if self.store.trusted_hub_id(url)?.is_some() && self.store.route_owner(url, contact)?.is_some() {
                 return Ok(true);
             }
         }
         Ok(false)
     }
 
-    /// Hubs that are down but took copies when they were last there.
-    fn hubs_away(&self) -> Vec<HubRoute> {
+    /// Those that are down but took copies when they were last there.
+    fn away(&self, hubs: &[HubNow]) -> Vec<HubNow> {
         let kept = self.kept_hubs.lock().unwrap().clone();
         // not connected yet since the start: what it offers isn't known, but that it did is
         let before = |url: &str| self.store.trusted_hub_id(url).ok().flatten().is_some_and(|id| kept.contains(&id));
-        let hubs = self.hubs.lock().unwrap();
-        hubs.values()
-            .filter(|h| !matches!(h.status.state, HubState::Connected | HubState::Disabled))
-            .filter(|h| COPIES.iter().all(|f| h.status.features.iter().any(|x| x == f)) || (h.status.features.is_empty() && before(&h.status.url)))
-            .map(|h| (h.status.url.clone(), h.client.clone(), h.status.max_attachment_bytes))
-            .collect()
+        hubs.iter().filter(|h| !h.up && !h.off && (h.copies || (h.unsaid && before(&h.route.0)))).cloned().collect()
+    }
+
+    /// The id under which `hub` takes copies of a message. One that is connected takes them without a
+    /// read grant too: what it says about devices can't be used then, but who was there is remembered.
+    fn copies_as(&self, hub: &HubNow) -> Result<Option<String>> {
+        if hub.up && !hub.copies {
+            return Ok(None);
+        }
+        self.store.trusted_hub_id(&hub.route.0)
     }
 
     /// Our hubs that take copies of a message, those that are down too.
-    pub(super) fn copy_hubs(&self) -> Vec<String> {
-        let up = self.connected_hubs().into_iter().map(|(u, _, _)| u).filter(|u| self.takes_copies(u));
-        up.chain(self.hubs_away().into_iter().map(|(u, _, _)| u)).collect()
+    pub(super) fn copy_hubs(&self) -> Result<Vec<String>> {
+        let hubs = self.hubs_now();
+        let mut urls = Vec::new();
+        for h in hubs.iter().filter(|h| h.up) {
+            if self.copies_as(h)?.is_some() {
+                urls.push(h.route.0.clone());
+            }
+        }
+        urls.extend(self.away(&hubs).into_iter().map(|h| h.route.0));
+        Ok(urls)
     }
 
     /// `url` takes copies of a message, and what it says about devices is known.
@@ -227,15 +288,6 @@ impl Engine {
         self.hubs.lock().unwrap().get(url).is_some_and(|h| {
             h.read_grant.is_some() && COPIES.iter().all(|f| h.status.features.iter().any(|x| x == f))
         })
-    }
-
-    /// `url` is connected and takes copies, but there is no read grant yet: what it says about devices
-    /// can't be used now. Who was there is remembered, so it takes its copy all the same.
-    fn unchecked(&self, url: &str) -> Result<bool> {
-        let without = self.hubs.lock().unwrap().get(url).is_some_and(|h| {
-            h.read_grant.is_none() && COPIES.iter().all(|f| h.status.features.iter().any(|x| x == f))
-        });
-        Ok(without && self.store.trusted_hub_id(url)?.is_some())
     }
 
     /// A session with `url` ended to start again at once: until it is recognised, messages wait
@@ -255,9 +307,10 @@ impl Engine {
         let me = self.me.address();
         let mut from: Option<String> = None;
         let mut found = Vec::new();
-        for (route, thread_ref, up) in list {
+        for (hub, thread_ref) in list {
+            let id = self.copies_as(&hub)?;
+            let HubNow { route, up, .. } = hub;
             let url = route.0.as_str();
-            let id = if !up || self.takes_copies(url) || self.unchecked(url)? { self.store.trusted_hub_id(url)? } else { None };
             let mine = self.store.route_owner(url, &me)?;
             let to_owner = match (&id, mine) {
                 (Some(_), Some(mine)) if *from.get_or_insert_with(|| mine.clone()) == mine => self.store.route_owner(url, contact)?,
@@ -296,20 +349,21 @@ impl Engine {
         let (contact, thread) = crate::chat::split(&m.peer);
         let reach: Vec<String> = self.reaching(&m.peer)?.into_iter().map(|(u, _)| u).collect();
         let mut list: Vec<Could> = Vec::new();
-        let hubs = self.connected_hubs().into_iter().map(|r| (r, true)).chain(self.hubs_away().into_iter().map(|r| (r, false)));
-        for (route, up) in hubs {
-            let mine = tried.contains(&route.0);
-            if !mine && up && !reach.contains(&route.0) {
+        let hubs = self.hubs_now();
+        for hub in hubs.iter().filter(|h| h.up).cloned().chain(self.away(&hubs)) {
+            let url = &hub.route.0;
+            let mine = tried.contains(url);
+            if !mine && hub.up && !reach.contains(url) {
                 continue;
             }
             let thread_ref = match thread {
-                Some(_) if !mine => match self.store.thread_send_ref(&m.id, &m.peer, &route.0)? {
+                Some(_) if !mine => match self.store.thread_send_ref(&m.id, &m.peer, url)? {
                     SendRef::As(on) => Some(on),
                     _ => continue,
                 },
                 _ => None,
             };
-            list.push((route, thread_ref, up));
+            list.push((hub, thread_ref));
         }
         let (found, from) = self.found(contact, list)?;
         let Some(from) = from.filter(|f| Some(f.as_str()) == copy["from_owner"].as_str()) else { return Ok(false) };
@@ -353,7 +407,9 @@ impl Engine {
         let mut list: Vec<HubRoute> = connected.iter().filter(|(u, _, _)| reaching.iter().any(|(r, _)| r == u)).cloned().collect();
         list.sort_by_key(|(u, _, _)| (u != priority, Some(u) != first.as_ref(), u.clone()));
         let usable = list.iter().find(|(u, _, _)| u == priority).cloned();
-        let (found, from) = self.found(crate::chat::contact(peer), list.into_iter().map(|r| (r, None, true)).collect())?;
+        let hubs = self.hubs_now();
+        let list = list.into_iter().filter_map(|r| Some((HubNow { up: true, ..hubs.iter().find(|h| h.route.0 == r.0)?.clone() }, None))).collect();
+        let (found, from) = self.found(crate::chat::contact(peer), list)?;
         let Some(from) = from else { return Ok((usable, false)) };
         let reaches = |f: &&Found| matches!(self.choose(std::slice::from_ref(*f), 0, &from, &[], None, None), Choice::One { .. });
         let known = found.iter().any(|f| reaches(&f));
@@ -404,41 +460,41 @@ impl Engine {
         let bytes: u64 = files.iter().map(|f| f.bytes).sum();
         let Some(sent_at) = m.sent_at.as_deref() else { return Ok(Plan::Usual) };
         let (contact, thread) = crate::chat::split(&m.peer);
-        let connected = self.connected_hubs();
+        let hubs = self.hubs_now();
         let reach: Vec<String> = self.reaching(&m.peer)?.into_iter().map(|(u, _)| u).collect();
         let owing = match thread {
             Some(t) => self.store.thread_owing(contact, t)?,
             None => Vec::new(),
         };
-        if self.starting(contact)? {
+        if self.starting(&hubs, contact)? {
             return Ok(Plan::Wait);
         }
         // the usual hub first, so it wins a tie
-        let (mut list, others): (Vec<HubRoute>, Vec<HubRoute>) = connected.into_iter().partition(|(u, _, _)| *u == usual.0);
-        list.extend(others.into_iter().filter(|(u, _, _)| reach.contains(u) || owing.contains(u)));
-        for (url, _, _) in &list {
-            if self.unsettled(url)? {
+        let (mut list, others): (Vec<HubNow>, Vec<HubNow>) = hubs.iter().filter(|h| h.up).cloned().partition(|h| h.route.0 == usual.0);
+        list.extend(others.into_iter().filter(|h| reach.contains(&h.route.0) || owing.contains(&h.route.0)));
+        for hub in &list {
+            if self.unsettled(hub)? {
                 return Ok(Plan::Wait);
             }
         }
-        let mut list: Vec<(HubRoute, bool)> = list.into_iter().map(|r| (r, true)).collect();
-        list.extend(self.hubs_away().into_iter().map(|r| (r, false)));
+        list.extend(self.away(&hubs));
         let mut ways = Vec::new();
-        for (route, up) in list {
+        for hub in list {
+            let url = &hub.route.0;
             let thread_ref = match thread {
                 None => None,
-                Some(_) => match self.store.thread_send_ref(&m.id, &m.peer, &route.0)? {
+                Some(_) => match self.store.thread_send_ref(&m.id, &m.peer, url)? {
                     SendRef::As(on) => Some(on),
-                    _ if route.0 == usual.0 => return Ok(Plan::Usual),
+                    _ if *url == usual.0 => return Ok(Plan::Usual),
                     // it gets the thread later, and then a copy for the devices only it reaches
-                    _ if owing.contains(&route.0) && (!up || self.takes_copies(&route.0) || self.unchecked(&route.0)?) => {
-                        ways.push((route, None, false));
+                    _ if owing.contains(url) && self.copies_as(&hub)?.is_some() => {
+                        ways.push((HubNow { up: false, ..hub }, None));
                         continue;
                     }
                     _ => continue,
                 },
             };
-            ways.push((route, thread_ref, up));
+            ways.push((hub, thread_ref));
         }
         let (found, from) = self.found(contact, ways)?;
         let Some(from) = from else { return Ok(Plan::Usual) };

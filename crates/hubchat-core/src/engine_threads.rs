@@ -448,7 +448,7 @@ impl Engine {
             None => self.store.route_owner(&first.hub, contact)?,
         };
         let mut without = Vec::new();
-        for url in self.copy_hubs() {
+        for url in self.copy_hubs()? {
             // the same person there; a hub that is down gets it when it is back
             if !holders.iter().any(|h| h.hub == url) && owner.is_some() && self.store.route_owner(&url, contact)? == owner {
                 without.push(url);

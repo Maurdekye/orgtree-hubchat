@@ -87,8 +87,13 @@ in sync) and picks the hubs. `engine_legs.rs` does the rest.
   update) always gets one, so an old app on two hubs may show a message twice. Closed and
   Invisible look the same in that list: never show it.
 - **A hub without a grant** that is connected and whose key is known counts as one that
-  is down: its devices are owed a copy (`unchecked`). Left out, it lost messages for
-  devices that are only there. Between two sessions a message waits (`hub_restarts`).
+  is down: its devices are owed a copy (`copies_as`), and a thread spreads to it. Left
+  out, it lost messages for devices that are only there. Between two sessions a message
+  waits (`hub_restarts`).
+- **One read.** A plan reads the state of all hubs once, under one lock (`hubs_now`), and
+  every step decides from that. Read twice, a hub that connected or got its grant in
+  between was in no list, and the message went without it. Never ask `connected_hubs` or
+  `takes_copies` again inside a plan.
 - **A hub that has just come back** is connected before it is recognised. A message
   waits for that, 30 seconds at most (`Plan::Wait`): sent at once it would go as an
   ordinary one, through that hub alone.

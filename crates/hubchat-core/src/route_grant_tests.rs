@@ -183,3 +183,139 @@ async fn a_grant_that_never_outlasts_an_answer_doesnt_stop_the_mail() {
     let alerts = events.0.lock().unwrap().iter().filter(|ev| matches!(ev, Event::Incoming { .. })).count();
     assert_eq!(alerts, 2);
 }
+
+/// Two hubs with the contact's devices: A is connected, B in `state`. No grant yet on either.
+struct Two {
+    e: Arc<Engine>,
+    s: Arc<Store>,
+    features: Vec<&'static str>,
+}
+const A: &str = "http://127.0.0.1:1";
+const B: &str = "http://127.0.0.1:2";
+
+impl Two {
+    /// `known`: B was connected before; else this is its first connection since the start.
+    fn new(state: HubState, known: bool) -> Two {
+        let features = [&all_r1_features()[..], &[engine_enrollment::DEVICE_ROUTES_V1, "message_copies_v1", "push_ids_v1"]].concat();
+        let (e, _, s) = make_route_engine(A);
+        let me = e.me().address();
+        for (url, id, seed) in [(A, A_ID, 46), (B, B_ID, 47)] {
+            attach_secure_hub(&e, url, id, None, &features);
+            seed_roster(&s, url, &me);
+            assert!(s.pin_route_key(url, id, "1", &pubkey_for_seed(seed)).unwrap());
+            s.keep_people(id, &[("a".repeat(64), false), ("b".repeat(64), false)], crate::engine::unix_ms()).unwrap();
+        }
+        e.restore_people().unwrap();
+        let two = Two { e, s, features };
+        two.set(state, known);
+        two
+    }
+    fn set(&self, state: HubState, known: bool) {
+        let mut hubs = self.e.hubs.lock().unwrap();
+        let status = &mut hubs.get_mut(B).unwrap().status;
+        status.state = state;
+        status.features = if known { self.features.iter().map(|f| f.to_string()).collect() } else { vec![] };
+    }
+    /// Let this happen right after the hubs were read.
+    fn meanwhile(&self, f: impl FnOnce(&Two) + 'static) {
+        let two = Two { e: self.e.clone(), s: self.s.clone(), features: self.features.clone() };
+        engine_legs::MEANWHILE.with(|m| *m.borrow_mut() = Some(Box::new(move || f(&two))));
+    }
+    fn write(&self, peer: &str) -> Message {
+        self.s.queue_outgoing(&NewOutgoing { id: "m".into(), peer: peer.into(), body: "hello".into(), kind: None, reply_to: None, attachments: vec![] }, &now()).unwrap();
+        // as the send worker does before it plans
+        self.s.set_state("m", "sending", None).unwrap();
+        self.s.message("m").unwrap().unwrap()
+    }
+    /// Plan it, again if it waits, and say which hubs have a copy to take.
+    fn plan(&self, m: &Message) -> Vec<String> {
+        let usual = self.e.connected_hubs().into_iter().find(|h| h.0 == A).unwrap();
+        if matches!(self.e.plan_send(m, &usual).unwrap(), engine_legs::Plan::Wait) {
+            self.e.plan_send(m, &usual).unwrap();
+        }
+        let mut hubs = self.s.leg_hubs("m").unwrap();
+        hubs.sort();
+        hubs
+    }
+    fn thread_on_a(&self) -> String {
+        let t = json!({"id": "7", "with": THEM, "thread": "plan", "state": "open", "rev": 1, "picture_owner": "b".repeat(64)});
+        self.s.put_thread(A, &serde_json::from_value(t).unwrap()).unwrap();
+        crate::chat::key(THEM, Some("plan"))
+    }
+}
+
+/// Nothing happens in between: whatever B is doing, it gets its copy.
+#[tokio::test]
+async fn both_hubs_get_a_copy_when_nothing_happens_in_between() {
+    for (state, known) in [(HubState::Connected, true), (HubState::Connecting, true), (HubState::Disconnected, false)] {
+        let two = Two::new(state.clone(), known);
+        let m = two.write(THEM);
+        assert_eq!(two.plan(&m), [A, B], "{state:?}");
+    }
+}
+
+/// A hub connects while a message is being planned. It gets its copy: it is never left out.
+#[tokio::test]
+async fn a_hub_that_connects_again_while_a_message_is_planned_gets_its_copy() {
+    let two = Two::new(HubState::Connecting, true);
+    let m = two.write(THEM);
+    two.meanwhile(|t| t.set(HubState::Connected, true));
+    assert_eq!(two.plan(&m), [A, B]);
+}
+
+/// The same with its first connection since the start: the message waits for it.
+#[tokio::test]
+async fn a_hub_that_connects_first_while_a_message_is_planned_gets_its_copy() {
+    let two = Two::new(HubState::Connecting, false);
+    let m = two.write(THEM);
+    two.meanwhile(|t| t.set(HubState::Connected, true));
+    assert_eq!(two.plan(&m), [A, B]);
+}
+
+/// The read grant of a connected hub comes while a message is being planned.
+#[tokio::test]
+async fn a_hub_whose_grant_comes_while_a_message_is_planned_gets_its_copy() {
+    let two = Two::new(HubState::Connected, true);
+    let m = two.write(THEM);
+    two.meanwhile(|t| {
+        let mut hubs = t.e.hubs.lock().unwrap();
+        for (url, id) in [(A, A_ID), (B, B_ID)] {
+            let h = hubs.get_mut(url).unwrap();
+            h.read_grant = Some(engine_enrollment::ReadGrant {
+                grant_seq: 1,
+                url: url.into(),
+                hub_id: id.into(),
+                account: String::new(),
+                device: String::new(),
+                binding: (0, 0),
+                stop: h.stop.clone(),
+                secure: true,
+                member_token_id: None,
+                features: engine_enrollment::ReadGrantFeatures { unread_membership: true, private_read: true, delete: true },
+            });
+        }
+    });
+    assert_eq!(two.plan(&m), [A, B]);
+}
+
+/// Somebody writes in a thread that a connected hub doesn't have yet, before there is a grant for that
+/// hub: it owes the thread, and the message.
+#[tokio::test]
+async fn a_thread_spreads_to_a_hub_without_a_grant() {
+    let two = Two::new(HubState::Connected, true);
+    let key = two.thread_on_a();
+    two.e.spread_thread(&key).unwrap();
+    assert_eq!(two.s.thread_owing(THEM, "plan").unwrap(), [B]);
+    let m = two.write(&key);
+    assert_eq!(two.plan(&m), [A, B]);
+}
+
+/// The same with a hub that connects just then.
+#[tokio::test]
+async fn a_thread_spreads_to_a_hub_that_connects_just_then() {
+    let two = Two::new(HubState::Connecting, true);
+    let key = two.thread_on_a();
+    two.meanwhile(|t| t.set(HubState::Connected, true));
+    two.e.spread_thread(&key).unwrap();
+    assert_eq!(two.s.thread_owing(THEM, "plan").unwrap(), [B]);
+}
