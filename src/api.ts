@@ -345,6 +345,8 @@ export interface MessageDelivery {
   waiting?: string[];
   /** Some of the person's devices may never get it. */
   short?: boolean;
+  /** `short` because a file in it couldn't be read on this device any more. */
+  unreadable?: boolean;
 }
 
 export interface Message {

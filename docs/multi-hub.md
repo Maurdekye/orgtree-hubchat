@@ -125,6 +125,16 @@ disk (507) or a refused file ends that leg; no other hub takes its place. Only
 sending the message itself makes a leg "tried", so taking it back during an upload
 works at once.
 
+A file this device can't read is not a hub's refusal. The leg stays open and is
+tried again after 5, 10, 20 seconds and so on (`leg_unreadable`): 8 times, about 10
+minutes, or 4 times, about half a minute, when the file isn't there at all or no hub
+has the message yet. The count is `unreadable` in the leg's stored request, so it
+survives a restart; `send_leg` takes it out before sending. After the last time the
+leg ends and Message info says that a file couldn't be read (`MessageDelivery.unreadable`).
+If no hub has the message, the ordinary send then fails it with "can't read". A read
+that breaks off in the middle of an upload counts as one that didn't get through,
+except in Hubchat Web, which reads a piece before it sends it.
+
 **Receiving.** A message that came through several hubs has its file on each. `file_at` reads it
 from the hub it was first seen on, and from another connected one when that hub is
 down or says it is gone (404, 410). A download that has begun waits a minute for
@@ -158,5 +168,5 @@ the name are the same.
 - **Hubs without `message_copies_v1`** get no copies of a thread, and a
   reopen stays with the priority hub as before.
 
-Tests: `store_legs.rs`, `route_first_key_tests.rs`, and `tests/multihub_real_hub.rs` against two
+Tests: `store_legs.rs`, `route_first_key_tests.rs`, `route_unreadable_tests.rs`, and `tests/multihub_real_hub.rs` against two
 real hubs (`--ignored`; needs a hub built with the `multihub` feature).

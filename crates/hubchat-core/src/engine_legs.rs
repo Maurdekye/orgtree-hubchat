@@ -45,6 +45,8 @@ enum Uploaded {
     All(Vec<String>),
     Refused,
     Later,
+    /// A file can't be read on this device: again later, a few times. `gone`: it isn't there at all.
+    Unreadable { gone: bool },
     /// The person stopped it.
     Stopped,
 }
@@ -735,8 +737,15 @@ impl Engine {
             if self.file_work_paused() {
                 return Ok(Uploaded::Later);
             }
-            let Some(path) = a.staged_path.as_deref() else { return Ok(Uploaded::Refused) };
-            let Ok(file) = open_source_file(self.host.as_ref(), path).await else { return Ok(Uploaded::Refused) };
+            let Some(path) = a.staged_path.as_deref() else { return Ok(Uploaded::Unreadable { gone: true }) };
+            let file = match open_source_file(self.host.as_ref(), path).await {
+                Ok(file) => file,
+                Err(e) => {
+                    let gone = e.kind() == std::io::ErrorKind::NotFound;
+                    crate::diag::failure("a file to send can't be read", &Error::Io(e));
+                    return Ok(Uploaded::Unreadable { gone });
+                }
+            };
             let (host, lid, mid) = (self.host.clone(), a.local_id.clone(), m.id.clone());
             let show = show && first;
             let progress: crate::hub::Progress = Arc::new(move |done, total| {
@@ -757,6 +766,14 @@ impl Engine {
                     }
                 })
                 .await;
+            match &sent {
+                Err(e @ Error::Io(_)) if !stop.is_cancelled() && !self.file_work_paused() => {
+                    crate::diag::failure("a file to send can't be read", e);
+                    return Ok(Uploaded::Unreadable { gone: false });
+                }
+                _ => {}
+            }
+            self.store.leg_read(&m.id, hub)?;
             let e = match sent {
                 Ok(id) => {
                     self.store.set_leg_file(&m.id, hub, &a.local_id, &id, true)?;
@@ -822,6 +839,10 @@ impl Engine {
     async fn send_leg(&self, client: HubClient, m: &Message, mut leg: SendLeg, stops: &[CancelFlag], show: bool) -> Result<(String, Answer)> {
         let id = m.id.as_str();
         let threaded = crate::chat::thread(&m.peer).is_some();
+        // `leg_unreadable`'s count; it isn't sent
+        if let Some(request) = leg.request.as_object_mut() {
+            request.remove("unreadable");
+        }
         // which browsers this hub alerts, as things are now: the names it knows them by last only minutes
         if let Some(push) = self.late_push(id, &leg)? {
             leg.request["copy"]["push_selectors"] = push;
@@ -842,6 +863,10 @@ impl Engine {
             match self.leg_files(&client, m, &leg.hub, stops, show).await? {
                 Uploaded::All(ids) => leg.request["attachments"] = json!(ids),
                 Uploaded::Refused => return Ok((leg.hub, Answer::Refused)),
+                Uploaded::Unreadable { gone } => {
+                    let waits = self.store.leg_unreadable(id, &leg.hub, gone, unix_ms())?;
+                    return Ok((leg.hub, if waits { Answer::Later } else { Answer::Refused }));
+                }
                 Uploaded::Stopped => return Ok((leg.hub, Answer::Later)),
                 Uploaded::Later => {
                     self.store.leg_later(id, &leg.hub, unix_ms() + FILES_AGAIN_MS)?;

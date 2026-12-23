@@ -176,6 +176,8 @@ test("a hub that still gets a copy is named apart from the hubs that have the me
   assert.deepEqual([d.routes.map((r) => r.name), d.waiting], [["Alpha"], ["Beta"]]);
   const plain = resolveMessageDelivery(msg({ outgoing: true, state: "sent" }), []);
   assert.deepEqual([plain.waiting, plain.short, d.short], [[], false, false]);
+  const lost = resolveMessageDelivery(msg({ outgoing: true, state: "sent", delivery: { routes: [], complete: false, legacy: true, partial_unsend: false, short: true, unreadable: true } }), []);
+  assert.deepEqual([lost.short, lost.unreadable, plain.unreadable], [true, true, false], "a file that could not be read here is named as the reason");
 });
 
 test("core projection preserves its selected alias and refuses unverified HubStatus name override", () => {

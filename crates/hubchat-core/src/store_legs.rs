@@ -37,6 +37,11 @@ fn retry_after(tries: u32) -> u64 {
     (5_000u64 << tries.min(6)).min(300_000)
 }
 
+/// How often a file that can't be read here is tried: for about 10 minutes, one that isn't there at
+/// all, or a message no hub has yet, for half a minute.
+const READS: u32 = 8;
+const READS_SHORT: u32 = 4;
+
 /// This device sent `id` to `hub`, with exactly this content.
 pub(super) fn sent_as(c: &rusqlite::Connection, id: &str, hub: &str, digest: Option<&str>) -> rusqlite::Result<bool> {
     c.query_row(
@@ -201,6 +206,40 @@ impl Store {
     /// Its files aren't all there yet: again after a while. The hub was not asked to take the message.
     pub(crate) fn leg_later(&self, id: &str, hub: &str, at: u64) -> Result<()> {
         self.with(|c| c.execute("UPDATE send_legs SET retry_at=? WHERE id=? AND hub=? AND state='open'", params![at, id, hub]).map(|_| ()))
+    }
+
+    /// A file of `id` can't be read on this device: again after a while. False: that was the last time.
+    /// The count is in the leg's request, where `send_leg` takes it out, so it survives a restart.
+    pub(crate) fn leg_unreadable(&self, id: &str, hub: &str, gone: bool, now: u64) -> Result<bool> {
+        self.with(|c| {
+            let found: Option<(u32, bool)> = c
+                .query_row(
+                    "SELECT COALESCE(json_extract(request,'$.unreadable'),0),
+                            EXISTS(SELECT 1 FROM send_legs a WHERE a.id=l.id AND a.state='accepted')
+                       FROM send_legs l WHERE id=? AND hub=? AND state='open'",
+                    [id, hub],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let Some((before, held)) = found else { return Ok(false) };
+            c.execute(
+                "UPDATE send_legs SET request=json_set(request,'$.unreadable',?1),retry_at=?2 WHERE id=?3 AND hub=?4",
+                params![before + 1, now + retry_after(before), id, hub],
+            )?;
+            Ok(before + 1 < if held && !gone { READS } else { READS_SHORT })
+        })
+    }
+
+    /// It can be read again.
+    pub(crate) fn leg_read(&self, id: &str, hub: &str) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE send_legs SET request=json_remove(request,'$.unreadable')
+                  WHERE id=? AND hub=? AND json_extract(request,'$.unreadable') IS NOT NULL",
+                [id, hub],
+            )
+            .map(|_| ())
+        })
     }
 
     /// Messages some hub already has with a leg due on one of `up`, oldest first. The send queue

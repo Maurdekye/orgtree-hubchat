@@ -14,6 +14,7 @@ import {
   type ResolvedMessageDelivery,
   DELIVERY_WAITING_NOTE,
   SHORT_NOTE,
+  UNREADABLE_NOTE,
   WAITING_FOR_HUB,
 } from "../lib/messageInfo";
 import { forwardHead } from "../lib/forward";
@@ -212,7 +213,7 @@ function SentThrough({
             <span className="route-info-at">—</span>
           </div>
         ))}
-        {delivery.short ? <div className="route-info-incomplete" data-delivery-short="1">{SHORT_NOTE}</div> : null}
+        {delivery.short ? <div className="route-info-incomplete" data-delivery-short="1">{delivery.unreadable ? UNREADABLE_NOTE : SHORT_NOTE}</div> : null}
         {section.incompleteText ? (
           <div className="route-info-incomplete" data-delivery-incomplete="1">
             {section.incompleteText}
