@@ -425,7 +425,7 @@ async function run() {
       check("each run of another sender's posts starts with the sender's line; your own posts have none", lines.length >= 3 && own === 0, { lines: lines.length, own });
       check("a removed post reads 'Post removed' (K24)", removed.length === 1 && removed[0] === "Post removed", removed);
       check("'3 unread since you last looked' stands over the unread posts", since?.textContent === "3 unread since you last looked", since?.textContent);
-      check("the box says 'Message #shop-app. Everyone on office can read it.'", ta?.placeholder === "Message #shop-app. Everyone on office can read it.", ta?.placeholder);
+      check("the box says 'Message #shop-app'", ta?.placeholder === "Message #shop-app", ta?.placeholder);
       check("no divider and no up jump with nothing unread behind", divider() === 0 && !!upJump()?.classList.contains("hide"), { divider: divider(), up: upJump()?.className });
       return { lines: lines.length };
     },

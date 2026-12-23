@@ -85,7 +85,7 @@ interface Props {
   onChangeQuestion?: (q: DraftQuestion | null) => void;
   /** A feed's box (Feeds B3; `peer` is the feed's key): its own words, no typing heartbeats, no question options, and the
    *  post goes to the feed (`api.feedSend`). Absent in a chat, and then nothing here changes. */
-  feed?: { slug: string; hubName: string };
+  feed?: { slug: string; hubName: string; /** who wrote the post being answered */ replyTo: string };
 }
 
 /** For the conversation: files dropped on the chat join the attachments;
@@ -750,7 +750,7 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
   }, [restore, peer]);
 
   const one = replies.length === 1 ? replies[0] : null;
-  const who = one ? (one.outgoing ? "yourself" : displayName(c, contactOf(peer))) : "";
+  const who = one ? (one.outgoing ? "yourself" : feed ? feed.replyTo : displayName(c, contactOf(peer))) : "";
   const fold = foldAt(replies.length), folded = !allReplies && fold < replies.length;
   const mentionList = mentionOpen ? (
     <div
@@ -907,7 +907,7 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
       <div className="comp-box">
         {/* keep focus through mousedown (as Send does) so a soft keyboard cannot hide mid-press and shift the button */}
         <button className="icon-btn" disabled={sending} onMouseDown={(e) => e.preventDefault()} onClick={clip} title="Attach" aria-label="Attach" aria-haspopup="menu"><Icon name="attach" /></button>
-        <textarea disabled={sending} ref={ta} rows={1} value={text} spellCheck dir="auto" aria-label={feed ? feedPlaceholder(feed.slug, feed.hubName) : draftQuestion ? "Ask " + displayName(c, contactOf(peer)) + " a question" : "Message " + displayName(c, contactOf(peer))} placeholder={feed ? feedPlaceholder(feed.slug, feed.hubName) : draftQuestion ? "Ask " + displayName(c, contactOf(peer)) + " a question…" : "Message " + displayName(c, contactOf(peer))}
+        <textarea disabled={sending} ref={ta} rows={1} value={text} spellCheck dir="auto" aria-label={feed ? feedPlaceholder(feed.slug) : draftQuestion ? "Ask " + displayName(c, contactOf(peer)) + " a question" : "Message " + displayName(c, contactOf(peer))} placeholder={feed ? feedPlaceholder(feed.slug) : draftQuestion ? "Ask " + displayName(c, contactOf(peer)) + " a question…" : "Message " + displayName(c, contactOf(peer))}
           onChange={(e) => { setCaret(e.target.selectionStart ?? e.target.value.length); setDismissedAt(null); change(e.target.value); }}
           onSelect={syncCaret}
           onClick={syncCaret}

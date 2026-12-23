@@ -1,8 +1,9 @@
 // An open feed (Feeds B3; design 5.3, mockup sections 3 and 7): one board on one hub with many senders. A sibling of
 // Conversation.tsx that shares its parts (Timeline.tsx, MessageView, Composer, the follow-bottom module) rather than a
 // mode of it: a chat is bound to one contact all the way through, a feed has none. Where a feed deliberately differs
-// from a chat: runs are one sender's posts (the sender's line over each, K24); no typing row, presence, route chip,
-// question cards, selection, forwarding or Message info; the header names the feed's hub and carries Subscribe; and the
+// from a chat: runs are one sender's posts (the sender's line over each, K24); no typing row, presence, route chip or
+// question cards, and a reply answers one post. What can be done with a post is what can be done with a chat's message
+// (messageActions.tsx, user 2026-12-23), but no translation and no read receipts: a hub has neither for posts. The header names the feed's hub and carries Subscribe; and the
 // unread divider and the up jump exist only here (lib/feedview.ts).
 //
 // The timeline's scrollTop is the follow-bottom module's alone (lib/followbottom.ts, docs/follow-bottom.md): the first
@@ -11,24 +12,24 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, type FeedLoaded, type FeedPost, type Message } from "../api";
 import { Icon } from "../lib/icons";
-import { errText } from "../lib/native";
+import { copyText, errText } from "../lib/native";
 import { toast } from "../lib/toast";
 import { openMenu } from "../lib/ctxmenu";
-import { displayName, hubName, kindOf } from "../lib/peers";
-import { onFeedChange, onHubChange, useFeedRow, useFeedTimeline, useSnap } from "../lib/store";
+import { displayName, hubName, kindOf, preview } from "../lib/peers";
+import { isLocalId, onFeedChange, onHubChange, useFeedRow, useFeedTimeline, useSnap } from "../lib/store";
 import { useHeadFit } from "../lib/useHeadFit";
 import { gone, useLineParts } from "../lib/useLineParts";
 import { tellFeedViewing, useDocumentVisible } from "../lib/visibility";
 import { refetchFeed } from "../lib/refetch";
 import { useFollowBottom } from "../lib/usefollowbottom";
-import { nextReactionOp } from "../lib/reactions";
-import { recordRecentEmoji } from "../lib/emojiPicker";
+import { canReactOn } from "../lib/reactions";
 import { countsSince, FEED_REFETCH_LABEL, feedHeaderShape, feedOpenOnStale, feedReopenOnHub, feedRows, feedStatusLine, feedSubscribeWhy, feedTitle, dividerText, fillAction, sinceText, SKIPPED_TEXT, subscribedMenu, subscribedPick, topAction, upJump } from "../lib/feedview";
 import { postsById } from "../lib/feedpost";
 import { useFeedPicture } from "../lib/pictures";
 import { postsOnScreen } from "../lib/attops";
 import { Composer, type ComposerApi } from "./Composer";
-import { MessageView, type FeedBubble } from "./MessageView";
+import { MessageView, REMOVE_POST, canRemovePost, type FeedBubble } from "./MessageView";
+import { SelectAppbar, SelectBar, useMessageActions, useMessageSelection } from "./messageActions";
 import { DayRow, JumpButton, useTimelineFit } from "./Timeline";
 import { TRIM_AT, TRIM_KEEP } from "./Conversation";
 import { feedCopyMentionEntry, feedRemoveEntry } from "./ChatList";
@@ -143,6 +144,8 @@ export function FeedView({ feedKey: key, reading, onBack, onLeave, onOpenAddr, o
   const rows = useMemo(() => feedRows({ posts, unread_behind: unreadBehind }, inFront), [posts, unreadBehind, inFront]);
 
   // ------------------------------------------------------------ the timeline and the follow-bottom module
+  const selection = useMessageSelection(key);
+  const { sel, hl } = selection;
   const tlEl = useRef<HTMLDivElement | null>(null);
   const afterScroll = useRef<() => void>(() => {});
   const feed = useFollowBottom({ identity: key, rows: ".tl-inner > [id^='m-']", onScroll: () => afterScroll.current() });
@@ -219,7 +222,7 @@ export function FeedView({ feedKey: key, reading, onBack, onLeave, onOpenAddr, o
   // older page as in a chat; never both (lib/feedview.ts topAction)
   const prevTop = useRef(0);
   const trimNow = () => {
-    if (posts.length > TRIM_AT && !busy.current && !land.current && feed.canTrim()) void api.feedTrim(key, TRIM_KEEP).catch(() => {});
+    if (posts.length > TRIM_AT && !sel.length && !hl && !busy.current && !land.current && feed.canTrim()) void api.feedTrim(key, TRIM_KEEP).catch(() => {});
   };
   const trimRef = useRef(trimNow);
   trimRef.current = trimNow;
@@ -281,14 +284,22 @@ export function FeedView({ feedKey: key, reading, onBack, onLeave, onOpenAddr, o
   const comp = useRef<ComposerApi>(null);
   const [replyTo, setReplyTo] = useState<string | null>(null);
   useEffect(() => { setReplyTo(null); }, [key]);
-  const reply = useCallback((m: Message) => { setReplyTo(m.id); comp.current?.focus(); }, []);
-  const meRef = useRef(me);
-  meRef.current = me;
-  const react = useCallback((m: Message, emoji: string) => {
-    const op = nextReactionOp(m, emoji, meRef.current);
-    if (op === "add") recordRecentEmoji(emoji);
-    api.feedReact(key, m.id, emoji, op).catch((e) => toast(errText(e)));
-  }, [key]);
+  const reply = useCallback((m: Message) => { setReplyTo(m.id); selection.clear(); comp.current?.focus(); }, []);
+  // the posts that can be acted on: a removed one is only its line
+  const acting = useMemo(() => posts.filter((p) => !p.removed).map((p) => msgs.get(p.id)!), [posts, msgs]);
+  const acts = useMessageActions({
+    selection, id: key, platform, msgs: acting, me, timeline: tlEl, step: feed.step, focusBox: () => comp.current?.focus(),
+    onReply: reply, replySelected: (ids) => { setReplyTo(ids[0]); return true; }, multiReply: false,
+    sendReaction: (m, emoji, op) => { api.feedReact(key, m.id, emoji, op).catch((e) => toast(errText(e))); },
+    // a long post is here as its start (P1): copying takes all of it
+    copy: (m) => {
+      if (posts.find((x) => x.id === m.id)?.body_bytes) api.feedBody(key, m.id).then((t) => copyText(t, "Copied"), (e) => toast(errText(e)));
+      else void copyText(m.body, "Copied");
+    },
+    older: unreadBehind ? loadUnread : tl?.older ? loadOlder : null,
+    cancelReply: () => { if (!replyTo || comp.current?.busy()) return false; setReplyTo(null); return true; },
+  });
+  const { react } = acts;
   const removePost = useCallback((m: Message) => { api.feedRemovePost(key, m.id).catch((e) => toast(errText(e))); }, [key]);
   // a failed own post's Delete drops it through the core; a sentence it answers (a try went out unanswered, or its key was
   // used) is said as a toast, as a refusal is
@@ -355,13 +366,14 @@ export function FeedView({ feedKey: key, reading, onBack, onLeave, onOpenAddr, o
         const c = byAddr.get(p.from);
         out.push(
           <MessageView key={p.id} m={m} first={r.first} peerName={p.outgoing ? "You" : displayName(c, p.from)} peerKind={kindOf(c)} quoted={quotes.get(p.id)} hover={desktop}
-            reactCtx={reactCtx} feed={bubbleOf(p, m)} onReply={reply} onReact={canAct ? react : undefined} onDelete={discardPost} onJump={jump} onOpenAddr={onOpenAddr} onOpenFeed={onOpenFeed} onContactInfo={onContactInfo} />,
+            reactCtx={reactCtx} feed={bubbleOf(p, m)} selected={sel.includes(p.id)} highlighted={hl === p.id}
+            onReply={reply} onReact={canAct ? react : undefined} onMoreReact={acts.openPicker} onSelect={acts.toggle} onDelete={discardPost} onJump={jump} onOpenAddr={onOpenAddr} onOpenFeed={onOpenFeed} onContactInfo={onContactInfo} />,
         );
       }
     }
     return out;
   // bubbleOf keeps each post's feed prop in a ref, new when its message or a handler it holds changes: those are listed
-  }, [older, rows, msgs, byAddr, quotes, desktop, reactCtx, canAct, reply, react, discardPost, jump, onOpenAddr, onOpenFeed, onContactInfo,
+  }, [older, rows, msgs, byAddr, quotes, desktop, reactCtx, canAct, reply, react, sel, hl, acts.openPicker, acts.toggle, discardPost, jump, onOpenAddr, onOpenFeed, onContactInfo,
     loadUnread, showSkipped, quoteFrom, openPrivately, removePost, key]);
 
   // ------------------------------------------------------------ header, jump controls, box
@@ -394,12 +406,14 @@ export function FeedView({ feedKey: key, reading, onBack, onLeave, onOpenAddr, o
   const line = useRef<HTMLDivElement>(null);
   const parts = useLineParts(line, key + "/" + (hubLabel || ""));
   const subLabel = subscribed ? "Subscribed" : "Subscribe";
-  const subIconOnly = fit >= 2;
+  // a phone's app bar shows it as its other icon buttons, coloured while subscribed (user 2026-12-23 m85a7625e2ed0)
+  const phone = platform === "android";
+  const subIconOnly = phone || fit >= 2;
   const subAttrs = { disabled: !!subWhy, title: subWhy ?? (subIconOnly ? subLabel : undefined), "aria-label": subIconOnly ? subLabel : undefined };
-  const subText = <span className={"feed-sub-label head-lbl-t" + (subIconOnly ? " head-off" : "")}>{subLabel}</span>;
+  const subText = phone ? null : <span className={"feed-sub-label head-lbl-t" + (subIconOnly ? " head-off" : "")}>{subLabel}</span>;
   const subBtn = !f ? null : subscribed
-    ? <button className="btn feed-sub head-lbl on" onClick={subMenu} {...subAttrs} aria-haspopup="menu"><Icon name="check" />{subText}</button>
-    : <button className="btn primary feed-sub head-lbl" onClick={subscribe} {...subAttrs}><Icon name="bell" />{subText}</button>;
+    ? <button className={phone ? "icon-btn feed-sub on" : "btn feed-sub head-lbl on"} onClick={subMenu} {...subAttrs} aria-haspopup="menu"><Icon name="check" />{subText}</button>
+    : <button className={phone ? "icon-btn feed-sub" : "btn primary feed-sub head-lbl"} onClick={subscribe} {...subAttrs}><Icon name="bell" />{subText}</button>;
   const status = f ? feedStatusLine(f.state, f.references_only === true) : "";
   const avatar = <FeedAvatar name={f?.name ?? null} slug={f?.slug ?? ""} size={40} src={picSrc} />;
   const replies = replyTo && msgs.get(replyTo) ? [msgs.get(replyTo)!] : NO_MSGS;
@@ -408,19 +422,22 @@ export function FeedView({ feedKey: key, reading, onBack, onLeave, onOpenAddr, o
   // no feed, no box: a Composer for a feed key without its feed prop would be a chat's box and send to the key as a peer
   const box = !f ? null : <Composer ref={comp} peer={key} c={undefined} hubs={hubs} msgs={list} replies={replies} picked={NO_PICKS} cardState={settled} pos={pos}
     onRemoveReply={() => setReplyTo(null)} onUnpick={noop} onCancelReply={() => setReplyTo(null)} onSent={() => { setReplyTo(null); feed.follow(); }}
-    via={hubUrl || null} off={why} feed={{ slug: f.slug, hubName: hubLabel }} />;
+    via={hubUrl || null} off={why} feed={{ slug: f.slug, hubName: hubLabel, replyTo: replyTo ? nameOf(fromOf.current.get(replyTo) ?? "") : "" }} />;
   const timeline = (
     <div className="tl-wrap">
-      <div className="timeline scroll" ref={setTl} role="region" aria-label={"Posts in " + title}><div className="tl-inner" ref={feed.content}>{out}</div></div>
+      <div className="timeline scroll" ref={setTl} role="region" aria-label={"Posts in " + title} {...acts.timelineProps}><div className="tl-inner" ref={feed.content}>{out}</div></div>
       {upBtn}
       {downBtn}
     </div>
   );
 
+  const hlMsg = hl ? msgs.get(hl) : undefined;
+
   if (platform === "android") {
     return (
       <div className="screen conv feed-view" data-feed={key}>
-        <div className="appbar">
+        {sel.length ? <SelectAppbar a={acts} gate={(m) => (canAct ? canReactOn(m, { ...reactCtx, local: isLocalId(m.id) }) : { ok: false })}
+          last={(m) => (canRemovePost(m) ? { label: REMOVE_POST, icon: "delete", run: () => { removePost(m); acts.clear(); } } : null)} /> : <div className="appbar">
           <button className="icon-btn" onClick={onBack} aria-label="Back"><Icon name="back" /></button>
           <div className="who" onClick={onFeedInfo} role="button" tabIndex={0} title="Feed info" onKeyDown={pressKeys(onFeedInfo)}>
             {avatar}
@@ -431,14 +448,15 @@ export function FeedView({ feedKey: key, reading, onBack, onLeave, onOpenAddr, o
           </div>
           {subBtn}
           <button className="icon-btn" onClick={onMenu} aria-label="More"><Icon name="more_vert" /></button>
-        </div>
+        </div>}
         {timeline}
         {box}
+        {acts.pickerNode}
       </div>
     );
   }
   return (
-    <section className="conv feed-view" role="main" data-feed={key}>
+    <section className="conv feed-view" role="main" data-feed={key} onKeyDown={acts.keys}>
       <div className="conv-head" ref={head}>
         <span className={"conv-av" + (fit >= 1 ? " head-off" : "")} onClick={onFeedInfo} title="Feed info">{avatar}</span>
         <div className="who" onClick={onFeedInfo} title="Feed info">
@@ -455,7 +473,10 @@ export function FeedView({ feedKey: key, reading, onBack, onLeave, onOpenAddr, o
         {f ? null : <button className={"icon-btn" + (infoOn ? " on" : "")} onClick={onFeedInfo} title="Feed info (Ctrl+I)" aria-label="Feed info" aria-pressed={!!infoOn}><Icon name="info" /></button>}
       </div>
       {timeline}
+      <SelectBar a={acts} />
       {box}
+      {acts.pickerNode}
+      <div className="sr" role="status" aria-live="polite">{hlMsg ? (hlMsg.outgoing ? "You" : nameOf(fromOf.current.get(hlMsg.id) ?? "")) + ": " + preview(hlMsg, snap.feeds).slice(0, 200) : ""}</div>
     </section>
   );
 }

@@ -6,7 +6,6 @@ import { useHeadFit } from "../lib/useHeadFit";
 import { gone, gone1, useKindPart, useLineParts } from "../lib/useLineParts";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, type Message, type SetupState } from "../api";
-import { shownText } from "../lib/translation";
 import { Icon } from "../lib/icons";
 import { useFileDrop } from "../lib/drop";
 import { bytes, dayStart, MAX_FILES } from "../lib/format";
@@ -16,7 +15,6 @@ import { mentionWireToken } from "../lib/mentions";
 import { displayName, hubByUrl, hubName, hubStatusText, kindInfo, kindOf, limitFor, msgTime, notOnYourHubs, offlineNote, peerHubs, dmPresence, preview, threadLastSeen, viaHub } from "../lib/peers";
 import { scanSetup } from "../lib/setup";
 import { getSnap, isLocalId, refreshChats, useMessages, useSendRoute, useSnap, useTyping } from "../lib/store";
-import { FORWARD_MAX_MESSAGES } from "../lib/forward";
 import { replyIds } from "../lib/replies";
 import { cardOf, answerNotes, cardKnown, isOpen, isSettled, settlement, type CardState } from "../lib/questions";
 import { addReplies, loadDraftAnswers, noteThreadOf, pick, removeReply, sentDraftAnswers, setDraftQuestion, setReplies, unpick, useDraftAnswers } from "../lib/answers";
@@ -38,9 +36,8 @@ import { contactOf, isLeftover, shownThread, threadOf } from "../lib/chatkey";
 import { chatLink } from "../lib/chatlink";
 import { useLocalOrgtree } from "../lib/localOrgtree";
 import { threadMention } from "../lib/orgtreeRefs";
-import { QUICK_EMOJIS, canReactOn, nextReactionOp } from "../lib/reactions";
-import { recordRecentEmoji, type AnchorRect } from "../lib/emojiPicker";
-import { EmojiPicker } from "./EmojiPicker";
+import { canReactOn } from "../lib/reactions";
+import { SelectAppbar, SelectBar, useMessageActions, useMessageSelection } from "./messageActions";
 import { findThread, threadMoveOfferText, threadNames, threadPictureWhyNot, threadStatus, THREAD_CLOSED_NOTE, THREAD_GONE_NOTE, THREAD_LEFT_NOTE } from "../lib/threads";
 import { newThreadEntry, openThreadPictureModal, setThreadOpen, threadOpenEntry, threadPictureEntries } from "../lib/threadui";
 
@@ -122,12 +119,8 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onOpenFeed, onL
   // options picked on question cards, kept per chat across restarts
   const pending = useDraftAnswers(peer);
   useEffect(() => { void loadDraftAnswers(peer); }, [peer]);
-  // selected messages, in the order they were picked (Android long-press, desktop Ctrl+click)
-  const [sel, setSel] = useState<string[]>([]);
-  // desktop keyboard: the message Shift+Tab has highlighted (R replies to it)
-  const [hl, setHl] = useState<string | null>(null);
-  const hlRef = useRef(hl);
-  hlRef.current = hl;
+  const selection = useMessageSelection(peer);
+  const { sel, hl, clear: clearSel } = selection;
   const [extra, setExtra] = useState<Record<string, Message | null>>({});
   const tl = useRef<HTMLDivElement | null>(null);
   // The timeline follows its newest message through the follow-bottom module Hubchat shares with Orgtree
@@ -145,8 +138,6 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onOpenFeed, onL
     newMark.current = { peer, id: null };
     setNewMarkCleared((n) => n + 1);
   }), [peer]);
-
-  useEffect(() => { setSel([]); setHl(null); }, [peer]);
 
   // Scan setup code: where linking this address with the org stands (a
   // chat-level note, hubchat-opus 11:38Z), read again as messages come
@@ -348,11 +339,10 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onOpenFeed, onL
     if (document.getElementById("m-" + j.id)) { jumpTo.current = null; flashRef.current(j.id, false, j.opening); }
   }, [msgs]);
   const del = useCallback((m: Message) => {
-    api.deleteMessage(m.id).then(() => { reload(); void refreshChats(); setSel([]); }, (e) => toast(errText(e)));
+    api.deleteMessage(m.id).then(() => { reload(); void refreshChats(); clearSel(); }, (e) => toast(errText(e)));
   }, [reload]);
   const onUnsentRemoved = useCallback((id: string) => {
     setFound((f) => (f.msgs.some((x) => x.id === id) ? { ...f, msgs: f.msgs.filter((x) => x.id !== id) } : f));
-    setSel((s) => (s.includes(id) ? s.filter((x) => x !== id) : s));
   }, []);
   const cancelOne = useCallback((m: Message) => {
     void cancelSend(m, { of: threadInfo?.of, onRemoved: onUnsentRemoved }).then((ok) => { if (ok) reload(); });
@@ -406,104 +396,15 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onOpenFeed, onL
     if (all.some(m => m!.peer !== peer)) { toast("A multi-reply can only answer messages in this chat."); return false; }
     addReplies(peer, ids); return true;
   }, [peer]);
-  const reply = useCallback((m: Message) => { if (collectReplies([m.id])) { setSel([]); comp.current?.focus(); } },[collectReplies]);
-  const meRef = useRef<string | null>(null);
-  meRef.current = snap.state?.me?.address ?? null;
-  const [fullPicker, setFullPicker] = useState<{ msg: Message; rect: AnchorRect } | null>(null);
-  useEffect(() => { setFullPicker(null); }, [peer]);
-  const openFullPicker = useCallback((m: Message, rect: AnchorRect) => {
-    setFullPicker({ msg: m, rect });
-  }, []);
-  const closeFullPicker = useCallback(() => setFullPicker(null), []);
-  const react = useCallback((m: Message, emoji: string) => {
-    const op = nextReactionOp(m, emoji, meRef.current);
-    if (op === "add") recordRecentEmoji(emoji);
-    api.react(m.id, emoji, op).catch((e) => toast(errText(e)));
-  }, []);
-  const toggleSel = useCallback((m: Message) => setSel((s) => (s.includes(m.id) ? s.filter((x) => x !== m.id) : [...s, m.id])), []);
-  const replySel = () => { const ids = msgs.filter((m) => sel.includes(m.id)).map((m) => m.id); if (ids.length && collectReplies(ids)) { setSel([]); comp.current?.focus(); } };
-  const info = useCallback((m: Message) => { setSel([]); onInfo(m); }, [onInfo]);
-  // Forward: one message from its menu or hover button, or every selected one in timeline order. The rows get one
-  // callback for the life of the chat, whatever the layout passes on each of its renders: a callback that changed
-  // would re-render every row.
-  const forwardRef = useRef(onForward);
-  forwardRef.current = onForward;
-  const canForwardHere = !!onForward;
-  const forwardOne = useCallback((m: Message) => forwardRef.current?.([m.id], () => setSel([])), []);
-  const forwardSel = () => {
-    const ids = msgs.filter((m) => sel.includes(m.id) && !isLocalId(m.id)).map((m) => m.id);
-    if (!ids.length) { toast("These messages are not sent yet."); return; }
-    if (ids.length > FORWARD_MAX_MESSAGES) { toast("Forward at most " + FORWARD_MAX_MESSAGES + " messages at once."); return; }
-    onForward?.(ids, () => setSel([]));
-  };
-
-  // ------------------------------------- desktop: Shift+Tab walks the bubbles
-  // (user 2026-10-09 08:38Z). From the message box the first Shift+Tab
-  // highlights the newest message and the focus moves to the timeline, so R
-  // and the other keys never type into the box; Shift+Tab goes older, Tab
-  // newer, Tab past the newest and Esc go back to the box, R replies. Only
-  // bubbles count (msgs): no day lines, "new messages" line or system notes.
-  const growFrom = useRef<string | null>(null);
-  const feedStep = feed.step;
-  const show = useCallback((id: string) => {
-    setHl(id);
-    // into view if it is not, as the reader's own scrolling with the keys: a step up reads there, a step back down
-    // to the newest message follows again; a message already in view changes nothing
-    feedStep("m-" + id);
-  }, [feedStep]);
-  const leaveHl = () => { growFrom.current = null; setHl(null); };
-  const backToBox = () => { leaveHl(); comp.current?.focus(); };
-  // the right-click menu of the highlighted message, from the keyboard (Menu key, Shift+F10)
-  const menuOnHl = () => {
-    const bub = hlRef.current ? document.querySelector<HTMLElement>("#m-" + hlRef.current + " .bubble") : null;
-    const view = tl.current?.getBoundingClientRect();
-    if (!bub || !view) return;
-    const r = bub.getBoundingClientRect();
-    bub.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: Math.round(r.left + 24), clientY: Math.round(Math.min(Math.max(r.top, view.top) + 24, view.bottom - 8)) }));
-  };
-  const keys = (e: React.KeyboardEvent) => {
-    if (platform !== "desktop") return;
-    if (e.nativeEvent.isComposing || e.ctrlKey || e.altKey || e.metaKey) return;
-    const t = e.target as HTMLElement, cur = hlRef.current;
-    if (!cur && e.key === "Escape" && sel.length) { e.preventDefault(); e.stopPropagation(); setSel([]); return; }
-    // Escape anywhere in the conversation cancels a prepared reply, as its ×
-    // does (user 2026-10-13); the highlight and a selection go first, an open
-    // modal keeps the key, and with no reply Escape keeps its old meaning
-    if (!cur && e.key === "Escape" && replies.length && !comp.current?.busy() && !document.querySelector(".modal, .dialog")) {
-      e.preventDefault(); e.stopPropagation(); setReplies(peer, []); return;
-    }
-    if (!cur) {
-      // the default order would go to the attach button: never from here
-      if (e.key === "Tab" && e.shiftKey && t.matches(".composer textarea")) {
-        e.preventDefault();
-        const last = msgs[msgs.length - 1];
-        if (last) { show(last.id); tl.current?.focus({ preventScroll: true }); }
-      }
-      return;
-    }
-    if (!tl.current?.contains(t)) return;
-    const i = msgs.findIndex((m) => m.id === cur);
-    if (i < 0) { leaveHl(); return; }
-    if (e.key === "Tab") {
-      e.preventDefault(); growFrom.current = null;
-      if (e.shiftKey) {
-        if (i > 0) show(msgs[i - 1].id);
-        // at the oldest loaded one: fetch the next page now (scrolling to it
-        // may not move anything, so the scroll handler wouldn't), and step
-        // onto its newest message once it is in
-        else if (more) { growFrom.current = msgs[0].id; older(); }
-      } else if (i < msgs.length - 1) show(msgs[i + 1].id);
-      else backToBox();
-    } else if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
-      e.preventDefault(); menuOnHl();
-    } else if (e.key === "Escape") {
-      // only the highlight goes, not the info panel behind it
-      e.preventDefault(); e.stopPropagation(); backToBox();
-    } else if (e.key.toLowerCase() === "r" && e.key.length === 1) {
-      e.preventDefault();
-      reply(msgs[i]); backToBox();
-    }
-  };
+  const reply = useCallback((m: Message) => { if (collectReplies([m.id])) { clearSel(); comp.current?.focus(); } },[collectReplies]);
+  // selecting, swiping, reacting, forwarding and the keyboard's walk: shared with a feed (messageActions.tsx)
+  const acts = useMessageActions({
+    selection, id: peer, platform, msgs, me: snap.state?.me?.address ?? null, timeline: tl, step: feed.step, focusBox: () => comp.current?.focus(),
+    onReply: reply, replySelected: collectReplies, multiReply: true, onInfo, onForward, older: more ? older : null,
+    sendReaction: (m, emoji, op) => { api.react(m.id, emoji, op).catch((e) => toast(errText(e))); },
+    cancelReply: () => { if (!replies.length || comp.current?.busy()) return false; setReplies(peer, []); return true; },
+  });
+  const { react, info } = acts;
   // screen readers: what the highlight is on, and the newest incoming message
   // of the open chat (not for history, not in the background, one every 4 s)
   const [said, setSaid] = useState("");
@@ -524,14 +425,6 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onOpenFeed, onL
     const m = hl ? msgs.find((x) => x.id === hl) : null;
     if (m) setSaid((m.outgoing ? "You" : name) + ": " + preview(m, snap.feeds).slice(0, 200));
   }, [hl]);
-  useEffect(() => {
-    const from = growFrom.current;
-    if (!from || !hlRef.current || msgs[0]?.id === from) return;
-    growFrom.current = null;
-    const j = msgs.findIndex((m) => m.id === from);
-    if (j > 0) show(msgs[j - 1].id);
-  }, [msgs, show]);
-
   // the banner: none of this peer's hubs is connected
   const ph = peerHubs(c, hubs);
   const down = ph.length && !ph.some((h) => h.state === "connected") ? ph[0] : null;
@@ -603,13 +496,13 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onOpenFeed, onL
       const first = !prev || prev.outgoing !== m.outgoing || t - msgTime(prev) > GROUP_GAP || m.kind === "question";
       out.push(
         <MessageView key={m.id} m={m} first={first} peerName={name} peerKind={kind} ownThreads={ownThreads} reactCtx={reactCtx} quoted={quotedOf(m.reply_to)} quotes={quoteLists.get(m.id)} card={cards.get(m.id)} picks={pending.picks[m.id]} notes={notes.get(m.id)} hover={platform === "desktop"} selected={sel.includes(m.id)} highlighted={hl === m.id} canCancel={canCancelMessage(m, hubs)}
-          onReply={reply} onReact={react} onMoreReact={openFullPicker} onForward={canForwardHere ? forwardOne : undefined} onSelect={toggleSel} onPick={closed ? undefined : onPick} closed={closed} onInfo={info} onDelete={del} onCancel={cancelOne} onJump={jump} onOpenAddr={onOpenAddr} onOpenFeed={onOpenFeed} onContactInfo={onContactInfo} />,
+          onReply={reply} onReact={react} onMoreReact={acts.openPicker} onForward={acts.forwardOne} onSelect={acts.toggle} onPick={closed ? undefined : onPick} closed={closed} onInfo={info} onDelete={del} onCancel={cancelOne} onJump={jump} onOpenAddr={onOpenAddr} onOpenFeed={onOpenFeed} onContactInfo={onContactInfo} />,
       );
       prev = m;
       if (setup?.reply_id === m.id) out.push(setupNote(setup, platform, isWin));
     }
     return out;
-  }, [msgs, newId, name, kind, byId, extra, quoteLists, cards, pending.picks, notes, platform, sel, hl, hubs, reply, react, openFullPicker, canForwardHere, forwardOne, toggleSel, onPick, info, del, cancelOne, jump, onOpenAddr, onOpenFeed, onContactInfo, setup, isWin, closed, ownThreads, reactCtx]);
+  }, [msgs, newId, name, kind, byId, extra, quoteLists, cards, pending.picks, notes, platform, sel, hl, hubs, reply, react, acts.openPicker, acts.forwardOne, acts.toggle, onPick, info, del, cancelOne, jump, onOpenAddr, onOpenFeed, onContactInfo, setup, isWin, closed, ownThreads, reactCtx]);
   rows.push(...msgRows);
   if (setup && (!setup.outcome || !msgs.some((m) => m.id === setup.reply_id))) rows.push(setupNote(setup, platform, isWin));
   const p = dmPresence(c, hubs, threadInfo);
@@ -674,50 +567,6 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onOpenFeed, onL
     );
   } else if (waiting && (!viaHub(c, hubs) || (threadName && route && !route.next))) {
     rows.push(<div className="sysnote" key="wait"><Icon name="schedule" />Waiting for a connection. Queued messages go out on their own.</div>);
-  }
-
-  // ------------------------------------------- android: long-press / swipe
-  const gesture = useRef<{ id: string; row: HTMLElement; ic: HTMLElement | null; x: number; y: number; dx: number; swiping: boolean; lp: ReturnType<typeof setTimeout>; done: boolean } | null>(null);
-  const suppressClick = useRef(false);
-  const touch = platform === "android" ? {
-    onPointerDown: (e: React.PointerEvent) => {
-      const t = e.target as HTMLElement;
-      const msg = t.closest(".msg") as HTMLElement | null;
-      // a player's controls and card (inline video and audio) are no swipe or long-press either
-      if (!msg || t.closest("button, a, .att-file, .quote, .att-media, video, audio")) return;
-      const id = msg.dataset.id!;
-      // a long-press on a picture opens its menu instead (MessageView); a swipe from it still replies
-      const pic = !!t.closest(".att-img");
-      gesture.current = { id, row: msg.querySelector(".row") as HTMLElement, ic: msg.querySelector(".swipe-ic"), x: e.clientX, y: e.clientY, dx: 0, swiping: false, done: false,
-        lp: setTimeout(() => { const g = gesture.current; if (g && !g.swiping && !pic) { g.done = true; setSel((s) => (s.includes(id) ? s : [...s, id])); } }, 450) };
-    },
-    onPointerMove: (e: React.PointerEvent) => {
-      const g = gesture.current; if (!g) return;
-      const dx = e.clientX - g.x; const dy = e.clientY - g.y;
-      if (!g.swiping && Math.abs(dy) > 8) { clearTimeout(g.lp); gesture.current = null; return; }
-      if (!g.swiping && dx > 10) { g.swiping = true; clearTimeout(g.lp); }
-      if (g.swiping) { g.dx = Math.max(0, Math.min(84, dx)); g.row.style.transform = "translateX(" + g.dx + "px)"; if (g.ic) g.ic.style.opacity = String(Math.min(1, g.dx / 60)); }
-    },
-    onPointerUp: () => endGesture(),
-    onPointerCancel: () => endGesture(),
-    onClick: (e: React.MouseEvent) => {
-      // the click that ends a long-press (or a swipe) is not a tap
-      if (suppressClick.current) { suppressClick.current = false; return; }
-      if (!sel.length || (e.target as HTMLElement).closest("button, a, .att-media, video, audio")) return;
-      const msg = (e.target as HTMLElement).closest(".msg") as HTMLElement | null;
-      const m = msg ? byId.get(msg.dataset.id!) : undefined;
-      if (m) toggleSel(m);
-    },
-  } : {};
-  function endGesture() {
-    const g = gesture.current; if (!g) return;
-    clearTimeout(g.lp);
-    suppressClick.current = g.done || g.swiping;
-    g.row.style.transition = "transform .18s"; g.row.style.transform = "";
-    if (g.ic) g.ic.style.opacity = "0";
-    setTimeout(() => { g.row.style.transition = ""; }, 200);
-    if (g.swiping && g.dx > 56) { const m = byId.get(g.id); if (m) reply(m); }
-    gesture.current = null;
   }
 
   // no hub you're connected to lists this address: nothing can reach it
@@ -803,74 +652,12 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onOpenFeed, onL
     )
   ) : null;
 
-  const fullPickerMsg = fullPicker ? (byId.get(fullPicker.msg.id) ?? fullPicker.msg) : null;
-  const fullPickerMine = useMemo(() => {
-    const s = new Set<string>();
-    if (fullPickerMsg && meAddr && fullPickerMsg.reactions) {
-      for (const r of fullPickerMsg.reactions) if (r.by === meAddr) s.add(r.emoji);
-    }
-    return s;
-  }, [fullPickerMsg, meAddr]);
-  const fullPickerNode = fullPicker && fullPickerMsg ? (
-    <EmojiPicker
-      anchorRect={fullPicker.rect}
-      mine={fullPickerMine}
-      onPick={(emoji) => react(fullPickerMsg, emoji)}
-      onClose={closeFullPicker}
-    />
-  ) : null;
-
   if (platform === "android") {
-    const selMsg = sel.length === 1 ? byId.get(sel[0]) : undefined;
-    const selReactGate = selMsg ? canReactOn(selMsg, { hubs, pinnedHub, local: isLocalId(selMsg.id), blocked, lockedClosed, leftover: leftoverHere, threadGone }) : { ok: false };
     return (
       <div className="scr" role="main">
         {sel.length ? (
-          <>
-          <div className="appbar select">
-            <button className="icon-btn" onClick={() => setSel([])} aria-label="Cancel"><Icon name="close" /></button>
-            <div className="title">{sel.length} selected</div>
-            <button className="icon-btn" onClick={replySel} aria-label="Reply"><Icon name="reply" /></button>
-            {onForward ? <button className="icon-btn" onClick={forwardSel} aria-label="Forward"><Icon name="forward" /></button> : null}
-            {selMsg ? <>
-              <button className="icon-btn" onClick={() => { void copyText(shownText(selMsg), "Copied"); setSel([]); }} aria-label="Copy"><Icon name="copy" /></button>
-              <button className="icon-btn" onClick={() => info(selMsg)} aria-label="Message info"><Icon name="info" /></button>
-              {canCancelMessage(selMsg, hubs) ? <button className="icon-btn" onClick={() => cancelOne(selMsg)} aria-label={UNSEND_LABEL} title={UNSEND_LABEL}><Icon name="undo" /></button> : null}
-            </> : null}
-          </div>
-          {selMsg && selReactGate.ok ? (
-            <div className="react-strip" role="toolbar" aria-label="Quick reactions">
-              {QUICK_EMOJIS.map((emoji) => {
-                const mine = !!(meAddr && selMsg.reactions?.some((r) => r.by === meAddr && r.emoji === emoji));
-                return (
-                  <button
-                    key={emoji}
-                    type="button"
-                    className={"react-strip-btn" + (mine ? " mine" : "")}
-                    aria-pressed={mine}
-                    aria-label={(mine ? "Remove " : "React with ") + emoji}
-                    onClick={() => { react(selMsg, emoji); setSel([]); }}
-                  >
-                    {emoji}
-                  </button>
-                );
-              })}
-              <button
-                type="button"
-                className="react-strip-more"
-                aria-label="More reactions"
-                title="More reactions"
-                onClick={(e) => {
-                  const r = e.currentTarget.getBoundingClientRect();
-                  openFullPicker(selMsg, { left: r.left, right: r.right, top: r.top, bottom: r.bottom });
-                  setSel([]);
-                }}
-              >
-                <Icon name="add" />
-              </button>
-            </div>
-          ) : null}
-          </>
+          <SelectAppbar a={acts} gate={(m) => canReactOn(m, { ...reactCtx, local: isLocalId(m.id) })}
+            last={(m) => (canCancelMessage(m, hubs) ? { label: UNSEND_LABEL, icon: "undo", run: () => cancelOne(m) } : null)} />
         ) : (
           <div className="appbar">
             <button className="icon-btn" onClick={onBack} aria-label="Back"><Icon name="back" /></button>
@@ -892,17 +679,17 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onOpenFeed, onL
         ) : null}
         <FileBackgroundBanner />
         <div className="tl-wrap">
-          <div className="timeline" ref={setTl} {...touch}><div className="tl-inner" ref={feed.content}>{rows}{typingNow ? <TypingRow name={name} /> : null}</div></div>
+          <div className="timeline" ref={setTl} {...acts.timelineProps}><div className="tl-inner" ref={feed.content}>{rows}{typingNow ? <TypingRow name={name} /> : null}</div></div>
           {jumpBtn}
         </div>
         {bottom}
-        {fullPickerNode}
+        {acts.pickerNode}
       </div>
     );
   }
 
   return (
-    <section className="conv" role="main" ref={conv} onKeyDown={keys}>
+    <section className="conv" role="main" ref={conv} onKeyDown={acts.keys}>
       <div className="conv-head" ref={headEl}>
         <span className={"conv-av" + (headStep >= 1 ? " head-off" : "")} onClick={onContact} onContextMenu={headMenu} title="Contact info"><PeerAvatar address={contact} c={c} hubs={hubs} size={40} dm thread={threadInfo} /></span>
         <div className="who" onClick={onContact} onContextMenu={headMenu} title="Contact info">
@@ -924,24 +711,13 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onOpenFeed, onL
         {onCloseDm ? <button className="icon-btn" onClick={onCloseDm} title="Close DM (keep history)" aria-label="Close DM"><Icon name="close" /></button> : null}
       </div>
       <div className="tl-wrap">
-        <div className="timeline scroll" ref={setTl} tabIndex={platform === "desktop" ? -1 : undefined} role="region" aria-label={"Messages with " + name}
-          onContextMenu={(e) => { if (hlRef.current && e.target === e.currentTarget) { e.preventDefault(); menuOnHl(); } }}
-          onMouseDown={() => { if (hlRef.current) leaveHl(); }}
-          onBlur={(e) => { if (hlRef.current && document.hasFocus() && !e.currentTarget.contains(e.relatedTarget as Node | null)) leaveHl(); }}><div className="tl-inner" ref={feed.content}>{rows}{typingNow ? <TypingRow name={name} /> : null}</div></div>
+        <div className="timeline scroll" ref={setTl} role="region" aria-label={"Messages with " + name} {...acts.timelineProps}><div className="tl-inner" ref={feed.content}>{rows}{typingNow ? <TypingRow name={name} /> : null}</div></div>
         {jumpBtn}
         {dragging ? <DropZone lim={limitFor(c, hubs, threadName ? threadInfo?.hubs ?? [] : null, route?.next ?? route?.pinned)} /> : null}
       </div>
-      {sel.length ? (
-        <div className="selbar" role="toolbar" aria-label="Selected messages">
-          <span className="sb-n">{sel.length} selected</span>
-          <span className="sb-hint">Ctrl+click adds or removes a message</span>
-          <button className="btn sm" onClick={replySel}><Icon name="reply" />Reply</button>
-          {onForward ? <button className="btn sm" onClick={forwardSel}><Icon name="forward" />Forward</button> : null}
-          <button className="icon-btn" onClick={() => setSel([])} title="Clear selection (Esc)" aria-label="Clear selection"><Icon name="close" /></button>
-        </div>
-      ) : null}
+      <SelectBar a={acts} />
       {bottom}
-      {fullPickerNode}
+      {acts.pickerNode}
       <div className="sr" role="status" aria-live="polite">{said}</div>
     </section>
   );

@@ -643,7 +643,7 @@ function makeModuleLoader(dom, React, ReactDOM, opts = {}) {
     }
     if (id.endsWith("/feedview")) {
       // a feed's composer words (Feeds B3); these tests open chats only
-      return { feedPlaceholder: (slug, hub) => "Message #" + slug + ". Everyone on " + hub + " can read it.", feedFilesNote: (hub) => "Everyone on " + hub + " can open files you post here." };
+      return { feedPlaceholder: (slug) => "Message #" + slug, feedFilesNote: (hub) => "Everyone on " + hub + " can open files you post here." };
     }
     if (id.endsWith("/VoiceNote")) {
       // the voice note button; these tests record nothing

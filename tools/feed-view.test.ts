@@ -127,7 +127,7 @@ test("the texts of the design, word for word", () => {
   assert.equal(sinceText(3), "3 unread since you last looked");
   assert.equal(sinceText(1), "1 unread since you last looked");
   assert.equal(SKIPPED_TEXT, "Earlier posts you've read");
-  assert.equal(feedPlaceholder("shop-app", "Studio"), "Message #shop-app. Everyone on Studio can read it.");
+  assert.equal(feedPlaceholder("shop-app"), "Message #shop-app");
   assert.equal(feedFilesNote("Studio"), "Everyone on Studio can open files you post here.");
   assert.equal(feedStatusLine("inspecting"), "Inspecting · no notifications");
   assert.equal(feedStatusLine("subscribed"), "Subscribed");

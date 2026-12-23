@@ -159,7 +159,7 @@ export const FEED_SUBSCRIBE_PENDING = "Send the first post to create this feed, 
 export function feedSubscribeWhy(f: { unavailable?: string | null; gone?: boolean; pending_create?: boolean }, hub: string): string | null {
   return f.unavailable ?? (f.gone ? "This feed was removed from " + hub + "." : f.pending_create ? FEED_SUBSCRIBE_PENDING : null);
 }
-export const feedPlaceholder = (slug: string, hub: string): string => `Message #${slug}. Everyone on ${hub} can read it.`;
+export const feedPlaceholder = (slug: string): string => `Message #${slug}`;
 export const feedFilesNote = (hub: string): string => `Everyone on ${hub} can open files you post here.`;
 export const dividerText = (n: number): string => `${n} unread`;
 export const sinceText = (n: number): string => `${n} unread since you last looked`;

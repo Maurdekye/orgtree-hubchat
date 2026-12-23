@@ -177,6 +177,9 @@ export interface FeedBubble {
 
 /** A feed post's "removed" line, for your own post and anyone else's (design 5.3; wording: lead, clarification K24). */
 export const REMOVED_POST = "Post removed";
+/** Taking your own post back, for everyone: once it is on the hub (one not there yet is discarded instead). */
+export const REMOVE_POST = "Remove for everyone";
+export const canRemovePost = (m: Message): boolean => m.outgoing && !isLocalId(m.id) && !["failed", "queued", "sending"].includes(m.state);
 /** A feed quote whose post can't be shown (removed, filtered or not loaded: contract A2). */
 export const QUOTE_UNAVAILABLE = "Original post is not available";
 
@@ -520,6 +523,11 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
     }
     return s;
   }, [m.reactions, reactCtx?.me]);
+  // a feed's long post is here as its start until it is opened (P1): copying takes all of it
+  const copyAll = () => {
+    if (feed?.more && whole === null) void feed.more.load().then((t) => { setWhole(t); return copyText(t, "Copied"); }, (er) => toast(errText(er)));
+    else void copyText(text, "Copied");
+  };
   const closePicker = useCallback(() => setPickerAnchor(null), []);
   // Forward: only a message the hub has (not one going out, failed, or not stored yet)
   const forward = onForward && !local && canForward(m) ? () => onForward(m) : null;
@@ -562,6 +570,8 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
       { label: "Copy link", icon: "link", run: () => void copyText(href, "Link copied") },
     ];
   };
+  const onRemove = feed?.onRemove;
+  const remove: MenuEntry[] = onRemove && canRemovePost(m) ? ["sep", { label: REMOVE_POST, icon: "delete", bad: true, run: () => onRemove(m) }] : [];
   const androidMenuItems = (t: Element | null): MenuEntry[] | null => {
     if (!t) return null;
     const link = t.closest("a.md-a") as HTMLElement | null;
@@ -582,6 +592,7 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
         ...(forward ? [{ label: "Forward", icon: "forward" as const, run: forward }] : []),
         ...(onSelect ? [{ label: selected ? "Unselect" : "Select", icon: "check_circle" as const, run: () => onSelect(m) }] : []),
         ...(canCancel && onCancel ? ["sep" as const, { label: UNSEND_LABEL, icon: "undo" as const, bad: true, run: () => onCancel(m) }] : []),
+        ...remove,
       ];
     }
     const file = t.closest(".att-file[data-att]") as HTMLElement | null;
@@ -722,11 +733,11 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
     if (forward) items.push({ label: "Forward", icon: "forward", run: forward });
     if (onSelect) items.push({ label: selected ? "Unselect" : "Select", icon: "check_circle", run: () => onSelect(m) });
     if (sel) items.push({ label: "Copy selection", icon: "copy", run: () => void copyText(sel, "Copied") });
-    else if (text) items.push({ label: "Copy text", icon: "copy", run: () => void copyText(text, "Copied") });
+    else if (text) items.push({ label: "Copy text", icon: "copy", run: copyAll });
     if (translated !== null) items.push({ label: toggleLabel, icon: "translate", run: () => toggleOriginal(m.id) });
     if (feed?.onPrivate && !m.outgoing) { const p = feed.onPrivate; items.push({ label: "Message privately", icon: "forum", run: () => p(feed.from) }); }
     if (onInfo) items.push({ label: "Message info", icon: "info", run: () => onInfo(m) });
-    if (feed?.onRemove && m.outgoing && !failed && !local && m.state !== "queued" && m.state !== "sending") { const r = feed.onRemove; items.push("sep", { label: "Remove for everyone", icon: "delete", bad: true, run: () => r(m) }); }
+    items.push(...remove);
     if (canCancel && onCancel) items.push("sep", { label: UNSEND_LABEL, icon: "undo", bad: true, run: () => onCancel(m) });
     if (failed) items.push("sep", { label: "Retry", icon: "refresh", run: () => (local ? retryLocal(m.id) : void attRetrySend(m).catch((er) => toast(errText(er)))) }, local ? { label: "Discard", icon: "delete", bad: true, run: () => discardLocal(m.id) } : { label: "Delete", icon: "delete", bad: true, run: () => onDelete(m) });
     const menuReactions: MenuReactions | undefined = onReact && (reactGate.ok || reactGate.needsHubUpdate)
@@ -847,7 +858,7 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
             ) : null}
             <button className="icon-btn" title="Reply" onClick={() => onReply(m)}><Icon name="reply" /></button>
             {forward ? <button className="icon-btn" title="Forward" onClick={forward}><Icon name="forward" /></button> : null}
-            <button className="icon-btn" title="Copy text" onClick={() => copyText(text, "Copied")}><Icon name="copy" /></button>
+            <button className="icon-btn" title="Copy text" onClick={copyAll}><Icon name="copy" /></button>
             {onInfo ? <button className="icon-btn" title="Message info" onClick={() => onInfo(m)}><Icon name="info" /></button> : null}
           </div>
         ) : null}
