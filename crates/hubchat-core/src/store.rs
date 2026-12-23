@@ -3099,6 +3099,7 @@ fn in_its_hubs_order(tx: &rusqlite::Connection, id: &str) -> rusqlite::Result<()
         .and_then(|after| shift_ms(&after, -1))
     };
     if let Some(next) = next {
+        preserve_visible_retime(tx, &peer, &at, &next)?;
         tx.execute("UPDATE messages SET created_at=? WHERE id=?", [&next, id])?;
     }
     Ok(())
@@ -3821,6 +3822,26 @@ mod tests {
         put(b, "between", "2026-10-08T10:00:01.000Z", 0);
         put(a, "last", "2026-10-08T10:00:02.000Z", 0);
         assert_eq!(ids(&s), ["zero", "one", "two", "three", "between", "last"]);
+    }
+
+    /// Giving way to its hub's order must not push a message below how far back the chat shows (review 2026-12-23).
+    #[test]
+    fn a_message_moved_before_the_first_one_shown_is_still_shown() {
+        let s = Store::open_in_memory().unwrap();
+        let (a, peer) = ("http://a:7370", "maya.111111");
+        s.add_hub(a, "t0").unwrap();
+        let me = "me.000000";
+        s.upsert_live_synced_at(a, me, &synced_at("first", "2026-10-08T10:00:00.500Z", None), 0).unwrap();
+        let floor = |s: &Store| s.meta(&format!("history.floor.{peer}")).unwrap().unwrap().parse::<i64>().unwrap();
+        let shown = history_ms("2026-10-08T10:00:00.500Z").unwrap();
+        s.set_meta(&format!("history.floor.{peer}"), &shown.to_string()).unwrap();
+        // received before it, but a clock estimate that was off puts it after
+        s.upsert_live_synced_at(a, me, &synced_at("before", "2026-10-08T10:00:00.400Z", None), -300).unwrap();
+        assert_eq!(created(&s, "before"), "2026-10-08T10:00:00.499Z");
+        assert_eq!(floor(&s), shown - 1, "the chat shows it");
+        // what lies below the limit from the start stays hidden
+        s.upsert_live_synced_at(a, me, &synced_at("old", "2026-10-08T09:00:00.000Z", None), 0).unwrap();
+        assert_eq!(floor(&s), shown - 1);
     }
 
     /// A clock that was really wrong is still put right: the hub's order holds back seconds, not hours.
