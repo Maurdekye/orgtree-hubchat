@@ -335,6 +335,7 @@ function makeEnv({ platform = "android", roomW = 360, roomH = 480 } = {}) {
       const cand = path.resolve(base, id + ext);
       if (realPaths.has(cand)) return loadReal(cand);
     }
+    if (id.endsWith("/sketchAttach")) return {}; // these tests never press Attach
     if (id.endsWith("/native")) return { errText: (e) => String(e) };
     if (id.endsWith("/icons")) return { Icon: ({ name }) => React.createElement("span", { "data-ic": name }) };
     if (id === "./HubHelp") return { useBackCloses: () => {} };

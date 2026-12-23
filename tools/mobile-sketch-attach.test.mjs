@@ -194,6 +194,11 @@ function makeFakeClock() {
     clearTimer,
     flushMicrotasks,
     advance,
+    /** The phone sleeps: the time goes on, timers stand still. */
+    sleep(ms) {
+      now += ms;
+      for (const t of timers.values()) t.at += ms;
+    },
     pendingCount: () => timers.size,
   };
 }
@@ -745,7 +750,9 @@ function makeEnv(opts = {}) {
   let closeImageCalls = 0;
   let saveCounter = 0;
 
+  const notes = [];
   const apiStub = {
+    sketchNote: async (...a) => { notes.push(a); },
     draft: async () => "",
     setDraft: async () => {},
     composing: async () => {},
@@ -768,6 +775,7 @@ function makeEnv(opts = {}) {
   const realPaths = new Set([
     path.resolve("src/lib/pngmeta.ts"),
     path.resolve("src/lib/sketch.ts"),
+    path.resolve("src/lib/sketchAttach.ts"),
     path.resolve("src/lib/sketchInput.ts"),
     path.resolve("src/lib/sketchOpen.ts"),
     path.resolve("src/lib/photo.ts"),
@@ -971,7 +979,7 @@ function makeEnv(opts = {}) {
         disconnect() {}
       },
       getComputedStyle: () => ({ paddingLeft: "0", paddingRight: "0", paddingTop: "0", paddingBottom: "0" }),
-      requestAnimationFrame: (fn) => clock.setTimer(fn, 16),
+      requestAnimationFrame: (fn) => (opts.noFrames ? 0 : clock.setTimer(fn, 16)),
       cancelAnimationFrame: (id) => clock.clearTimer(id),
       fetch: async (url) => ({
         blob: async () => dom.blobUrls.get(url) ?? new FakeBlob([TINY_PNG], { type: "image/png" }),
@@ -1005,7 +1013,7 @@ function makeEnv(opts = {}) {
       WeakSet,
       Object,
       Array,
-      Date,
+      Date: class extends Date { static now() { return clock.now; } },
       Math,
       RegExp,
       JSON,
@@ -1098,6 +1106,7 @@ function makeEnv(opts = {}) {
     Composer,
     CONTACT,
     savedFiles,
+    notes,
     repliesAdded,
     toasts,
     get closeImageCalls() {
@@ -1536,4 +1545,112 @@ test("savePasted failure shows error, clears Attaching…, keeps sheet open, and
 
   assert.equal(Boolean(env.sketchScreen()), false, "sheet closes on retry success");
   assert.equal(env.thumbs().length, 1, "sketch attaches on retry");
+});
+
+// ---- Attach that never hears of its own end (user 2026-12-23 mb00582b7bcd9: "sits on attaching... forever, but if i
+// back out the attachment is there already"). What gets lost on the phone isn't known: here the box's answer does.
+function loseTheAnswer(env) {
+  const take = env.sketchModel.sketchTaker(env.CONTACT.address);
+  env.sketchModel.registerBox(env.CONTACT.address, (...a) => { void take(...a); return new Promise(() => {}); });
+}
+async function startAttach(env) {
+  env.sketchModel.requestSketch({ peer: env.CONTACT.address, mode: "blank" });
+  env.harness.render();
+  env.drawStroke();
+  env.attachBtn().props.onClick();
+  env.harness.render();
+}
+
+test("the sheet closes once the message box shows the picture, though its own answer is lost, and leaves one line", async () => {
+  const env = makeEnv({ platform: "android" });
+  env.mountHost();
+  loseTheAnswer(env);
+  await startAttach(env);
+  await env.clock.advance(50);
+  env.harness.render();
+  await env.clock.advance(50);
+  env.harness.render();
+  assert.equal(env.thumbs().length, 1);
+  assert.equal(Boolean(env.sketchScreen()), false, "no Attaching… over a picture that is there");
+  assert.equal(env.notes.length, 1);
+  const [what, step, ms, hidden] = env.notes[0];
+  assert.deepEqual([what, step, hidden, ms < 1000], ["rescued", "shown", false, true]);
+  await env.clock.advance(30_000);
+  env.harness.render();
+  assert.deepEqual([env.thumbs().length, env.notes.length], [1, 1], "nothing follows");
+});
+
+test("an Attach that ends by itself leaves no line", async () => {
+  const env = makeEnv({ platform: "android" });
+  env.mountHost();
+  await startAttach(env);
+  await env.clock.advance(50);
+  env.harness.render();
+  await env.clock.advance(30_000);
+  env.harness.render();
+  assert.deepEqual([Boolean(env.sketchScreen()), env.thumbs().length, env.notes.length], [false, 1, 0]);
+});
+
+for (const [name, wake] of [
+  ["coming back to the app", (env) => env.dom.doc.dispatchEvent(makeEvent("visibilitychange"))],
+  ["a touch", (env) => env.dom.win.dispatchEvent(makeEvent("pointerdown"))],
+  ["Back", (env) => env.dom.history.back()],
+]) {
+  test(`the 20 s limit counts while the app sleeps: ${name} ends a stalled Attach`, async () => {
+    let finish;
+    const env = makeEnv({ platform: "android", apiOverrides: { savePasted: () => new Promise((r) => { finish = r; }) } });
+    env.mountHost();
+    await startAttach(env);
+    await env.clock.advance(50);
+    env.clock.sleep(60_000);
+    wake(env);
+    await env.clock.advance(2_500);
+    env.harness.render();
+    assert.equal(textOf(env.attachBtn()), "Attach");
+    assert.match(textOf(env.errBanner()), /timed out/i);
+    assert.deepEqual(env.notes.map((n) => n.slice(0, 2)), [["timed out", "save"]]);
+    finish("/data/pasted/late.png");
+    await env.clock.advance(100);
+    env.harness.render();
+    assert.equal(env.thumbs().length, 0, "what comes later isn't attached");
+  });
+}
+
+test("what finished while the app slept is taken, not refused at the limit", async () => {
+  let finish;
+  const env = makeEnv({ platform: "android", apiOverrides: { savePasted: () => new Promise((r) => { finish = r; }) } });
+  env.mountHost();
+  await startAttach(env);
+  await env.clock.advance(50);
+  env.clock.sleep(60_000);
+  env.dom.doc.dispatchEvent(makeEvent("visibilitychange"));
+  await env.clock.advance(300);
+  finish("/data/pasted/late.png");
+  await env.clock.advance(300);
+  env.harness.render();
+  assert.deepEqual([Boolean(env.sketchScreen()), env.thumbs().length, env.notes.length], [false, 1, 0]);
+});
+
+test("a failure after the picture is in the box doesn't leave the sheet open to attach it again", async () => {
+  const env = makeEnv({ platform: "android" });
+  env.mountHost();
+  const take = env.sketchModel.sketchTaker(env.CONTACT.address);
+  env.sketchModel.registerBox(env.CONTACT.address, async (...a) => { await take(...a); throw new Error("no answer"); });
+  await startAttach(env);
+  await env.clock.advance(50);
+  env.harness.render();
+  await env.clock.advance(50);
+  env.harness.render();
+  assert.deepEqual([Boolean(env.sketchScreen()), env.thumbs().length], [false, 1]);
+  assert.deepEqual(env.notes.map((n) => n.slice(0, 2)), [["rescued", "failed"]]);
+});
+
+test("a closed sheet whose screen isn't drawn again leaves a line", async () => {
+  const env = makeEnv({ platform: "android", noFrames: true });
+  env.mountHost();
+  await startAttach(env);
+  await env.clock.advance(50);
+  env.harness.render();
+  await env.clock.advance(5_000);
+  assert.deepEqual([Boolean(env.sketchScreen()), env.notes.map((n) => n.slice(0, 2))], [false, [["not drawn", "taken"]]]);
 });

@@ -57,6 +57,21 @@ hubchat-take-in-itamar-s-sketch-sketch-on-it-fea; approved "keep Attach").
   across `ImageViewer`'s async `history.back()` → `popstate` handoff with a bounded fallback that removes the listener
   and closes the viewer if WebView skips `popstate`.
 
+### When Attach gets stuck
+
+A user's phone showed "Attaching…" for good with the picture already in the message box (2026-12-23 mb00582b7bcd9). The
+cause is NOT known: the Android emulator didn't show it (plain, interrupted, slowed, 39 MP photo, 50 pictures in the
+chat). `src/lib/sketchAttach.ts` is the net under it:
+
+- The sheet closes as soon as the message box shows the picture (`sketchLanded`, from the composer's attachments), even
+  if Attach never hears of its own end. The same sheet's picture is replaced, never added twice.
+- The 20 s are also checked by the clock when the app comes back, at a touch and at Back: timers stand still while the
+  app sleeps. After a sleep, what finished meanwhile has 2 s to arrive.
+- Each such case leaves one line in the diagnostic log, `sketch attach: rescued | timed out | not drawn, last step …,
+  … ms, app shown | hidden`. "not drawn": the sheet closed but the screen showed no new frame for 3 s. The steps are
+  draw, save, read, shown, taken, failed. Nothing of the picture, its name or the chat is in it.
+  Desktop only: Android keeps no log file (docs/logging.md), so there the line goes nowhere yet.
+
 ## Rules
 
 - The model and validation are pure (`src/lib/sketch.ts`, `src/lib/pngmeta.ts`); the sheet is

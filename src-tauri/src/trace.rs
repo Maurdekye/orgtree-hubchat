@@ -1106,6 +1106,19 @@ pub fn hc_log_info() -> LogInfo {
     info()
 }
 
+/// One line on a sketch's Attach that needed its safety net (src/lib/sketchAttach.ts). Only words of these lists get in.
+#[tauri::command]
+pub fn hc_sketch_note(what: String, step: String, ms: f64, hidden: bool) {
+    let known = |word: &str, list: &[&'static str]| list.iter().copied().find(|w| *w == word).unwrap_or("other");
+    tracing::warn!(
+        "sketch attach: {}, last step {}, {} ms, app {}",
+        known(&what, &["rescued", "timed out", "not drawn"]),
+        known(&step, &["draw", "save", "read", "shown", "taken", "failed"]),
+        ms as u64,
+        if hidden { "hidden" } else { "shown" }
+    );
+}
+
 /// Settings › Developer › Verbose logging: applied at once and kept for the next start.
 #[tauri::command]
 pub fn hc_set_verbose_logging(on: bool) -> Result<LogInfo, String> {
@@ -1338,6 +1351,18 @@ mod tests {
 
     /// Tests that switch verbose logging (a process-wide setting) take turns.
     static VERBOSITY: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn a_sketch_note_holds_fixed_words_only() {
+        let _turn = VERBOSITY.lock().unwrap_or_else(|p| p.into_inner());
+        let l = lines(|| {
+            hc_sketch_note("rescued".into(), "shown".into(), 20_400.6, true);
+            hc_sketch_note(POISON.into(), "maya.lin_2.0a1b2c".into(), f64::NAN, false);
+        });
+        assert_eq!(l.len(), 2, "{l:?}");
+        assert!(l[0].ends_with("sketch attach: rescued, last step shown, 20400 ms, app hidden"), "{l:?}");
+        assert!(l[1].ends_with("sketch attach: other, last step other, 0 ms, app shown"), "{l:?}");
+    }
 
     #[test]
     fn failures_and_hub_calls_reach_the_log_as_kinds_and_tags_only_in_both_modes() {

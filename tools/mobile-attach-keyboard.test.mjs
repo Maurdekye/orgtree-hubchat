@@ -597,6 +597,7 @@ function makeModuleLoader(dom, React, ReactDOM, opts = {}) {
       };
     }
     if (id.endsWith("/answers")) return { addReplies: () => {}, setReplies: () => {} };
+    if (id.endsWith("/sketchAttach")) return { attachStep: () => {}, sketchLanded: () => {} };
     if (id.endsWith("/sketch")) {
       return {
         isSketchName: () => false,

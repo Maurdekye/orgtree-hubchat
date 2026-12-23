@@ -827,6 +827,7 @@ pub fn run() {
             commands::hc_close_dm,
             commands::hc_open_dm,
             trace::hc_log_info,
+            trace::hc_sketch_note,
             #[cfg(desktop)]
             appupdate::log_update_check_failed,
             #[cfg(desktop)]

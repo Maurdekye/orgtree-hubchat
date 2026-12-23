@@ -16,6 +16,7 @@ import {
   useSketchEntry, type Bg, type Pt, type SketchDoc, type SketchRequest, type Stroke, type Tool,
 } from "../lib/sketch";
 import { useBackCloses } from "./HubHelp";
+import { ATTACH_GRACE_MS, attachStep, expectFrame, noteTimedOut, settleSketch } from "../lib/sketchAttach";
 import { clampView, HOME, pinchView, resetPageZoom, wheelZoom, type View } from "./pinchmath";
 import { Modal, ModalHead, usePlatform } from "./ui";
 import "../styles/sketch.css";
@@ -32,7 +33,7 @@ const MIN_SIDE = 100;
 /** The sheet for the open request, if any. Keyed by monotonic request id so a fresh request never inherits state. */
 export function SketchHost() {
   const e = useSketchEntry();
-  return e ? <Sketch key={e.id} req={e.req} onClose={() => closeSketch(e.id)} /> : null;
+  return e ? <Sketch key={e.id} id={e.id} req={e.req} onClose={() => closeSketch(e.id)} /> : null;
 }
 
 function raceAbort<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -127,7 +128,7 @@ function Picker({ label, current, open, setOpen, children, keepFocus }: { label:
   );
 }
 
-export function Sketch({ req, onClose }: { req: SketchRequest; onClose: () => void }) {
+export function Sketch({ req, onClose, id = 0 }: { req: SketchRequest; onClose: () => void; /** the open sheet's (SketchHost) */ id?: number }) {
   const android = usePlatform() === "android";
   const base = useRef<HTMLCanvasElement>(null), top = useRef<HTMLCanvasElement>(null);
   const edit = req.mode === "edit" ? req.doc : null;
@@ -164,6 +165,8 @@ export function Sketch({ req, onClose }: { req: SketchRequest; onClose: () => vo
   const mountedRef = useRef(true);
   const attachingRef = useRef(false);
   const attachAbortRef = useRef<AbortController | null>(null);
+  /** While Attach runs: looks whether it is done or over its time; true when that closed the sheet. */
+  const wakeRef = useRef<(() => boolean) | null>(null);
   // Sketch view zoom (USER 2026-12-15 mbf02c0bbdd14): shares pinchmath.ts limits (1..6) and View state with
   // ImageViewer. Two-finger pinch/drag zooms & pans the viewport under Pan/Crop without moving page content or
   // scaling the WebView; resetPageZoom ensures opening/closing never leaves the app zoomed.
@@ -233,7 +236,7 @@ export function Sketch({ req, onClose }: { req: SketchRequest; onClose: () => vo
 
   const dirty = opened.current ? pg !== opened.current : past.length > 0;
   // closing with changes on the page takes a second press
-  const close = () => { if (busy) return false; if (editing) { setEditing(null); return false; } if (dirty && !asked) { setAsked(true); return false; } onClose(); return true; };
+  const close = () => { if (busy) return wakeRef.current?.() ?? false; if (editing) { setEditing(null); return false; } if (dirty && !asked) { setAsked(true); return false; } onClose(); return true; };
   const closeRef = useRef(close);
   closeRef.current = close;
   useBackCloses(android, close);
@@ -532,29 +535,51 @@ export function Sketch({ req, onClose }: { req: SketchRequest; onClose: () => vo
     attachingRef.current = true;
     setBusy(true); setErr(null);
     let timedOut = false;
-    const timer = setTimeout(() => {
+    // A timer stands still while the app sleeps, so the limit is also checked by the clock whenever the app comes back,
+    // the screen is touched or Back is pressed. After a sleep, what finished meanwhile gets a moment to arrive.
+    let ends = Date.now() + ATTACH_TIMEOUT_MS, slept = false;
+    const expire = () => {
+      if (settleSketch() || ac.signal.aborted) return;
+      if (!slept && Date.now() - ends > 1000) { late(); return; }
       timedOut = true;
+      noteTimedOut();
       ac.abort(new Error("timed out"));
-    }, ATTACH_TIMEOUT_MS);
+    };
+    const late = () => { slept = true; ends = Date.now() + ATTACH_GRACE_MS; clearTimeout(timer); timer = setTimeout(expire, ATTACH_GRACE_MS); };
+    let timer = setTimeout(expire, ATTACH_TIMEOUT_MS);
+    const wake = () => {
+      if (settleSketch()) return true;
+      if (Date.now() >= ends) { if (slept) expire(); else late(); }
+      return false;
+    };
+    wakeRef.current = wake;
+    const wakes = [[document, "visibilitychange"], [window, "focus"], [window, "hc-resume"], [window, "pointerdown"]] as const;
+    for (const [on, type] of wakes) on.addEventListener(type, wake, true);
+    attachStep("draw");
     try {
       const { png, scaled, doc } = await raceAbort(make(page, ac.signal), ac.signal);
       if (ac.signal.aborted || !mountedRef.current) return;
       if (scaled) setNote("Made smaller to send.");
       const over = req.mode === "over" ? req.name : req.mode === "edit" ? req.picture?.name : undefined;
       const attached = req.mode === "blank" ? undefined : req.attached;
-      const made = { doc, ...(pictureBlob.current && over && page.bg ? { picture: { blob: pictureBlob.current, name: over, bg: page.bg } } : {}), ...(attached ? { replaces: attached } : {}) };
+      const made = { doc, ...(pictureBlob.current && over && page.bg ? { picture: { blob: pictureBlob.current, name: over, bg: page.bg } } : {}), ...(attached ? { replaces: attached } : {}), sheet: id };
       await raceAbort(take(png, req.mode === "blank" ? null : req.reply, made, ac.signal), ac.signal);
       if (ac.signal.aborted || !mountedRef.current) return;
+      attachStep("taken");
       attachingRef.current = false;
       setBusy(false);
       onClose();
+      expectFrame();
     } catch (e) {
       if (!mountedRef.current) return;
+      attachStep("failed");
       attachingRef.current = false;
       setErr(timedOut ? "Couldn't attach the sketch: timed out. Try again." : "Couldn't attach the sketch: " + errText(e));
       setBusy(false);
     } finally {
       clearTimeout(timer);
+      for (const [on, type] of wakes) on.removeEventListener(type, wake, true);
+      if (wakeRef.current === wake) wakeRef.current = null;
       if (attachAbortRef.current === ac) attachAbortRef.current = null;
       if (mountedRef.current && ac.signal.aborted) {
         attachingRef.current = false;

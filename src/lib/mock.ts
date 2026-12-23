@@ -1338,6 +1338,7 @@ export const mockApi: Api = {
     if (setupFail === "unreach" || setupFail === "unreach-wifi") return { reachable: false, name: null, error: "no answer within 5 s" };
     return { reachable: true, name: hubLabel(hub), error: null };
   },
+  sketchNote: async () => {},
   logInfo: async () => mockLog(),
   setVerboseLogging: async (on) => { mockVerbose = on; return mockLog(); },
   openLogsFolder: async () => { toast("[Opens the logs folder]"); },

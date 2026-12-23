@@ -300,7 +300,7 @@ export type Attached = { source: string };
  *  where Orgtree reads them for an agent. The sheet stays open until this resolves (or `signal` aborts). */
 export type SketchTaker = (png: File, reply: string | null, made: Made, signal?: AbortSignal) => Promise<void>;
 /** What a taken sketch was made from, so the message box can open it again before it is sent. */
-export type Made = { doc: SketchDoc; picture?: { blob: Blob; name: string; bg: Bg }; replaces?: Attached };
+export type Made = { doc: SketchDoc; picture?: { blob: Blob; name: string; bg: Bg }; replaces?: Attached; /** the sheet it comes from */ sheet?: number };
 /** Each opened sheet carries a unique monotonic id so SketchHost never reuses stale state across same-peer requests. */
 export type SketchEntry = { id: number; req: SketchRequest };
 
@@ -329,6 +329,8 @@ export function closeSketch(id?: number): void {
   drop();
   notify();
 }
+/** The open sheet's id (0: none). */
+export const openSketchId = (): number => entry?.id ?? 0;
 export function useSketchEntry(): SketchEntry | null { return useSyncExternalStore(subscribe, () => entry); }
 export function useSketchRequest(): SketchRequest | null { return useSyncExternalStore(subscribe, () => entry?.req ?? null); }
 /** A chat's message box is on screen and takes sketches; the returned function unregisters it. */

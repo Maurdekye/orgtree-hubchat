@@ -40,6 +40,7 @@ import { VoiceNote } from "./VoiceNote";
 import { refreshChats, noteDraft, usePreparation, getPreparation, submitOutgoing, clearPreparation, getSnap, useSnap, usePendingRestore, takeRestore, holdsDraft } from "../lib/store";
 import { addReplies, sentDraftAnswers, setReplies } from "../lib/answers";
 import { isSketchName, registerBox, requestSketch, type Made } from "../lib/sketch";
+import { attachStep, sketchLanded } from "../lib/sketchAttach";
 import { FeedAvatar, KindGlyph, PeerAvatar, useOs, usePlatform, useWeb } from "./ui";
 import { completeFeedMention, feedListQueries, feedMentionToken, rankFeedMentions, type FeedMentionRow } from "../lib/feedRefs";
 import { useFeedPicture, useOnScreen } from "../lib/pictures";
@@ -569,21 +570,26 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
     const stale = () => Boolean(signal?.aborted || peerRef.current !== targetPeer);
     if (stale()) return;
     if (sending) throw new Error("the message is being sent");
-    const replaced = m.replaces && attsRef.current.some((a) => a.source === m.replaces!.source) ? m.replaces : null;
+    // what this sketch takes the place of: the picture it was opened from, or its own sheet's earlier Attach
+    const place = () => attsRef.current.find((a) => a.source === m.replaces?.source || (!!m.sheet && made.current.get(a.source)?.sheet === m.sheet)) ?? null;
+    const replaced = place();
     if (!replaced && attsRef.current.length >= MAX_FILES) throw new Error("up to " + MAX_FILES + " files per message: remove one first");
     const bytes = new Uint8Array(await png.arrayBuffer());
     if (stale()) return;
+    attachStep("save");
     const path = await api.savePasted(png.name, bytes);
     if (stale()) return;
+    attachStep("read");
     const info = await api.fileInfo(path);
     if (stale()) return;
     const current = attsRef.current;
-    const curReplaced = m.replaces && current.some((a) => a.source === m.replaces!.source) ? m.replaces : null;
+    const curReplaced = place();
     if (!curReplaced && current.length >= MAX_FILES) throw new Error("up to " + MAX_FILES + " files per message: remove one first");
     const att = { name: info.name, bytes: info.bytes, source: path };
     setAtts(curReplaced ? current.map((a) => (a.source === curReplaced.source ? att : a)) : [...current, att]);
     if (curReplaced) made.current.delete(curReplaced.source);
     made.current.set(path, { ...m, reply });
+    attachStep("shown");
     // a sketch on a picture answers the message the picture came in
     if (reply) addReplies(peer, [reply]);
     // what is being written stays as it is: pin notes travel in the png (user 2026-12-07 ma72307ab8a62).
@@ -604,6 +610,8 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
       requestSketch({ peer, mode: "over", url, name: a.name, reply: null, attached: { source: a.source } });
     }, (e) => setErr("Can't open " + a.name + ": " + errText(e)));
   };
+  // the picture is in the box: its sheet is done, whatever became of its own ending (lib/sketchAttach.ts)
+  useEffect(() => { for (const a of atts) { const id = made.current.get(a.source)?.sheet; if (id) sketchLanded(id); } }, [atts]);
   const takeRef = useRef(takeSketch);
   takeRef.current = takeSketch;
   useEffect(() => (off ? undefined : registerBox(peer, (png, reply, m, signal) => takeRef.current(png, reply, m, signal))), [peer, off]);

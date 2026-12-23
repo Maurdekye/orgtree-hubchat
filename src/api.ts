@@ -1390,6 +1390,8 @@ export const makeApi = ({ invoke, listen, mediaUrl }: Transport) => ({
 
   // diagnostics (src-tauri/src/trace.rs)
   logInfo: () => invoke<LogInfo>("hc_log_info"),
+  /** One line on a sketch's Attach that needed its safety net (lib/sketchAttach.ts): fixed words, a duration. */
+  sketchNote: (what: string, step: string, ms: number, hidden: boolean) => invoke<void>("hc_sketch_note", { what, step, ms, hidden }),
   /** Verbose logging on or off: applied at once, kept for the next start. */
   setVerboseLogging: (on: boolean) => invoke<LogInfo>("hc_set_verbose_logging", { on }),
   /** Desktop: show the logs folder in the file manager. */
