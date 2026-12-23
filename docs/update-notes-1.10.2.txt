@@ -1,0 +1,1 @@
+Fixes messages showing twice, staying hidden or landing in the wrong order, and the drawing screen on Android getting stuck.
