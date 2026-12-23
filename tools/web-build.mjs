@@ -53,7 +53,8 @@ if (!pinned || cli !== pinned) {
 }
 const core = resolve(arg('core') || join(root, 'web', 'core'));
 mkdirSync(core, { recursive: true });
-run(`wasm-bindgen ${cli}`, bindgen, ['--target', 'web', '--out-dir', core, '--out-name', 'hubchat_web', wasm]);
+// function names (420 KB compressed) are not for visitors: Cargo leaves them in, `strip` or not, once hubchat-web has a package profile of its own
+run(`wasm-bindgen ${cli}`, bindgen, ['--target', 'web', '--remove-name-section', '--remove-producers-section', '--out-dir', core, '--out-name', 'hubchat_web', wasm]);
 
 // 3. the page
 const out = resolve(arg('out') || join(root, 'dist-web'));

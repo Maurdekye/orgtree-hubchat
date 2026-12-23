@@ -425,6 +425,30 @@ size), runs `wasm-bindgen`, runs Vite, and checks the size budget: what a
 first visit downloads, compressed, must be at most 3 MB, or the build
 fails. The page lands in `dist-web/`.
 
+### How it stays small
+
+Measured 2026-12-23 at 508cd7d plus these three: from 2,998 KB to 2,814 KB
+of the 3,000 KB, and 817 KB of fonts less.
+
+- **The core is built for the smallest size** (`opt-level = "z"` for
+  `hubchat-core` and the routing package in `[profile.web]`, -158 KB): it
+  mostly waits for the hub and for SQLite. What computes keeps `"s"`:
+  SQLite, the picture decoders, and `hubchat-web` itself, which reads QR
+  codes from camera frames (`"z"` there would save another 42 KB). Measured
+  against `"s"` everywhere, medians of five rounds: start 243 ms (234),
+  catching up on 1,000 messages 18.0 s (18.2), opening that chat 90 ms (87).
+- **No demo data** (`HUBCHAT_WEB_BUILD` in `src/boot.tsx`, -26 KB). The dev
+  mode of the apps (`npm run dev`) still has it.
+- **KaTeX's fonts in WOFF2 only** (`woff2Only` in `vite.web.config.ts`).
+  The budget doesn't count fonts, but the service worker fetches every file.
+- `tools/web-build.mjs` takes the function names out itself: when
+  `hubchat-web` has a package profile of its own, Cargo leaves them in (420 KB
+  compressed).
+- Tried and no good: `wasm-opt`. The file gets smaller, but not what is
+  sent: 72 KB more once compressed.
+- Still to be had: JPEG and WebP decoded by the browser instead of the core
+  (98 KB).
+
 ## Running it
 
 The real server is the program `hubchat-web` (`crates/hubchat-web-server`),

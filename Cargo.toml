@@ -20,3 +20,10 @@ strip = true
 [profile.web]
 inherits = "release"
 opt-level = "s"
+# The core mostly waits for the hub and for SQLite, so it is built smallest of all. What computes stays at "s":
+# SQLite, the picture decoders, and hubchat-web, which reads QR codes from camera frames (sizes and speeds:
+# docs/hubchat-web.md, "How it stays small").
+[profile.web.package.hubchat-core]
+opt-level = "z"
+[profile.web.package.orgtree-mailhub-routing]
+opt-level = "z"
