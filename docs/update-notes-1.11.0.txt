@@ -1,1 +1,1 @@
-Unsend now works for messages that went through several hubs, and Hubchat Web is smaller. You can't go back to an older version after this update.
+Unsend now works for messages that went through several hubs, and Hubchat Web is smaller. Please update every device you use.

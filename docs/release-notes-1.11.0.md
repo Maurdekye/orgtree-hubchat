@@ -1,17 +1,17 @@
 # Hubchat 1.11.0
 
-- **Unsend now works through several hubs.** A message that went through more than one hub can be unsent as soon as one of them confirms it. It disappears on every hub, and hubs that are offline are told when they're back. If any hub says it was already read, it stays.
-- **Smaller Hubchat Web.** A first visit downloads less.
-- **Fixed: a message could drop out of view** while Hubchat was putting messages in order. It came back when you loaded older messages.
+- **Unsend now works through several hubs.** One hub's confirmation is enough: the message disappears for you and for the other person, even if another hub is offline. That hub is told when it's back. If the message was already read, it stays, and you see "Already read".
+- **Smaller Hubchat Web.** The first visit downloads about 1 MB less.
+- **Fixed: in rare cases, a message stayed hidden** until you loaded older ones.
 
 ## Before you update
 
-- You can't go back to an older Hubchat after this update, because it changes the local database.
-- Unsend works like this between devices on 1.11.0. An older version may still show a message that was unsent through one of its other hubs.
+- **Update Hubchat on every device you use.** On an older version, a message that came through several hubs can stay visible after it was unsent, until every one of those hubs has been told.
+- **Going back:** on Android you'd have to uninstall Hubchat first, which removes its data from the phone; your 24 recovery words bring your account back, and chats load again from your hubs. Hubchat Web can't go back: a browser that has used 1.11.0 won't open 1.10.2.
 
 ## Known limits
 
-- A device connected only to a hub that was offline shows the message until your app has reached that hub.
+- A device that is connected only to the offline hub shows the message until your app has reached that hub.
 - If you close Hubchat within seconds of unsending, the message can stay with the other person.
 - If someone reads a message on one device and you then unsend it through a hub that hasn't heard of that yet, it can disappear from their other devices. The device that read it keeps it.
 - Hubchat Web shows voice notes as files. Save one to listen to it.
