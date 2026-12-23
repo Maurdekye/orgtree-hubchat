@@ -668,6 +668,10 @@ pub(crate) struct Delivery<'a> {
     pub quiet: bool,
 }
 
+/// How many messages are saved in one step: enough that waiting for the drive no longer counts, few enough that the
+/// window never waits long for the database.
+pub(crate) const STORED_AT_ONCE: usize = 50;
+
 /// Result of inserting or updating a synced message (`upsert_*_outcome`).
 pub(crate) struct UpsertOutcome {
     /// Original live (notify, quiet) when late evidence finished a pending copy.
@@ -1743,29 +1747,35 @@ impl Store {
         })
     }
 
-    /// Like `upsert_live_synced_at`, also reporting whether an existing message gained a new hub copy.
-    pub(crate) fn upsert_live_synced_at_outcome_with_auth(
-        &self,
+    /// Several synced messages saved in one step, in their order (`STORED_AT_ONCE`): a step of its own for each made
+    /// Hubchat Web wait for the drive ten times per message (docs/message-order.md, "Saved many at a time"). Each is as in
+    /// `upsert_live_synced_at`. One that can't be stored ends the run: those before it are kept and answered, and it is
+    /// the first of the next run, which then fails with its error.
+    pub(crate) fn upsert_live_run_tx(
+        tx: &mut rusqlite::Transaction<'_>,
         hub: &str,
         me: &str,
-        m: &SyncedMessage,
+        run: &[&SyncedMessage],
         offset_ms: i64,
         delivery: Delivery<'_>,
         auth: RouteReadAuth<'_>,
-    ) -> Result<UpsertOutcome> {
+    ) -> rusqlite::Result<Vec<UpsertOutcome>> {
+        let mut out = Vec::with_capacity(run.len());
+        for m in run {
+            match Self::upsert_synced_with_visibility_outcome_tx(tx, hub, me, m, offset_ms, true, Some(delivery), None, auth) {
+                Ok(o) => out.push(o),
+                Err(e) if out.is_empty() => return Err(e),
+                Err(_) => break,
+            }
+        }
+        Ok(out)
+    }
+
+    /// `upsert_live_run_tx` without a read grant.
+    pub(crate) fn upsert_live_run(&self, hub: &str, me: &str, run: &[&SyncedMessage], offset_ms: i64, delivery: Delivery<'_>) -> Result<Vec<UpsertOutcome>> {
         self.with(|c| {
             let mut tx = c.transaction()?;
-            let out = Self::upsert_synced_with_visibility_outcome_tx(
-                &mut tx,
-                hub,
-                me,
-                m,
-                offset_ms,
-                true,
-                Some(delivery),
-                None,
-                auth,
-            )?;
+            let out = Self::upsert_live_run_tx(&mut tx, hub, me, run, offset_ms, delivery, RouteReadAuth::Unauthorized)?;
             tx.commit()?;
             Ok(out)
         })

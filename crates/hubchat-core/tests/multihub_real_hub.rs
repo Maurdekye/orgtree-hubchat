@@ -248,6 +248,75 @@ async fn a_hub_with_the_switch_off_is_used_as_today() {
     p.engine.shutdown();
 }
 
+/// The app is ended without a word (`kill`) again and again while it takes in 1,200 messages, each time at another
+/// moment, and started again on the same database: in the end every message is there once, in order, and unread.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a Mail hub"]
+async fn an_app_killed_during_its_sync_loses_and_doubles_nothing() {
+    // the app: this very test, started again below as a process of its own
+    if let Ok(dir) = std::env::var("HC_KILLED_APP") {
+        let dir = PathBuf::from(dir);
+        let store = Arc::new(Store::open(&dir.join("reader.db")).unwrap());
+        let key = std::fs::read_to_string(dir.join("key")).unwrap();
+        let (name, secret) = key.split_once(' ').unwrap();
+        let id = Identity::from_parts(name, secret).unwrap();
+        let profile = Profile { kind: "person".into(), org_name: "Reader".into(), username: "reader".into(), blurb: String::new() };
+        let engine = Engine::new(store, id, profile, Arc::new(Seen(Mutex::default(), dir)));
+        engine.set_device("reader-pc", "reader-pc");
+        engine.start().unwrap();
+        tokio::time::sleep(Duration::from_secs(120)).await;
+        return;
+    }
+    const MANY: usize = 1200;
+    let pg = Pg::start("kil");
+    let hub = RealHub::start_with(&pg, "kil", &[]).await;
+    let s = Sender::new();
+    s.register(&hub).await;
+    let id = Identity::generate("reader").unwrap();
+    let key = format!("{} {}", id.id(), id.secret());
+    let Person { engine, slug, _dir, .. } = device(id, "reader-pc");
+    engine.add_hub(&hub.addr).unwrap();
+    let cursor = format!("sync.cursor.http://{}", hub.addr);
+    until("its first receive", || engine.store().meta(&cursor).unwrap().is_some()).await;
+    engine.shutdown();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    drop(engine);
+    std::fs::write(_dir.path().join("key"), key).unwrap();
+    let ids: Vec<String> = (0..MANY).map(|i| format!("k{i:05}")).collect();
+    for id in &ids {
+        s.post(&hub, "/api/send", json!({"id": id, "to": slug, "body": format!("message {id}")})).await;
+    }
+    let path = _dir.path().join("reader.db");
+    let stored = || Store::open(&path).unwrap().chat(&s.slug, None, None, 5000).unwrap().len();
+    let (mut kills, mut midway) = (0, 0);
+    let mut last = 0;
+    while last < MANY {
+        assert!(kills < 200, "{last} after {kills} starts");
+        let mut app = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "an_app_killed_during_its_sync_loses_and_doubles_nothing"])
+            .env("HC_KILLED_APP", _dir.path())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        // a little later each time, so it ends in every stage of the sync
+        tokio::time::sleep(Duration::from_millis(250 + 37 * kills)).await;
+        app.kill().unwrap();
+        app.wait().unwrap();
+        let now = stored();
+        assert!(now >= last, "nothing that was stored goes");
+        midway += usize::from(now > last && now < MANY);
+        last = now;
+        kills += 1;
+    }
+    println!("killed {kills} times, {midway} of them midway");
+    assert!(midway >= 2, "it was ended during the sync");
+    let store = Store::open(&path).unwrap();
+    let shown: Vec<String> = store.chat(&s.slug, None, None, 5000).unwrap().into_iter().map(|m| m.id).collect();
+    assert_eq!(shown, ids, "each once, in order");
+    assert_eq!(store.unread(&s.slug).unwrap(), MANY as u64);
+}
+
 fn text(to: &str, id: &str, body: &str) -> NewOutgoing {
     NewOutgoing { id: id.into(), peer: to.into(), body: body.into(), kind: None, reply_to: None, attachments: vec![] }
 }

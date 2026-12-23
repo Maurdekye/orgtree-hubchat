@@ -2714,7 +2714,9 @@ impl Engine {
                     }
                 }
             }
-            for ch in &r.changes {
+            // what became of the next messages: they are saved several at a time
+            let mut stored = std::collections::VecDeque::new();
+            for (at, ch) in r.changes.iter().enumerate() {
                 match ch {
                     crate::hub_v2::Change::Message(m) => {
                         // A sealed identity on its way to a device being
@@ -2751,42 +2753,47 @@ impl Engine {
                         };
                         let protected = crate::store::is_wire_protected(m);
                         let offset = self.offset(url);
-                        let auth_out = if protected {
-                            if let Some(g) = sync_grant.as_ref() {
-                                Some(
-                                    self.commit_authorized_read(g, |tx| {
-                                        crate::store::Store::upsert_synced_with_visibility_outcome_tx(
+                        if stored.is_empty() {
+                            // saved together with the ordinary ones right after it
+                            let run: Vec<_> = r.changes[at..]
+                                .iter()
+                                .map_while(|ch| match ch {
+                                    crate::hub_v2::Change::Message(m) => Some(&**m),
+                                    _ => None,
+                                })
+                                .enumerate()
+                                .take_while(|(n, m)| {
+                                    *n == 0
+                                        || crate::store::is_wire_protected(m) == protected
+                                            && !m.env.body.starts_with(crate::link::LINK_MESSAGE_PREFIX)
+                                            && start_ms.is_none_or(|start| hub_ms(&m.env.received_at).is_none_or(|t| t > start))
+                                })
+                                .map(|(_, m)| m)
+                                .take(crate::store::STORED_AT_ONCE)
+                                .collect();
+                            stored = match sync_grant.as_ref().filter(|_| protected) {
+                                Some(g) => {
+                                    let out = self.commit_authorized_read(g, |tx| {
+                                        crate::store::Store::upsert_live_run_tx(
                                             tx,
                                             url,
                                             &me,
-                                            m,
+                                            &run,
                                             offset,
-                                            true,
-                                            Some(delivery),
-                                            None,
-                                            crate::store::RouteReadAuth::Authorized {
-                                                uuid: &g.hub_id,
-                                            },
+                                            delivery,
+                                            crate::store::RouteReadAuth::Authorized { uuid: &g.hub_id },
                                         )
-                                    })?,
-                                )
-                            } else {
-                                None
-                            }
-                        } else {
-                            None
-                        };
-                        let outcome = match auth_out {
-                            Some(Some(outcome)) => outcome,
-                            Some(None) => return self.start_over(client, url, stop, health).await,
-                            None => self.store.upsert_live_synced_at_outcome_with_auth(
-                                url,
-                                &me,
-                                m,
-                                offset,
-                                delivery,
-                                crate::store::RouteReadAuth::Unauthorized,
-                            )?,
+                                    })?;
+                                    match out {
+                                        Some(out) => out.into(),
+                                        None => return self.start_over(client, url, stop, health).await,
+                                    }
+                                }
+                                None => self.store.upsert_live_run(url, &me, &run, offset, delivery)?.into(),
+                            };
+                        }
+                        let Some(outcome) = stored.pop_front() else {
+                            return Err(Error::Store("a message was not stored".into()));
                         };
                         if !outcome.accepted {
                             missed |= outcome.withheld;

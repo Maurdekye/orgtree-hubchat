@@ -107,10 +107,8 @@ async fn everything_that_waited_comes_with_the_first_answer() {
     let ids: Vec<String> = (0..30).map(|n| format!("m-wait-{n:02}")).collect();
     for id in &ids {
         let m = serde_json::from_value(signed_copy(A_ID, 42, id, &me, "waited", None)).unwrap();
-        let out = s
-            .upsert_live_synced_at_outcome_with_auth(&url, &me, &m, 0, delivery, crate::store::RouteReadAuth::Unauthorized)
-            .unwrap();
-        assert!(!out.accepted);
+        let out = s.upsert_live_run(&url, &me, &[&m], 0, delivery).unwrap();
+        assert!(out.len() == 1 && !out[0].accepted);
     }
     assert_eq!(table_count(&s, "SELECT count(*) FROM route_pending"), 30);
     hub.push("POST", "/api/sync", 200, answer(NEXT, vec![], &me));
@@ -318,4 +316,63 @@ async fn a_thread_spreads_to_a_hub_that_connects_just_then() {
     two.meanwhile(|t| t.set(HubState::Connected, true));
     two.e.spread_thread(&key).unwrap();
     assert_eq!(two.s.thread_owing(THEM, "plan").unwrap(), [B]);
+}
+/// Mail is saved many messages at a time. When one can't be (here: the drive is full), those before it stay, the
+/// rest and the place in the hub's mail don't, and the next session brings the rest: each once, in order.
+#[tokio::test]
+async fn a_sync_that_breaks_off_goes_on_without_losing_or_doubling() {
+    let pk = pubkey_for_seed(44);
+    let features = all_r1_features();
+    let health_json = secure_health_json(A_ID, &pk, "tok-a1", "member", false, &features);
+    let hub = Auth2bHub::start(health_json.clone()).await;
+    let url = hub.url.clone();
+    let (e, events, s) = make_route_engine(&url);
+    let me = e.me().address();
+    e.set_device("dev-run", "Dev Run");
+    let (client, stop) = attach_secure_hub(&e, &url, A_ID, Some(TOK_A), &features);
+    seed_roster(&s, &url, &me);
+    assert!(s.pin_route_key(&url, A_ID, "1", &pk).unwrap());
+    s.set_meta(&cursor_key(&url), FROM).unwrap();
+    // signed copies, one of them unsent in between, then ordinary mail
+    let ids: Vec<String> = (0..260).map(|n| format!("m-run-{n:03}")).collect();
+    let mut changes = Vec::new();
+    for (n, id) in ids.iter().enumerate() {
+        let at = format!("2026-12-20T00:{:02}:{:02}.000Z", 1 + n / 60, n % 60);
+        let m = if n < 130 { signed_copy(A_ID, 44, id, &me, "one of a run", None) } else { ordinary_msg(id, &me, "ordinary", &at) };
+        changes.push(json!({"type": "message", "message": m}));
+        if n == 100 {
+            changes.push(json!({"type": "deleted", "id": "m-run-099", "from": THEM}));
+        }
+    }
+    let page = answer(NEXT, changes, &me);
+    let sql = |q: &'static str| s.with_for_test(|c| c.execute_batch(q)).unwrap();
+    let health: Health = serde_json::from_value(health_json).unwrap();
+    let here = || ids.iter().map(|id| s.message(id).unwrap().is_some()).collect::<Vec<_>>();
+    for (bad, trigger) in [
+        (33, "CREATE TRIGGER full BEFORE INSERT ON messages WHEN NEW.id='m-run-033' BEGIN SELECT RAISE(ABORT,'full'); END"),
+        (170, "CREATE TRIGGER full BEFORE INSERT ON messages WHEN NEW.id='m-run-170' BEGIN SELECT RAISE(ABORT,'full'); END"),
+    ] {
+        sql(trigger);
+        hub.push("POST", "/api/sync", 200, page.clone());
+        let end = tokio::time::timeout(Duration::from_secs(8), e.sync_session(&client, &url, &stop, &Profile::default(), &health)).await.unwrap();
+        assert!(end.is_err(), "the session ends with the error");
+        let want: Vec<bool> = (0..260).map(|n| n < bad && !(n == 99 && bad > 100)).collect();
+        assert_eq!(here(), want, "stored up to the one that failed");
+        assert_eq!(s.meta(&cursor_key(&url)).unwrap().as_deref(), Some(FROM), "asked for again");
+        sql("DROP TRIGGER full");
+    }
+    hub.push("POST", "/api/sync", 200, page);
+    let (e2, u2, stop2) = (e.clone(), url.clone(), stop.clone());
+    let session = tokio::spawn(async move { e2.sync_session(&client, &u2, &stop2, &Profile::default(), &health).await });
+    soon("every message", || here().iter().filter(|h| **h).count() == 259).await;
+    soon("the new place", || s.meta(&cursor_key(&url)).unwrap().as_deref() == Some(NEXT)).await;
+    let want: Vec<String> = ids.iter().filter(|id| *id != "m-run-099").cloned().collect();
+    let shown: Vec<String> = s.chat(THEM, None, None, 1000).unwrap().into_iter().map(|m| m.id).collect();
+    assert_eq!(shown, want, "in order, each once");
+    let alerts: Vec<String> = events.0.lock().unwrap().iter().filter_map(|ev| match ev { Event::Incoming { id, .. } => Some(id.clone()), _ => None }).collect();
+    let mut first: Vec<String> = alerts.clone();
+    first.dedup();
+    assert_eq!(first.iter().filter(|id| *id != "m-run-099").cloned().collect::<Vec<_>>(), want, "one alert each");
+    stop.cancel();
+    let _ = session.await;
 }
