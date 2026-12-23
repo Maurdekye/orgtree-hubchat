@@ -1,0 +1,1 @@
+Hubchat lets you react to, forward and select feed posts like chat messages, and forward to feeds. It also fixes a file that could miss one of several hubs.
