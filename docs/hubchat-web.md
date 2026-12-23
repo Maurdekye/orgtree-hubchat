@@ -93,6 +93,10 @@ page (React UI, src/)  <- postMessage ->  worker (hubchat-core as WebAssembly)  
   before starting the worker. **Use it here** asks the owner on the
   BroadcastChannel `hubchat`; the owner stops its engine, ends its worker
   and releases the lock (`src/web/webApi.ts`).
+- **Coming back in the same tab.** Chrome keeps a page that was left frozen for a
+  while (the back/forward cache), and its worker keeps the files. The browser ends
+  it when a new page wants them, but not at once, so the start asks again for up to
+  10 seconds (`HELD_TRIES` in `wasm.rs`).
 - **Waking up.** A phone freezes a background page and its timers. When the
   page is visible again, or the network returns, the page calls
   `hc_retry_now` so every hub's sync restarts at once.

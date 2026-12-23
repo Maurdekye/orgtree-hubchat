@@ -20,6 +20,7 @@ use hubchat_core::store::Store;
 use hubchat_core::Identity;
 use js_sys::{Array, Function, Promise, Reflect};
 use serde_json::Value;
+use sqlite_wasm_vfs::sahpool::OpfsSAHError;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 
@@ -78,6 +79,10 @@ fn text_field(of: &JsValue, name: &str) -> Option<String> {
     Reflect::get(of, &JsValue::from_str(name)).ok().and_then(|v| v.as_string())
 }
 
+/// How often, and how many times, the database's files are asked for again while another page holds them.
+const HELD_AGAIN: std::time::Duration = std::time::Duration::from_millis(200);
+const HELD_TRIES: u32 = 50;
+
 /// Start the core in this worker. Once per worker; an error says why the
 /// page cannot use Hubchat here.
 #[wasm_bindgen]
@@ -90,9 +95,17 @@ pub async fn boot(host: JsValue) -> Result<(), JsValue> {
     // SQLite's files: a pool of sync access handles in the origin's private
     // file system (a dedicated worker only, one owner at a time, no WAL)
     let pool = sqlite_wasm_vfs::sahpool::OpfsSAHPoolCfgBuilder::new().directory(DIRECTORY).build();
-    sqlite_wasm_vfs::sahpool::install::<sqlite_wasm_rs::WasmOsCallback>(&pool, true)
-        .await
-        .map_err(|e| err(format!("This browser didn't give Hubchat its storage ({e}).")))?;
+    let mut tries = 0;
+    while let Err(e) = sqlite_wasm_vfs::sahpool::install::<sqlite_wasm_rs::WasmOsCallback>(&pool, true).await {
+        // A page left in this tab is kept frozen for a while (the back/forward cache), with its
+        // files. The browser ends it once this one asks for them, but not at once.
+        let held = matches!(&e, OpfsSAHError::Opfs { message, .. } if message.contains("NoModificationAllowedError"));
+        if !held || tries >= HELD_TRIES {
+            return Err(err(format!("This browser didn't give Hubchat its storage ({e}).")));
+        }
+        tries += 1;
+        hubchat_core::rt::time::sleep(HELD_AGAIN).await;
+    }
     // The files' directory, read once. A browser that refuses it still chats: file work
     // then answers that there is no file storage here (rt::fs), text is not held up.
     if let Err(e) = hubchat_core::rt::fs::init(FILES).await {
