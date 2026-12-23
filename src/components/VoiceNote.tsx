@@ -1,11 +1,19 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { api, newId } from "../api";
+import { api, newId, type NewOutgoing } from "../api";
 import { Icon } from "../lib/icons";
 import { errText } from "../lib/native";
 import { holdMs, pauseOthers, recordVoice, tooLarge, unsent, type Take } from "../lib/voice";
 import { VoicePlayer, voiceTime } from "./VoicePlayer";
 
-type Props = { peer: string; of?: string; disabled: boolean; limit: number; queued: () => void };
+type Props = {
+  peer: string; of?: string; disabled: boolean; limit: number;
+  /** The message box has text: no new recording starts, and the button is gone (user 2026-12-23 m962149d94626). */
+  typed: boolean;
+  /** What the message box's next message answers: its replies and the options picked. */
+  answering: () => Pick<NewOutgoing, "reply_to" | "replies" | "answers">;
+  /** `m` is in the outbox: what it answered is done with. */
+  queued: (m: NewOutgoing) => void;
+};
 
 // Mobile Chromium can synthesize a click at the release coordinates,
 // targeting a different control (including Send) after the row changed.
@@ -26,7 +34,7 @@ function guardReleaseClick() {
   window.addEventListener("click", guard, true);
 }
 
-export function VoiceNote({ peer, of, disabled, limit, queued }: Props) {
+export function VoiceNote({ peer, of, disabled, limit, typed, answering, queued }: Props) {
   const root = useRef<HTMLDivElement>(null);
   const audio = useRef<HTMLAudioElement>(null);
   const press = useRef<{ id: number; down: number } | null>(null);
@@ -61,7 +69,7 @@ export function VoiceNote({ peer, of, disabled, limit, queued }: Props) {
     take.tell();
   }
   function begin() {
-    if (disabled || active.current || document.hidden) return;
+    if (disabled || typed || active.current || document.hidden) return;
     pauseOthers();
     const take: Take = { id: newId() };
     show(take);
@@ -79,6 +87,8 @@ export function VoiceNote({ peer, of, disabled, limit, queued }: Props) {
     if (!take?.clip || take.sending || disabled || press.current) return;
     if (take.clip.blob.size > limit) return setError(tooLarge);
     const { name, blob } = take.clip;
+    // as they are when Send is pressed, in this chat
+    const answers = answering();
     take.sending = true; take.error = undefined;
     audio.current?.pause();
     take.tell?.();
@@ -86,13 +96,13 @@ export function VoiceNote({ peer, of, disabled, limit, queued }: Props) {
       const data = take.source ? null : new Uint8Array(await blob.arrayBuffer());
       if (data) take.source = await api.savePasted(name, data);
       if (!take.source) throw Error("Couldn't save the recording. Try again.");
-      // Queue directly. Text sends save and clear the draft, consume replies
-      // and commit answer picks. A voice note must do none of those things.
-      await api.send({ id: take.id, peer, of, body: "", kind: null, reply_to: null,
-        attachments: [{ name, bytes: blob.size, source: take.source }] });
+      // Queue directly: the message box's files and question stay as they are.
+      // Its replies and picks go along, as with a text message.
+      const m = { id: take.id, peer, of, body: "", kind: null, attachments: [{ name, bytes: blob.size, source: take.source }], ...answers };
+      await api.send(m);
       take.sent = true;
       if (unsent.get(chat) === take) unsent.delete(chat);
-      queued();
+      queued(m);
     } catch (e) {
       take.error = errText(e);
     }
@@ -138,7 +148,7 @@ export function VoiceNote({ peer, of, disabled, limit, queued }: Props) {
           document.querySelector(".modal, .dialog, [role=menu]")) return;
       if (e.key === "Escape" && phase !== "idle" && phase !== "sending") reset();
       else if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.getModifierState("AltGraph")
-        && e.code === "KeyR" && phase === "idle" && !disabled && !e.defaultPrevented) {
+        && e.code === "KeyR" && phase === "idle" && !disabled && !typed && !e.defaultPrevented) {
         // Only the chat background, this voice control or its message box.
         // A search field, inline editor or other composer owns its own keys.
         const target = e.composedPath()[0];
@@ -160,7 +170,8 @@ export function VoiceNote({ peer, of, disabled, limit, queued }: Props) {
     if (!press.current) root.current?.querySelector<HTMLButtonElement>("[data-focus]")?.focus({ preventScroll: true });
   }, [phase, holding]);
   const cancel = (e: React.PointerEvent) => { if (e.pointerId === press.current?.id) reset(); };
-  return <div ref={root} className={"voice" + (phase === "idle" ? "" : " active")}
+  // (hidden, its shortcut does nothing either)
+  return <div ref={root} className={"voice" + (phase === "idle" ? "" : " active")} hidden={typed && phase === "idle"}
     onPointerCancel={cancel} onLostPointerCapture={cancel}
     onPointerUp={e => {
       const p = press.current;
@@ -193,7 +204,7 @@ export function VoiceNote({ peer, of, disabled, limit, queued }: Props) {
           onError={() => setError("Can't play this recording here.")} />
         <button className="sendbtn" aria-label="Send voice note" disabled={disabled || phase === "sending" || holding}
           onClick={send}><Icon name="send" /></button>
-      </> : phase === "error" ? <button data-focus className="link" disabled={disabled} onClick={begin}>Retry</button> : <>
+      </> : phase === "error" ? <button data-focus className="link" disabled={disabled || typed} onClick={begin}>Retry</button> : <>
         <span role="status">{phase === "waiting" ? "Opening microphone…" : holding ? "Release to preview" : "Recording"}</span>
         <span>{voiceTime(elapsed)}</span>
         <button data-focus className="voice-stop" aria-label="Stop recording" disabled={phase !== "recording"}

@@ -20,7 +20,7 @@ Hubchat (which shows them and sends the answers).
   The card's header says
   "Reply to answer something else" (free-response: "Reply to answer"), and
   tapping it starts a reply.
-- A reply to a card with text answers it. A reply with no text **skips** it.
+- A reply to a card with text, or with a voice note (Hubchat 1.10.1), answers it. Any other reply with no text **skips** it.
   A picked option answers it even without text.
 - **Multi-reply:** select several messages and reply to all of them at once.
   Ordinary Reply adds a target instead of replacing the previous one; the
@@ -109,7 +109,7 @@ Pick one:
 **A reply** (written by Hubchat): one line per message it answers, oldest
 first, `> ` and that message's first line (at most 120 characters). After a
 card's line comes `Answer: ` and the picked labels (joined by `, `), or
-`Skipped` when the reply has no text and picked nothing on that card. Then
+`Skipped` when the reply has no text and no voice note and picked nothing on that card. Then
 the text. When there is more than today's single quote line, those lines are
 the `fallback` prefix.
 
@@ -132,7 +132,7 @@ hub come after, in the order they were written (this device's outbox sends
 them in that order). The first one settles the card:
 
 - it picked options on the card: **answered** with those options;
-- otherwise, it has text: **answered** by that text;
+- otherwise, it has text or a voice note: **answered** by it;
 - otherwise: **skipped**.
 
 Later messages leave the card as it is. Hubchat marks their note on that card

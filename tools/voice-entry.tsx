@@ -29,7 +29,8 @@ test.renderChat = (thread = false, of = "first") => {
 };
 Object.assign(api, mockApi, {
   fileInfo: async () => ({ name: "retain.txt", bytes: 7 }),
-  draft: async () => "Keep this draft",
+  // (with text in the box there is no button: tools/voice-note.test.mjs)
+  draft: async () => "",
   setDraft: async () => { test.saved = true; },
   savePasted: async (name: string, bytes: Uint8Array) => {
     test.staged.push({ name, bytes });

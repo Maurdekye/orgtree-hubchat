@@ -4,7 +4,19 @@ In a main chat or named thread, hold the waveform and release to preview.
 A tap records until Stop. On desktop use Alt+R, Space on Stop, Tab to move
 between controls, the arrow keys to seek and Escape to cancel. Play, discard
 or explicitly send the recording. The waveform is a decorative seek bar.
-A voice note never uses keyboard dictation, sends text or answers a question.
+A voice note never uses keyboard dictation or sends text.
+
+- While the message box has text, the button is hidden and Alt+R does nothing
+  (user 2026-12-23 m962149d94626). Attached files don't hide it. A recording
+  or preview already there stays.
+- It carries what the message box answers when Send is pressed: one or several
+  replies and the options picked, which are then cleared (user 2026-12-23
+  m5616ad18fda5). A failed send keeps them. The text, files and question in
+  the box stay.
+- A voice note in reply to a question card answers it, as text does. Any other
+  file without text still skips it. Both sides tell by the file's name
+  (`isVoiceNote`, `is_voice_note`). Hubchat 1.10.0 and older show such a card
+  as skipped.
 
 ## Lifetime and transport
 
@@ -25,8 +37,8 @@ A voice note never uses keyboard dictation, sends text or answers a question.
   Request chunks every 500 ms, stop near the ceiling and reject excess
   bytes. Check the route limit again at Send.
 - Explicit send stages the previewed bytes through savePasted and calls
-  hc_send with the original thread identity, one attachment and an empty
-  body. It bypasses text draft cleanup. A local queue failure keeps the
+  hc_send with the original thread identity, one attachment, an empty
+  body, and the replies and picks. It bypasses text draft cleanup. A local queue failure keeps the
   preview and reuses the message ID and staged file. Normal outbox retry
   applies after queueing. The ordinary attachment cache policy applies
   once staging starts. In the native app, discarding after a failed send

@@ -19,15 +19,20 @@ pub const MEDIA_MAX_BYTES: u64 = 256 * 1024 * 1024;
 /// does from Tauri's own asset protocol.
 pub const MEDIA_CHUNK_BYTES: u64 = 1024 * 1024;
 
+/// A recording made in Hubchat, by its name (src/lib/media.ts `isVoiceNote`).
+pub fn is_voice_note(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    let Some((stem, ext)) = name.rsplit_once('.') else { return false };
+    matches!(ext, "m4a" | "webm" | "ogg") && stem.strip_prefix("voice-note-").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// The type a playable attachment is served as, by its extension: the formats
 /// of Orgtree's media card. None: it keeps its file card.
 pub fn media_type(name: &str) -> Option<&'static str> {
     let (_, ext) = name.rsplit_once('.')?;
     Some(match ext.to_ascii_lowercase().as_str() {
         "mp4" => "video/mp4",
-        "webm" if name.to_ascii_lowercase().strip_prefix("voice-note-")
-            .and_then(|s| s.strip_suffix(".webm"))
-            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) => "audio/webm",
+        "webm" if is_voice_note(name) => "audio/webm",
         "webm" => "video/webm",
         "mp3" => "audio/mpeg",
         "wav" => "audio/wav",

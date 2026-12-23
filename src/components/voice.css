@@ -1,3 +1,4 @@
+.voice[hidden] { display: none !important; }
 .voice { display: flex; align-items: center; align-self: center; }
 .voice-start { touch-action: none; user-select: none; -webkit-touch-callout: none; }
 .voice .icon-btn { width: 42px; height: 42px; flex: none; }

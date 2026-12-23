@@ -11,7 +11,7 @@ export async function verifyVoice({ rpc, evaluate, check, shot, save }) {
     window.stopped=()=>streams.every(s=>s.getTracks().every(t=>t.readyState==='ended'));
     window.bounds=()=>{let r=q('.voice-start').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}};
     window.clipBytes=async()=>Array.from(new Uint8Array(await(await fetch(q('.voice audio').src)).arrayBuffer()));true`);
-  await wait('idle() && q("textarea").value==="Keep this draft"');
+  await wait('idle() && q("textarea").value===""');
   await check("no eager capture", "streams.length===0 && sent.length===0");
   const mouse=(type,p)=>rpc("Input.dispatchMouseEvent",{type,...p,button:"left",buttons:type==="mouseReleased"?0:1,clickCount:1});
   const key=async(key,code,modifiers=0)=>{for(const type of ["keyDown","keyUp"]) await rpc("Input.dispatchKeyEvent",{type,key,code,modifiers,windowsVirtualKeyCode:key===" "?32:key==="Escape"?27:82})};
@@ -58,9 +58,9 @@ export async function verifyVoice({ rpc, evaluate, check, shot, save }) {
   const staged=await evaluate("Array.from(staged[0].bytes)");
   if (JSON.stringify(staged)!==JSON.stringify(bytes)) throw Error("clip bytes changed");
   save(await evaluate("staged[0].name"),staged);
-  await check("text and attachment drafts retained", 'q("textarea").value==="Keep this draft" && !!btn("Remove retain.txt")');
+  await check("attachment draft retained", 'q("textarea").value==="" && !!btn("Remove retain.txt")');
   await evaluate("renderChat(true)");
-  await wait('q("textarea").value==="Keep this draft"');
+  await wait('q("textarea").value===""');
   await rpc("Emulation.setTouchEmulationEnabled",{enabled:true});
   const touch=(type,p)=>rpc("Input.dispatchTouchEvent",{type,touchPoints:p?[{...p,id:1}]:[]});
   await touch("touchStart",await evaluate("bounds()"));

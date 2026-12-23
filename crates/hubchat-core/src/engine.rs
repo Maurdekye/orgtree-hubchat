@@ -4682,13 +4682,15 @@ impl Engine {
         }
         let ids: Vec<String> = if m.qa.replies.len() > 1 { m.qa.replies.clone() } else { m.reply_to.iter().cloned().collect() };
         let held = ids.iter().map(|id| self.store.message(id)).collect::<Result<Vec<_>>>()?;
+        // a voice note answers a card as text does: it isn't skipped
+        let spoken = m.attachments.iter().any(|a| crate::media::is_voice_note(&a.name));
         let quoted: Vec<crate::questions::Quoted> = ids
             .iter()
             .zip(&held)
             .map(|(id, q)| crate::questions::Quoted {
                 id,
                 body: q.as_ref().map_or("", |q| q.body.as_str()),
-                card: q.as_ref().is_some_and(|q| !q.outgoing && q.kind.as_deref() == Some("question")),
+                card: !spoken && q.as_ref().is_some_and(|q| !q.outgoing && q.kind.as_deref() == Some("question")),
             })
             .collect();
         Ok(crate::questions::outgoing_with_question(

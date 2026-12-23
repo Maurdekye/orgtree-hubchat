@@ -8,6 +8,7 @@
 // with no text). Later replies are ordinary chat and change nothing.
 import type { Message } from "../api";
 import { replyIds } from "./replies";
+import { isVoiceNote } from "./media";
 
 /** The most options a card has. The core checks every rule on what
  *  arrives (crates/hubchat-core/src/questions.rs) and keeps a card's options
@@ -104,6 +105,10 @@ export function pickedFor(m: Message, cardId: string, card: Card): string[] | nu
   return null;
 }
 
+/** A reply answers a card in its own words: with text, or with a voice note (user 2026-12-23 m5616ad18fda5). Any other
+ *  file without text says nothing. The core writes no `Skipped` for the same replies (questions.rs, `outgoing`). */
+const saysSomething = (m: Message): boolean => !!m.body.trim() || m.attachments.some((a) => isVoiceNote(a.name));
+
 /** What a reply did to one card it answers: the options it picked, or a
  *  skip (no text); `counted` unless an earlier answer had settled the card. */
 export interface AnswerNote {
@@ -125,7 +130,7 @@ export function answerNotes(msgs: Message[], states: Map<string, CardState>, hel
       const c = byId.get(id), card = c ? cardOf(c) : null;
       if (!c || !card || c.outgoing === m.outgoing) continue;
       const st = states.get(id), picked = pickedFor(m, id, card);
-      notes.push({ id, picked, skipped: !picked && !m.body.trim(), counted: !!st && st.st !== "open" && st.by.id === m.id });
+      notes.push({ id, picked, skipped: !picked && !saysSomething(m), counted: !!st && st.st !== "open" && st.by.id === m.id });
     }
     if (notes.length) out.set(m.id, notes);
   }
@@ -158,7 +163,7 @@ export function cardStates(msgs: Message[]): Map<string, CardState> {
       const c = cards.get(id);
       if (!c || c.m.outgoing === a.outgoing || out.get(id)?.st !== "open") continue;
       const picked = pickedFor(a, id, c.card);
-      out.set(id, picked ? { st: "answered", by: a, picked } : a.body.trim() ? { st: "answered", by: a, picked: null } : { st: "skipped", by: a });
+      out.set(id, picked ? { st: "answered", by: a, picked } : saysSomething(a) ? { st: "answered", by: a, picked: null } : { st: "skipped", by: a });
     }
   }
   return out;

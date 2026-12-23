@@ -421,7 +421,7 @@ pub struct Quoted<'a> {
     pub id: &'a str,
     /// Its text (the first line is quoted).
     pub body: &'a str,
-    /// A question card (kind "question").
+    /// A question card (kind "question") that a reply without text and pick skips (a voice note answers it).
     pub card: bool,
 }
 

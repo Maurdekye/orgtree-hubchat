@@ -34,6 +34,25 @@ async fn empty_mixed_skips_only_text_targets() {
     let m=e.store.message("empty").unwrap().unwrap();let (wire,_)=e.wire_body(&m,true).unwrap();
     assert_eq!(wire,"> q1\nSkipped\n> q2\nAnswer: Red, Green, Blue\n> q3\nSkipped\n");
 }
+/// A voice note without text answers the cards it replies to; any other file skips them.
+#[tokio::test]
+async fn a_voice_note_is_no_skip() {
+    let e=fixture();e.send_with(message("said",""),mixed()).await.unwrap();
+    let mut m=e.store.message("said").unwrap().unwrap();
+    let file=|name:&str| -> crate::store::Attachment { crate::store::Attachment{upload_confirmed:0,download:None,local_id:"a".into(),hub_id:None,hub:None,name:name.into(),bytes:5,source:None,source_sha256:None,staged_path:None,local_path:None,state:"pending".into(),error:None} };
+    m.attachments=vec![file("voice-note-1766484000000.webm")];
+    let (wire,meta)=e.wire_body(&m,true).unwrap();
+    assert_eq!(wire,"> q1
+> q2
+Answer: Red, Green, Blue
+> q3
+");
+    // who gets it sees no text left over, and all it answers
+    let (text,got)=crate::questions::incoming(&wire,None,Some("q1"),meta.as_ref());
+    assert_eq!((text.as_str(),got.replies.len(),got.answers.len()),("",3,1));
+    m.attachments=vec![file("song.ogg")];
+    assert!(e.wire_body(&m,true).unwrap().0.contains("Skipped"));
+}
 #[tokio::test]
 async fn missing_and_foreign_conversation_targets_refuse_before_queue() {
     let e=fixture();e.send(message("own","Own source")).await.unwrap();

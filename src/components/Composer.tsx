@@ -38,7 +38,7 @@ import { cardOf, type CardKnown } from "../lib/questions";
 import { feedFilesNote, feedPlaceholder } from "../lib/feedview";
 import { VoiceNote } from "./VoiceNote";
 import { refreshChats, noteDraft, usePreparation, getPreparation, submitOutgoing, clearPreparation, getSnap, useSnap, usePendingRestore, takeRestore, holdsDraft } from "../lib/store";
-import { addReplies, setReplies } from "../lib/answers";
+import { addReplies, sentDraftAnswers, setReplies } from "../lib/answers";
 import { isSketchName, registerBox, requestSketch, type Made } from "../lib/sketch";
 import { FeedAvatar, KindGlyph, PeerAvatar, useOs, usePlatform, useWeb } from "./ui";
 import { completeFeedMention, feedListQueries, feedMentionToken, rankFeedMentions, type FeedMentionRow } from "../lib/feedRefs";
@@ -670,6 +670,15 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
     if (!added?.some((a) => a.source === source)) { void forceSyncDraftCaptures(syncDrafts); }
   };
 
+  /** What the next message answers. Every card answered is also replied to; the whole set goes oldest first. */
+  const answering = (): Pick<NewOutgoing, "reply_to" | "replies" | "answers"> => {
+    const all = [...replies];
+    for (const p of picked) if (!all.some((r) => r.id === p.card.id)) all.push(p.card);
+    all.sort((a, b) => (pos.get(a.id) ?? -1) - (pos.get(b.id) ?? -1) || msgTime(a) - msgTime(b));
+    const ids = all.map((r) => r.id);
+    return { reply_to: ids[0] ?? null, replies: ids.length > 1 ? ids : undefined, answers: picked.length ? picked.map((p) => ({ question: p.card.id, picked: p.labels })) : undefined };
+  };
+
   const send = async () => {
     if (!can) {
       if (over) setErr(overNote);
@@ -678,18 +687,12 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
     }
     composing(false);
     if (saveT.current) { clearTimeout(saveT.current); saveT.current = null; }
-    // every card answered is also replied to; the whole set goes oldest first
-    const all = [...replies];
-    for (const p of picked) if (!all.some((r) => r.id === p.card.id)) all.push(p.card);
-    all.sort((a, b) => (pos.get(a.id) ?? -1) - (pos.get(b.id) ?? -1) || msgTime(a) - msgTime(b));
-    const ids = all.map((r) => r.id), prev = preparation?.retainedDraft ? undefined : preparation?.message;
+    const goes = answering(), prev = preparation?.retainedDraft ? undefined : preparation?.message;
     const message: NewOutgoing = {
       id: newId(), peer, body: text.trim(), attachments: atts, of: ofs.current.get(peer),
       ...(draftQuestion ? { kind: "question" } : {}),
       ...(draftQuestion && optVal?.question ? { question: optVal.question } : {}),
-      reply_to: ids[0] ?? prev?.reply_to ?? null,
-      replies: ids.length > 1 ? ids : ids.length ? undefined : prev?.replies,
-      answers: picked.length ? picked.map((p) => ({ question: p.card.id, picked: p.labels })) : ids.length ? undefined : prev?.answers,
+      ...(goes.reply_to || !prev ? goes : { reply_to: prev.reply_to ?? null, replies: prev.replies, answers: prev.answers }),
     };
     // The bubble shows and the box empties at once; the draft save, the send and the draft clear run after, unwaited.
     setText(""); setCaret(0); setSelection({ key: null, index: -1, pick: null }); setShownState({ key: null, count: MENU_STEP }); setDismissedAt(null);
@@ -994,7 +997,9 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
       </div>
       {!feed && <VoiceNote key={JSON.stringify([peer, of])} peer={peer} of={of}
         disabled={sending || (!!threadOf(peer) && !of)} limit={Math.min(MAX_PASTED_BYTES, lim?.bytes ?? Infinity)}
-        queued={() => { void refreshChats(); }} />}
+        typed={!!text.trim()} answering={answering}
+        // (also when another chat has taken this one's place: the replies are cleared in the chat they belong to)
+        queued={(m) => { sentDraftAnswers(m.peer, m); void refreshChats(); }} />}
       {/* pressing Send leaves the focus (and Android's keyboard) in the message box */}
       <button className="sendbtn" disabled={!can} onMouseDown={(e) => e.preventDefault()} onClick={send}title={platform === "desktop" ? (enter === "newline" ? "Send (Ctrl+Enter)" : "Send (Enter)") : "Send"} aria-label="Send"><Icon name="send" /></button>
     </div>

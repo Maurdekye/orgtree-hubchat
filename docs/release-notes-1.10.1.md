@@ -4,5 +4,7 @@
 - **Forward to a feed.** **Forward to** now lists your feeds too, for chat messages and for feed posts. In a feed, a forward starts with "Forwarded message:".
 - **On a phone, Subscribe is now a small button** at the top of the feed. It's coloured while you're subscribed.
 - **The message box of a feed** only says "Message #name" now, and a reply says who wrote the post you're answering.
+- **Voice notes can answer.** A voice note now carries the reply and the options you picked, as a text message does. As a reply to a question it counts as the answer. Hubchat 1.10.0 and older show such a question as skipped.
+- **The voice note button** is hidden while there's text in the message box.
 - **Fixed: a file could miss a hub.** When Hubchat couldn't read a file for a moment while sending it through several hubs, one hub never got its copy, and you weren't told. Hubchat now tries again, also after a restart. If the file still can't be read, **Message info** says that some of their devices may not get the message.
 - **Fixed: Hubchat Web didn't always start** when you came back to it in the same tab from another page.
