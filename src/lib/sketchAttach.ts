@@ -49,5 +49,15 @@ export const noteTimedOut = () => note("timed out");
 export function expectFrame(): void {
   let drawn = false, noted = false;
   requestAnimationFrame(() => { drawn = true; if (noted) tell("not drawn"); });
-  setTimeout(() => { if (!drawn && document.visibilityState === "visible") { noted = true; note("not drawn"); } }, DRAWN_MS);
+  const wait = () => {
+    const due = Date.now() + DRAWN_MS;
+    setTimeout(() => {
+      if (drawn || document.visibilityState !== "visible") return;
+      // much too late: the app slept, and the first frame since may only be on its way
+      if (Date.now() - due > 1000) { wait(); return; }
+      noted = true;
+      note("not drawn");
+    }, DRAWN_MS);
+  };
+  wait();
 }

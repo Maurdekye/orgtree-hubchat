@@ -180,7 +180,7 @@ function makeFakeClock() {
       }
       if (!due) break;
       timers.delete(due.id);
-      now = due.at;
+      now = Math.max(now, due.at);
       due.fn(...due.args);
     }
     now = target;
@@ -195,9 +195,9 @@ function makeFakeClock() {
     flushMicrotasks,
     advance,
     /** The phone sleeps: the time goes on, timers stand still. */
-    sleep(ms) {
+    sleep(ms, overdue) {
       now += ms;
-      for (const t of timers.values()) t.at += ms;
+      if (!overdue) for (const t of timers.values()) t.at += ms;
     },
     pendingCount: () => timers.size,
   };
@@ -1669,4 +1669,16 @@ test("a closed sheet whose screen isn't drawn again leaves a line, and tells the
   assert.deepEqual(env.toasts, []);
   await env.clock.advance(5_000);
   assert.deepEqual(env.toasts, [["Your picture is attached. The drawing screen had got stuck (step: not drawn).", 10_000]]);
+});
+
+test("an app that slept right after Attach isn't taken for a stuck screen", async () => {
+  const env = makeEnv({ platform: "android", frameAfter: 3_100 });
+  env.mountHost();
+  await startAttach(env);
+  await env.clock.advance(50);
+  env.harness.render();
+  assert.equal(Boolean(env.sketchScreen()), false);
+  env.clock.sleep(60_000, "timers are due at once");
+  await env.clock.advance(20_000);
+  assert.deepEqual([env.notes, env.toasts], [[], []]);
 });
