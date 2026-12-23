@@ -22,7 +22,21 @@ export function mergeWindow(prev: Message[], fresh: Message[], limit: number = W
  *  the second one on the page for good). */
 export function joinRead(prev: Message[], from: Message, fresh: Message[]): Message[] {
   const read = new Set(fresh.map((m) => m.id));
-  return [...prev.filter((m) => earlier(m, from) && !read.has(m.id)), ...fresh];
+  const start = fresh.length && earlier(fresh[0], from) ? fresh[0] : from;
+  return [...prev.filter((m) => earlier(m, start) && !read.has(m.id)), ...fresh];
+}
+
+/** The chat read from the first row shown on (`from`). A row on screen that isn't in it was deleted, or its time moved
+ *  before that first row (2026-12-23: a message just read vanished until the chat was opened again). `newest(n)` then
+ *  tells which: its rows are taken from the first one that was on screen, so nothing older comes along. */
+export async function readRange(shown: () => Message[], from: Message, range: () => Promise<Message[]>, newest: (n: number) => Promise<Message[]>): Promise<Message[]> {
+  const fresh = await range();
+  const read = new Set(fresh.map((m) => m.id)), had = shown();
+  if (!had.some((m) => !earlier(m, from) && !read.has(m.id))) return fresh;
+  const near = await newest(had.length + fresh.length);
+  for (const m of had) read.add(m.id);
+  const first = near.findIndex((m) => read.has(m.id));
+  return first < 0 ? fresh : near.slice(first);
 }
 
 /** A re-read's rows, with every row whose message didn't change kept as the

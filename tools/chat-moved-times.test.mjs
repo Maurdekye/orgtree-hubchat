@@ -66,6 +66,20 @@ test("a message that comes in before the first one shown is shown, though the ch
   assert.deepEqual(shown(), ["beta", "alpha"]);
 });
 
+test("a message already on screen stays when its time moves before the first one's, with older ones left to load", async () => {
+  await open([row("alpha", 5), row("beta", 6), row("gamma", 7)]);
+  assert.equal(hook.more, true);
+  rows = [row("old", 1), row("beta", 3), row("alpha", 4), row("gamma", 7)];
+  await act(async () => { hook.reload(); });
+  await settle();
+  assert.deepEqual(shown(), ["beta", "alpha", "gamma"], "nothing on screen is lost, and nothing older comes along");
+  // one deleted meanwhile does go
+  rows = [row("old", 1), row("beta", 3), row("gamma", 7)];
+  await act(async () => { hook.reload(); });
+  await settle();
+  assert.deepEqual(shown(), ["beta", "gamma"]);
+});
+
 test("while older messages are left to load, a re-read keeps to the range shown", async () => {
   await open([row("alpha", 5)]);
   rows = [row("old", 1), row("alpha", 5)];
