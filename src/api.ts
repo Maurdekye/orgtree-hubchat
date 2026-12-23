@@ -1421,7 +1421,7 @@ export const isWeb: boolean = typeof window !== "undefined" && "__HUBCHAT_WEB__"
 /** The Android app (not a phone's browser running Hubchat Web, which saves through its own worker). Its WebView turns
  *  a binary invoke body into a JSON array of numbers: a 5 MB sketch became ~20 MB of JSON and over 100 MB of parsed
  *  values (sketch review, docket hubchat-take-in-itamar-s-sketch-sketch-on-it-fea), so big bytes go as base64. */
-const androidApp = (): boolean => !isWeb && typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent);
+export const androidApp = (): boolean => !isWeb && typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent);
 function base64(data: Uint8Array): string {
   let s = "";
   for (let i = 0; i < data.length; i += 0x8000) s += String.fromCharCode(...data.subarray(i, i + 0x8000));

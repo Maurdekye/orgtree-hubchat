@@ -16,7 +16,7 @@ import {
   useSketchEntry, type Bg, type Pt, type SketchDoc, type SketchRequest, type Stroke, type Tool,
 } from "../lib/sketch";
 import { useBackCloses } from "./HubHelp";
-import { ATTACH_GRACE_MS, attachStep, expectFrame, noteTimedOut, settleSketch } from "../lib/sketchAttach";
+import { ATTACH_GRACE_MS, attachStep, expectFrame, noteTimedOut, settleSketch, stuckAt } from "../lib/sketchAttach";
 import { clampView, HOME, pinchView, resetPageZoom, wheelZoom, type View } from "./pinchmath";
 import { Modal, ModalHead, usePlatform } from "./ui";
 import "../styles/sketch.css";
@@ -492,7 +492,9 @@ export function Sketch({ req, onClose, id = 0 }: { req: SketchRequest; onClose: 
       input.current!.touchStart(list(e.changedTouches), w, () => { if (e.cancelable) e.preventDefault(); });
     };
     const moved = (e: TouchEvent) => {
-      if (e.touches.length >= 2 && e.cancelable && where(e.target) !== undefined) e.preventDefault();
+      // (one finger too: Android takes the end of a stroke for a scroll still coasting, and the next tap, on Attach or
+      // a tool, only "stops" it: no click for about 0.3 s after a stroke, measured 2026-12-23)
+      if (e.cancelable && where(e.target) !== undefined) e.preventDefault();
       input.current!.touchMove(list(e.changedTouches), () => { if (e.cancelable) e.preventDefault(); });
     };
     const ended = (e: TouchEvent) => input.current!.touchEnd(list(e.changedTouches), () => { if (e.cancelable) e.preventDefault(); });
@@ -572,9 +574,9 @@ export function Sketch({ req, onClose, id = 0 }: { req: SketchRequest; onClose: 
       expectFrame();
     } catch (e) {
       if (!mountedRef.current) return;
-      attachStep("failed");
       attachingRef.current = false;
-      setErr(timedOut ? "Couldn't attach the sketch: timed out. Try again." : "Couldn't attach the sketch: " + errText(e));
+      setErr(timedOut ? `Couldn't attach the sketch: timed out. Try again. (step: ${stuckAt()})` : "Couldn't attach the sketch: " + errText(e));
+      attachStep("failed");
       setBusy(false);
     } finally {
       clearTimeout(timer);

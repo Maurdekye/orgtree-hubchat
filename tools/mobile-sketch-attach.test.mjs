@@ -799,7 +799,7 @@ function makeEnv(opts = {}) {
       const cand = path.resolve(base, id + ext);
       if (realPaths.has(cand)) return loadReal(cand);
     }
-    if (id.endsWith("/api")) return { api: apiStub, isWeb: false, newId: () => "id-1" };
+    if (id.endsWith("/api")) return { api: apiStub, androidApp: () => platform === "android", isWeb: false, newId: () => "id-1" };
     if (id.endsWith("/icons")) {
       return { Icon: ({ name }) => harness.React.createElement("span", { className: "ic", "data-ic": name }) };
     }
@@ -839,7 +839,7 @@ function makeEnv(opts = {}) {
         takePhoto: async () => null,
       };
     }
-    if (id.endsWith("/toast")) return { toast: (m) => toasts.push(m) };
+    if (id.endsWith("/toast")) return { toast: (m, ms) => toasts.push(ms ? [m, ms] : m) };
     if (id.endsWith("/peers")) {
       return {
         displayName: (c, fallback) => c?.username || fallback,
@@ -979,7 +979,7 @@ function makeEnv(opts = {}) {
         disconnect() {}
       },
       getComputedStyle: () => ({ paddingLeft: "0", paddingRight: "0", paddingTop: "0", paddingBottom: "0" }),
-      requestAnimationFrame: (fn) => (opts.noFrames ? 0 : clock.setTimer(fn, 16)),
+      requestAnimationFrame: (fn) => (opts.frameAfter ? clock.setTimer(fn, opts.frameAfter) : clock.setTimer(fn, 16)),
       cancelAnimationFrame: (id) => clock.clearTimer(id),
       fetch: async (url) => ({
         blob: async () => dom.blobUrls.get(url) ?? new FakeBlob([TINY_PNG], { type: "image/png" }),
@@ -1578,6 +1578,7 @@ test("the sheet closes once the message box shows the picture, though its own an
   await env.clock.advance(30_000);
   env.harness.render();
   assert.deepEqual([env.thumbs().length, env.notes.length], [1, 1], "nothing follows");
+  assert.deepEqual(env.toasts, [["Your picture is attached. The drawing screen had got stuck (step: shown).", 10_000]], "a phone keeps no log: the user is told");
 });
 
 test("an Attach that ends by itself leaves no line", async () => {
@@ -1588,7 +1589,7 @@ test("an Attach that ends by itself leaves no line", async () => {
   env.harness.render();
   await env.clock.advance(30_000);
   env.harness.render();
-  assert.deepEqual([Boolean(env.sketchScreen()), env.thumbs().length, env.notes.length], [false, 1, 0]);
+  assert.deepEqual([Boolean(env.sketchScreen()), env.thumbs().length, env.notes.length, env.toasts.length], [false, 1, 0, 0]);
 });
 
 for (const [name, wake] of [
@@ -1607,7 +1608,8 @@ for (const [name, wake] of [
     await env.clock.advance(2_500);
     env.harness.render();
     assert.equal(textOf(env.attachBtn()), "Attach");
-    assert.match(textOf(env.errBanner()), /timed out/i);
+    assert.match(textOf(env.errBanner()), /timed out\. Try again\. \(step: save\)/);
+    assert.deepEqual(env.toasts, [], "nothing was attached");
     assert.deepEqual(env.notes.map((n) => n.slice(0, 2)), [["timed out", "save"]]);
     finish("/data/pasted/late.png");
     await env.clock.advance(100);
@@ -1645,12 +1647,26 @@ test("a failure after the picture is in the box doesn't leave the sheet open to 
   assert.deepEqual(env.notes.map((n) => n.slice(0, 2)), [["rescued", "failed"]]);
 });
 
-test("a closed sheet whose screen isn't drawn again leaves a line", async () => {
-  const env = makeEnv({ platform: "android", noFrames: true });
+test("a desktop keeps a log: a rescue there says nothing on the screen", async () => {
+  const env = makeEnv({ platform: "windows" });
+  env.mountHost();
+  loseTheAnswer(env);
+  await startAttach(env);
+  await env.clock.advance(50);
+  env.harness.render();
+  await env.clock.advance(50);
+  assert.deepEqual([env.notes.length, env.toasts.length], [1, 0]);
+});
+
+test("a closed sheet whose screen isn't drawn again leaves a line, and tells the user with the next frame", async () => {
+  const env = makeEnv({ platform: "android", frameAfter: 9_000 });
   env.mountHost();
   await startAttach(env);
   await env.clock.advance(50);
   env.harness.render();
   await env.clock.advance(5_000);
   assert.deepEqual([Boolean(env.sketchScreen()), env.notes.map((n) => n.slice(0, 2))], [false, [["not drawn", "taken"]]]);
+  assert.deepEqual(env.toasts, []);
+  await env.clock.advance(5_000);
+  assert.deepEqual(env.toasts, [["Your picture is attached. The drawing screen had got stuck (step: not drawn).", 10_000]]);
 });

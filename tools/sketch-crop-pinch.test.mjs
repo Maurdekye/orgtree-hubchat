@@ -573,6 +573,10 @@ test("RED page/WebView zoom guard: sketch.css locks .sk-page touch-action & over
   const tm = makeEvent("touchmove", { target: page.domNode, touches: [t1, t2], changedTouches: [t1, t2] });
   page.domNode.dispatchDom(tm);
   assert.equal(tm.defaultPrevented, true, "two-finger touchmove on .sk-page cancels default");
+  // one finger's too: Android would take the stroke's end for a scroll still coasting and swallow the next tap
+  const one = makeEvent("touchmove", { target: page.domNode, touches: [t1], changedTouches: [t1] });
+  page.domNode.dispatchDom(one);
+  assert.equal(one.defaultPrevented, true, "a stroke is never the start of a scroll");
 
   env.metaWrites.length = 0;
   env.unmount();

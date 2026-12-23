@@ -70,7 +70,9 @@ chat). `src/lib/sketchAttach.ts` is the net under it:
 - Each such case leaves one line in the diagnostic log, `sketch attach: rescued | timed out | not drawn, last step …,
   … ms, app shown | hidden`. "not drawn": the sheet closed but the screen showed no new frame for 3 s. The steps are
   draw, save, read, shown, taken, failed. Nothing of the picture, its name or the chat is in it.
-  Desktop only: Android keeps no log file (docs/logging.md), so there the line goes nowhere yet.
+- Android and Hubchat Web keep no log (docs/logging.md). There a rescue tells the user for 10 s: "Your picture is
+  attached. The drawing screen had got stuck (step: …)."; "not drawn" is told with the next frame. When nothing was
+  attached, the sheet's own message names the step.
 
 ## Rules
 
@@ -103,7 +105,8 @@ chat). `src/lib/sketchAttach.ts` is the net under it:
   touch. Drawing and editing tools take one contact at a time (a second finger starts no stroke and triggers no pinch);
   under Pan/Crop, a second touch finger cancels any uncommitted one-finger pan/crop and enters two-finger pinch-zoom,
   draining remaining contacts on lift so no stray pan occurs, while `.sk-page` keeps `touch-action: none` and cancels
-  multi-touch defaults to prevent page/WebView zoom. Pointer capture is asked for, never relied on (a throw is ignored).
+  touch defaults: two fingers' to prevent page/WebView zoom, and every move's, because Android took the end of a stroke
+  for a scroll still coasting and swallowed the next tap (no click on Attach for about 0.3 s, measured 2026-12-23). Pointer capture is asked for, never relied on (a throw is ignored).
   Pressure and `buttons` are never read.
 - Drawing keeps one points array per stroke (sub-pixel points dropped, tenths kept) on a live canvas above the
   committed page; the page redraws only when it changes.

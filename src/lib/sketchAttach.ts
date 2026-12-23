@@ -2,9 +2,11 @@
 // there already"; docs/sketches.md, "When Attach gets stuck"). The sheet closes itself when its Attach is done. Should
 // that ever get lost, it closes because the message box shows the picture, and one line in the diagnostic log says
 // which step was the last. The line holds words from fixed lists, a duration and whether the app was hidden: nothing of
-// the picture, its name or the chat.
-import { api } from "../api";
+// the picture, its name or the chat. Android and Hubchat Web keep no log: there the user is told, step included, so a
+// screenshot says what the line would (coordinator 2026-12-23 m509f6721ecb5).
+import { androidApp, api, isWeb } from "../api";
 import { closeSketch, openSketchId } from "./sketch";
+import { toast } from "./toast";
 
 /** The steps of one Attach, in order. */
 export type AttachStep = "draw" | "save" | "read" | "shown" | "taken" | "failed";
@@ -17,6 +19,11 @@ const DRAWN_MS = 3_000;
 
 let step: AttachStep = "draw", began = 0, landed = 0;
 const note = (what: Note) => { void api.sketchNote(what, step, Math.max(0, Date.now() - began), document.visibilityState !== "visible").catch(() => {}); };
+
+const TOLD_MS = 10_000;
+const tell = (at: string) => { if (isWeb || androidApp()) toast(`Your picture is attached. The drawing screen had got stuck (step: ${at}).`, TOLD_MS); };
+/** The step the last Attach got to. */
+export const stuckAt = (): AttachStep => step;
 
 export function attachStep(s: AttachStep): void {
   if (s === "draw") began = Date.now();
@@ -33,12 +40,14 @@ export function settleSketch(): boolean {
   if (!landed || openSketchId() !== landed) return false;
   note("rescued");
   closeSketch(landed);
+  tell(step);
   return true;
 }
 export const noteTimedOut = () => note("timed out");
-/** After the sheet closed: a screen that shows no new frame would still show "Attaching…". */
+/** After the sheet closed: a screen that shows no new frame would still show "Attaching…". The user is told with the
+ *  first frame that comes after all (back in the app, a touch). */
 export function expectFrame(): void {
-  let drawn = false;
-  requestAnimationFrame(() => { drawn = true; });
-  setTimeout(() => { if (!drawn && document.visibilityState === "visible") note("not drawn"); }, DRAWN_MS);
+  let drawn = false, noted = false;
+  requestAnimationFrame(() => { drawn = true; if (noted) tell("not drawn"); });
+  setTimeout(() => { if (!drawn && document.visibilityState === "visible") { noted = true; note("not drawn"); } }, DRAWN_MS);
 }
