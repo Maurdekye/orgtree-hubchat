@@ -1,11 +1,11 @@
-// Forward to: the chats one message, or several, are forwarded to (docs/question-cards.md, "A forwarded message").
+// Forward to: the chats and feeds one message or feed post, or several, are forwarded to (docs/question-cards.md, "A forwarded message").
 // The list is the chat list's own rows: open chats first, then the contacts on your hubs, and whatever the New chat
 // field's resolver finds for what is typed. Under a contact come its open threads (docs/threads.md: Forward is the way
 // to carry a message into another thread or chat). Any number of chats are picked; a note, if any, follows as an ordinary
 // message of its own. Ctrl+Enter (Command+Enter) sends, from the note or the list, as the composer's does. The core is asked first what the forward takes (a file downloaded first, a file left out, a
 // message that cannot go), then builds each message itself: this view only names messages and chats.
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, newId, type Contact, type ForwardCheck, type Message, type SendRoute, type Thread } from "../api";
+import { api, newId, type Contact, type Feed, type ForwardCheck, type Message, type SendRoute, type Thread } from "../api";
 import { openDm } from "../lib/dm";
 import { forwardDoneText, forwardFileNotes, forwardHubs, forwardPlan, forwardSendLabel, type ForwardPlan } from "../lib/forward";
 import { bytes } from "../lib/format";
@@ -14,18 +14,21 @@ import { sendsOnEnter } from "../lib/enterKey";
 import { canMessage, lockBarText } from "../lib/lockdown";
 import { errText } from "../lib/native";
 import { displayName, limitFor, notOnYourHubs, preview } from "../lib/peers";
-import { refreshChats, useSnap } from "../lib/store";
+import { refreshChats, useFeedTimeline, useSnap } from "../lib/store";
 import { toast } from "../lib/toast";
 import { ContactRow, isLinkWaiting, listed } from "./Directory";
 import { useResolve } from "./NewChat";
-import { Modal, ModalHead, ThreadMark, pressKeys, usePlatform } from "./ui";
+import { FeedAvatar, Modal, ModalHead, ThreadMark, pressKeys, usePlatform } from "./ui";
 import { chatKey, contactOf, threadOf } from "../lib/chatkey";
 import { findThread, forwardThreads } from "../lib/threads";
+import { isFeedKey } from "../lib/feedkey";
+import { feedTitle } from "../lib/feedview";
+import { useFeedPicture } from "../lib/pictures";
 
 interface Props {
-  /** The messages, in timeline order. */
+  /** The messages, in timeline order; a feed's posts as `<feed key>/<post id>` (the core's engine_forward.rs). */
   ids: string[];
-  /** The chat they are in: it is no destination. */
+  /** The chat or feed they are in: it is no destination. */
   from: string;
   onClose: () => void;
   /** They went to at least one chat: `first` is the first chat picked that took them all, and the first message
@@ -36,6 +39,20 @@ interface Props {
 /** A chat whose other side no hub lists any more still shows in the list, as its address. */
 /** An address with no row in the roster: drawn as an address, with no kind claimed (also FeedInfo's subscribers). */
 export const unlisted = (address: string): Contact => ({ address, kind: "", org_name: "", username: "", blurb: "", online: false, last_seen: null, hubs: [] });
+
+/** One of your feeds as a destination: its hexagon, its name and its #slug. */
+function FeedPick({ f, on, off, onPick }: { f: Feed; on: boolean; off?: string; onPick: (key: string) => void }) {
+  const platform = usePlatform();
+  const src = useFeedPicture(f.key, f.picture);
+  const pick = () => { if (!off) onPick(f.key); };
+  return (
+    <div className={"nc-row dir-row pick nc-feed" + (on ? " on" : "") + (off ? " off" : "")} data-pick={f.key} onClick={pick} role="checkbox" aria-checked={on} aria-disabled={off ? true : undefined} title={off} tabIndex={0} onKeyDown={pressKeys(pick)}>
+      <FeedAvatar name={f.name} slug={f.slug} size={platform === "android" ? 52 : 40} src={src} />
+      <div className="t"><div className="t1">{feedTitle(f)}</div>{off ? <div className="t3 pick-why">{off}</div> : f.name ? <div className="t2">#{f.slug}</div> : null}</div>
+      <span className="pick-mark" aria-hidden="true">{on ? <Icon name="check_circle" /> : null}</span>
+    </div>
+  );
+}
 
 export function ForwardTo({ ids, from, onClose, onDone }: Props) {
   const snap = useSnap();
@@ -48,6 +65,8 @@ export function ForwardTo({ ids, from, onClose, onDone }: Props) {
   const [note, setNote] = useState("");
   const [checks, setChecks] = useState<ForwardCheck[] | null>(null);
   const [first, setFirst] = useState<Message | null>(null);
+  const inFeed = isFeedKey(from);
+  const posts = useFeedTimeline(inFeed ? from : null)?.posts;
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
@@ -55,16 +74,17 @@ export function ForwardTo({ ids, from, onClose, onDone }: Props) {
   useEffect(() => {
     let live = true;
     api.forwardCheck(ids).then((c) => { if (live) setChecks(c); }, (e) => { if (live) setErr(errText(e)); });
-    api.message(ids[0]).then((m) => { if (live) setFirst(m); }, () => {});
+    if (!inFeed) api.message(ids[0]).then((m) => { if (live) setFirst(m); }, () => {});
     return () => { live = false; };
-  }, [ids]);
+  }, [ids, inFeed]);
   // where each picked chat's messages can go, asked of the core (its hubs, its pin): a file its hub copies itself
   // is downloaded only for a chat that hub cannot copy it for. Until the answer is here the line stays.
   const [routes, setRoutes] = useState<Record<string, SendRoute>>({});
   useEffect(() => {
     let live = true;
     // (by the chat's own key: for a thread the core answers with the hubs that hold that thread)
-    for (const p of picked) if (!routes[p]) api.sendRoute(p).then((r) => { if (live) setRoutes((all) => ({ ...all, [p]: r })); }, () => {});
+    // (a feed's posts go through its one hub, and its files always through this device)
+    for (const p of picked) if (!routes[p] && !isFeedKey(p)) api.sendRoute(p).then((r) => { if (live) setRoutes((all) => ({ ...all, [p]: r })); }, () => {});
     return () => { live = false; };
   }, [picked, routes]);
   const pickedHubs = useMemo(() => picked.map((p) => forwardHubs(routes[p])), [picked, routes]);
@@ -83,6 +103,9 @@ export function ForwardTo({ ids, from, onClose, onDone }: Props) {
     const rest = [...resolved, ...listed(snap.directory, me)].filter((c) => !isLinkWaiting(c) && c.address !== me && !seen.has(c.address) && (seen.add(c.address), true));
     return { chats: open.filter((c) => match(c) || forwardThreads(c.address, snap.threads, qq).length > 0), contacts: rest.filter((c) => match(c) || resolved.includes(c) || forwardThreads(c.address, snap.threads, qq).length > 0) };
   }, [snap.chats, snap.threads, snap.byAddr, snap.directory, me, qq, found]);
+
+  const feeds = snap.feeds.filter((f) => !f.pending_create && (!qq || feedTitle(f).toLowerCase().includes(qq) || f.slug.includes(qq.replace(/^#/, ""))));
+  const feedOff = (f: Feed): string | undefined => (f.key === from ? "These posts are already in this feed" : f.unavailable ?? (f.gone ? "This feed was removed from its hub" : undefined));
 
   /** Why a row cannot be picked: the words the chat itself shows in place of its message box. */
   const off = (c: Contact, thread?: string): string | undefined => {
@@ -103,10 +126,11 @@ export function ForwardTo({ ids, from, onClose, onDone }: Props) {
     setPicked((p) => (p.includes(key) ? p.filter((x) => x !== key) : [...p, key]));
   };
   // (a chat's key names its contact, and its thread when it is one)
-  const nameOf = (key: string) => { const a = contactOf(key), t = threadOf(key); return displayName(snap.byAddr.get(a), a) + (t ? " · " + t : ""); };
+  const feedOf = (key: string) => snap.feeds.find((f) => f.key === key);
+  const nameOf = (key: string) => { const f = feedOf(key); if (f) return feedTitle(f); const a = contactOf(key), t = threadOf(key); return displayName(snap.byAddr.get(a), a) + (t ? " · " + t : ""); };
 
   // the composer's size check, against the hub each picked chat goes through (a thread's: one that holds it)
-  const tooBig = plan ? picked.flatMap((a) => { const lim = limitFor(snap.byAddr.get(contactOf(a)), hubs, threadOf(a) ? findThread(snap.threads, a)?.hubs ?? [] : null, routes[a]?.next ?? routes[a]?.pinned); return lim && plan.largest > lim.bytes ? [nameOf(a) + " (hub " + lim.hub.name + " takes up to " + bytes(lim.bytes) + " per message)"] : []; }) : [];
+  const tooBig = plan ? picked.flatMap((a) => { const f = feedOf(a), lim = f ? limitFor(undefined, hubs, null, f.hub) : limitFor(snap.byAddr.get(contactOf(a)), hubs, threadOf(a) ? findThread(snap.threads, a)?.hubs ?? [] : null, routes[a]?.next ?? routes[a]?.pinned); return lim && plan.largest > lim.bytes ? [nameOf(a) + " (hub " + lim.hub.name + " takes up to " + bytes(lim.bytes) + " per message)"] : []; }) : [];
   const can = !!plan && plan.ids.length > 0 && picked.length > 0 && !tooBig.length && !busy;
 
   // one forward at a time: a second Send or Ctrl+Enter before the first has set `busy` is ignored
@@ -127,7 +151,8 @@ export function ForwardTo({ ids, from, onClose, onDone }: Props) {
     let first: { peer: string; id: string } | null = null;
     for (const peer of picked) {
       try {
-        await openDm(contactOf(peer));
+        const toFeed = isFeedKey(peer);
+        if (!toFeed) await openDm(contactOf(peer));
         // one after the other: the chat shows them in the order they were written
         let at: string | null = null;
         for (const source of plan.ids) {
@@ -136,7 +161,8 @@ export function ForwardTo({ ids, from, onClose, onDone }: Props) {
           await api.forward(id, peer, source, ofs.current.get(peer));
           at ??= id;
         }
-        if (text) await api.send({ id: newId(), peer, body: text, kind: null, reply_to: null, attachments: [], of: ofs.current.get(peer) });
+        if (text && toFeed) await api.feedSend({ id: newId(), key: peer, body: text, reply_to: null, attachments: [] });
+        else if (text) await api.send({ id: newId(), peer, body: text, kind: null, reply_to: null, attachments: [], of: ofs.current.get(peer) });
         went++;
         if (!first && at) first = { peer, id: at };
       } catch (e) {
@@ -146,7 +172,8 @@ export function ForwardTo({ ids, from, onClose, onDone }: Props) {
     setBusy(null);
     void refreshChats();
     if (!went || !first) { setErr(forwardDoneText(plan.ids.length, picked.length, failed)); return; }
-    toast(failed.length ? "Forwarded to " + went + " of " + picked.length + " chats. " + forwardDoneText(plan.ids.length, picked.length, failed) : forwardDoneText(plan.ids.length, picked.length, []));
+    const toFeeds = picked.filter(isFeedKey).length;
+    toast(failed.length ? "Forwarded to " + went + " of " + picked.length + ". " + forwardDoneText(plan.ids.length, picked.length, failed) : forwardDoneText(plan.ids.length, picked.length - toFeeds, [], toFeeds));
     onDone(first);
   };
 
@@ -185,16 +212,21 @@ export function ForwardTo({ ids, from, onClose, onDone }: Props) {
       ...forwardThreads(c.address, snap.threads, named ? "" : qq).map((t) => threadRow(c, t)),
     ];
   };
-  const search = <input autoFocus={platform === "desktop"} value={q} onChange={(e) => setQ(e.target.value)} placeholder={platform === "android" ? "Search or type an address" : "Search chats and contacts, or type an address"} autoComplete="off" autoCapitalize="off" spellCheck={false} aria-label="Search chats and contacts" />;
+  const feedRow = (f: Feed) => <FeedPick key={f.key} f={f} on={picked.includes(f.key)} off={feedOff(f)} onPick={toggle} />;
+  const search = <input autoFocus={platform === "desktop"} value={q} onChange={(e) => setQ(e.target.value)} placeholder={platform === "android" ? "Search or type an address" : "Search chats, feeds and contacts, or type an address"} autoComplete="off" autoCapitalize="off" spellCheck={false} aria-label="Search chats, feeds and contacts" />;
   const list = (
     <>
       {chats.length ? <><div className="nc-sec">Chats</div>{chats.map(row)}</> : null}
+      {feeds.length ? <><div className="nc-sec">Feeds</div>{feeds.map(feedRow)}</> : null}
       {contacts.length ? <><div className="nc-sec">On your hubs</div>{contacts.map(row)}</> : null}
-      {!chats.length && !contacts.length ? <div className={platform === "android" ? "empty" : "list-empty"}><b>No one matches</b>Forward to a chat you have, or to someone on your hubs.</div> : null}
+      {!chats.length && !contacts.length && !feeds.length ? <div className={platform === "android" ? "empty" : "list-empty"}><b>No one matches</b>Forward to a chat or feed you have, or to someone on your hubs.</div> : null}
     </>
   );
+  const post = posts?.find((p) => from + "/" + p.id === ids[0]);
+  const said = post ? (post.outgoing ? "You" : nameOf(post.from)) + ": " + (post.body || post.files.map((f) => f.name).join(", ")).slice(0, 80)
+    : first ? (first.outgoing ? "You" : nameOf(first.peer)) + ": " + (preview(first, snap.feeds) || "…").slice(0, 80) : "";
   const n = plan ? plan.ids.length : ids.length;
-  const what = (n === 1 ? "1 message" : n + " messages") + (first ? " · " + (first.outgoing ? "You" : nameOf(first.peer)) + ": " + (preview(first, snap.feeds) || "…").slice(0, 80) : "");
+  const what = (n === 1 ? "1 message" : n + " messages") + (said ? " · " + said : "");
   const foot = (
     <div className="fwd-foot">
       <div className="fwd-what" title={what}>{what}</div>
@@ -205,8 +237,8 @@ export function ForwardTo({ ids, from, onClose, onDone }: Props) {
       {err ? <div className="fwd-line bad" role="alert"><Icon name="error" /><span>{err}</span></div> : null}
       <textarea className="fwd-note" value={note} onChange={(e) => setNote(e.target.value)} placeholder="Add a note (optional). It is sent after the forwarded messages." rows={2} disabled={!!busy} aria-label="Note" />
       <div className="fwd-acts">
-        <span className="fwd-busy" role="status" aria-live="polite">{busy ? <><span className="spin" />{busy}</> : picked.length ? picked.map(nameOf).join(", ") : "Pick one or more chats"}</span>
-        <button className="btn primary fwd-send" disabled={!can} onClick={() => void send()}><Icon name="forward" />{forwardSendLabel(n, picked.length)}</button>
+        <span className="fwd-busy" role="status" aria-live="polite">{busy ? <><span className="spin" />{busy}</> : picked.length ? picked.map(nameOf).join(", ") : "Pick one or more chats or feeds"}</span>
+        <button className="btn primary fwd-send" disabled={!can} onClick={() => void send()}><Icon name="forward" />{forwardSendLabel(n, picked.filter((p) => !isFeedKey(p)).length, picked.filter(isFeedKey).length)}</button>
       </div>
     </div>
   );

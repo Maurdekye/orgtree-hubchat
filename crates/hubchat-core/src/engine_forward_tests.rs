@@ -365,3 +365,98 @@ async fn a_copy_that_fails_does_not_bring_the_file_to_this_device() {
     let left: Vec<_> = std::fs::read_dir(f.e.host.staging_dir()).into_iter().flatten().flatten().map(|e| e.path()).collect();
     assert!(left.is_empty(), "nothing of the file is on this device: {left:?}");
 }
+
+// ------------------------------------------------------------ feeds (docs/feeds.md)
+
+const HUB_ID: &str = "5b9ba8a9-39a9-4498-82d0-fb8dce805301";
+
+impl Fixture {
+    /// A feed of the hub on this device with `posts`: (id, who wrote it, its text, more fields).
+    fn feed(&self, slug: &str, posts: &[(&str, &str, &str, serde_json::Value)]) -> String {
+        self.e.store.set_hub_feeds(HUB, Some(HUB_ID), true, Some(256)).unwrap();
+        let head = json!({ "id": slug, "state": { "mode": "off", "listed": true, "rev": "1", "read_rev": "0", "last_inspected_at": null, "last_seen_post": null } });
+        let head: crate::hub_feeds::HubFeed = serde_json::from_value(head).unwrap();
+        self.e.store.hear_feed(HUB, HUB_ID, &head).unwrap();
+        let posts: Vec<crate::hub_feeds::HubFeedPost> = posts
+            .iter()
+            .enumerate()
+            .map(|(n, (id, from, body, more))| {
+                let mut p = json!({ "id": id, "feed_id": slug, "seq": (n + 1).to_string(), "from": from, "author_ref": "u", "at": "2026-12-23T08:01:02Z",
+                    "body": body, "reply_to": null, "files": [], "reactions": [], "read": true });
+                for (k, v) in more.as_object().unwrap() {
+                    p[k] = v.clone();
+                }
+                serde_json::from_value(p).unwrap()
+            })
+            .collect();
+        self.e.store.put_posts(HUB_ID, slug, &posts, crate::store::Came::Read, &self.me()).unwrap();
+        format!("#{HUB_ID}/{slug}")
+    }
+    fn outbox(&self, id: &str) -> Option<crate::store::FeedOut> {
+        self.e.store.feed_outbox_post(id).unwrap()
+    }
+}
+
+#[tokio::test]
+async fn a_post_goes_to_a_chat_as_a_message_would() {
+    let f = fixture();
+    let key = f.feed("build", &[("p1", ALICE, "From the *feed*", json!({}))]);
+    let source = format!("{key}/p1");
+    let check = &f.e.forward_check(std::slice::from_ref(&source)).unwrap()[0];
+    assert_eq!((check.id.as_str(), check.refused.clone(), check.bytes), (source.as_str(), None, (HEAD.len() + 15) as u64));
+    f.e.forward("f1", BOB, &source).await.unwrap();
+    let m = f.get("f1");
+    assert_eq!((m.peer.as_str(), m.body.as_str(), m.state.as_str()), (BOB, "From the *feed*", "queued"));
+    let mark = m.qa.forward.unwrap();
+    assert_eq!(mark.who, Some(who_of(mark.salt.as_deref().unwrap(), ALICE)), "who wrote the post, not the feed");
+    assert_eq!(mark.at.as_deref(), Some("2026-12-23T08:01:02Z"));
+}
+
+#[tokio::test]
+async fn a_message_and_a_post_go_to_a_feed_with_the_plain_first_line() {
+    let f = fixture();
+    let (from, to) = (f.feed("build", &[("p1", ALICE, "A post", json!({}))]), f.feed("news", &[]));
+    f.incoming("in1", ALICE, json!({}));
+    f.e.forward("f1", &to, "in1").await.unwrap();
+    f.e.forward("f2", &to, &format!("{from}/p1")).await.unwrap();
+    let (a, b) = (f.outbox("f1").unwrap(), f.outbox("f2").unwrap());
+    assert_eq!((a.slug.as_str(), a.body.as_str(), a.reply_to), ("news", "Forwarded message:\nHello **there**", None));
+    assert_eq!(b.body, "Forwarded message:\nA post");
+    assert!(f.e.store.message("f1").unwrap().is_none(), "no chat gets it");
+}
+
+#[tokio::test]
+async fn a_message_with_a_file_goes_to_a_feed_with_its_own_copy() {
+    let f = fixture();
+    let to = f.feed("news", &[]);
+    let source = f.file("plan.txt", b"the plan");
+    f.sent("mine", "", vec![NewAttachment { name: "plan.txt".into(), bytes: 8, source }]).await;
+    f.e.forward("f1", &to, "mine").await.unwrap();
+    assert_eq!(f.outbox("f1").unwrap().body, "Forwarded message:");
+    let posts = f.e.feed_timeline(&to).unwrap().posts;
+    assert_eq!((posts[0].files.len(), posts[0].files[0].name.as_str()), (1, "plan.txt"));
+}
+
+#[tokio::test]
+async fn a_post_that_is_gone_or_cant_come_whole_queues_nothing() {
+    let f = fixture();
+    let key = f.feed(
+        "build",
+        &[
+            ("gone", ALICE, "Taken back", json!({})),
+            ("long", ALICE, "The start", json!({ "body_bytes": "5000" })),
+            ("file", ALICE, "With a file", json!({ "files": [{ "id": "x1", "name": "big.bin", "bytes": "700", "mime": null }] })),
+        ],
+    );
+    assert!(f.e.store.remove_feed_post(HUB_ID, "build", "gone").unwrap());
+    let of = |id: &str| format!("{key}/{id}");
+    let check = f.e.forward_check(&[of("gone"), of("nope"), of("long"), of("file")]).unwrap();
+    assert!(check[..2].iter().all(|c| c.refused.as_deref() == Some("This message is no longer here.")), "{check:?}");
+    assert_eq!((check[2].bytes, &check[2].refused), ((HEAD.len() + 5000) as u64, &None), "a long post counts whole");
+    assert_eq!((check[3].files[0].state, check[3].files[0].hub.clone()), ("hub", None), "its file comes through this device");
+    // the hub isn't connected here: neither the rest of the text nor the file can come
+    for id in ["gone", "nope", "long", "file"] {
+        assert!(f.e.forward("f1", BOB, &of(id)).await.is_err(), "{id}");
+        assert!(f.e.store.message("f1").unwrap().is_none(), "{id}: nothing is queued");
+    }
+}

@@ -12,11 +12,15 @@ from its "Rules for changes" line. New feed entries go here, in the same form, n
 
 - 2026-12-23: What can be done with a post is what can be done with a chat's message (Hubchat 1.10.1, user m71649c570f90).
   `src/components/messageActions.tsx` holds it once for `Conversation.tsx` and `FeedView.tsx`: selecting (long press,
-  Ctrl+click), swiping to reply, the bar over a selection, the full emoji picker and the keyboard's walk. MessageView has
+  Ctrl+click), swiping to reply, the bar over a selection, forwarding, the full emoji picker and the keyboard's walk. MessageView has
   the bubble's own menu and hover bar. `tools/message-actions.test.mjs` compares what both offer. Apart on purpose
   (coordinator mea37c1bfccfa): no translation and no read receipts (a hub has neither for posts), Reply only for one
   selected post (a post answers one other), no question options, and "Remove for everyone" in place of Unsend. Copying a
-  long post fetches all of it. On a phone, Subscribe is an icon button, coloured while subscribed (m85a7625e2ed0).
+  long post fetches all of it. Forwarding (`engine_forward.rs`): a post is named `<feed key>/<post id>`, a message's id
+  never starts with `#`. A post's whole text and files go; a file that is only on the hub passes through a hidden folder
+  (a feed's files are apart from mail's, so no hub copy). To a chat it carries the forward mark with the post's author;
+  a post can't carry one, so a forward INTO a feed starts with the plain "Forwarded message:" line. Message info
+  (`PostInfo`) says who, when, which feed and hub, and who reacted. On a phone, Subscribe is an icon button, coloured while subscribed (m85a7625e2ed0).
 - 2026-12-19: A feed that isn't in your list shows its picture (K68; lib/feedPictureAsk.ts, `useFeedPicture` and
   `useOnScreen` in lib/pictures.ts). In the four places that draw one: the Directory's Feeds rows, New chat's found feeds (both
   `FeedHitRow`), the composer's mention list (a found row, `FeedMentionAvatar`) and a mention chip of a feed the list

@@ -34,7 +34,7 @@ import { Directory } from "./Directory";
 import { ForwardTo } from "./ForwardTo";
 import { JoinFlow } from "./JoinLink";
 import { LinkDeviceModal, type LinkTab } from "./LinkDevice";
-import { MessageInfoBody } from "./MessageInfo";
+import { MessageInfoBody, PostInfo } from "./MessageInfo";
 import { MessageView } from "./MessageView";
 import { NewChatInput, NewChatResults, useResolve } from "./NewChat";
 import { SettingsModal, type SetTab } from "./Settings";
@@ -70,13 +70,13 @@ function NewChatModal({ initial, onOpen, onOpenFeed, onInfo, onClose, onDirector
 
 /** `onShowReply`: one of its replies, shown in the chat beside it (the panel stays open). */
 function InfoPanel({ id, peer, onClose, onShowReply }: { id: string; peer: string; onClose: () => void; onShowReply: (id: string) => void }) {
-  const m = useMessage(id, peer);
+  const m = useMessage(isFeedKey(peer) ? null : id, peer);
   const noop = useCallback(() => {}, []);
   return (
     <aside className="info">
       <div className="info-head"><span>Message info</span><button className="icon-btn" onClick={onClose} title="Close" aria-label="Close"><Icon name="close" /></button></div>
       <div className="info-body scroll">
-        {m ? <>
+        {isFeedKey(peer) ? <PostInfo feedKey={peer} id={id} /> : m ? <>
           <div className="mi-preview"><MessageView m={m} first peerName="" peerKind="person" quoted={undefined} hover={false} mentionOpen={false} onReply={noop} onInfo={noop} onDelete={noop} onJump={noop} onOpenAddr={noop} /></div>
           <MessageInfoBody m={m} onShowReply={onShowReply} />
         </> : <div className="list-empty">This message is no longer on this device.</div>}
@@ -335,7 +335,7 @@ export function Desktop() {
           </div>
         </aside>
         )}
-        {chat && isFeedKey(chat) ? <FeedView key={chat} feedKey={chat} reading={fg && !ov && (IDLE_STOPS_READING ? inUse : fg)} onLeave={leaveFeed} onOpenAddr={open} onOpenFeed={openFeed} onContactInfo={contactInfo}
+        {chat && isFeedKey(chat) ? <FeedView key={chat} feedKey={chat} reading={fg && !ov && (IDLE_STOPS_READING ? inUse : fg)} onLeave={leaveFeed} onInfo={onInfo} onForward={onForward} onOpenAddr={open} onOpenFeed={openFeed} onContactInfo={contactInfo}
           onFeedInfo={() => setInfo((i) => (i?.k === "feed" ? null : { k: "feed" }))} infoOn={info?.k === "feed"} showPost={fileJump?.peer === chat ? fileJump : null} />
         : chat ? <Conversation key={chat} peer={chat} showMessage={fileJump?.peer === chat ? fileJump : null} onInfo={onInfo} onForward={onForward} onOpenAddr={open} onOpenFeed={openFeed} onContactInfo={contactInfo} onContact={toggleContact} infoOn={!!info && (info.k === "contact" || (info.k === "msg" && info.peer === chat))} onCloseDm={() => close(chat)} /> : (
           <section className="conv" role="main">
@@ -356,7 +356,7 @@ export function Desktop() {
       </div>
       {ov?.k === "newchat" ? <NewChatModal initial={ov.q} onOpen={open} onOpenFeed={openFeed} onInfo={contactInfo} onClose={() => setOv(null)} onDirectory={() => setOv({ k: "directory" })} /> : null}
       {ov?.k === "directory" ? <Directory onOpen={open} onOpenFeed={openFeed} onInfo={contactInfo} onClose={() => setOv(null)} /> : null}
-      {ov?.k === "forward" ? <ForwardTo ids={ov.ids} from={ov.from} onClose={() => setOv(null)} onDone={(first) => { ov.done(); setOv(null); open(first.peer); setFileJump({ ...first, open: true }); }} /> : null}
+      {ov?.k === "forward" ? <ForwardTo ids={ov.ids} from={ov.from} onClose={() => setOv(null)} onDone={(first) => { ov.done(); setOv(null); open(first.peer); if (!isFeedKey(first.peer)) setFileJump({ ...first, open: true }); }} /> : null}
       {ov?.k === "link" ? <LinkDeviceModal initial={ov.tab} input={ov.input} onClose={() => setOv(null)} onRecovery={() => settings("recovery")} /> : null}
       {ov?.k === "settings" ? <SettingsModal tab={ov.tab} setTab={(t) => setOv({ k: "settings", tab: t })} onClose={() => setOv(null)} onOpenChat={open} /> : null}
       {join ? <JoinFlow key={join.n} req={join} /> : null}

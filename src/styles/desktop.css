@@ -203,9 +203,6 @@
 .addrbox span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .addrbox .icon-btn { width: 28px; height: 28px; }
 .addrbox .icon-btn .ic { width: 16px; height: 16px; }
-.kv { display: flex; gap: 10px; padding: 5px 0; font-size: 13px; align-items: flex-start; }
-.kv .k { width: 92px; flex: none; color: var(--dim); }
-.kv .v { flex: 1; min-width: 0; color: var(--ink); }
 .hubline { display: flex; align-items: center; gap: 8px; padding: 6px 0; font-size: 13px; }
 .hubline .ic { width: 17px; height: 17px; color: var(--dim); }
 .hubline .st { margin-left: auto; font-size: 12px; color: var(--dim); }

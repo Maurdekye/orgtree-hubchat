@@ -445,6 +445,10 @@
 .scr > .fwd-foot { padding: 10px 16px calc(12px + var(--safe-bottom)); background: var(--bg); }
 .scr > .fwd-foot .fwd-note { font-size: 16px; }
 .scr > .fwd-foot .btn { height: 44px; }
+/* Message info's rows: the headings line up with them */
+.mi-rows .kv { font-size: 14.5px; }
+.mi-rows .sec-h { padding-left: 0; padding-right: 0; }
+.mi-rows .react-info-list.pad { padding-left: 0; padding-right: 0; }
 .nc-row.pick .pick-why { font-size: 12.5px; }
 
 /* Message reactions on mobile & narrow Web (Hubchat 1.7.0, 44x44 px touch targets) */

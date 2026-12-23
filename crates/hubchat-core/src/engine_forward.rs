@@ -1,9 +1,12 @@
 //! Forwarding a stored message to another chat (forward.rs,
 //! docs/question-cards.md). The core builds the new message from its own row:
 //! the UI names a message and a chat, and passes no text and no path.
+//!
+//! A feed's post is forwarded the same way, and a feed takes a forward as a
+//! chat does (docs/feeds.md). A post is named `<its feed's key>/<its id>`.
 use super::*;
 use crate::forward::{ForwardCheck, ForwardFile};
-use crate::store::{Attachment, NewAttachment, ReadyFile};
+use crate::store::{feed_of, Attachment, FeedPost, NewAttachment, ReadyFile};
 
 const GONE: &str = "This message is no longer here.";
 const NOTHING: &str = "Nothing of this message can be forwarded: it has no text and its files are no longer available.";
@@ -17,6 +20,13 @@ fn refusal(m: &Message, whole: bool) -> Option<&'static str> {
         return Some("Not all of this message is on this device, so it cannot be forwarded.");
     }
     None
+}
+
+/// The post `source` names, as (its feed's key, its id): `#<hub id>/<slug>/<id>`.
+/// A message's id never starts with `#`.
+fn post_of(source: &str) -> Option<(&str, &str)> {
+    let (key, id) = source.starts_with('#').then(|| source.rsplit_once('/'))??;
+    (feed_of(key).is_some() && !id.is_empty()).then_some((key, id))
 }
 
 /// This device's copy of a message's file, still the file that was sent (the
@@ -68,6 +78,9 @@ impl Engine {
     pub fn forward_check(&self, ids: &[String]) -> Result<Vec<ForwardCheck>> {
         ids.iter()
             .map(|id| {
+                if let Some((key, post)) = post_of(id) {
+                    return self.post_check(id, key, post);
+                }
                 let Some(m) = self.store.message(id)? else {
                     return Ok(ForwardCheck { id: id.clone(), refused: Some(GONE.into()), bytes: 0, files: vec![] });
                 };
@@ -95,6 +108,90 @@ impl Engine {
                 Ok(ForwardCheck { id: id.clone(), refused, bytes, files })
             })
             .collect()
+    }
+
+    /// A post of a feed that is here and not removed.
+    fn post_here(&self, key: &str, id: &str) -> Result<Option<FeedPost>> {
+        let Some((hub_id, slug)) = feed_of(key) else { return Ok(None) };
+        Ok(self.store.feed_posts(hub_id, slug, &self.me.address())?.into_iter().find(|p| p.id == id && !p.removed))
+    }
+
+    /// This device's copy of a post's file: our own original or private copy, or a finished download.
+    fn post_file_here(&self, key: &str, id: &str, f: &crate::store::FeedFile) -> Option<String> {
+        let sources = self.feed_preview_info(key, id, &f.local_id).ok()?.sources;
+        sources.into_iter().find(|s| crate::engine::source_len(self.host.as_ref(), s) == Some(f.bytes))
+    }
+
+    /// `forward_check` of a feed's post. A feed's files are apart from mail's,
+    /// so one that is only on the hub always passes through this device.
+    fn post_check(&self, source: &str, key: &str, id: &str) -> Result<ForwardCheck> {
+        let Some(p) = self.post_here(key, id)? else {
+            return Ok(ForwardCheck { id: source.into(), refused: Some(GONE.into()), bytes: 0, files: vec![] });
+        };
+        let files: Vec<ForwardFile> = p
+            .files
+            .iter()
+            .map(|f| {
+                let state = if self.post_file_here(key, id, f).is_some() {
+                    "here"
+                } else if f.id.is_some() && f.state != "expired" {
+                    "hub"
+                } else {
+                    "gone"
+                };
+                ForwardFile { name: f.name.clone(), bytes: f.bytes, state, hub: None }
+            })
+            .collect();
+        let going: Vec<&ForwardFile> = files.iter().filter(|f| f.state != "gone").collect();
+        let refused = (p.body.is_empty() && going.is_empty()).then(|| NOTHING.to_owned());
+        // a long post is here as its start (P1): the size is the whole one's
+        let text = p.body_bytes.unwrap_or(p.body.len() as u64);
+        let bytes = crate::forward::HEAD.len() as u64 + text + going.iter().map(|f| f.bytes).sum::<u64>();
+        Ok(ForwardCheck { id: source.into(), refused, bytes, files })
+    }
+
+    /// Forward a feed's post to `peer` as the new message `id`: its whole
+    /// text, its files and the mark that says who wrote it and when.
+    async fn forward_post(&self, id: &str, peer: &str, key: &str, post: &str, admitted: Option<crate::store::Admitted>) -> Result<()> {
+        let p = self.post_here(key, post)?.ok_or_else(|| Error::Invalid(GONE.into()))?;
+        let body = if p.body_bytes.is_some() { self.feed_body(key, post).await? } else { p.body.clone() };
+        let mut attachments = Vec::new();
+        let mut passing = Passing(None);
+        for (index, f) in p.files.iter().enumerate() {
+            let source = match self.post_file_here(key, post, f) {
+                Some(here) => here,
+                None if f.id.is_some() && f.state != "expired" => {
+                    let dir = passing.0.get_or_insert_with(|| self.host.staging_dir().join(uuid::Uuid::new_v4().simple().to_string())).clone();
+                    let dest = dir.join(format!("{index}.bin"));
+                    // fetched and checked as a preview is, whatever its size: no download of the user's
+                    self.feed_fetch_preview(key, post, &f.local_id, &dest, u64::MAX)
+                        .await
+                        .map_err(|e| Error::Invalid(format!("{} could not be downloaded to forward it: {e}", f.name)))?;
+                    dest.to_string_lossy().into_owned()
+                }
+                None => continue,
+            };
+            attachments.push(NewAttachment { name: f.name.clone(), bytes: f.bytes, source });
+        }
+        let mark = crate::forward::mark(None, &p.from, &[Some(&p.at)]);
+        self.forward_out(id, peer, body, attachments, &[], mark, admitted).await
+    }
+
+    /// Queue what a forward carries: to a chat with its mark, to a feed as a
+    /// post that starts with the plain first line (a post carries no mark).
+    #[allow(clippy::too_many_arguments)]
+    async fn forward_out(&self, id: &str, peer: &str, body: String, attachments: Vec<NewAttachment>, ready: &[ReadyFile], mark: crate::forward::ForwardMeta, admitted: Option<crate::store::Admitted>) -> Result<()> {
+        if body.is_empty() && attachments.is_empty() && ready.is_empty() {
+            return Err(Error::Invalid(NOTHING.into()));
+        }
+        if feed_of(peer).is_some() {
+            let body = format!("{}{body}", crate::forward::HEAD).trim_end().to_owned();
+            return self.feed_send(engine_feeds_write::NewFeedPost { id: id.into(), key: peer.into(), body, reply_to: None, attachments }).await;
+        }
+        let meta = crate::questions::Meta { forward: Some(mark), ..Default::default() }.stored();
+        // a forward answers nothing and is no card: no reply_to, no kind
+        let msg = NewOutgoing { id: id.into(), peer: peer.into(), body, kind: None, reply_to: None, attachments };
+        self.admit_for(msg, meta, ready, admitted).await
     }
 
     async fn local_copy_of(&self, m: &Message, a: &Attachment) -> Option<String> {
@@ -161,11 +258,15 @@ impl Engine {
         }
         // the thread it is forwarded INTO, as it is now: before any file is looked at, copied or downloaded
         // (review 2026-12-04; `Engine::admission`)
-        let admitted = self.admission(peer)?;
+        let to_feed = feed_of(peer).is_some();
+        let admitted = if to_feed { None } else { self.admission(peer)? };
         if let (Some(a), Some(of)) = (admitted.as_ref(), of) {
             if a.of != of {
                 return Err(Error::Invalid(crate::chat::THREAD_CHANGED.into()));
             }
+        }
+        if let Some((key, post)) = post_of(source) {
+            return self.forward_post(id, peer, key, post, admitted).await;
         }
         let m = self.store.message(source)?.ok_or_else(|| Error::Invalid(GONE.into()))?;
         if let Some(why) = refusal(&m, self.store.body_whole(source)?) {
@@ -186,7 +287,8 @@ impl Engine {
             }
             let (Some(hub), Some(hub_id)) = (a.hub.as_ref().or(m.hub.as_ref()), a.hub_id.as_ref()) else { continue };
             // one message goes through one hub: a second hub's file passes through this device
-            if ready.iter().all(|r| &r.hub == hub) {
+            // (nor can a hub's copy go into a feed, whose files are its own)
+            if !to_feed && ready.iter().all(|r| &r.hub == hub) {
                 if let Some(client) = self.copies_for(peer, hub)? {
                     // this hub lists the chat and can copy: the file does not come to this device, also
                     // when the copy fails. The forward fails then, and says so.
@@ -206,17 +308,11 @@ impl Engine {
             attachments.push(NewAttachment { name: a.name.clone(), bytes: a.bytes, source });
         }
         let body = crate::forward::text_of(&m.body, m.qa.question.as_ref());
-        if body.is_empty() && attachments.is_empty() && ready.is_empty() {
-            return Err(Error::Invalid(NOTHING.into()));
-        }
         // who wrote it: the contact of the chat it is in (a thread's too)
         let author = if m.outgoing { self.me.address() } else { crate::chat::contact(&m.peer).to_owned() };
         let written = [m.sent_at.as_deref(), m.received_at.as_deref(), Some(m.created_at.as_str())];
         let mark = crate::forward::mark(m.qa.forward.as_ref(), &author, &written);
-        let meta = crate::questions::Meta { forward: Some(mark), ..Default::default() }.stored();
-        // a forward answers nothing and is no card: no reply_to, no kind
-        let msg = NewOutgoing { id: id.into(), peer: peer.into(), body, kind: None, reply_to: None, attachments };
         // the queue has its own copy of what passed through before `passing` removes the folder
-        self.admit_for(msg, meta, &ready, admitted).await
+        self.forward_out(id, peer, body, attachments, &ready, mark, admitted).await
     }
 }

@@ -60,11 +60,15 @@ interface Props {
   infoOn?: boolean;
   /** Android: the app bar's menu. */
   onMenu?: () => void;
+  /** Message info for a post. */
+  onInfo?: (m: Message) => void;
+  /** Forward posts, named as the core takes them (`<feed key>/<post id>`): the layout opens Forward to. */
+  onForward?: (ids: string[], done: () => void) => void;
   /** A post to show (the info panel's file "Show in chat"); a new object repeats the same post. */
   showPost?: { id: string } | null;
 }
 
-export function FeedView({ feedKey: key, reading, onBack, onLeave, onOpenAddr, onOpenFeed, onContactInfo, onFeedInfo, infoOn, onMenu, showPost }: Props) {
+export function FeedView({ feedKey: key, reading, onBack, onLeave, onOpenAddr, onOpenFeed, onContactInfo, onFeedInfo, infoOn, onMenu, onInfo, onForward, showPost }: Props) {
   const platform = usePlatform();
   const snap = useSnap();
   const hubs = snap.state?.hubs || [];
@@ -296,6 +300,7 @@ export function FeedView({ feedKey: key, reading, onBack, onLeave, onOpenAddr, o
       if (posts.find((x) => x.id === m.id)?.body_bytes) api.feedBody(key, m.id).then((t) => copyText(t, "Copied"), (e) => toast(errText(e)));
       else void copyText(m.body, "Copied");
     },
+    onInfo, onForward: onForward && ((ids, done) => onForward(ids.map((x) => key + "/" + x), done)),
     older: unreadBehind ? loadUnread : tl?.older ? loadOlder : null,
     cancelReply: () => { if (!replyTo || comp.current?.busy()) return false; setReplyTo(null); return true; },
   });
@@ -367,13 +372,13 @@ export function FeedView({ feedKey: key, reading, onBack, onLeave, onOpenAddr, o
         out.push(
           <MessageView key={p.id} m={m} first={r.first} peerName={p.outgoing ? "You" : displayName(c, p.from)} peerKind={kindOf(c)} quoted={quotes.get(p.id)} hover={desktop}
             reactCtx={reactCtx} feed={bubbleOf(p, m)} selected={sel.includes(p.id)} highlighted={hl === p.id}
-            onReply={reply} onReact={canAct ? react : undefined} onMoreReact={acts.openPicker} onSelect={acts.toggle} onDelete={discardPost} onJump={jump} onOpenAddr={onOpenAddr} onOpenFeed={onOpenFeed} onContactInfo={onContactInfo} />,
+            onReply={reply} onReact={canAct ? react : undefined} onMoreReact={acts.openPicker} onForward={acts.forwardOne} onInfo={onInfo ? acts.info : undefined} onSelect={acts.toggle} onDelete={discardPost} onJump={jump} onOpenAddr={onOpenAddr} onOpenFeed={onOpenFeed} onContactInfo={onContactInfo} />,
         );
       }
     }
     return out;
   // bubbleOf keeps each post's feed prop in a ref, new when its message or a handler it holds changes: those are listed
-  }, [older, rows, msgs, byAddr, quotes, desktop, reactCtx, canAct, reply, react, sel, hl, acts.openPicker, acts.toggle, discardPost, jump, onOpenAddr, onOpenFeed, onContactInfo,
+  }, [older, rows, msgs, byAddr, quotes, desktop, reactCtx, canAct, reply, react, sel, hl, acts.openPicker, acts.toggle, acts.forwardOne, acts.info, onInfo, discardPost, jump, onOpenAddr, onOpenFeed, onContactInfo,
     loadUnread, showSkipped, quoteFrom, openPrivately, removePost, key]);
 
   // ------------------------------------------------------------ header, jump controls, box

@@ -23,7 +23,7 @@ Object.assign(window, { PointerEvent, ResizeObserver: Observer, IntersectionObse
 window.HTMLElement.prototype.scrollIntoView = window.HTMLElement.prototype.scrollTo = function () {};
 const copied = [];
 Object.defineProperty(window.navigator, "clipboard", { configurable: true, value: { writeText: async (t) => { copied.push(t); } } });
-for (const k of ["window", "document", "navigator", "Element", "HTMLElement", "SVGElement", "HTMLInputElement", "HTMLTextAreaElement", "Node", "localStorage", "sessionStorage", "location", "history", "Event", "MouseEvent",
+for (const k of ["window", "document", "navigator", "Element", "HTMLElement", "SVGElement", "HTMLInputElement", "HTMLTextAreaElement", "HTMLMediaElement", "Node", "localStorage", "sessionStorage", "location", "history", "Event", "MouseEvent",
   "PointerEvent", "KeyboardEvent", "CustomEvent", "ResizeObserver", "IntersectionObserver", "MutationObserver", "getComputedStyle", "requestAnimationFrame", "cancelAnimationFrame", "matchMedia"]) {
   Object.defineProperty(globalThis, k, { value: k === "getComputedStyle" ? window[k].bind(window) : window[k], configurable: true, writable: true });
 }
@@ -133,7 +133,7 @@ async function offered(kind, on, n) {
 }
 // what differs on purpose (docs/feeds.md, "What can be done with a post"); anything else is the same
 const APART = {
-  chatOnly: /Unsend|Forward|Message info/, // Forward and Message info: not in a feed yet
+  chatOnly: /Unsend/,
   feedOnly: /Message privately|Remove for everyone/,
 };
 

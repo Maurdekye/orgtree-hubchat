@@ -433,6 +433,11 @@ input:focus-visible, textarea:focus-visible { outline: none; }
 .sheet.emoji-sheet .ep-tone { width: 30px; height: 30px; }
 .sheet.emoji-sheet .ep-tone-dot { width: 18px; height: 18px; }
 
+/* a label and its value (Contact, Feed and Message info), on every platform */
+.kv { display: flex; gap: 10px; padding: 5px 0; font-size: 13px; align-items: flex-start; }
+.kv .k { width: 92px; flex: none; color: var(--dim); }
+.kv .v { flex: 1; min-width: 0; color: var(--ink); overflow-wrap: anywhere; }
+.post-info [data-reactions-info] { margin-top: 16px; }
 .react-info-list { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
 /* message info: accepted delivery hubs ("Sent through"), shared across desktop, Android and Web */
 .info-sec > [data-delivery-routes] { margin-top: 18px; }

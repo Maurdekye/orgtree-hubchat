@@ -66,7 +66,7 @@ export function useMessageActions(options: Options) {
   useEffect(() => { setPicker(null); }, [id]);
   // one that is gone (unsent, removed, no longer loaded) is not selected any more
   useEffect(() => {
-    if (msgs.length) setSel((s) => { const left = s.filter((x) => msgs.some((m) => m.id === x)); return left.length === s.length ? s : left; });
+    setSel((s) => { const left = s.filter((x) => msgs.some((m) => m.id === x)); return left.length === s.length ? s : left; });
   }, [msgs]);
 
   const toggle = useCallback((m: Message) => setSel((s) => (s.includes(m.id) ? s.filter((x) => x !== m.id) : [...s, m.id])), []);

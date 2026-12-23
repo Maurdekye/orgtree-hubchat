@@ -19,14 +19,18 @@ import {
 } from "../lib/messageInfo";
 import { forwardHead } from "../lib/forward";
 import { contactOf } from "../lib/chatkey";
-import { onChatChange, useSnap } from "../lib/store";
+import { onChatChange, useFeedTimeline, useSnap } from "../lib/store";
 import { pressKeys, usePlatform } from "./ui";
+import { MessageView } from "./MessageView";
+import { postMessage } from "../lib/feedpost";
+import { feedTitle } from "../lib/feedview";
+import { hubName } from "../lib/peers";
 import { useEffect, useState, type ReactNode } from "react";
 import { languageInEnglish, translatedText, untranslatedReason } from "../lib/translation";
 import { reactionAttributionRows } from "../lib/reactions";
 
 /** Active reactions on this message: emoji, who reacted, and when. */
-function ReactionsInfo({ m, H, when }: { m: Message; H: (p: { t: string }) => ReactNode; when: (s: string | null) => string | null }) {
+function ReactionsInfo({ m, H, when }: { m: Message; H: (p: { t: string }) => ReactNode; /** absent: a feed's hub tells no times */ when?: (s: string | null) => string | null }) {
   const snap = useSnap();
   const platform = usePlatform();
   const rows = reactionAttributionRows(m.reactions, snap.byAddr, snap.state?.me?.address);
@@ -42,7 +46,7 @@ function ReactionsInfo({ m, H, when }: { m: Message; H: (p: { t: string }) => Re
               <div className="react-info-name">{r.name}</div>
               {!r.isMe ? <div className="react-info-addr mono">@net:{r.by}</div> : null}
             </div>
-            <span className="react-info-at">{when(r.at) || "—"}</span>
+            {when ? <span className="react-info-at">{when(r.at) || "—"}</span> : null}
           </div>
         ))}
       </div>
@@ -228,6 +232,36 @@ function SentThrough({
 }
 
 /** `onShowReply`: show a reply to this message in its chat (the Replies list's links). */
+/** Message info for a feed's post: who wrote it, when, where it is and who reacted. (A feed has no receipts.) */
+export function PostInfo({ feedKey, id }: { feedKey: string; id: string }) {
+  const snap = useSnap();
+  const platform = usePlatform();
+  const tl = useFeedTimeline(feedKey);
+  const p = tl?.posts.find((x) => x.id === id && !x.removed);
+  if (!tl) return null;
+  if (!p) return <div className={platform === "android" ? "empty" : "list-empty"}>This post is no longer on this device.</div>;
+  const f = snap.feeds.find((x) => x.key === feedKey);
+  const m = postMessage(p, f?.hub ?? ""), t = ms(p.at), noop = () => {};
+  const H = ({ t }: { t: string }) => (platform === "android" ? <div className="sec-h">{t}</div> : <h4 aria-level={2}>{t}</h4>);
+  const kv = (k: string, v: ReactNode) => <div className="kv" key={k}><span className="k">{k}</span><span className="v">{v}</span></div>;
+  return (
+    <>
+      <div className={platform === "android" ? undefined : "mi-preview"} style={platform === "android" ? { padding: "14px 12px 4px" } : undefined}>
+        <MessageView m={m} first peerName={displayName(snap.byAddr.get(p.from), p.from)} peerKind={kindOf(snap.byAddr.get(p.from))} quoted={undefined} hover={false} mentionOpen={false} onReply={noop} onDelete={noop} onJump={noop} onOpenAddr={noop} />
+      </div>
+      <div className={"post-info " + (platform === "android" ? "pad mi-rows" : "info-sec")}>
+        <H t="Post" />
+        {kv("From", p.outgoing ? "You" : displayName(snap.byAddr.get(p.from), p.from))}
+        {kv("Address", <span className="mono">@net:{p.from}</span>)}
+        {kv("Posted", t ? timeSec(t) + " · " + dayLabel(t) : "—")}
+        {f ? kv("Feed", feedTitle(f)) : null}
+        {f ? kv("Hub", hubName(snap.state?.hubs || [], f.hub)) : null}
+        <ReactionsInfo m={m} H={H} />
+      </div>
+    </>
+  );
+}
+
 export function MessageInfoBody({ m, onShowReply }: { m: Message; onShowReply?: (id: string) => void }) {
   const snap = useSnap();
   const platform = usePlatform();
@@ -243,7 +277,7 @@ export function MessageInfoBody({ m, onShowReply }: { m: Message; onShowReply?: 
   if (!m.outgoing) {
     const kv = (k: string, v: string) => <div className="kv" key={k}><span className="k">{k}</span><span className="v">{v}</span></div>;
     return (
-      <div className={platform === "android" ? "pad" : "info-sec"}>
+      <div className={platform === "android" ? "pad mi-rows" : "info-sec"}>
         <H t="Received" />
         {kv("Sent", (when(m.sent_at) || "—") + " (their clock)")}
         {kv("Hub has it", when(delivery.earliestAcceptedAt || m.received_at) || "—")}

@@ -95,6 +95,9 @@ test("Send says how many messages go to how many chats, and the toast what went"
   assert.equal(forwardSendLabel(1, 1), "Forward to 1 chat");
   assert.equal(forwardSendLabel(1, 2), "Forward to 2 chats");
   assert.equal(forwardSendLabel(3, 2), "Forward 3 messages to 2 chats");
+  assert.equal(forwardSendLabel(1, 0, 1), "Forward to 1 feed");
+  assert.equal(forwardSendLabel(2, 1, 2), "Forward 2 messages to 1 chat and 2 feeds");
+  assert.equal(forwardDoneText(1, 1, [], 1), "Forwarded to 1 chat and 1 feed");
   assert.equal(forwardDoneText(1, 1, []), "Forwarded to 1 chat");
   assert.equal(forwardDoneText(3, 2, []), "3 messages forwarded to 2 chats");
   assert.equal(forwardDoneText(1, 1, ["Ada: refused"]), "Not forwarded: Ada: refused");

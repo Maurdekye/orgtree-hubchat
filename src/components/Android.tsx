@@ -36,7 +36,7 @@ import { openFeedTarget } from "../lib/feedopen";
 import { Directory } from "./Directory";
 import { ForwardTo } from "./ForwardTo";
 import { hasChoice, HubSheet, routeLabel } from "./HubPicker";
-import { MessageInfoBody } from "./MessageInfo";
+import { MessageInfoBody, PostInfo } from "./MessageInfo";
 import { MessageView } from "./MessageView";
 import { NewChatInput, NewChatResults, useResolve } from "./NewChat";
 import { api } from "../api";
@@ -134,7 +134,7 @@ function NewChatScreen({ back, open, dir }: { back: () => void; open: (a: string
 
 /** `onShowReply`: one of its replies, shown in its chat. */
 function MsgInfoScreen({ id, peer, back, onShowReply }: { id: string; peer: string; back: () => void; onShowReply: (id: string) => void }) {
-  const m = useMessage(id, peer);
+  const m = useMessage(isFeedKey(peer) ? null : id, peer);
   const snap = useSnap();
   // the message's `peer` is its chat's key: who it is with is the key's contact (lib/chatkey.ts)
   const contact = contactOf(peer);
@@ -144,7 +144,7 @@ function MsgInfoScreen({ id, peer, back, onShowReply }: { id: string; peer: stri
     <>
       <div className="appbar flat"><button className="icon-btn" onClick={back} aria-label="Back"><Icon name="back" /></button><div className="title">Message info</div></div>
       <div className="scr-body">
-        {m ? <>
+        {isFeedKey(peer) ? <PostInfo feedKey={peer} id={id} /> : m ? <>
           <div style={{ padding: "14px 12px 4px" }}><MessageView m={m} first peerName={displayName(c, contact)} peerKind={kindOf(c)} quoted={undefined} hover={false} mentionOpen={false} onReply={noop} onInfo={noop} onDelete={noop} onJump={noop} onOpenAddr={noop} /></div>
           <MessageInfoBody m={m} onShowReply={onShowReply} />
         </> : <div className="empty">This message is no longer on this device.</div>}
@@ -469,7 +469,8 @@ export function Android() {
     history.replaceState({ hc: next.length }, "");
     setDir("enter");
     commitStack(next);
-    setFileJump(first);
+    // a post's own id is another once it is on its hub: the feed opens at its end, where it is
+    if (!isFeedKey(first.peer)) setFileJump(first);
   }, [intent, closeMenu, commitStack]);
 
   // A closed thread on top gives way to its contact's main conversation, which TAKES ITS PLACE in the stack (review
@@ -503,7 +504,7 @@ export function Android() {
       if (isFeedKey(p)) {
         return (
           <Shell dir={dir} k={"conv:" + p}>
-            <FeedView key={p} feedKey={p} reading={fg} onBack={back} onLeave={back} onOpenAddr={openChat} onOpenFeed={openChat} onContactInfo={openContactInfo} onFeedInfo={contact} onMenu={() => openMenu(p)} showPost={fileJump?.peer === p ? fileJump : null} />
+            <FeedView key={p} feedKey={p} reading={fg} onBack={back} onLeave={back} onOpenAddr={openChat} onOpenFeed={openChat} onContactInfo={openContactInfo} onFeedInfo={contact} onInfo={onInfo} onForward={onForward} onMenu={() => openMenu(p)} showPost={fileJump?.peer === p ? fileJump : null} />
             {menu === p ? <FeedMenu feedKey={p} onInfo={() => { closeMenu(); contact(); }} onClose={closeMenu} /> : null}
           </Shell>
         );

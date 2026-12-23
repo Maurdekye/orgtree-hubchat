@@ -80,10 +80,13 @@ export function forwardPlan(checks: ForwardCheck[], picked: string[][] = []): Fo
 
 const plural = (n: number, one: string, many = one + "s") => n + " " + (n === 1 ? one : many);
 
-/** The Send button: how many messages go to how many chats. */
-export function forwardSendLabel(messages: number, chats: number): string {
-  if (!chats) return "Forward";
-  return (messages > 1 ? "Forward " + messages + " messages to " : "Forward to ") + plural(chats, "chat");
+/** Where a forward goes: "2 chats", "1 feed", "1 chat and 2 feeds". */
+const places = (chats: number, feeds: number) => [chats ? plural(chats, "chat") : "", feeds ? plural(feeds, "feed") : ""].filter(Boolean).join(" and ");
+
+/** The Send button: how many messages go to how many chats and feeds. */
+export function forwardSendLabel(messages: number, chats: number, feeds = 0): string {
+  if (!chats && !feeds) return "Forward";
+  return (messages > 1 ? "Forward " + messages + " messages to " : "Forward to ") + places(chats, feeds);
 }
 
 /** The lines under the list about files, as Orgtree's picker words them. */
@@ -96,7 +99,7 @@ export function forwardFileNotes(p: ForwardPlan): { download: string | null; gon
 }
 
 /** What the toast says when it is done: how much went where, or the first thing that did not go. */
-export function forwardDoneText(messages: number, chats: number, failed: string[]): string {
-  if (!failed.length) return (messages > 1 ? messages + " messages forwarded to " : "Forwarded to ") + plural(chats, "chat");
+export function forwardDoneText(messages: number, chats: number, failed: string[], feeds = 0): string {
+  if (!failed.length) return (messages > 1 ? messages + " messages forwarded to " : "Forwarded to ") + places(chats, feeds);
   return "Not forwarded: " + failed[0] + (failed.length > 1 ? " (and " + (failed.length - 1) + " more)" : "");
 }
