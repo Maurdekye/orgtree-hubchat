@@ -5,9 +5,13 @@ use std::io::{Error as IoError, ErrorKind};
 
 /// Opens the private copy, or fails as told.
 #[derive(Default)]
-struct Files(Mutex<Option<ErrorKind>>);
+struct Files(Mutex<Option<ErrorKind>>, Mutex<Vec<String>>);
 impl Host for Files {
-    fn event(&self, _: Event) {}
+    fn event(&self, e: Event) {
+        if let Event::Chat { peer } = e {
+            self.1.lock().unwrap().push(peer);
+        }
+    }
     fn open_source(&self, source: &str) -> std::io::Result<std::fs::File> {
         match *self.0.lock().unwrap() {
             Some(kind) => Err(IoError::from(kind)),
@@ -112,8 +116,10 @@ async fn a_file_that_is_gone_is_given_up_and_the_sender_is_told() {
         f.go(Some(&f.b.url)).await;
         assert_eq!(f.told(), (1, false, false), "try {n}");
     }
+    f.files.1.lock().unwrap().clear();
     f.go(Some(&f.b.url)).await;
     assert_eq!(f.told(), (0, true, true));
+    assert_eq!(*f.files.1.lock().unwrap(), [THEM], "an open Message info reads it again");
     assert!(f.b.calls("POST", "/api/").is_empty());
     assert_eq!(f.message().state, "sent");
 }

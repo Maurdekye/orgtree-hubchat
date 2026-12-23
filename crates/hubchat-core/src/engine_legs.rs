@@ -689,7 +689,11 @@ impl Engine {
             let (hub, answer) = answer?;
             match answer {
                 Answer::Later => {}
-                Answer::Refused => self.store.leg_refused(&m.id, &hub)?,
+                Answer::Refused => {
+                    self.store.leg_refused(&m.id, &hub)?;
+                    // an open Message info shows it
+                    self.host.event(Event::Chat { peer: m.peer.clone() });
+                }
                 Answer::Accepted { received_at, fact } => {
                     taken = true;
                     taken_at.get_or_insert_with(|| self.route_now());
