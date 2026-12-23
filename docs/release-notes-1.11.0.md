@@ -7,7 +7,7 @@
 ## Before you update
 
 - **Update Hubchat on every device you use.** On an older version, a message that came through several hubs can stay visible after it was unsent, until every one of those hubs has been told.
-- **Going back:** on Android you'd have to uninstall Hubchat first, which removes its data from the phone; your 24 recovery words bring your account back, and chats load again from your hubs. Hubchat Web can't go back: a browser that has used 1.11.0 won't open 1.10.2.
+- **Going back:** the desktop app can return to 1.10.2, but first open Hubchat 1.11.0 once with all your hubs connected; otherwise a message you unsent while a hub was off can stay visible to the other person. On Android you'd have to uninstall Hubchat first, which removes its data from the phone; your 24 recovery words bring your account back, and chats load again from your hubs. Hubchat Web can't go back: a browser that has used 1.11.0 won't open 1.10.2.
 
 ## Known limits
 
