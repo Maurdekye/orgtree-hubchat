@@ -61,13 +61,14 @@ function isSilentAlreadyReadError(err: unknown, fallbackReadAt?: string | null, 
  *  - Only the sender's own outgoing messages.
  *  - Hidden once `read`, or on `failed` (which already has Retry / Delete / Discard).
  *  - Always shown for local `queued` / `sending` messages (or `hub == null`).
- *  - For messages already on a hub, shown only when that hub advertises `"cancel_send"`. */
+ *  - For messages already on a hub, shown only when that hub advertises `"cancel_send"`, or when it went
+ *    through several and one of them does: one hub's confirmation is enough. */
 export function canCancelMessage(m: Message, hubs: readonly HubStatus[]): boolean {
   if (!m.outgoing) return false;
   if (m.state === "read" || m.read_at || m.state === "failed") return false;
   if (m.state === "queued" || m.state === "sending" || !m.hub) return true;
-  const h = hubs.find((x) => x.url === m.hub);
-  return !!h && h.features.includes("cancel_send");
+  const several = (m.delivery?.routes.length ?? 0) > 1;
+  return hubs.some((h) => (several || h.url === m.hub) && h.features.includes("cancel_send"));
 }
 
 const inFlight = new Set<string>();

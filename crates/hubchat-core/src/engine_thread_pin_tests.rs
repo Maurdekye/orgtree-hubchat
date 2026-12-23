@@ -710,20 +710,23 @@ async fn unsend_withdraws_from_holding_hubs_unchanged_and_docs_drop_pin_exceptio
     assert!(e.store.message("m-pre-pin").unwrap().is_none());
     first.clear();
 
-    // Unsend of `m-both` (held on BOTH `first` and `second`): refuses if off-pin `first` is down,
-    // and when both are connected contacts BOTH hubs so no off-pin copy remains deliverable.
-    set_hub_state(&e, &first.url, HubState::Disconnected);
-    assert!(e.cancel_message("m-both").await.is_err(), "unsend must refuse when any holding hub is unreachable");
-    assert!(second.seen().is_empty(), "no partial cancel when off-pin holding hub is disconnected");
-    assert!(e.store.message("m-both").unwrap().is_some());
-
-    set_hub_state(&e, &first.url, HubState::Connected);
+    // Unsend of `m-both` and `m-away` (held on BOTH): both hubs are asked, off-pin or not, and one that
+    // is away doesn't stop it (user 2026-12-23 m45c0c25e3600).
+    let out_away = synced_incoming("m-away", &e.me.address(), PAT, Some("design"), "on both", None);
+    e.store.upsert_synced(&first.url, &e.me.address(), &out_away).unwrap();
+    e.store.upsert_synced(&second.url, &e.me.address(), &out_away).unwrap();
     e.cancel_message("m-both").await.unwrap();
-    assert_eq!(first.seen().len(), 1, "unsend must cancel off-pin copy on first: {:?}", first.seen());
-    assert_eq!(first.seen()[0].1, "/api/messages/m-both/cancel");
-    assert_eq!(second.seen().len(), 1, "unsend must cancel pinned copy on second: {:?}", second.seen());
-    assert_eq!(second.seen()[0].1, "/api/messages/m-both/cancel");
+    for hub in [&first, &second] {
+        assert_eq!(hub.seen().len(), 1, "{:?}", hub.seen());
+        assert_eq!(hub.seen()[0].1, "/api/messages/m-both/cancel");
+        hub.clear();
+    }
     assert!(e.store.message("m-both").unwrap().is_none());
+    set_hub_state(&e, &first.url, HubState::Disconnected);
+    e.cancel_message("m-away").await.unwrap();
+    assert!(first.seen().is_empty());
+    assert_eq!(second.seen()[0].1, "/api/messages/m-away/cancel");
+    assert!(e.store.message("m-away").unwrap().is_none());
 
     // User 2026-12-07: unsend is unchanged behaviour (not pin traffic), never described as a pin exception.
     let docs = include_str!("../../../docs/threads.md");

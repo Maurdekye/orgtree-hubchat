@@ -507,7 +507,7 @@ fn routes_authorized_routed_delete_noop_returns_sibling_survived_and_preserves_u
     // is held only on sibling Hub B must return SiblingSurvived (never NoOp),
     // commit the route_removed tombstone, and keep sibling custody + old_unread intact.
     let out = s
-        .remove_synced_copy_with_auth(A, "m1", RouteReadAuth::Authorized { uuid: A_ID })
+        .remove_synced_copy_with_auth(A, "m1", None, RouteReadAuth::Authorized { uuid: A_ID })
         .unwrap();
     assert!(
         matches!(out, RemoveCopyOutcome::SiblingSurvived { peer: Some(ref p) } if p == THEM),
@@ -540,10 +540,110 @@ fn routes_authorized_routed_delete_noop_returns_sibling_survived_and_preserves_u
     // rather than NoOp so callers never decrement history_marks.old_unread.
     s.forget_message("m1", &[], "later").unwrap();
     let hidden_out = s
-        .remove_synced_copy_with_auth(B, "m1", RouteReadAuth::Authorized { uuid: B_ID })
+        .remove_synced_copy_with_auth(B, "m1", None, RouteReadAuth::Authorized { uuid: B_ID })
         .unwrap();
     assert!(
         matches!(hidden_out, RemoveCopyOutcome::SiblingSurvived { peer: None }),
         "expected SiblingSurvived(None) for hidden routed row, got {hidden_out:?}"
     );
+}
+
+// ---- One hub's unsend counts for every hub (user 2026-12-23 m45c0c25e3600)
+
+#[test]
+fn routes_an_unsend_on_one_hub_removes_the_message_and_every_later_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("unsent.sqlite");
+    for both in [true, false] {
+        let s = Store::open(&path).unwrap();
+        s.wipe().unwrap();
+        setup_pinned(&s);
+        assert!(admit(&s, B, copy(B)));
+        if both {
+            assert!(!admit(&s, A, copy(A)));
+        }
+        assert!(s.take_back_synced_copy(A, "m1", Some(THEM)).unwrap().is_some(), "with a copy from that hub: {both}");
+        assert!(s.message("m1").unwrap().is_none());
+        assert!(s.pending_deletes(B).unwrap().is_empty(), "a hub's own copy goes when the sender's app asks it");
+        drop(s);
+        let s = Store::open(&path).unwrap();
+        for hub in [A, B] {
+            assert!(!admit(&s, hub, copy(hub)));
+            assert!(s.message("m1").unwrap().is_none(), "back from {hub}");
+        }
+        assert_eq!(s.unread(THEM).unwrap(), 0);
+    }
+    // heard before any copy
+    let s = Store::open_in_memory().unwrap();
+    setup_pinned(&s);
+    s.take_back_synced_copy(A, "m1", Some(THEM)).unwrap();
+    assert!(!admit(&s, B, copy(B)));
+    assert!(s.message("m1").unwrap().is_none());
+    // POSITIVE CONTROL: "delete for me" on another device names nobody and is that hub's copy only
+    let s = Store::open_in_memory().unwrap();
+    setup_pinned(&s);
+    s.remove_synced_copy(A, "m1").unwrap();
+    assert!(admit(&s, B, copy(B)));
+}
+
+#[test]
+fn routes_a_message_that_was_read_stays_when_one_hub_says_unsent() {
+    // read here
+    let s = Store::open_in_memory().unwrap();
+    setup_pinned(&s);
+    assert!(admit(&s, A, copy(A)));
+    assert!(!admit(&s, B, copy(B)));
+    s.mark_seen_for_routes(THEM, "now", true).unwrap();
+    s.take_back_synced_copy(A, "m1", Some(THEM)).unwrap();
+    assert_eq!(s.message_hubs("m1").unwrap(), [B]);
+    assert!(s.message("m1").unwrap().is_some());
+    // read on another device, which this one hears from the other hub afterwards
+    let s = Store::open_in_memory().unwrap();
+    setup_pinned(&s);
+    assert!(admit(&s, A, copy(A)));
+    s.take_back_synced_copy(A, "m1", Some(THEM)).unwrap();
+    assert!(s.message("m1").unwrap().is_none());
+    let mut read = copy(B);
+    read["read_at"] = json!("2026-12-20T00:01:00.000Z");
+    admit(&s, B, read);
+    assert!(s.message("m1").unwrap().is_some(), "it was read, so it stays for both");
+    assert_eq!(s.unread(THEM).unwrap(), 0);
+}
+
+#[test]
+fn routes_the_unsend_of_somebody_elses_message_under_the_same_id_changes_nothing() {
+    let s = Store::open_in_memory().unwrap();
+    setup_pinned(&s);
+    assert!(admit(&s, B, copy(B)));
+    s.take_back_synced_copy(A, "m1", Some("mallory.cccccc")).unwrap();
+    assert_eq!(s.message_hubs("m1").unwrap(), [B]);
+    let s = Store::open_in_memory().unwrap();
+    setup_pinned(&s);
+    s.take_back_synced_copy(A, "m1", Some("mallory.cccccc")).unwrap();
+    assert!(admit(&s, B, copy(B)));
+}
+
+/// The sender's other device: a hub tells it only that the message is gone there.
+#[test]
+fn routes_our_message_unsent_on_another_device_goes_unless_it_was_read() {
+    let echo = |s: &Store, hub: &str, read: Option<&str>| {
+        let mut v = copy(hub);
+        if let Some(at) = read {
+            v["read_at"] = json!(at);
+        }
+        s.upsert_synced_authorized_for_test(hub, THEM, &serde_json::from_value(v).unwrap(), 0, false).unwrap();
+    };
+    let s = Store::open_in_memory().unwrap();
+    setup_pinned(&s);
+    echo(&s, A, None);
+    echo(&s, B, None);
+    assert_eq!(s.message_hubs("m1").unwrap(), [A, B]);
+    s.remove_synced_copy(A, "m1").unwrap();
+    assert!(s.message("m1").unwrap().is_none());
+    echo(&s, B, None);
+    assert!(s.message("m1").unwrap().is_none(), "the other hub's copy doesn't bring it back");
+    echo(&s, B, Some("2026-12-20T00:01:00.000Z"));
+    assert_eq!(s.message("m1").unwrap().unwrap().state, "read", "it was read, so it stays for both");
+    s.remove_synced_copy(A, "m1").unwrap();
+    assert!(s.message("m1").unwrap().is_some());
 }

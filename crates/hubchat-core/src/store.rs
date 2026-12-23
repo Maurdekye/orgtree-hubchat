@@ -537,11 +537,18 @@ END;
        old_app  INTEGER NOT NULL,
        heard_ms INTEGER NOT NULL,
        PRIMARY KEY(hub_id,owner));",
+    // 52: whose message a hub said was unsent, which then counts for every hub (store_unsend.rs), and
+    // an owed delete that is an unsend of our own message.
+    "ALTER TABLE route_removed ADD COLUMN sender TEXT;
+     ALTER TABLE pending_deletes ADD COLUMN unsend INTEGER NOT NULL DEFAULT 0;",
 ];
 
 #[path = "store_legs.rs"]
 mod store_legs;
 pub(crate) use store_legs::{LegTaken, SendLeg};
+
+#[path = "store_unsend.rs"]
+mod store_unsend;
 
 #[path = "store_routes.rs"]
 mod store_routes;
@@ -1934,7 +1941,7 @@ impl Store {
             .or(delivery);
         // deleted here, its delete still owed to some hub: not back
         let deleting: bool = sp.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pending_deletes WHERE id=?1)
+            "SELECT EXISTS(SELECT 1 FROM pending_deletes WHERE id=?1 AND unsend=0)
                AND NOT EXISTS(SELECT 1 FROM routed_mail WHERE id=?1 AND hidden=1)",
             [&env.id],
             |r| r.get(0),
@@ -2165,19 +2172,6 @@ impl Store {
             let mut st = c.prepare("SELECT hub FROM message_hubs WHERE id=? ORDER BY hub")?;
             let rows = st.query_map([id], |r| r.get(0))?;
             rows.collect()
-        })
-    }
-
-    /// Remove one message locally without queuing `pending_deletes` (used for
-    /// cancel-sending and for sync `deleted` tombstones). Returns its
-    /// attachments' local ids so active transfers can be cancelled.
-    pub fn cancel_local_message(&self, id: &str) -> Result<Vec<String>> {
-        self.with(|c| {
-            let tx = c.transaction()?;
-            let lids = attachment_ids(&tx, "a.message_id=?", id)?;
-            tx.execute("DELETE FROM messages WHERE id=?", [id])?;
-            tx.commit()?;
-            Ok(lids)
         })
     }
 

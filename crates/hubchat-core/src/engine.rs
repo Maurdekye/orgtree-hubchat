@@ -2837,6 +2837,10 @@ impl Engine {
                     }
                     crate::hub_v2::Change::Deleted { id, from, thread } => {
                         to_deliver.retain(|(mid, _, _, _)| mid != id);
+                        // unsent here just now: another hub may still say that it was read
+                        while self.is_cancelling(id) {
+                            crate::rt::time::sleep(Duration::from_millis(50)).await;
+                        }
                         // Without a grant a withdrawal of a protected message is
                         // refused and changes nothing here. The place is noted
                         // (`missed`), and sync goes back to it with a grant.
@@ -2847,6 +2851,7 @@ impl Engine {
                                         tx,
                                         url,
                                         id,
+                                        from.as_deref(),
                                         crate::store::RouteReadAuth::Authorized {
                                             uuid: &g.hub_id,
                                         },
@@ -2862,6 +2867,7 @@ impl Engine {
                             None => self.store.remove_synced_copy_with_auth(
                                 url,
                                 id,
+                                from.as_deref(),
                                 crate::store::RouteReadAuth::Unauthorized,
                             )?,
                         };
@@ -4942,7 +4948,10 @@ impl Engine {
                 // route_copies is independent of the visible row. Neither a
                 // new instance at the same URL nor missing health evidence
                 // can inherit a routed delete.
-                let routed_delete = self.store.delete_instance(url, &id)?;
+                // An unsend another hub confirmed while this one was away is asked
+                // for as such; a message read there comes back with its news.
+                let unsend = self.store.owes_unsend(url, &id)?;
+                let routed_delete = if unsend { None } else { self.store.delete_instance(url, &id)? };
                 let active_grant = if let Some(expected) = routed_delete.as_deref() {
                     let confirmed = if let Some(g) = grant.filter(|g| {
                         self.route_enrollment_eligible()
@@ -5003,7 +5012,9 @@ impl Engine {
                 } else {
                     None
                 };
-                let r = if capable {
+                let r = if unsend {
+                    self.ask_unsend(client, &id).await.map(|_| ())
+                } else if capable {
                     client.delete_message(&self.me, &id).await.map(|_| ())
                 } else {
                     Ok(())
@@ -5560,6 +5571,7 @@ fn drain_outcome(e: &Error) -> Drain {
         Some(_) => Drain::Drop,
         None => match e {
             Error::Unreachable(_) | Error::NotAHub(_) | Error::Io(_) => Drain::Stop,
+            Error::Refused(_) => Drain::Drop,
             _ => Drain::Later,
         },
     }

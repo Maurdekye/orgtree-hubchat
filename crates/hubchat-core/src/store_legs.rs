@@ -314,22 +314,13 @@ impl Store {
         })
     }
 
-    /// Unsend: legs never tried are dropped. False: a hub that hasn't answered
-    /// may have the message, so it can't be taken back everywhere yet.
-    pub(crate) fn withdraw_legs(&self, id: &str) -> Result<bool> {
+    /// Unsend: legs never tried are dropped. Returns the hubs that haven't answered and may have it.
+    pub(crate) fn withdraw_legs(&self, id: &str) -> Result<Vec<String>> {
         self.with(|c| {
-            let tx = c.transaction()?;
-            let unsure: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM send_legs WHERE id=? AND state='open' AND tries>0)",
-                [id],
-                |r| r.get(0),
-            )?;
-            if unsure {
-                return Ok(false);
-            }
-            tx.execute("UPDATE send_legs SET state='refused' WHERE id=? AND state='open'", [id])?;
-            tx.commit()?;
-            Ok(true)
+            c.execute("UPDATE send_legs SET state='refused' WHERE id=? AND state='open' AND tries=0", [id])?;
+            let mut st = c.prepare("SELECT hub FROM send_legs WHERE id=? AND state='open'")?;
+            let rows = st.query_map([id], |r| r.get(0))?;
+            rows.collect()
         })
     }
 
@@ -528,16 +519,16 @@ mod tests {
     }
 
     #[test]
-    fn taking_back_waits_for_a_hub_that_may_have_it_and_a_removed_hub_is_given_up() {
+    fn taking_back_names_a_hub_that_may_have_it_and_a_removed_hub_is_given_up() {
         let s = Store::open_in_memory().unwrap();
         sending(&s);
         s.leg_tried("m", A, 1_000).unwrap();
         s.leg_accepted("m", A, "2026-12-22T00:00:01.000Z", None).unwrap();
         s.leg_tried("m", B, 1_000).unwrap();
-        assert!(!s.withdraw_legs("m").unwrap());
+        assert_eq!(s.withdraw_legs("m").unwrap(), [B]);
         s.remove_hub(B).unwrap();
         assert!(s.unfinished_sends(&up(&[A, B]), false, 9_000).unwrap().is_empty());
-        assert!(s.withdraw_legs("m").unwrap());
+        assert!(s.withdraw_legs("m").unwrap().is_empty());
         s.delete_message("m").unwrap();
         assert_eq!(s.leg_accepted("m", B, "t", None).unwrap(), LegTaken::Gone);
     }
@@ -556,7 +547,7 @@ mod tests {
         s.leg_tried("m", A, 1_000).unwrap();
         s.leg_accepted("m", A, "2026-12-22T00:00:01.000Z", None).unwrap();
         s.with(|c| c.execute("UPDATE send_legs SET tries=0", [])).unwrap();
-        assert!(s.withdraw_legs("m").unwrap(), "a hub that was never asked holds nothing up");
+        assert!(s.withdraw_legs("m").unwrap().is_empty(), "a hub that was never asked can't have it");
     }
 
     #[test]
