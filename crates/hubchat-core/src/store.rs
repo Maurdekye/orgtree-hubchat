@@ -2024,6 +2024,7 @@ impl Store {
             // mail in a thread brings its contact back too
             close_dm::reopen(&sp, contact)?;
         }
+        let mut retimed = existing.is_none();
         let final_peer = match existing {
             None => {
                 sp.execute(
@@ -2067,6 +2068,11 @@ impl Store {
                     store_threads::refile_one(&sp, &env.id, &existing_peer, peer)?;
                     existing_peer = peer.to_owned();
                 }
+                // the same copy again (a receipt, a reaction): a clock estimate that moved a little doesn't move it
+                let told: bool = sp.query_row("SELECT EXISTS(SELECT 1 FROM message_hubs WHERE id=? AND hub=?)", [&env.id, hub], |r| r.get(0))?;
+                let at = if told && shift_ms(&at, HUB_ORDER_MS).is_some_and(|t| t > created_at) { created_at.clone() } else { at };
+                // (put right by more: its neighbours may still wait for their turn, so they don't hold it)
+                retimed = !told && at < created_at;
                 preserve_visible_retime(&sp, &existing_peer, &created_at, &at)?;
                 let state = if rank(hub_state) > rank(&state) {
                     hub_state.to_owned()
@@ -2116,6 +2122,9 @@ impl Store {
         let hub_added = held_by(&sp, &env.id, hub)? > 0;
         if m.content_digest.is_some() && !env.attachments.is_empty() {
             store_route_files::remember(&sp, hub, me, m)?;
+        }
+        if retimed {
+            in_its_hubs_order(&sp, &env.id)?;
         }
         after_its_parent(&sp, &env.id)?;
         // attachment ids are per hub: ids of a hub that no longer holds
@@ -3059,6 +3068,42 @@ fn forget_hub_sync(tx: &rusqlite::Transaction, url: &str) -> rusqlite::Result<()
     store_pictures::forget_roster_owners(tx, url)
 }
 
+/// How far a message's time gives way to its hub's order: what a clock estimate can be off by. A clock that was really
+/// wrong (minutes, hours) is put right as before.
+const HUB_ORDER_MS: i64 = 2_000;
+
+/// Two messages through one hub stay in the order that hub received them, though the estimate of its clock moved
+/// between them: 1 ms after the one before, or 1 ms before the one after (another's: our own keeps the time we sent it).
+fn in_its_hubs_order(tx: &rusqlite::Connection, id: &str) -> rusqlite::Result<()> {
+    let row: Option<(String, String, String, String)> = tx
+        .query_row(
+            "SELECT peer, hub, received_at, created_at FROM messages WHERE id=? AND hub IS NOT NULL AND received_at IS NOT NULL",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?;
+    let Some((peer, hub, received, at)) = row else { return Ok(()) };
+    let (Some(early), Some(late)) = (shift_ms(&at, -HUB_ORDER_MS), shift_ms(&at, HUB_ORDER_MS)) else { return Ok(()) };
+    let near = |sql: &str, bound: &str| tx.query_row(sql, params![peer, hub, received, at, bound], |r| r.get::<_, Option<String>>(0));
+    let before = near(
+        "SELECT MAX(created_at) FROM messages WHERE peer=?1 AND hub=?2 AND received_at<?3 AND created_at>=?4 AND created_at<=?5",
+        &late,
+    )?;
+    let next = if let Some(before) = before {
+        shift_ms(&before, 1)
+    } else {
+        near(
+            "SELECT MIN(created_at) FROM messages WHERE peer=?1 AND hub=?2 AND received_at>?3 AND created_at<=?4 AND created_at>=?5 AND outgoing=0",
+            &early,
+        )?
+        .and_then(|after| shift_ms(&after, -1))
+    };
+    if let Some(next) = next {
+        tx.execute("UPDATE messages SET created_at=? WHERE id=?", [&next, id])?;
+    }
+    Ok(())
+}
+
 /// A reply never sorts above the message it answers (hubs' clocks differ):
 /// it goes 1 ms after its parent, and the replies below it (to a bounded
 /// depth) after it in turn.
@@ -3707,8 +3752,9 @@ mod tests {
         s.upsert_synced_at(b, me, &synced_at("m1", "2026-10-08T10:00:01.000Z", None), 0)
             .unwrap();
         assert_eq!(created(&s, "m1"), "2026-10-08T10:00:00.000Z");
-        // and earlier through hub B: that is the time now
-        s.upsert_synced_at(b, me, &synced_at("m1", "2026-10-08T09:59:59.500Z", None), 0)
+        // and earlier through a third hub: that is the time now
+        s.add_hub("http://c:7370", "t0").unwrap();
+        s.upsert_synced_at("http://c:7370", me, &synced_at("m1", "2026-10-08T09:59:59.500Z", None), 0)
             .unwrap();
         assert_eq!(created(&s, "m1"), "2026-10-08T09:59:59.500Z");
         // a reply whose hub's clock puts it before its parent goes after it
@@ -3742,6 +3788,56 @@ mod tests {
             .map(|m| m.id)
             .collect();
         assert_eq!(ids, ["p3", "c3", "g3", "t-a", "t-b", "p2", "r2", "m1", "r1"]);
+    }
+
+    /// What one hub received in an order stays in it, though the estimate of the hub's clock moves between two
+    /// messages (2026-12-23: a message sent 250 ms after another stayed above it for good).
+    #[test]
+    fn messages_through_one_hub_keep_its_order_while_the_clock_estimate_moves() {
+        let s = Store::open_in_memory().unwrap();
+        let (a, b) = ("http://a:7370", "http://b:7370");
+        for h in [a, b] {
+            s.add_hub(h, "t0").unwrap();
+        }
+        let me = "me.000000";
+        let ids = |s: &Store| s.chat("maya.111111", None, None, 50).unwrap().into_iter().map(|m| m.id).collect::<Vec<_>>();
+        let put = |hub: &str, id: &str, at: &str, offset: i64| { s.upsert_live_synced_at(hub, me, &synced_at(id, at, None), offset).unwrap(); };
+        put(a, "one", "2026-10-08T10:00:00.000Z", 0);
+        put(a, "two", "2026-10-08T10:00:00.250Z", 900);
+        assert_eq!(ids(&s), ["one", "two"]);
+        put(a, "three", "2026-10-08T10:00:00.300Z", 900);
+        assert_eq!(ids(&s), ["one", "two", "three"]);
+        // an older one that comes later goes before them
+        put(a, "zero", "2026-10-08T09:59:59.900Z", -400);
+        assert_eq!(ids(&s), ["zero", "one", "two", "three"]);
+        // a receipt through the same hub brings the same message again: it stays where it is
+        let before = created(&s, "one");
+        put(a, "one", "2026-10-08T10:00:00.000Z", 700);
+        assert_eq!(created(&s, "one"), before);
+        // the other hub's copy may be earlier, but not before what its first hub had before it
+        put(b, "two", "2026-10-08T09:59:59.950Z", 0);
+        assert_eq!(ids(&s), ["zero", "one", "two", "three"]);
+        // messages of different hubs mix by time
+        put(b, "between", "2026-10-08T10:00:01.000Z", 0);
+        put(a, "last", "2026-10-08T10:00:02.000Z", 0);
+        assert_eq!(ids(&s), ["zero", "one", "two", "three", "between", "last"]);
+    }
+
+    /// A clock that was really wrong is still put right: the hub's order holds back seconds, not hours.
+    #[test]
+    fn a_clock_put_right_moves_messages_by_more_than_a_moment() {
+        let s = Store::open_in_memory().unwrap();
+        let a = "http://a:7370";
+        s.add_hub(a, "t0").unwrap();
+        let me = "me.000000";
+        // this device ran an hour ahead, and is right again for the next one
+        s.upsert_live_synced_at(a, me, &synced_at("ahead", "2026-10-08T10:00:00.000Z", None), -3_600_000).unwrap();
+        assert_eq!(created(&s, "ahead"), "2026-10-08T11:00:00.000Z");
+        s.upsert_live_synced_at(a, me, &synced_at("right", "2026-10-08T10:00:10.000Z", None), 0).unwrap();
+        assert_eq!(created(&s, "right"), "2026-10-08T10:00:10.000Z");
+        // and told again by the hub, the first one is put right too
+        s.upsert_live_synced_at(a, me, &synced_at("ahead", "2026-10-08T10:00:00.000Z", None), 0).unwrap();
+        assert_eq!(created(&s, "ahead"), "2026-10-08T10:00:00.000Z");
     }
 
     /// A hub's chat list counts unread messages not loaded here: they count

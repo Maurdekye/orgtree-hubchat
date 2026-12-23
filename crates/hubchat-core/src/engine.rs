@@ -551,6 +551,19 @@ mod engine_enrollment;
 pub(crate) use engine_enrollment::RETAINED_COPY_READS_V1;
 pub use engine_enrollment::Verification;
 
+/// A hub's clock minus ours after an answer. The hub read its clock at some moment between question and answer, so the
+/// answer gives bounds; when it held the request open, its middle says little. What is `known` stays while it is within
+/// them and otherwise moves just inside: the estimate gets better with every quick answer and never wanders between two.
+fn clock_offset(known: Option<i64>, hub_now: i64, asked: u64, answered: u64) -> i64 {
+    let (least, most) = (hub_now - answered as i64, hub_now - asked as i64);
+    match known {
+        // our clock was put back meanwhile: no bounds
+        Some(known) if least > most => known,
+        Some(known) => known.clamp(least - 1, most + 1),
+        None => least + (most - least) / 2,
+    }
+}
+
 fn unix_ms() -> u64 {
     crate::rt::system_now()
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -2517,6 +2530,7 @@ impl Engine {
             };
             registered_again = false;
             counted = announced;
+            let answered = unix_ms();
             let heard_at = self.route_now();
             let epoch_now = client.carrier_epoch().await;
             let reconnected = epoch_now != carrier_epoch;
@@ -2635,9 +2649,9 @@ impl Engine {
                 let v = r.version.clone();
                 self.set_status_for(url, stop, |s| s.version = v);
             }
-            // a parked answer says nothing about the round trip
-            if unix_ms() - asked < 2000 {
-                self.clock_reading(url, stop, r.now, asked, unix_ms())?;
+            // an answer parked for long says too little about the hub's clock
+            if answered.saturating_sub(asked) < 2000 {
+                self.clock_reading(url, stop, r.now, asked, answered)?;
             }
             if r.reset {
                 self.store.forget_hub_messages(url)?;
@@ -3185,17 +3199,18 @@ impl Engine {
         Ok(Some(self.store.next_route_announcement(&self.me.address())?))
     }
 
-    /// A hub's `now` against our clock around the request: the offset is
-    /// the hub's clock minus ours at the round trip's midpoint.
+    /// A hub's `now` against our clock around the request (`clock_offset`).
     fn clock_reading(&self, url: &str, stop: &CancelFlag, hub_now: Option<i64>, asked: u64, answered: u64) -> Result<()> {
         let Some(hub_now) = hub_now else {
             return Ok(());
         };
-        let offset = hub_now - ((asked + answered) / 2) as i64;
         let mut hubs = self.hubs.lock().unwrap();
         let Some(h) = hubs.get_mut(url).filter(|h| h.stop.same(stop) && !stop.is_cancelled()) else { return Err(Error::FilePaused); };
-        self.store.set_meta(&clock_key(url), &offset.to_string())?;
-        h.status.clock_offset_ms = Some(offset);
+        let offset = clock_offset(h.status.clock_offset_ms, hub_now, asked, answered);
+        if h.status.clock_offset_ms != Some(offset) {
+            self.store.set_meta(&clock_key(url), &offset.to_string())?;
+            h.status.clock_offset_ms = Some(offset);
+        }
         Ok(())
     }
 
@@ -5716,6 +5731,25 @@ mod tests {
     }
 
     /// Review finding 4: what a queued delete's failure means.
+    #[test]
+    fn a_hubs_clock_is_known_from_the_bounds_of_each_answer() {
+        // our clock right, the hub 5000 ms ahead; asked at 100_000
+        let hub = |ours: u64| (ours + 5_000) as i64;
+        // the first answer: its middle
+        assert_eq!(clock_offset(None, hub(100_020), 100_000, 100_040), 5_000);
+        // held open for 1.9 s by the hub: says nothing new, where the middle would be 950 ms off
+        assert_eq!(clock_offset(Some(5_000), hub(101_900), 100_000, 101_900), 5_000);
+        assert_eq!(clock_offset(Some(5_000), hub(100_000), 100_000, 101_900), 5_000);
+        // a bad first estimate comes right with the next quick answer, within its round trip
+        let near = clock_offset(Some(5_950), hub(100_010), 100_000, 100_020);
+        assert!((near - 5_000).abs() <= 11, "{near}");
+        // our clock put back by an hour
+        let far = clock_offset(Some(5_000), hub(100_010) + 3_600_000, 100_000, 100_020);
+        assert!((far - 3_605_000).abs() <= 11, "{far}");
+        // our clock put back while the answer was on its way: no bounds, nothing learned
+        assert_eq!(clock_offset(Some(5_000), 7, 100_000, 99_000), 5_000);
+    }
+
     #[test]
     fn a_failed_delete_is_kept_dropped_or_ends_the_session() {
         let hub = |status| Error::Hub { status, detail: String::new() };
