@@ -80,6 +80,27 @@ test("a message already on screen stays when its time moves before the first one
   assert.deepEqual(shown(), ["beta", "gamma"]);
 });
 
+test("in a long chat a message whose time moves before the re-read window stays", async () => {
+  const long = Array.from({ length: 260 }, (_, i) => ({ ...row("m" + String(i).padStart(3, "0"), 0), created_at: `2026-12-23T08:${String(10 + Math.floor(i / 60))}:${String(i % 60).padStart(2, "0")}.000Z` }));
+  await open(long);
+  while (hook.more) await act(async () => { await hook.loadOlder(); });
+  assert.equal(shown().length, 260);
+  const asked = [];
+  held = (o) => { asked.push(o); };
+  await act(async () => { hook.refresh(); });
+  await settle();
+  assert.deepEqual(asked, [{ limit: 200 }], "an ordinary change reads the window only");
+  rows = rows.map((m) => (m.id === "m100" ? { ...m, created_at: long[10].created_at } : m));
+  await act(async () => { hook.refresh(); });
+  await settle();
+  assert.equal(shown().length, 260);
+  assert.equal(shown().indexOf("m100"), 11, "where its time puts it");
+  rows = rows.filter((m) => m.id !== "m200");
+  await act(async () => { hook.refresh(); });
+  await settle();
+  assert.equal(shown().includes("m200"), false, "a deleted one goes");
+});
+
 test("while older messages are left to load, a re-read keeps to the range shown", async () => {
   await open([row("alpha", 5)]);
   rows = [row("old", 1), row("alpha", 5)];

@@ -19,7 +19,7 @@ import {
 import { errText } from "./native";
 import { shownThread, threadOf } from "./chatkey";
 import { toast } from "./toast";
-import { focusGained, joinRead, mergeWindow, readPlan, readRange, reuseSame, sameRows, WINDOW } from "./chatwindow";
+import { focusGained, joinRead, mergeWindow, missesOne, readPlan, readRange, reuseSame, sameRows, WINDOW } from "./chatwindow";
 import { Outgoing, withLocal } from "./outgoing";
 
 export interface Snap {
@@ -313,12 +313,19 @@ export function useMessages(peer: string | null, page = PAGE) {
     let live = true;
     const d = cur.current;
     const oldest = d.peer === peer && d.msgs.length ? d.msgs[0] : null;
-    const win = d.peer === peer && readPlan({ windowed: windowed.current, forceFull: forceFull.current }, d.msgs.length) === "window";
+    let win = d.peer === peer && readPlan({ windowed: windowed.current, forceFull: forceFull.current }, d.msgs.length) === "window";
     windowed.current = forceFull.current = false;
     // at the chat's start the read has no lower end: a message that syncs late can belong before the first one shown
-    (win ? api.chat(peer, { limit: WINDOW }) : oldest && d.more
-      ? readRange(() => (cur.current.peer === peer ? cur.current.msgs : []), oldest, () => api.chat(peer, { from: oldest, limit: 5000 }), (n) => api.chat(peer, { limit: Math.min(5000, n) }))
-      : oldest ? api.chat(peer, { limit: 5000 }) : api.chat(peer, { limit: page })).then((msgs) => {
+    const shownNow = () => (cur.current.peer === peer ? cur.current.msgs : []);
+    const whole = () => (oldest && d.more
+      ? readRange(shownNow, oldest, () => api.chat(peer, { from: oldest, limit: 5000 }), (n) => api.chat(peer, { limit: Math.min(5000, n) }))
+      : api.chat(peer, { limit: oldest ? 5000 : page }));
+    // a row gone from the window may only have moved before it: then the whole range is read
+    (win ? api.chat(peer, { limit: WINDOW }).then((near) => {
+      if (near.length < WINDOW || !missesOne(shownNow(), near[0], near)) return near;
+      win = false;
+      return whole();
+    }) : whole()).then((msgs) => {
       if (!live) return;
       setData((prev) => {
         if (prev.peer === peer) msgs = reuseSame(prev.msgs, msgs);
