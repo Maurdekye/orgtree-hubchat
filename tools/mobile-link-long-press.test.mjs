@@ -551,6 +551,26 @@ test.after(async () => {
   }
 });
 
+test("a long-press beside a file, a link or a mention opens none of their menus, where Android aims it at them", async () => {
+  await mountConversation("android");
+  // the finger goes down on the text; the browser then sends contextmenu to the nearest thing that can be pressed
+  const press = async (down, aimed) => {
+    await act(async () => { down.dispatchEvent(new window.PointerEvent("pointerdown", { bubbles: true, cancelable: true, pointerId: 1, pointerType: "touch", isPrimary: true, clientX: 120, clientY: 220 })); });
+    const stopped = await fireContextMenu(aimed);
+    await act(async () => { down.dispatchEvent(new window.PointerEvent("pointerup", { bubbles: true, cancelable: true, pointerId: 1, pointerType: "touch", isPrimary: true, clientX: 120, clientY: 220 })); });
+    const open = menuItems().length > 0;
+    await act(async () => { closeMenu(); });
+    return { stopped, open };
+  };
+  const file = document.querySelector("#m-m-files .att-file"), link = document.querySelector("#m-m-links a.md-a"), chip = document.querySelector("#m-m-links a.addr");
+  for (const [beside, target] of [[document.querySelector("#m-m-files .mtext"), file], [document.querySelector("#m-m-links .mtext"), link], [document.querySelector("#m-m-links .mtext"), chip]]) {
+    assert.deepEqual(await press(beside, target), { stopped: false, open: false }, "beside " + target.className);
+    assert.deepEqual(await press(target, target), { stopped: true, open: true }, "on " + target.className);
+  }
+  // the finger on the file, the event on the text around it: still the file's menu
+  assert.equal((await press(file, document.querySelector("#m-m-files .mtext"))).open, true);
+});
+
 test("§1 mobile long-press on web URLs (bare, labeled, markdown image-link) opens Open link / Copy link without following or selecting message", async () => {
   resetRecorders();
   await mountConversation("android");

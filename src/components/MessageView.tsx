@@ -317,6 +317,8 @@ function ReactionBar({ m, gate, onReact }: { m: Message; gate: ReactGateResult; 
 
 /** How long after a mobile link/file long-press a click on the bubble is the lift of that press, not a tap. */
 const PRESS_CLICK_MS = 700;
+/** How long after the finger went down a contextmenu is that press's own. */
+const PRESS_AIM_MS = 2000;
 
 const targetElement = (target: EventTarget | null): Element | null => {
   if (!target || typeof target !== "object") return null;
@@ -342,6 +344,7 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
   const lpHeld = useRef(false);
   const suppressClickUntil = useRef(0);
   const touchOpenedAt = useRef(0);
+  const pressedOn = useRef<{ el: Element | null; at: number } | null>(null);
   // its translation for us (Mail hub 2.4.0): shown in place of the text, the original a click away
   const original = useShowingOriginal(m.id);
   const translated = translatedText(m);
@@ -684,6 +687,8 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
   }, [detachLiftShield]);
   const endTouchLp = useCallback((e: PointerEvent<HTMLDivElement>) => {
     if (e.isPrimary === false) return;
+    // (a long-press's own contextmenu comes before the finger lifts; a cancel may come first)
+    if (e.type === "pointerup") pressedOn.current = null;
     if (touchLp.current && e.pointerId === touchLp.current.pointerId) clearTouchLp();
   }, [clearTouchLp]);
   useEffect(() => () => {
@@ -694,7 +699,10 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
     if (platform === "android") {
       // a long-press on a link, mention/chip, picture or file card (and only there; any other target is left alone)
       // opens its sheet; a picture's keeps the desktop picture block plus Reply/Forward/Select/Unsend (user 2026-11-25)
-      const items = androidMenuItems(targetElement(e.target));
+      // (Android aims a long-press at the nearest thing that can be pressed, also when the finger is on the text beside
+      // it: the menu is for what the finger went down on)
+      const from = pressedOn.current;
+      const items = androidMenuItems(from && Date.now() - from.at < PRESS_AIM_MS ? from.el : targetElement(e.target));
       if (!items) return;
       e.preventDefault();
       e.stopPropagation();
@@ -769,8 +777,10 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
         touchOpenedAt.current = 0;
         detachLiftShield();
       }
-      if (e.pointerType !== "touch" && e.pointerType !== "pen") return;
       const t = targetElement(e.target);
+      const finger = e.pointerType === "touch" || e.pointerType === "pen";
+      pressedOn.current = finger ? { el: t, at: Date.now() } : null;
+      if (!finger) return;
       if (!androidMenuItems(t)) return;
       clearTouchLp();
       const x = e.clientX, y = e.clientY, pointerId = e.pointerId;
