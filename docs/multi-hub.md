@@ -106,12 +106,34 @@ in sync) and picks the hubs. `engine_legs.rs` does the rest.
   asked again and gets its copy. Which browsers a hub alerts is worked out at every
   attempt; one that an earlier hub knows stays with that hub. A person with an older
   app, or a message with files, waits for its hub as before.
-- **Unsending on another device** of the sender works once the list of hubs is final
-  and this device has the message on each (`holds_every_copy`).
 - **Closing.** When no leg is open, each hub that has the message is told the
   full list (`POST /api/messages/{id}/routes`). Nothing is sent for it again.
-- **Unsend** drops legs never tried. While a hub that didn't answer may have
-  the message, unsending says to try again.
+- **Unsend: one hub is enough** (user 2026-12-23 m45c0c25e3600; `store_unsend.rs`).
+  Legs never tried are dropped, and every hub that may have the message and is
+  connected is asked, one after the other, for 10 seconds at most. News of the unsend
+  waits until all have been asked, since one may still say that it was read. When one
+  confirms and none says so, the message is gone here. The hubs
+  that were away or didn't answer are asked before their next sync (`pending_deletes.unsend`). If any
+  hub says it was read, it is read: it stays on both sides and the sender sees "Already
+  read" (m8adb7aaa0ad0), also when a hub says so only later and its news brings the
+  message back. A delivery without read receipts doesn't stop an unsend that another
+  hub confirmed. It works the same on the sender's other devices.
+- **Hearing of an unsend** (`remove_synced_copy_tx`). A hub names the sender whose
+  message was unsent, and only a checked hub counts. The message goes with all its
+  copies, and later copies are dropped, without a time limit
+  (`route_removed.sender`, `taken_back`), unless somebody has read it. A different
+  sender's message under the same ID changes nothing, nor does one under the ID of a
+  message of our own (`foreign`). "Delete for me" names no
+  sender: for a message somebody sent us it stays that hub's copy only. For our own a
+  hub says only that it is gone, so it goes here, unless it was read.
+- **We don't delete our copy on the other hubs**: another of our devices may have read
+  it there, and a delete would take it away. Known limit: a device that is only on such
+  a hub shows the message until the sender's app has asked that hub. Another: if the
+  sender's app closes in the seconds after the first hub confirmed and before the rest
+  is saved, nobody asks the other hubs. The message then goes for the sender, but their
+  copies stay. A third: if somebody reads a message on one device and it is then unsent
+  through a hub that doesn't know that yet, it can go from another of their devices. The
+  device that read it keeps it.
 
 ## Files
 

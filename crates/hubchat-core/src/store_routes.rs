@@ -449,6 +449,9 @@ pub(super) fn admit(
             return Ok(Admission::Skip);
         }
     }
+    if store_unsend::taken_back(c, hub, me, m)? {
+        return Ok(Admission::Skip);
+    }
     // Authorization gate: zero production `!requires_pin` bypass.
     let RouteReadAuth::Authorized { uuid: auth_uuid } = auth else {
         return Ok(Admission::Pending);
@@ -771,6 +774,7 @@ impl Store {
         tx: &mut rusqlite::Transaction<'_>,
         hub: &str,
         id: &str,
+        from: Option<&str>,
         auth: RouteReadAuth<'_>,
     ) -> Sql<RemoveCopyOutcome> {
         let sp = tx.savepoint()?;
@@ -820,6 +824,9 @@ impl Store {
             )
             .optional()?;
         let uuid = local_uuid(&sp, hub)?;
+        // A hub names the sender only of what somebody else sent us. Under the ID of our own
+        // message, or of another person's, that is a different message.
+        let foreign = msg_row.as_ref().is_some_and(|m| from.is_some_and(|f| m.outgoing || crate::chat::contact(&m.peer) != f));
 
         match auth {
             RouteReadAuth::Unauthorized => {
@@ -827,6 +834,10 @@ impl Store {
                     return Ok(RemoveCopyOutcome::UnauthorizedRefused);
                 }
                 if let Some(removed_row) = msg_row {
+                    if foreign || store_unsend::read_elsewhere(&sp, hub, id)? {
+                        sp.commit()?;
+                        return Ok(RemoveCopyOutcome::SiblingSurvived { peer: Some(removed_row.peer) });
+                    }
                     let lids = attachment_ids(&sp, "a.message_id=?", id)?;
                     sp.execute("DELETE FROM messages WHERE id=?", [id])?;
                     sp.commit()?;
@@ -846,7 +857,15 @@ impl Store {
                 if uuid.as_deref() != Some(auth_uuid) || !trust::enrolled(&sp, hub, auth_uuid)? {
                     return Ok(RemoveCopyOutcome::UnauthorizedRefused);
                 }
-                if !routed && msg_row.is_some() {
+                if !routed && msg_row.is_some() && !foreign {
+                    let ours = msg_row.as_ref().is_some_and(|m| m.outgoing);
+                    if ours && store_unsend::read_elsewhere(&sp, hub, id)? {
+                        sp.commit()?;
+                        return Ok(RemoveCopyOutcome::SiblingSurvived { peer: msg_row.map(|m| m.peer) });
+                    }
+                    if ours {
+                        sp.execute("INSERT OR IGNORE INTO route_removed(id,uuid,hub) VALUES(?,?,'')", [id, auth_uuid])?;
+                    }
                     let lids = attachment_ids(&sp, "a.message_id=?", id)?;
                     sp.execute("DELETE FROM messages WHERE id=?", [id])?;
                     sp.commit()?;
@@ -861,10 +880,29 @@ impl Store {
                     [id, hub, auth_uuid],
                 )?;
                 sp.execute(
-                    "INSERT OR IGNORE INTO route_removed(id,uuid,hub) VALUES(?,?,?)",
-                    [id, auth_uuid, ""],
+                    "INSERT INTO route_removed(id,uuid,hub,sender) VALUES(?1,?2,'',?3)
+                     ON CONFLICT(id,uuid,hub) DO UPDATE SET sender=coalesce(sender,excluded.sender)",
+                    params![id, auth_uuid, from],
                 )?;
+                if foreign {
+                    sp.commit()?;
+                    return Ok(RemoveCopyOutcome::SiblingSurvived { peer: msg_row.map(|m| m.peer) });
+                }
                 if routed {
+                    // unsent, and nobody has read it: every hub's copy goes
+                    let unsent: bool = sp.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM routed_mail r JOIN messages m USING(id) WHERE r.id=?1 AND CASE WHEN m.outgoing=1
+                            THEN m.state<>'read' AND m.read_at IS NULL ELSE r.sender=?2 AND m.seen=0 AND r.read_kind IS NULL END)",
+                        params![id, from],
+                        |r| r.get(0),
+                    )?;
+                    if unsent {
+                        sp.execute("DELETE FROM route_pending WHERE id=?", [id])?;
+                        let lids = attachment_ids(&sp, "a.message_id=?", id)?;
+                        sp.execute("DELETE FROM messages WHERE id=?", [id])?;
+                        sp.commit()?;
+                        return Ok(RemoveCopyOutcome::Removed { local_attachment_ids: lids, removed_row: msg_row, was_routed: true });
+                    }
                     let removed = sp.execute(
                         "DELETE FROM message_hubs WHERE id=?1 AND hub IN (SELECT hub FROM route_copies WHERE id=?1 AND uuid=?2)",
                         params![id, auth_uuid],
@@ -921,11 +959,12 @@ impl Store {
         &self,
         hub: &str,
         id: &str,
+        from: Option<&str>,
         auth: RouteReadAuth<'_>,
     ) -> Result<RemoveCopyOutcome> {
         self.with(|c| {
             let mut tx = c.transaction()?;
-            let out = Self::remove_synced_copy_tx(&mut tx, hub, id, auth)?;
+            let out = Self::remove_synced_copy_tx(&mut tx, hub, id, from, auth)?;
             tx.commit()?;
             Ok(out)
         })
@@ -933,6 +972,11 @@ impl Store {
 
     #[cfg(test)]
     pub(crate) fn remove_synced_copy(&self, hub: &str, id: &str) -> Result<Option<Vec<String>>> {
+        self.take_back_synced_copy(hub, id, None)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn take_back_synced_copy(&self, hub: &str, id: &str, from: Option<&str>) -> Result<Option<Vec<String>>> {
         self.with(|c| {
             let mut tx = c.transaction()?;
             let uuid = local_uuid(&tx, hub)?;
@@ -940,7 +984,7 @@ impl Store {
                 Some(u) => RouteReadAuth::Authorized { uuid: u },
                 None => RouteReadAuth::Unauthorized,
             };
-            let out = Self::remove_synced_copy_tx(&mut tx, hub, id, auth)?;
+            let out = Self::remove_synced_copy_tx(&mut tx, hub, id, from, auth)?;
             tx.commit()?;
             Ok(match out {
                 RemoveCopyOutcome::Removed {

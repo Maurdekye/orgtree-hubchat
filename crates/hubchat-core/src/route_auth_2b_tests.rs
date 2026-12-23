@@ -1553,8 +1553,8 @@ async fn routes_2b_a3_two_hub_same_id_isolation_and_ordinary_progress_both_order
             "invite-kind refusal without door_redacted must leave Hub A's pin confirmed"
         );
 
-        // Authorized Change::Deleted on Hub A for routed "m-shared" (held only on sibling Hub B,
-        // so removed == 0) must return SiblingSurvived: commit route_removed for A_ID, emit
+        // Authorized Change::Deleted on Hub A that names no sender ("delete for me", not an unsend)
+        // for routed "m-shared" (held only on sibling Hub B, so removed == 0) must return SiblingSurvived: commit route_removed for A_ID, emit
         // Event::ChatFilled for sibling refresh, and preserve Hub A's history_marks.old_unread
         // without emitting Event::UnreadRemoved or Event::Chat.
         s.set_old_unread(&hub_a.url, THEM, 2, None).unwrap();
@@ -1568,7 +1568,7 @@ async fn routes_2b_a3_two_hub_same_id_isolation_and_ordinary_progress_both_order
                 "name": "Auth2b",
                 "cursor": "4-0-0000000000000000",
                 "more": false,
-                "changes": [{"type": "deleted", "id": "m-shared", "from": THEM}]
+                "changes": [{"type": "deleted", "id": "m-shared"}]
             })
             .to_string(),
         );

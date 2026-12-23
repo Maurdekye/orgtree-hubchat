@@ -992,3 +992,163 @@ async fn cancel_already_read_uses_hub_read_at_and_now_and_falls_back_to_local_re
 
 #[path = "engine_routes_tests.rs"]
 mod routes_tests;
+
+// ---- One hub's confirmation is enough (user 2026-12-23 m45c0c25e3600, m8adb7aaa0ad0)
+
+/// Sent through both hubs, which are connected or not.
+async fn on_two_hubs(id: &str, states: [HubState; 2]) -> ([FakeHub; 2], Arc<Engine>, Arc<Store>) {
+    let hubs = [FakeHub::start().await, FakeHub::start().await];
+    let (e, _, s) = make_engine(&hubs[0].url);
+    s.add_hub(&hubs[1].url, "t0").unwrap();
+    seed_outgoing(&s, id, Some(&hubs[0].url), "delivered");
+    s.with_for_test(|c| c.execute("INSERT INTO message_hubs(id,hub) VALUES(?,?)", [id, &hubs[1].url])).unwrap();
+    for (h, (name, state)) in hubs.iter().zip([("office", states[0].clone()), ("home", states[1].clone())]) {
+        attach_hub(&e, &h.url, name, state, &["sync", CANCEL_SEND]);
+    }
+    (hubs, e, s)
+}
+
+fn answers(h: &FakeHub, id: &str, code: u16, body: &str) {
+    h.cancel_status.lock().unwrap().insert(id.into(), (code, body.into()));
+}
+
+const READ: &str = r#"{"detail":"Already read, so it can't be unsent","reason":"already_read","read_at":"2026-12-06T12:05:00.000Z"}"#;
+const DELIVERED: &str = r#"{"detail":"Already delivered, so it can't be unsent","reason":"already_delivered"}"#;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_hub_is_enough_to_unsend_and_the_other_is_asked_when_it_is_back() {
+    for away in [0, 1] {
+        let mut states = [HubState::Connected, HubState::Connected];
+        states[away] = HubState::Disconnected;
+        let (hubs, e, s) = on_two_hubs("m", states).await;
+        assert_eq!(e.cancel_message("m").await.unwrap().body, "hello");
+        assert!(s.message("m").unwrap().is_none());
+        let asked = |h: &FakeHub| h.calls("POST", "/api/messages/m/cancel").len();
+        assert_eq!((asked(&hubs[1 - away]), asked(&hubs[away])), (1, 0));
+        // it is back: asked before its next sync, again after a failure, and once it has answered no more
+        let client = HubClient::new(HubAddress::parse(&hubs[away].url).unwrap());
+        let features = ["sync".to_owned(), CANCEL_SEND.to_owned()];
+        let turn = |due| e.send_queued_deletes(&client, &hubs[away].url, &features, due, None);
+        answers(&hubs[away], "m", 503, "{}");
+        let _ = turn(u64::MAX).await;
+        assert_eq!(asked(&hubs[away]), 1);
+        answers(&hubs[away], "m", 200, r#"{"cancelled":true}"#);
+        turn(0).await.unwrap();
+        assert_eq!(asked(&hubs[away]), 1, "not at once again");
+        turn(u64::MAX).await.unwrap();
+        turn(u64::MAX).await.unwrap();
+        assert_eq!(asked(&hubs[away]), 2);
+        assert!(s.message("m").unwrap().is_none());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_read_through_one_hub_stays_though_the_other_took_it_back() {
+    for read in [0, 1] {
+        let (hubs, e, s) = on_two_hubs("m", [HubState::Connected, HubState::Connected]).await;
+        answers(&hubs[read], "m", 409, READ);
+        match e.cancel_message_rpc("m").await.unwrap() {
+            CancelMessageResult::AlreadyRead { read_at, .. } => assert_eq!(read_at.as_deref(), Some("2026-12-06T12:05:00.000Z")),
+            other => panic!("{other:?}"),
+        }
+        // the news of the hub that took it back leaves it
+        s.take_back_synced_copy(&hubs[1 - read].url, "m", None).unwrap();
+        let m = s.message("m").unwrap().expect("it stays");
+        assert_eq!((m.state.as_str(), s.message_hubs("m").unwrap()), ("read", vec![hubs[read].url.clone()]));
+        // POSITIVE CONTROL: deleted there as well, it goes
+        s.take_back_synced_copy(&hubs[read].url, "m", None).unwrap();
+        assert!(s.message("m").unwrap().is_none());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_delivery_without_read_receipts_does_not_stop_an_unsend_another_hub_confirmed() {
+    let (hubs, e, s) = on_two_hubs("m", [HubState::Connected, HubState::Connected]).await;
+    answers(&hubs[0], "m", 409, DELIVERED);
+    e.cancel_message("m").await.unwrap();
+    assert!(s.message("m").unwrap().is_none());
+    // no hub confirms: refused, and nothing is owed
+    for (other, says) in [(HubState::Disconnected, "Already delivered"), (HubState::Connected, "Already delivered")] {
+        let (hubs, e, s) = on_two_hubs("m", [HubState::Connected, other]).await;
+        for h in &hubs {
+            answers(h, "m", 409, DELIVERED);
+        }
+        assert!(e.cancel_message("m").await.unwrap_err().to_string().contains(says));
+        assert!(s.message("m").unwrap().is_some());
+    }
+    let (_hubs, e, s) = on_two_hubs("m", [HubState::Disconnected, HubState::Disconnected]).await;
+    assert!(e.cancel_message("m").await.unwrap_err().to_string().contains("Can't reach"));
+    assert!(s.message("m").unwrap().is_some());
+}
+
+/// The first hub's news comes while the second is still being asked, which then says it was read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn news_of_the_unsend_waits_for_the_hub_still_being_asked() {
+    for read in [true, false] {
+        let (hubs, e, s) = on_two_hubs("m", [HubState::Connected, HubState::Connected]).await;
+        let url = hubs[0].url.clone();
+        s.set_meta(&cursor_key(&url), "1-0-0000000000000000").unwrap();
+        hubs[0].sync_batches.lock().unwrap().push_back(
+            serde_json::json!({"name": "fake", "cursor": "2-0-0000000000000000", "changes": [{"type": "deleted", "id": "m"}], "roster": [], "roster_removed": [], "more": false}).to_string(),
+        );
+        let health: crate::hub::Health = serde_json::from_value(serde_json::json!({"ok": true, "name": "fake", "version": "2.9.0", "features": ["sync", CANCEL_SEND]})).unwrap();
+        e.cancelling.lock().unwrap().insert("m".into());
+        let stop = CancelFlag::default();
+        let session = tokio::spawn({
+            let (e, url, stop, client) = (e.clone(), url.clone(), stop.clone(), HubClient::new(HubAddress::parse(&url).unwrap()));
+            async move { e.sync_session(&client, &url, &stop, &Profile::default(), &health).await }
+        });
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert!(s.message("m").unwrap().is_some(), "still being asked");
+        if read {
+            s.set_state("m", "read", None).unwrap();
+        }
+        e.cancelling.lock().unwrap().remove("m");
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        stop.cancel();
+        let _ = session.await;
+        // POSITIVE CONTROL: without the read the news removes it
+        assert_eq!(s.message("m").unwrap().is_some(), read);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn somebody_elses_unsend_under_our_messages_id_leaves_it_on_an_ordinary_hub_too() {
+    let (hubs, _e, s) = on_two_hubs("m", [HubState::Connected, HubState::Connected]).await;
+    s.take_back_synced_copy(&hubs[1].url, "m", Some(PEER)).unwrap();
+    assert!(s.message("m").unwrap().is_some());
+}
+
+/// The first hub took it back but its answer was lost; its news still comes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn already_read_stays_when_the_other_hubs_answer_was_lost() {
+    let (hubs, e, s) = on_two_hubs("m", [HubState::Connected, HubState::Connected]).await;
+    answers(&hubs[0], "m", 503, "{}");
+    answers(&hubs[1], "m", 409, READ);
+    assert!(matches!(e.cancel_message("m").await, Err(Error::CancelAlreadyRead { .. })));
+    s.take_back_synced_copy(&hubs[0].url, "m", None).unwrap();
+    assert_eq!(s.message("m").unwrap().expect("it stays").state, "read");
+}
+
+/// The second hub's sync says that it was read while that hub is being asked, and then it doesn't answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_read_heard_while_the_hubs_are_asked_stops_the_unsend() {
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", silent.local_addr().unwrap());
+    let hub = FakeHub::start().await;
+    let (e, _, s) = make_engine(&hub.url);
+    s.add_hub(&url, "t0").unwrap();
+    seed_outgoing(&s, "m", Some(&hub.url), "delivered");
+    s.with_for_test(|c| c.execute("INSERT INTO message_hubs(id,hub) VALUES('m',?)", [&url])).unwrap();
+    for u in [&hub.url, &url] {
+        attach_hub(&e, u, "office", HubState::Connected, &["sync", CANCEL_SEND]);
+    }
+    let asking = tokio::spawn({
+        let e = e.clone();
+        async move { e.cancel_message("m").await }
+    });
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    s.set_state("m", "read", None).unwrap();
+    assert!(matches!(asking.await.unwrap(), Err(Error::CancelAlreadyRead { .. })));
+    assert!(s.message("m").unwrap().is_some());
+}

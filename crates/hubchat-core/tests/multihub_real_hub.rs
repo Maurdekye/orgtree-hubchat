@@ -1536,3 +1536,61 @@ async fn a_closed_device_catches_up_at_once_and_drops_what_was_unsent() {
         p.engine.shutdown();
     }
 }
+
+/// One hub's confirmation is enough: a message is unsent while the other hub, which has it, is away.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a Mail hub built with the multihub feature"]
+async fn a_message_unsent_while_one_hub_is_away_is_gone_everywhere() {
+    let pg = Pg::start("uns");
+    let a = RealHub::start_with(&pg, "unsa", ON).await;
+    let mut b = RealHub::start_with(&pg, "unsb", ON).await;
+    let (writer, friend) = (Identity::generate("writer").unwrap(), Identity::generate("friend").unwrap());
+    let (me, mine) = (device(writer.clone(), "writer-pc"), device(writer, "writer-phone"));
+    let (desk, phone, both) = (device(friend.clone(), "friend-desk"), device(friend.clone(), "friend-phone"), device(friend, "friend-both"));
+    for p in [&me, &mine, &desk, &both] {
+        p.engine.add_hub(&a.addr).unwrap();
+    }
+    for p in [&me, &mine, &phone, &both] {
+        p.engine.add_hub(&b.addr).unwrap();
+    }
+    let on_both = [&me, &mine, &both];
+    until("everyone", || on_both.iter().all(|p| connected(p) == 2) && connected(&desk) == 1 && connected(&phone) == 1).await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let got = |p: &Person, id: &str| p.engine.store().message(id).unwrap();
+    for id in ["unsent", "stays"] {
+        me.engine.send(text(&desk.slug, id, id)).await.unwrap();
+        until("all devices", || [&desk, &phone, &mine, &both].iter().all(|p| got(p, id).is_some())).await;
+        until("both hubs noted", || on_both.iter().all(|p| p.engine.store().message_hubs(id).unwrap().len() == 2)).await;
+    }
+    b.stop();
+    until("one hub away", || on_both.iter().all(|p| connected(p) == 1)).await;
+    assert_eq!(me.engine.cancel_message("unsent").await.unwrap().body, "unsent");
+    until("gone on every device that reaches the first hub", || [&me, &mine, &desk, &both].iter().all(|p| got(p, "unsent").is_none())).await;
+    assert!(got(&phone, "unsent").is_some(), "this one reaches only the hub that is away");
+    b.restart().await;
+    until("the phone too, once its hub is back", || got(&phone, "unsent").is_none()).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    for p in [&me, &mine, &desk, &phone, &both] {
+        assert!(got(p, "unsent").is_none(), "it comes back nowhere");
+        assert!(got(p, "stays").is_some());
+    }
+
+    // read on the hub we can't reach just now: it stays for the reader and comes back here as read
+    both.engine.shutdown();
+    mine.engine.shutdown();
+    me.engine.send(text(&desk.slug, "was-read", "was-read")).await.unwrap();
+    until("both devices", || got(&desk, "was-read").is_some() && got(&phone, "was-read").is_some()).await;
+    until("both hubs noted", || me.engine.store().message_hubs("was-read").unwrap().len() == 2).await;
+    me.engine.set_hub_enabled(&b.addr, false).unwrap();
+    until("off that hub", || connected(&me) == 1).await;
+    phone.engine.mark_read(&me.slug).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    me.engine.cancel_message("was-read").await.unwrap();
+    until("gone where nobody read it", || got(&desk, "was-read").is_none() && got(&me, "was-read").is_none()).await;
+    me.engine.set_hub_enabled(&b.addr, true).unwrap();
+    until("back as read", || got(&me, "was-read").is_some_and(|m| m.state == "read")).await;
+    assert!(got(&phone, "was-read").is_some(), "its reader keeps it");
+    for p in [&me, &desk, &phone] {
+        p.engine.shutdown();
+    }
+}

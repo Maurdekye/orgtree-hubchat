@@ -537,11 +537,18 @@ END;
        old_app  INTEGER NOT NULL,
        heard_ms INTEGER NOT NULL,
        PRIMARY KEY(hub_id,owner));",
+    // 52: whose message a hub said was unsent, which then counts for every hub (store_unsend.rs), and
+    // an owed delete that is an unsend of our own message.
+    "ALTER TABLE route_removed ADD COLUMN sender TEXT;
+     ALTER TABLE pending_deletes ADD COLUMN unsend INTEGER NOT NULL DEFAULT 0;",
 ];
 
 #[path = "store_legs.rs"]
 mod store_legs;
 pub(crate) use store_legs::{LegTaken, SendLeg};
+
+#[path = "store_unsend.rs"]
+mod store_unsend;
 
 #[path = "store_routes.rs"]
 mod store_routes;
@@ -1934,7 +1941,7 @@ impl Store {
             .or(delivery);
         // deleted here, its delete still owed to some hub: not back
         let deleting: bool = sp.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pending_deletes WHERE id=?1)
+            "SELECT EXISTS(SELECT 1 FROM pending_deletes WHERE id=?1 AND unsend=0)
                AND NOT EXISTS(SELECT 1 FROM routed_mail WHERE id=?1 AND hidden=1)",
             [&env.id],
             |r| r.get(0),
@@ -2165,19 +2172,6 @@ impl Store {
             let mut st = c.prepare("SELECT hub FROM message_hubs WHERE id=? ORDER BY hub")?;
             let rows = st.query_map([id], |r| r.get(0))?;
             rows.collect()
-        })
-    }
-
-    /// Remove one message locally without queuing `pending_deletes` (used for
-    /// cancel-sending and for sync `deleted` tombstones). Returns its
-    /// attachments' local ids so active transfers can be cancelled.
-    pub fn cancel_local_message(&self, id: &str) -> Result<Vec<String>> {
-        self.with(|c| {
-            let tx = c.transaction()?;
-            let lids = attachment_ids(&tx, "a.message_id=?", id)?;
-            tx.execute("DELETE FROM messages WHERE id=?", [id])?;
-            tx.commit()?;
-            Ok(lids)
         })
     }
 
@@ -3099,6 +3093,7 @@ fn in_its_hubs_order(tx: &rusqlite::Connection, id: &str) -> rusqlite::Result<()
         .and_then(|after| shift_ms(&after, -1))
     };
     if let Some(next) = next {
+        preserve_visible_retime(tx, &peer, &at, &next)?;
         tx.execute("UPDATE messages SET created_at=? WHERE id=?", [&next, id])?;
     }
     Ok(())
@@ -3821,6 +3816,26 @@ mod tests {
         put(b, "between", "2026-10-08T10:00:01.000Z", 0);
         put(a, "last", "2026-10-08T10:00:02.000Z", 0);
         assert_eq!(ids(&s), ["zero", "one", "two", "three", "between", "last"]);
+    }
+
+    /// Giving way to its hub's order must not push a message below how far back the chat shows (review 2026-12-23).
+    #[test]
+    fn a_message_moved_before_the_first_one_shown_is_still_shown() {
+        let s = Store::open_in_memory().unwrap();
+        let (a, peer) = ("http://a:7370", "maya.111111");
+        s.add_hub(a, "t0").unwrap();
+        let me = "me.000000";
+        s.upsert_live_synced_at(a, me, &synced_at("first", "2026-10-08T10:00:00.500Z", None), 0).unwrap();
+        let floor = |s: &Store| s.meta(&format!("history.floor.{peer}")).unwrap().unwrap().parse::<i64>().unwrap();
+        let shown = history_ms("2026-10-08T10:00:00.500Z").unwrap();
+        s.set_meta(&format!("history.floor.{peer}"), &shown.to_string()).unwrap();
+        // received before it, but a clock estimate that was off puts it after
+        s.upsert_live_synced_at(a, me, &synced_at("before", "2026-10-08T10:00:00.400Z", None), -300).unwrap();
+        assert_eq!(created(&s, "before"), "2026-10-08T10:00:00.499Z");
+        assert_eq!(floor(&s), shown - 1, "the chat shows it");
+        // what lies below the limit from the start stays hidden
+        s.upsert_live_synced_at(a, me, &synced_at("old", "2026-10-08T09:00:00.000Z", None), 0).unwrap();
+        assert_eq!(floor(&s), shown - 1);
     }
 
     /// A clock that was really wrong is still put right: the hub's order holds back seconds, not hours.

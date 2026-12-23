@@ -14,7 +14,10 @@
 //! - Hub 409 refusals ("Already read, so it can't be unsent" / "Already
 //!   delivered, so it can't be unsent"), offline hubs, and hubs without
 //!   `cancel_send` keep the local message intact and return a clean user-facing
-//!   `Error::Refused(...)`.
+//!   `Error::Refused(...)`, unless another hub that has the message confirms.
+//! - One hub's confirmation is enough (user 2026-12-23 m45c0c25e3600). A hub that
+//!   can't be reached is asked later (`send_queued_deletes`). If any hub says it
+//!   was read, it is read and stays (m8adb7aaa0ad0).
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -23,7 +26,7 @@ use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
-use super::{Engine, Event, HubState};
+use super::{unix_ms, Engine, Event, HubState};
 use crate::hub_v2::HubCancelOutcome;
 use crate::store::{Message, NewAttachment};
 use crate::{Error, Result};
@@ -177,12 +180,6 @@ impl Engine {
         self.cancelling.lock().unwrap().contains(id)
     }
 
-    fn holds_every_copy(&self, m: &Message) -> Result<bool> {
-        let Some(d) = &m.delivery else { return Ok(false) };
-        let ours = self.store.message_hubs(&m.id)?.len();
-        Ok(d.complete && !d.routes.is_empty() && d.routes.iter().all(|r| r.direct && !r.historical) && ours == d.routes.len())
-    }
-
     /// Build the `UnsentDraft` for `m`, preserving its staged attachment copies
     /// (or falling back to readable `source` / `local_path`) BEFORE `m` is
     /// deleted from SQLite.
@@ -247,9 +244,10 @@ impl Engine {
     ///   send worker to finish; if the worker requeued before `/api/send`,
     ///   removes locally; if `/api/send` landed on a hub, proceeds to
     ///   `POST /api/messages/{id}/cancel`.
-    /// - `sent` / `fetched` / `delivered`: requires every hub holding the
-    ///   message to be connected and advertise `cancel_send`, then calls
-    ///   `POST /api/messages/{id}/cancel`; removes locally ONLY on hub 200.
+    /// - `sent` / `fetched` / `delivered`: asks every hub holding the message
+    ///   that is connected and advertises `cancel_send`
+    ///   (`POST /api/messages/{id}/cancel`); removes locally ONLY when one says
+    ///   200 and none says it was read. The hubs away now are asked later.
     pub async fn cancel_message(&self, id: &str) -> Result<UnsentDraft> {
         let _guard = {
             self.cancelling.lock().unwrap().insert(id.to_owned());
@@ -269,12 +267,6 @@ impl Engine {
                 };
                 if !m.outgoing {
                     return Err(Error::Refused("Only your own messages can be unsent".into()));
-                }
-                // A sent echo may only reveal some of the accepted holders.
-                // The legacy loop cannot prove complete unsend for a routed ID.
-                // One whose list of hubs is final, all of them ours, can: each is asked below.
-                if self.store.routed(id)? && !self.holds_every_copy(&m)? {
-                    return Err(Error::Refused("Cannot unsend until all delivery hubs are confirmed".into()));
                 }
                 if m.state == "read" || m.read_at.is_some() {
                     let read_at = m.read_at.clone().filter(|s| !s.is_empty());
@@ -316,7 +308,7 @@ impl Engine {
             match step {
                 Step::Local(m) => {
                     let draft = self.build_unsent_draft(&m).await;
-                    let lids = self.store.cancel_local_message(id)?;
+                    let lids = self.store.unsent(id, "", &[], &[])?.unwrap_or_default();
                     self.cancel_transfers(&lids);
                     self.host.file_work_changed();
                     self.clean_staging().await;
@@ -338,105 +330,105 @@ impl Engine {
         };
 
         // hubs it hasn't gone to yet never get it; one that didn't answer may have it
-        if !self.store.withdraw_legs(id)? {
-            self.wake_legs();
-            return Err(Error::Refused("Still being sent through another hub. Try again in a moment".into()));
-        }
-
-        // Message is on one or more hubs: verify every holding hub is connected
-        // and supports `cancel_send` before issuing any hub cancel.
+        let unsure = self.store.withdraw_legs(id)?;
         let mut urls = self.store.message_hubs(id)?;
+        urls.extend(unsure.iter().filter(|u| !urls.contains(u)).cloned().collect::<Vec<_>>());
         if urls.is_empty() {
-            if let Some(u) = &m.hub {
-                urls.push(u.clone());
-            }
+            urls.extend(m.hub.clone());
         }
         if urls.is_empty() {
             return Err(Error::Refused("This message isn't linked to a hub".into()));
         }
 
-        let targets: Vec<(String, String, crate::HubClient)> = {
-            let hubs = self.hubs.lock().unwrap();
-            let mut list = Vec::with_capacity(urls.len());
-            for url in &urls {
-                let Some(h) = hubs.get(url) else {
-                    return Err(Error::Refused(format!(
-                        "Can't reach {url} to unsend — try again when connected"
-                    )));
-                };
-                let label = if h.status.name.trim().is_empty() {
-                    url.clone()
-                } else {
-                    h.status.name.clone()
-                };
-                if h.status.state != HubState::Connected {
-                    return Err(Error::Refused(format!(
-                        "Can't reach {label} to unsend — try again when connected"
-                    )));
-                }
-                if !h.status.features.iter().any(|f| f == crate::hub_v2::CANCEL_SEND) {
-                    return Err(Error::Refused(format!(
-                        "Hub {label} doesn't support unsending messages yet"
-                    )));
-                }
-                list.push((url.clone(), label, h.client.clone()));
-            }
-            list
+        // Who can be asked now, who later, and what to say when nobody confirms.
+        let cant = |label: &str| Error::Refused(format!("Can't reach {label} to unsend — try again when connected"));
+        let (mut by, mut later, mut refusal, mut failed) = (Vec::new(), Vec::new(), None::<crate::hub_v2::CancelRefusal>, None);
+        let is_read = |r: &crate::hub_v2::CancelRefusal| {
+            r.reason.as_deref() == Some("already_read")
+                || (r.reason.is_none() && r.detail.to_ascii_lowercase().starts_with("already read"))
         };
-
-        for (_url, label, client) in targets {
-            match client.cancel_message(&self.me, id).await {
-                Ok(HubCancelOutcome::Cancelled) => {}
-                Ok(HubCancelOutcome::Refused(refusal)) => {
-                    // The hub closed the unsend window permanently (e.g. already read or
-                    // delivered to a no-read-receipts client / org poll); release any staged copy.
-                    let _ = self.store.queue_staging_gc_for_message(id);
-                    self.clean_staging().await;
-                    let is_already_read = refusal.reason.as_deref() == Some("already_read")
-                        || (refusal.reason.is_none()
-                            && refusal.detail.to_ascii_lowercase().starts_with("already read"));
-                    if is_already_read {
-                        let read_at = refusal
-                            .read_at
-                            .or_else(|| self.store.message(id).ok().flatten().and_then(|cur| cur.read_at))
-                            .or_else(|| m.read_at.clone())
-                            .filter(|s| !s.is_empty());
-                        let silent = already_read_refusal_is_silent(
-                            read_at.as_deref(),
-                            refusal.hub_now_ms,
-                            system_now_ms(),
-                        );
-                        return Err(Error::CancelAlreadyRead {
-                            detail: refusal.detail,
-                            read_at,
-                            hub_now_ms: refusal.hub_now_ms,
-                            silent,
-                        });
+        // one that stays silent doesn't hold up the others for long
+        let most = Duration::from_secs(if urls.len() > 1 { 10 } else { 60 });
+        for url in urls {
+            // one it was still being sent to may get it after it has answered
+            let at = if unsure.contains(&url) { unix_ms() + 60_000 } else { 0 };
+            let (label, client) = {
+                let hubs = self.hubs.lock().unwrap();
+                let h = hubs.get(&url);
+                let label = h.map(|h| h.status.name.trim()).filter(|n| !n.is_empty()).unwrap_or(&url).to_owned();
+                match h.filter(|h| h.status.state == HubState::Connected) {
+                    None => {
+                        failed.get_or_insert(cant(&label));
+                        later.push((url, at));
+                        continue;
                     }
-                    return Err(Error::Refused(refusal.detail));
+                    Some(h) if !h.status.features.iter().any(|f| f == crate::hub_v2::CANCEL_SEND) => {
+                        failed.get_or_insert(Error::Refused(format!("Hub {label} doesn't support unsending messages yet")));
+                        continue;
+                    }
+                    Some(h) => (label, h.client.clone()),
                 }
-                Err(Error::Refused(why)) => {
-                    let _ = self.store.queue_staging_gc_for_message(id);
-                    self.clean_staging().await;
-                    return Err(Error::Refused(why));
+            };
+            match crate::rt::time::timeout(most, self.ask_unsend(&client, id)).await {
+                Ok(Ok(HubCancelOutcome::Cancelled)) => by.push(url),
+                Ok(Ok(HubCancelOutcome::Refused(r))) => {
+                    if refusal.as_ref().is_none_or(|old| is_read(&r) && !is_read(old)) {
+                        refusal = Some(r);
+                    }
                 }
-                Err(Error::Unreachable(_)) => {
-                    return Err(Error::Refused(format!(
-                        "Can't reach {label} to unsend — try again when connected"
-                    )));
+                Err(_) | Ok(Err(Error::Unreachable(_))) => {
+                    failed = Some(cant(&label));
+                    later.push((url, at));
                 }
-                Err(e) => return Err(e),
+                Ok(Err(e)) => {
+                    // `Drop`: it doesn't know the message
+                    if at > 0 || !matches!(super::drain_outcome(&e), super::Drain::Drop) {
+                        later.push((url, at));
+                    }
+                    failed = Some(e);
+                }
             }
+        }
+        if let Some(r) = refusal.filter(|r| by.is_empty() || is_read(r)) {
+            // The hub closed the unsend window permanently (e.g. already read or
+            // delivered to a no-read-receipts client / org poll); release any staged copy.
+            let _ = self.store.queue_staging_gc_for_message(id);
+            self.clean_staging().await;
+            if !is_read(&r) {
+                return Err(Error::Refused(r.detail));
+            }
+            let read_at = r
+                .read_at
+                .or_else(|| self.store.message(id).ok().flatten().and_then(|cur| cur.read_at))
+                .or_else(|| m.read_at.clone())
+                .filter(|s| !s.is_empty());
+            // news from a hub that took it back must not remove it here, though its answer may have been lost
+            self.store.set_state(id, "read", None)?;
+            self.host.event(Event::Chat { peer: m.peer });
+            let silent = already_read_refusal_is_silent(read_at.as_deref(), r.hub_now_ms, system_now_ms());
+            return Err(Error::CancelAlreadyRead { detail: r.detail, read_at, hub_now_ms: r.hub_now_ms, silent });
+        }
+        if by.is_empty() {
+            self.wake_legs();
+            return Err(failed.unwrap_or_else(|| Error::Refused("Message can't be unsent".into())));
         }
 
         let draft = self.build_unsent_draft(&m).await;
-        let lids = self.store.cancel_local_message(id)?;
+        let Some(lids) = self.store.unsent(id, &self.me.address(), &by, &later)? else {
+            let read_at = self.store.message(id)?.and_then(|m| m.read_at);
+            return Err(Error::CancelAlreadyRead { detail: "Already read, so it can't be unsent".into(), read_at, hub_now_ms: None, silent: false });
+        };
         self.cancel_transfers(&lids);
         self.host.file_work_changed();
         self.clean_staging().await;
         self.host.event(Event::ChatFilled { peer: m.peer.clone() });
         self.host.event(Event::Chat { peer: m.peer });
         Ok(draft)
+    }
+
+    /// Boxed, so that the request is in the program once (Hubchat Web's size).
+    pub(super) async fn ask_unsend(&self, client: &crate::HubClient, id: &str) -> Result<HubCancelOutcome> {
+        Box::pin(client.cancel_message(&self.me, id)).await
     }
 
     /// IPC wrapper for Tauri and Hubchat Web (`hc_cancel_message`): returns
