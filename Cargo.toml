@@ -4,7 +4,7 @@ exclude = ["vendor/mailhub-routing"]
 members = ["src-tauri", "crates/hubchat-core", "crates/hubchat-web", "crates/hubchat-web-server"]
 
 [workspace.package]
-version = "1.10.0"
+version = "1.10.1"
 edition = "2021"
 rust-version = "1.89"
 
