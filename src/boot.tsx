@@ -27,7 +27,8 @@ function platformStyles(platform: "desktop" | "android") {
 
 export async function boot() {
   applyTheme();
-  if (!isTauri && !isWeb) {
+  // the web build has no demo data: the constant takes the branch and its files out (vite.web.config.ts)
+  if (typeof HUBCHAT_WEB_BUILD === "undefined" && !isTauri && !isWeb) {
     const { mockApi } = await import("./lib/mock");
     installApi(mockApi);
   }

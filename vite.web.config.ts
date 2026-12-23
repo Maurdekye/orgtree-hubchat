@@ -15,6 +15,8 @@ const core: string = (process.env.HUBCHAT_WEB_CORE || here("./web/core")).replac
 const out: string = process.env.HUBCHAT_WEB_OUT || here("./dist-web");
 
 export default defineConfig(() => ({
+  // boot.tsx: no demo data (src/lib/mock.ts) in what visitors download
+  define: { HUBCHAT_WEB_BUILD: "true" },
   root: here("./web"),
   // the web app's own files (manifest, icons); the apps' public/ stays theirs
   publicDir: here("./web/public"),
