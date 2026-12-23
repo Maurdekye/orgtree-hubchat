@@ -131,7 +131,9 @@ in sync) and picks the hubs. `engine_legs.rs` does the rest.
   a hub shows the message until the sender's app has asked that hub. Another: if the
   sender's app closes in the seconds after the first hub confirmed and before the rest
   is saved, nobody asks the other hubs. The message then goes for the sender, but their
-  copies stay.
+  copies stay. A third: if somebody reads a message on one device and it is then unsent
+  through a hub that doesn't know that yet, it can go from another of their devices. The
+  device that read it keeps it.
 
 ## Files
 
