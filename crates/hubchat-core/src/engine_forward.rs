@@ -181,7 +181,14 @@ impl Engine {
     /// post that starts with the plain first line (a post carries no mark).
     #[allow(clippy::too_many_arguments)]
     async fn forward_out(&self, id: &str, peer: &str, body: String, attachments: Vec<NewAttachment>, ready: &[ReadyFile], mark: crate::forward::ForwardMeta, admitted: Option<crate::store::Admitted>) -> Result<()> {
-        if body.is_empty() && attachments.is_empty() && ready.is_empty() {
+        let files = !attachments.is_empty() || !ready.is_empty();
+        // a post that was a forward itself starts with that line already: it isn't said twice
+        let body = match body.strip_prefix(crate::forward::HEAD) {
+            Some(text) => text.to_owned(),
+            None if files && body == crate::forward::HEAD.trim_end() => String::new(),
+            None => body,
+        };
+        if body.is_empty() && !files {
             return Err(Error::Invalid(NOTHING.into()));
         }
         if feed_of(peer).is_some() {

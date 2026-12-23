@@ -437,6 +437,29 @@ async fn a_message_with_a_file_goes_to_a_feed_with_its_own_copy() {
     assert_eq!((posts[0].files.len(), posts[0].files[0].name.as_str()), (1, "plan.txt"));
 }
 
+/// A post that was a forward itself carries the plain first line in its text.
+#[tokio::test]
+async fn a_forward_of_a_forwarded_post_says_so_once() {
+    let f = fixture();
+    let (from, to) = (f.feed("build", &[("text", ALICE, "Forwarded message:
+Hello", json!({})), ("line", ALICE, "Forwarded message:", json!({}))]), f.feed("news", &[]));
+    f.e.forward("a", &to, &format!("{from}/text")).await.unwrap();
+    f.e.forward("b", BOB, &format!("{from}/text")).await.unwrap();
+    assert_eq!(f.outbox("a").unwrap().body, "Forwarded message:
+Hello");
+    assert_eq!(f.get("b").body, "Hello", "a chat's message has its mark for it");
+    // only that line, and nothing else: it is the text then
+    f.e.forward("c", BOB, &format!("{from}/line")).await.unwrap();
+    assert_eq!(f.get("c").body, "Forwarded message:");
+    // with a file, the line alone was all the post said
+    let source = f.file("plan.txt", b"the plan");
+    f.sent("mine", "Forwarded message:", vec![NewAttachment { name: "plan.txt".into(), bytes: 8, source }]).await;
+    f.e.forward("d", &to, "mine").await.unwrap();
+    f.e.forward("e", BOB, "mine").await.unwrap();
+    assert_eq!((f.outbox("d").unwrap().body.as_str(), f.get("e").body.as_str()), ("Forwarded message:", ""));
+    assert_eq!(f.get("e").attachments.len(), 1);
+}
+
 #[tokio::test]
 async fn a_post_that_is_gone_or_cant_come_whole_queues_nothing() {
     let f = fixture();
