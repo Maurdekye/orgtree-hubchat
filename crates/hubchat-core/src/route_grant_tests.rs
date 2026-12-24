@@ -403,3 +403,47 @@ async fn a_setups_answer_that_was_only_saved_is_noted_when_it_comes_again() {
     let now = e.setup_state(THEM).unwrap();
     assert_eq!((now.outcome, now.reply_id.as_deref()), (Some(crate::setup::Outcome::Linked), Some("m-setup")));
 }
+
+/// The app was closed before its first chat list came, and mail arrived meanwhile: sync brings it first, then the
+/// list counts it too. Each unread message counts once, those that aren't here among them.
+#[tokio::test]
+async fn mail_that_came_before_the_chat_list_is_counted_once() {
+    let features = all_r1_features();
+    let hub = Auth2bHub::start(secure_health_json(A_ID, &pubkey_for_seed(41), "tok-a1", "member", false, &features)).await;
+    let url = hub.url.clone();
+    let (e, _, s) = make_route_engine(&url);
+    let me = e.me().address();
+    let (client, _stop) = attach_secure_hub(&e, &url, A_ID, Some(TOK_A), &features);
+    seed_roster(&s, &url, &me);
+    let thread = json!({"id": "7", "with": THEM, "thread": "plan", "state": "open", "rev": 1, "picture_owner": "b".repeat(64)});
+    s.put_thread(&url, &serde_json::from_value(thread.clone()).unwrap()).unwrap();
+    let mail = |id: &str, n: u32, name: Option<&str>| {
+        let mut m = ordinary_msg(id, &me, "unread", &format!("2026-12-20T00:00:{n:02}.000Z"));
+        if let Some(t) = name {
+            m["thread"] = json!(t);
+        }
+        m
+    };
+    let delivery = crate::store::Delivery { at: "t0", public_reads: false, latch_unread: false, notify: true, quiet: false };
+    // the hub has 6 unread in the main chat, of which 4 are here, and 5 in the thread, of which 3 are
+    for (name, first, last) in [(None, 3, 6), (Some("plan"), 13, 15)] {
+        for n in first..=last {
+            let m = serde_json::from_value(mail(&format!("m{n}"), n, name)).unwrap();
+            assert!(s.upsert_live_run(&url, &me, &[&m], 0, delivery).unwrap()[0].accepted);
+        }
+    }
+    let key = crate::chat::key(THEM, Some("plan"));
+    assert_eq!((s.unread(THEM).unwrap(), s.unread(&key).unwrap()), (4, 3));
+    let mut row = thread;
+    row["unread"] = json!(5);
+    row["last"] = mail("m15", 15, Some("plan"));
+    // it is read once more when a grant comes later
+    for _ in 0..2 {
+        hub.push("GET", "/api/conversations", 200, json!({"conversations": [{"with": THEM, "unread": 6, "last": mail("m6", 6, None)}]}).to_string());
+        hub.push("GET", "/api/threads", 200, json!({"threads": [row]}).to_string());
+        e.take_chat_list(&client, &url, None).await.unwrap();
+        assert_eq!((s.unread(THEM).unwrap(), s.unread(&key).unwrap()), (6, 5));
+    }
+    s.mark_seen(THEM, "now").unwrap();
+    assert_eq!((s.unread(THEM).unwrap(), s.unread(&key).unwrap()), (0, 5), "opened");
+}

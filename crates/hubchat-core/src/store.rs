@@ -2384,6 +2384,18 @@ impl Store {
 
     // ------------------------------------------------------- lazy history
 
+    /// How many unread messages of a chat this device holds that `hub` has too, less its newest one, `listed`.
+    pub(crate) fn unread_held(&self, hub: &str, peer: &str, listed: Option<&str>) -> Result<i64> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT COUNT(*) FROM messages m JOIN message_hubs h ON h.id=m.id AND h.hub=?1
+                  WHERE m.peer=?2 AND m.outgoing=0 AND m.seen=0 AND m.id IS NOT ?3",
+                params![hub, peer, listed],
+                |r| r.get(0),
+            )
+        })
+    }
+
     /// A hub's chat list says `n` of the chat's messages, not loaded here,
     /// are unread; `listed_id` is its newest message, stored with the list.
     pub fn set_old_unread(&self, hub: &str, peer: &str, n: i64, listed_id: Option<&str>) -> Result<()> {
