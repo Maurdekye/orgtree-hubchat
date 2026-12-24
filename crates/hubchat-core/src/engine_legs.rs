@@ -79,6 +79,8 @@ fn ways<'a>(found: &'a [Found], quoted: &[String], recent: Option<&str>) -> Vec<
             to_owner: f.to_owner.as_deref(),
             limit: Some(f.route.2),
             usable: f.up,
+            wrote_here: false,
+            online: sender::Online::No,
         })
         .collect()
 }

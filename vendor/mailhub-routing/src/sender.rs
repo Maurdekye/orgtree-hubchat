@@ -27,6 +27,10 @@ const REMEMBER_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 /// A hub that restarted knows nobody until each device asks it again. For this long after its
 /// first answer on a new connection, a device missing from its answers still counts.
 const RETURN_MS: u64 = 5 * 60 * 1000;
+/// Older than this, the list of our own devices on a hub that is there counts as missing.
+const OWN_LIST_MS: u64 = 60 * 60 * 1000;
+/// One of our devices counts on every hub it used within this time of its latest contact.
+const OWN_TOGETHER_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// The day both sides name their answers by: this clock, moved by the median of the hubs'
 /// clock offsets. Use one day for all hubs of an account.
@@ -174,12 +178,66 @@ impl Seen {
     }
 }
 
+/// One entry of a hub's list of this account's own devices (`GET /api/devices`). Times are how
+/// long ago, by that hub's clock.
+#[derive(Clone, Copy)]
+pub struct OwnDevice<'a> {
+    /// `device_id`: the same on every hub
+    pub id: &'a str,
+    /// `last_seen`
+    pub seen_ago_ms: u64,
+    /// `signed_out_at`, when it is set
+    pub signed_out_ago_ms: Option<u64>,
+}
+
+/// The same, on the app's monotonic clock (it may lie before that clock's start).
+struct OwnSeen {
+    id: String,
+    seen: i64,
+    signed_out: Option<i64>,
+}
+
+struct OwnList {
+    heard: i64,
+    devices: Vec<OwnSeen>,
+}
+
+/// The hubs of a message as they stand while it is planned.
+struct Picked {
+    /// hub, how many of the recipient's devices it reaches, whether it is owed
+    legs: Vec<(Target, usize, bool)>,
+    mode: Mode,
+    complete: bool,
+    names_closed: bool,
+    covered: BTreeSet<String>,
+    risk: Vec<Safety>,
+}
+
+impl Picked {
+    fn has(&self, hub: &str) -> bool {
+        self.legs.iter().any(|(t, ..)| t.hub == hub)
+    }
+    /// How many of our own devices (each: the hubs it is on) get the message.
+    fn own(&self, own: &[BTreeSet<String>]) -> usize {
+        own.iter().filter(|on| on.iter().any(|h| self.has(h))).count()
+    }
+}
+
+/// What a plan starts from.
+struct Base<'a> {
+    selected: &'a [Target],
+    mode: Mode,
+    /// it reaches every device of the recipient that is known to be open
+    complete: bool,
+}
+
 /// What one account sees of its contacts' devices, per hub. In memory only, except for
 /// [`Book::people`]: never store, log or share it between accounts.
 #[derive(Default)]
 pub struct Book {
     seen: BTreeMap<String, Seen>,
     push: BTreeMap<String, Observations<Browser>>,
+    own: BTreeMap<String, OwnList>,
 }
 
 /// One request's questions, to read its answer by.
@@ -327,6 +385,65 @@ impl Book {
     pub fn forget(&mut self, hub: &str) {
         self.seen.remove(hub);
         self.push.remove(hub);
+        self.own.remove(hub);
+    }
+
+    /// The account's own devices as `hub` lists them (`GET /api/devices`), in place of its last
+    /// list; `this` is the device that sends, which has every message it sends. Any hub can say
+    /// this, also one without multi-hub delivery; give an empty list for one that has no such
+    /// route. Read it when the hub connects and every few minutes, never for a message:
+    /// while a hub that is there has no list, or one older than an hour, [`Self::choose`] leaves
+    /// our own devices out. A list may be stored and given again after a restart, with its age.
+    pub fn own_devices(&mut self, hub: &str, this: &str, list: &[OwnDevice<'_>], heard_ago_ms: u64, now_ms: u64) {
+        let at = |ago: u64| (now_ms as i64).saturating_sub(heard_ago_ms as i64).saturating_sub(i64::try_from(ago).unwrap_or(i64::MAX));
+        let devices = list
+            .iter()
+            .filter(|d| d.id != this)
+            .map(|d| OwnSeen { id: d.id.into(), seen: at(d.seen_ago_ms), signed_out: d.signed_out_ago_ms.map(at) })
+            .collect();
+        self.own.insert(hub.into(), OwnList { heard: at(0), devices });
+    }
+
+    /// For each of our other devices of the last 30 days that one of `ways` reaches: the hubs it
+    /// is on. Empty when a hub that is there hasn't said lately.
+    fn own(&self, ways: &[Way<'_>], now_ms: u64) -> Vec<BTreeSet<String>> {
+        let now = now_ms as i64;
+        let fresh = |w: &Way<'_>| self.own.get(w.hub).is_some_and(|l| now < l.heard.saturating_add(OWN_LIST_MS as i64));
+        if !ways.iter().filter(|w| w.usable).all(fresh) {
+            return Vec::new();
+        }
+        let mut devices: BTreeMap<&str, Vec<(&String, i64)>> = BTreeMap::new();
+        let mut signed_out: BTreeMap<&str, i64> = BTreeMap::new();
+        for (hub, list) in &self.own {
+            for d in &list.devices {
+                let on = devices.entry(&d.id).or_default();
+                match d.signed_out {
+                    None => on.push((hub, d.seen)),
+                    // whatever it still asked there afterwards
+                    Some(at) => {
+                        let last = signed_out.entry(&d.id).or_insert(at);
+                        *last = at.max(*last);
+                    }
+                }
+            }
+        }
+        let on = |(id, mut seen): (&str, Vec<(&String, i64)>)| {
+            // signed out on one hub and not back since on another: it is gone, also where a hub
+            // couldn't be told
+            if let Some(out) = signed_out.get(id) {
+                seen.retain(|(_, at)| at > out);
+            }
+            let last = seen.iter().map(|(_, at)| *at).max().filter(|at| now < at.saturating_add(REMEMBER_MS as i64))?;
+            let hubs: BTreeSet<String> = seen.into_iter().filter(|(_, at)| *at >= last - OWN_TOGETHER_MS).map(|(h, _)| h.clone()).collect();
+            ways.iter().any(|w| hubs.contains(w.hub)).then_some(hubs)
+        };
+        devices.into_iter().filter_map(on).collect()
+    }
+
+    /// One of our own devices doesn't get a message that goes to `hubs`, though another of
+    /// `ways` reaches it. Ask once it is decided, whatever decided it.
+    pub fn misses_own(&self, ways: &[Way<'_>], hubs: &[&str], now_ms: u64) -> bool {
+        self.own(ways, now_ms).iter().any(|on| !hubs.iter().any(|h| on.contains(*h)))
     }
 
     /// The browsers a copy alerts, worked out just before each time its hub is asked to take
@@ -391,12 +508,37 @@ impl Book {
     /// and count no device in [`Leg::reaches`]. An old app that is closed may then show the
     /// message twice, which is better than another device missing it. A hub that can't name a
     /// closed device always gets a copy.
+    ///
+    /// Our own other devices ([`Self::own_devices`]) count after the recipient's: of the choices
+    /// that reach the recipient as well as before, the one that reaches the most of them, then
+    /// the one with the fewest hubs. With a `priority` they change nothing;
+    /// [`Self::misses_own`] says whether one is left out.
     pub fn choose(
         &self,
         ways: &[Way<'_>],
         size: u64,
         priority: Option<&str>,
         from_owner: &str,
+        day: u64,
+        now_ms: u64,
+    ) -> Choice {
+        // Their app chose that hub for its own devices, and it can't tell us which are there.
+        let back = |w: &&Way<'_>| w.usable && w.to_owner.is_none() && w.wrote_here && w.online == Online::Some && size <= w.limit.unwrap_or(OLD_LIMIT);
+        if let Some(w) = ways.iter().find(back).filter(|_| priority.is_none()) {
+            return Choice::One { hub: w.hub.into(), endpoint: w.endpoint.into(), complete: true, open: None };
+        }
+        let own = if priority.is_none() { self.own(ways, now_ms) } else { Vec::new() };
+        self.choose_for(ways, size, priority, from_owner, &own, day, now_ms)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn choose_for(
+        &self,
+        ways: &[Way<'_>],
+        size: u64,
+        priority: Option<&str>,
+        from_owner: &str,
+        own: &[BTreeSet<String>],
         day: u64,
         now_ms: u64,
     ) -> Choice {
@@ -432,75 +574,67 @@ impl Book {
                 snapshot,
             });
         }
-        let Some(to) = to else { return Choice::Usual };
-        let Progress::Ready(plan) = Planner::new(&routes, priority, day, now_ms).step(50_000) else {
-            // Far more hubs than anyone has.
+        if to.is_none() && own.is_empty() {
             return Choice::Usual;
+        }
+        let ready = |routes: &[Route]| match Planner::new(routes, priority, day, now_ms).step(50_000) {
+            Progress::Ready(plan) if !plan.selected.is_empty() => Some(plan),
+            // Far more hubs than anyone has, or none that can carry it.
+            _ => None,
         };
-        if plan.selected.is_empty() {
+        let Some(plan) = ready(&routes) else { return Choice::Usual };
+        let whole = BTreeSet::new();
+        let extend = |base: Base<'_>, routes: &[Route], whole: &BTreeSet<&str>, own: &[BTreeSet<String>]| {
+            self.extend(base, routes, whole, ways, to, size, from_owner, own, day, now_ms)
+        };
+        let base = || Base { selected: &plan.selected, mode: plan.mode, complete: plan.uncovered.is_empty() && plan.mode != Mode::Limited };
+        let mut best = extend(base(), &routes, &whole, &[]);
+        // Nobody is known to be anywhere: the app's usual hub takes it, whatever the plan says.
+        let mut usual = to.is_none() || best.legs.len() == 1 && best.mode == Mode::Store && !best.names_closed;
+        if !own.is_empty() {
+            let first = routes.first().filter(|r| usual && r.eligible).map(|r| [Target { hub: r.hub.clone(), endpoint: r.endpoint.clone() }]);
+            usual = first.is_some();
+            let start = match &first {
+                Some(first) => Base { selected: first, mode: Mode::Store, complete: true },
+                None => base(),
+            };
+            best = extend(start, &routes, &whole, own);
+            let before = best.legs.clone();
+            best = self.with_own(best, routes, ways, to, own, day, now_ms, &ready, &extend);
+            usual &= best.legs == before && before.len() == 1;
+        }
+        if usual {
             return Choice::Usual;
         }
-        let devices = |hub: &str| routes.iter().find(|r| r.hub == hub).and_then(|r| r.snapshot.as_ref()).map_or(0, |s| s.devices.len());
-        let mut legs: Vec<(Target, usize, bool)> = plan.selected.iter().map(|t| (t.clone(), devices(&t.hub), false)).collect();
-        let mut covered: BTreeSet<&str> = BTreeSet::new();
-        let mut risk: Vec<Safety> = Vec::new();
-        let mut names_closed = false;
-        for r in routes.iter().filter(|r| plan.selected.iter().any(|t| t.hub == r.hub)) {
-            covered.extend(r.snapshot.iter().flat_map(|s| s.devices.iter().map(String::as_str)));
-            risk.push(r.safety);
-            if let Some(t) = ways.iter().find(|w| w.hub == r.hub).and_then(|w| self.there(w, to, day, now_ms)) {
-                names_closed |= t.closed_legacy || !t.closed.is_empty();
-            }
-        }
-        let mut complete = plan.uncovered.is_empty() && plan.mode != Mode::Limited;
-        // Who else is remembered to have a device that no chosen hub names now. First the hubs
-        // that are back, then those that are down.
-        let old: Vec<(&Way<'_>, There)> = [true, false]
-            .into_iter()
-            .flat_map(|usable| ways.iter().filter(move |w| w.usable == usable))
-            .filter(|w| w.to_owner == Some(to) && !plan.selected.iter().any(|t| t.hub == w.hub))
-            .filter_map(|w| Some((w, self.there(w, to, day, now_ms)?)))
-            .collect();
-        for (w, there) in &old {
-            let missed = |devices: &BTreeSet<String>| devices.iter().any(|d| !covered.contains(d.as_str()));
-            let needed = there.unmatched || missed(&there.old) || missed(&there.closed) || there.closed_legacy;
-            if (!w.usable && !taken.insert(w.hub)) || !needed {
-                continue;
-            }
-            let s = self.safety(w, Some(there), from_owner, day, now_ms);
-            if risk.iter().any(|r| twice(r, &s)) || size > w.limit.unwrap_or(OLD_LIMIT) {
-                complete = false;
-                continue;
-            }
-            risk.push(s);
-            legs.push((Target { hub: w.hub.into(), endpoint: w.endpoint.into() }, there.live.len() + there.old.len(), !w.usable));
-        }
-        if let ([(only, reaches, _)], true) = (legs.as_slice(), plan.mode != Mode::Store || names_closed) {
+        let Picked { mut legs, mode, complete, names_closed, covered, risk } = best;
+        if let ([(only, reaches, _)], true) = (legs.as_slice(), mode != Mode::Store || names_closed || !own.is_empty()) {
             // Another hub could take over: everyone shows it once, and names a device this one reaches.
             let other = |w: &Way<'_>| {
                 w.hub != only.hub
-                    && w.to_owner == Some(to)
-                    && size <= w.limit.unwrap_or(OLD_LIMIT)
-                    && self.there(w, to, day, now_ms).is_some_and(|t| {
-                        t.live.iter().chain(&t.old).any(|d| covered.contains(d.as_str()))
-                            && risk.iter().all(|r| !twice(r, &self.safety(w, Some(&t), from_owner, day, now_ms)))
+                    && to.is_some_and(|to| {
+                        w.to_owner == Some(to)
+                            && size <= w.limit.unwrap_or(OLD_LIMIT)
+                            && self.there(w, to, day, now_ms).is_some_and(|t| {
+                                t.live.iter().chain(&t.old).any(|d| covered.contains(d))
+                                    && risk.iter().all(|r| !twice(r, &self.safety(w, Some(&t), from_owner, day, now_ms)))
+                            })
                     })
             };
-            let (push, known) = self.alerts(&[only], from_owner, to, day, now_ms);
-            let open = (known && plan.mode == Mode::Cover && ways.iter().any(other)).then(|| Leg {
-                hub: only.hub.clone(),
-                endpoint: only.endpoint.clone(),
-                from_owner: from_owner.into(),
-                to_owner: to.into(),
-                reaches: *reaches,
-                push: push.into_iter().next().unwrap_or_default(),
-                owed: false,
+            let open = to.filter(|_| mode == Mode::Cover && ways.iter().any(other)).and_then(|to| {
+                let (push, known) = self.alerts(&[only], from_owner, to, day, now_ms);
+                known.then(|| Leg {
+                    hub: only.hub.clone(),
+                    endpoint: only.endpoint.clone(),
+                    from_owner: from_owner.into(),
+                    to_owner: to.into(),
+                    reaches: *reaches,
+                    push: push.into_iter().next().unwrap_or_default(),
+                    owed: false,
+                })
             });
             return Choice::One { hub: only.hub.clone(), endpoint: only.endpoint.clone(), complete, open };
         }
-        if legs.len() < 2 {
-            return Choice::Usual;
-        }
+        let Some(to) = to.filter(|_| legs.len() > 1) else { return Choice::Usual };
         // A hub that hasn't said which browsers it knows alerts none of them: a missed alert is
         // better than a missed message. It comes after those that have, so that a browser one
         // of them alerts isn't given to it as well when it says so later (`late_push`).
@@ -518,6 +652,150 @@ impl Book {
             owed,
         };
         Choice::Several { complete, legs: legs.into_iter().zip(push).map(leg).collect() }
+    }
+
+    /// The hubs a plan starts from, and those that owe or keep a copy for a device they miss.
+    #[allow(clippy::too_many_arguments)]
+    fn extend(
+        &self,
+        base: Base<'_>,
+        routes: &[Route],
+        whole: &BTreeSet<&str>,
+        ways: &[Way<'_>],
+        to: Option<&str>,
+        size: u64,
+        from_owner: &str,
+        own: &[BTreeSet<String>],
+        day: u64,
+        now_ms: u64,
+    ) -> Picked {
+        let devices = |hub: &str| routes.iter().find(|r| r.hub == hub).and_then(|r| r.snapshot.as_ref()).map_or(0, |s| s.devices.len());
+        let mut p = Picked {
+            legs: base.selected.iter().map(|t| (t.clone(), devices(&t.hub), false)).collect(),
+            mode: base.mode,
+            complete: base.complete,
+            names_closed: false,
+            covered: BTreeSet::new(),
+            risk: Vec::new(),
+        };
+        for r in routes.iter().filter(|r| base.selected.iter().any(|t| t.hub == r.hub)) {
+            p.covered.extend(r.snapshot.iter().flat_map(|s| s.devices.iter().cloned()));
+            p.risk.push(r.safety);
+            if let Some(t) = to.and_then(|to| ways.iter().find(|w| w.hub == r.hub).and_then(|w| self.there(w, to, day, now_ms))) {
+                p.names_closed |= t.closed_legacy || !t.closed.is_empty();
+            }
+        }
+        // the recipient's one device is on this hub: none is missed elsewhere
+        let all = base.selected.iter().any(|t| whole.contains(t.hub.as_str()));
+        // First who else is remembered to have a device of the recipient that no chosen hub names
+        // now, then who reaches one of ours: never at the cost of theirs. Each time the hubs that
+        // are there come before those that are down.
+        for for_us in [false, true] {
+            let mut taken = BTreeSet::new();
+            for w in [true, false].into_iter().flat_map(|usable| ways.iter().filter(move |w| w.usable == usable)) {
+                // two addresses of one hub are one way, the one that is there
+                if !taken.insert(w.hub) || p.has(w.hub) || to.is_none() || w.to_owner != to {
+                    continue;
+                }
+                let there = to.and_then(|to| self.there(w, to, day, now_ms));
+                let missed = |devices: &BTreeSet<String>| devices.iter().any(|d| !p.covered.contains(d));
+                let needed = if for_us {
+                    own.iter().any(|on| on.contains(w.hub) && !on.iter().any(|h| p.has(h)))
+                } else {
+                    !all && there.as_ref().is_some_and(|t| t.unmatched || missed(&t.old) || missed(&t.closed) || t.closed_legacy)
+                };
+                if !needed {
+                    continue;
+                }
+                let s = self.safety(w, there.as_ref(), from_owner, day, now_ms);
+                if p.risk.iter().any(|r| twice(r, &s)) || size > w.limit.unwrap_or(OLD_LIMIT) {
+                    p.complete &= for_us;
+                    continue;
+                }
+                p.risk.push(s);
+                let reaches = there.map_or(0, |t| t.live.len() + t.old.len());
+                p.legs.push((Target { hub: w.hub.into(), endpoint: w.endpoint.into() }, reaches, !w.usable));
+            }
+        }
+        p
+    }
+
+    /// The choice that also reaches the most of our own devices, `today` being the one without
+    /// them. It never reaches less of the recipient.
+    #[allow(clippy::too_many_arguments)]
+    fn with_own(
+        &self,
+        today: Picked,
+        mut routes: Vec<Route>,
+        ways: &[Way<'_>],
+        to: Option<&str>,
+        own: &[BTreeSet<String>],
+        day: u64,
+        now_ms: u64,
+        ready: &dyn Fn(&[Route]) -> Option<crate::Plan>,
+        extend: &dyn Fn(Base<'_>, &[Route], &BTreeSet<&str>, &[BTreeSet<String>]) -> Picked,
+    ) -> Picked {
+        let way = |hub: &str| ways.iter().find(|w| w.usable && w.hub == hub);
+        let mut names: BTreeSet<String> = routes.iter().flat_map(|r| r.snapshot.iter().flat_map(|s| s.devices.iter().cloned())).collect();
+        // An organization is one device. A hub that names none, but shows it online, has it.
+        let mut whole = BTreeSet::new();
+        if names.len() < 2 {
+            for w in ways.iter().filter(|w| w.usable && w.to_owner.is_none() && w.online == Online::All) {
+                whole.insert(w.hub);
+            }
+            if !whole.is_empty() && names.is_empty() {
+                names.insert("\0".into());
+            }
+            for r in routes.iter_mut().filter(|r| whole.contains(r.hub.as_str())) {
+                r.snapshot = Some(Snapshot { devices: names.iter().cloned().collect(), epoch: day, expires_ms: u64::MAX });
+            }
+        }
+        let old_app = |hub: &str| to.is_some_and(|to| way(hub).and_then(|w| self.there(w, to, day, now_ms)).is_some_and(|t| t.unsafe_live));
+        // Nobody can be named: then only a hub that shows the recipient online, if any does.
+        let online = |hub: &str| old_app(hub) || way(hub).is_some_and(|w| w.online != Online::No);
+        let somewhere = names.is_empty() && routes.iter().any(|r| r.eligible && online(&r.hub));
+        for r in &mut routes {
+            r.eligible &= !somewhere || online(&r.hub);
+        }
+        let mut found = vec![];
+        // the fewest hubs that reach both, if there are any
+        let mut both = routes.clone();
+        for r in &mut both {
+            let ours: Vec<String> = own.iter().enumerate().filter(|(_, on)| on.contains(&r.hub)).map(|(i, _)| format!("\0{i}")).collect();
+            if !ours.is_empty() {
+                r.snapshot.get_or_insert_with(|| Snapshot { devices: Vec::new(), epoch: day, expires_ms: u64::MAX }).devices.extend(ours);
+            }
+        }
+        let reached = |hubs: &[Target]| -> BTreeSet<&String> {
+            let on = routes.iter().filter(|r| hubs.iter().any(|t| t.hub == r.hub));
+            on.flat_map(|r| r.snapshot.iter().flat_map(|s| s.devices.iter())).collect()
+        };
+        let mut attempt = |hubs: &[Target]| {
+            let devices = reached(hubs);
+            let complete = devices.len() == names.len();
+            let mode = if devices.is_empty() { Mode::Store } else { Mode::Cover };
+            let p = extend(Base { selected: hubs, mode, complete }, &routes, &whole, own);
+            let all = hubs.iter().any(|t| whole.contains(t.hub.as_str()));
+            // each hub of today's choice is in this one too, or adds nobody to it
+            let spared = |hub: &str| {
+                let Some(t) = to.and_then(|to| ways.iter().find(|w| w.hub == hub).and_then(|w| self.there(w, to, day, now_ms))) else { return true };
+                let theirs = t.live.iter().chain(t.old.iter()).chain(t.closed.iter());
+                !t.unsafe_live && (all || !t.unmatched && !t.closed_legacy && theirs.into_iter().all(|d| p.covered.contains(d)))
+            };
+            let no_less = p.complete >= today.complete && today.legs.iter().all(|(t, ..)| p.has(&t.hub) || spared(&t.hub));
+            if no_less {
+                found.push(p);
+            }
+        };
+        if let Some(plan) = ready(&both).filter(|p| p.mode == Mode::Cover) {
+            attempt(&plan.selected);
+        }
+        for r in routes.iter().filter(|r| r.eligible) {
+            attempt(&[Target { hub: r.hub.clone(), endpoint: r.endpoint.clone() }]);
+        }
+        let worth = |p: &Picked| (p.complete, p.own(own), std::cmp::Reverse(p.legs.len()));
+        // on a tie the first: as today, then the plan
+        found.into_iter().fold(today, |best, p| if worth(&p) > worth(&best) { p } else { best })
     }
 
     /// The hubs to add to a message whose hubs, `tried`, gave no clear answer: the smallest set
@@ -539,7 +817,8 @@ impl Book {
         now_ms: u64,
     ) -> Vec<Leg> {
         let left: Vec<Way<'_>> = ways.iter().filter(|w| !tried.contains(&w.hub) && w.to_owner == Some(to_owner)).copied().collect();
-        let mut legs = match self.choose(&left, size, priority, from_owner, day, now_ms) {
+        // our own devices have their copy on the tried hubs, sooner or later
+        let mut legs = match self.choose_for(&left, size, priority, from_owner, &[], day, now_ms) {
             Choice::Usual => return Vec::new(),
             Choice::One { hub, endpoint, open, .. } => vec![open.unwrap_or_else(|| Leg {
                 reaches: 0,
@@ -587,6 +866,18 @@ fn twice(a: &Safety, b: &Safety) -> bool {
     a.single_only || b.single_only || a.unsafe_to && b.unsafe_to || a.unsafe_from && b.unsafe_from
 }
 
+/// Whether a hub's list of addresses shows the contact online there. It names no devices, so
+/// it only counts on a hub that can't name them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Online {
+    #[default]
+    No,
+    /// With at least one device.
+    Some,
+    /// It is an organization, whose one device that is.
+    All,
+}
+
 /// One hub this message may take: allowed to carry it, and (for a thread or a
 /// forward) actually holding what it refers to.
 #[derive(Clone, Copy)]
@@ -601,6 +892,9 @@ pub struct Way<'a> {
     pub quoted: bool,
     /// The contact's latest message in this conversation came through this hub.
     pub recent: bool,
+    /// The same, but only for a message the contact wrote, never for one of ours.
+    pub wrote_here: bool,
+    pub online: Online,
     /// The recipient's `picture_owner` there, when the hub takes copies
     /// (`message_copies_v1` and `push_ids_v1`) and its key is trusted. `None`: this hub can
     /// only carry the message alone.
