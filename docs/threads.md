@@ -221,7 +221,17 @@ others; in each group the open ones before the closed ones, and the newest messa
 by the thread's name, a word of the contact's name, or the contact's address. `#` lists threads and feeds together:
 the open chat's threads, then the other open threads and your own feeds by their newest message or post, then the other
 closed threads, then the feeds found on the hubs. `@feed:` still lists only feeds, and a plain `@` lists the threads
-after the contacts, as it lists the feeds. Picking a thread writes the token **Copy mention** copies.
+after the contacts, as it lists the feeds. Picking a thread writes the token **Copy mention** copies. Enter or Tab picks the
+marked row and a click the row clicked; Escape leaves the text as typed.
+
+Some text must stay text. A `#` followed only by digits (`See #1`, `#12`) offers no thread, so Enter sends it as
+written; `@thread:1` still finds a thread with a number in its name. Separators alone (`#-`, `#/`, `@thread:-`) name
+nothing: no thread and no feed. `C#`, a heading, a link with `#` and code never open the list at all (`hashTrigger`).
+
+The list is worked out in two steps (`threadMentionCatalog`, then `filterThreadMentions`): which threads can be named
+and their order are kept while the threads, the chats and the open chat stay the same, and a keystroke only narrows
+that. Opening `@thread:`, `@feed:` or `#` never reads the account's chats for who was mentioned; only the contact list
+does.
 
 Only a thread that token can name is offered: one with an org contact, not a leftover. A thread between two people
 has no `@thread:` form, so it is never in the list, and no other form is written for it. A mention only names a

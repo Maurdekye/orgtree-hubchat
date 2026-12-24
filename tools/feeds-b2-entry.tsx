@@ -585,7 +585,7 @@ async function run() {
     const list = () => document.querySelector<HTMLElement>(".mention-list");
     const key = async (k: string) => { box?.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true })); await settled(3); };
     await type("Look at #sho");
-    check("# at a word's start opens the feed list", list()?.getAttribute("aria-label") === "Mention a feed" && items().length === 1 && items()[0]!.dataset.mentionFeed === SHOP_FEED.key, items().map((i) => i.textContent));
+    check("# at a word's start opens the list of threads and feeds, here with the one feed that fits", list()?.getAttribute("aria-label") === "Mention a thread or a feed" && items().length === 1 && items()[0]!.dataset.mentionFeed === SHOP_FEED.key, items().map((i) => i.textContent));
     check("a feed in the list: its hexagon, its name, its mention", !!items()[0]?.querySelector(".av.k-feed") && (items()[0]?.textContent ?? "").includes("Shop app") && (items()[0]?.textContent ?? "").includes(SHOP_FEED.mention), items()[0]?.outerHTML.slice(0, 300));
     await key("Enter");
     check("picking it inserts the full @feed: mention", box?.value === "Look at " + SHOP_FEED.mention + " " && !list(), box?.value);

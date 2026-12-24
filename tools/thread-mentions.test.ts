@@ -5,8 +5,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseOref } from "../src/lib/orgtreeRefs.ts";
-import { hashMentionList, rankThreadMentions, threadMentionToken, type ThreadMentionRow } from "../src/lib/threadMentions.ts";
-import type { FeedMentionRow } from "../src/lib/feedRefs.ts";
+import { filterThreadMentions, hashMentionList, hashThreadQuery, mentionWords, rankThreadMentions, threadMentionCatalog, threadMentionToken, type ThreadMentionRow } from "../src/lib/threadMentions.ts";
+import { feedMentionToken, hashTrigger, rankFeedMentions, type FeedMentionRow } from "../src/lib/feedRefs.ts";
 
 const ME = "pat.3f9c2a";
 // an org's hub address is <org>.<username>.<fingerprint>
@@ -82,4 +82,59 @@ test("#: the open chat's threads, then the other threads and your own feeds by r
   assert.deepEqual(list.map((x) => x.id), list.map((x) => x.thread ? x.thread.key : x.feed!.key), "each row is found by its key");
   // with no threads it is the feed list as before, in its own order
   assert.deepEqual(hashMentionList([], feeds, () => 0).map((x) => x.feed!.slug), ["shop-app", "quiet", "builds"]);
+});
+
+// ───────────────────────────────── review 2026-12-24 (@options-neon m909f215b4d8f) and the coordinator's rule for `#`
+
+test("separators alone name nothing: no thread and no feed, so Enter sends the text", () => {
+  for (const q of ["-", "_", "/", ".", "---", "-/"]) {
+    assert.equal(mentionWords(q), null, q);
+    assert.deepEqual(rankThreadMentions(THREADS, ctx(ALPHA), q), [], `@thread:${q} / #${q}`);
+    assert.deepEqual(rankFeedMentions([{ key: "#shop", hub: "h", slug: "shop-app", name: "Shop app", mention: "@feed:shop-app", picture: null, state: "subscribed" as const }], null, q), [], `#${q} offers no feed either`);
+  }
+  assert.deepEqual(mentionWords(""), [], "nothing typed is not that: the whole list");
+  assert.equal(rankThreadMentions(THREADS, ctx(ALPHA), "").length, 6);
+  assert.equal(rankFeedMentions([{ key: "#shop", hub: "h", slug: "shop-app", name: "Shop app", mention: "@feed:shop-app", picture: null, state: "subscribed" as const }], null, "").length, 1);
+});
+
+test("# and digits only offers no thread; @thread: with digits still finds them", () => {
+  const numbered = [...THREADS, t(ALPHA, "phase-1"), t(BETA, "release-12-24")];
+  assert.equal(hashThreadQuery("1"), null);
+  assert.equal(hashThreadQuery("12"), null);
+  assert.equal(hashThreadQuery("1a"), "1a", "a word that begins with a digit is a word");
+  assert.equal(hashThreadQuery(""), "", "a bare # lists the threads");
+  assert.equal(hashThreadQuery("phase"), "phase");
+  // what the composer does with `See #1`: the trigger opens, the thread list is not asked
+  const tok = feedMentionToken("See #1", 6);
+  assert.deepEqual(tok && { by: tok.by, query: tok.query }, { by: "hash", query: "1" });
+  assert.equal(hashThreadQuery(tok!.query), null);
+  assert.deepEqual(order(rankThreadMentions(numbered, ctx(ALPHA), "1")), ["phase-1", "release-12-24"], "@thread:1 finds them");
+  // the places where `#` opens nothing at all stay as they are
+  for (const [text, why] of [["C#", "after a letter"], ["# Title", "a heading"], ["## Title", "a heading"], ["see https://example.org/page#top", "a link"], ["issue#12", "inside a word"], ["\\#sho", "escaped"], ["`#sho", "code"]] as const) {
+    assert.equal(hashTrigger(text, text.length), null, `${text}: ${why}`);
+  }
+});
+
+test("dots: a contact's address and a dotted name are found as typed", () => {
+  const dotted = [t("team.abcdef", "ops")];
+  const c = { ...ctx(null), kindOf: () => "org", nameOf: () => "Acme.io" };
+  assert.deepEqual(order(rankThreadMentions(dotted, c, "acme.io")), ["ops"], "the name, dot and all");
+  assert.deepEqual(order(rankThreadMentions(dotted, c, "acme")), ["ops"]);
+  assert.deepEqual(order(rankThreadMentions(dotted, c, "io")), ["ops"], "any word of the name");
+  assert.deepEqual(order(rankThreadMentions(dotted, c, "team.abc")), ["ops"], "the address as typed");
+  assert.deepEqual(order(rankThreadMentions(dotted, c, "team.xyz")), []);
+  assert.deepEqual(order(rankThreadMentions(THREADS, ctx(ALPHA), "beta.owner")), ["launch-plan", "press-kit", "retro"]);
+});
+
+test("the catalog is worked out once and a keystroke only narrows it", () => {
+  let asked = 0;
+  const counting = { ...ctx(ALPHA), at: (key: string) => { asked++; return AT[key] ?? 0; } };
+  const catalog = threadMentionCatalog(THREADS, counting);
+  const after = asked;
+  assert.ok(after > 0, "positive control: the catalog asks for the chats' times");
+  assert.deepEqual(order(catalog), ["billing", "auth-fix", "old-invoice", "launch-plan", "press-kit", "retro"]);
+  for (const q of ["", "b", "bi", "bil", "labs", "beta.owner", "-"]) filterThreadMentions(catalog, q);
+  assert.equal(asked, after, "narrowing asks nothing again: no chat search, no mention built, no sort");
+  assert.deepEqual(order(filterThreadMentions(catalog, "bil")), order(rankThreadMentions(THREADS, ctx(ALPHA), "bil")), "the two steps give the one-call answer");
+  assert.equal(filterThreadMentions(catalog, "")[0]!.source, THREADS[1], "a row carries the thread it was made from");
 });

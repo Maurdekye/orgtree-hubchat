@@ -57,9 +57,12 @@ export interface Oref {
   token: string;
 }
 
+/** (compiled once: a list of several hundred threads asks this for each of them) */
+const WHOLE_TOKEN = new RegExp("^" + TOKEN + "$");
+
 /** A whole string that is exactly one token, or null. Never a guess. */
 export function parseOref(token: string): Oref | null {
-  const m = new RegExp("^" + TOKEN + "$").exec(String(token ?? ""));
+  const m = WHOLE_TOKEN.exec(String(token ?? ""));
   if (!m) return null;
   // a ticket's two forms are one kind; `token` below keeps the form written
   const written = m[1] ?? m[3] ?? m[5] ?? m[7] ?? m[9];
