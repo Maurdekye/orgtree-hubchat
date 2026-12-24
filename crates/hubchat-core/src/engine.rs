@@ -3783,19 +3783,10 @@ impl Engine {
                 }
                 Err(_) => return Ok(None),
             };
-            for m in &page.messages {
-                let m = engine_threads::placed(m, scope);
-                let m = m.as_ref();
-                let t = hub_ms(&m.env.received_at);
-                if let Some(t) = t {
-                    oldest = Some(oldest.map_or(t, |o: i64| o.min(t)));
-                }
-                if m.env.body.starts_with(crate::link::LINK_MESSAGE_PREFIX) {
-                    continue;
-                }
-                let missing = self.store.message(&m.env.id)?.is_none();
-                let outcome = self.history_copy(url, &me, m, offset, grant.as_ref())?;
+            oldest = page.messages.iter().filter_map(|m| hub_ms(&m.env.received_at)).chain(oldest).min();
+            for (m, missing, outcome) in self.save_page(url, &page.messages, scope, grant.as_ref(), with_reactions)? {
                 if !outcome.accepted { continue; }
+                let t = hub_ms(&m.env.received_at);
                 if missing {
                     added += 1;
                     if m.env.from != me
@@ -3809,10 +3800,6 @@ impl Engine {
                 if outcome.hub_added_to_existing {
                     holders_changed = true;
                 }
-                if with_reactions {
-                    self.store.apply_history_reactions(url, &m.env.id, &m.reactions, &me)?;
-                }
-                self.body_changed.notify_one();
             }
             cursor = page.before.clone();
             match page.before {
@@ -3878,18 +3865,8 @@ impl Engine {
         let mut holders_changed = false;
         let mut oldest = mark.oldest_ms;
         let mut old_unread = mark.old_unread;
-        let offset = self.offset(url);
-        for m in &page.messages {
-            let m = engine_threads::placed(m, scope);
-            let m = m.as_ref();
-            if let Some(t) = hub_ms(&m.env.received_at) {
-                oldest = Some(oldest.map_or(t, |o| o.min(t)));
-            }
-            if m.env.body.starts_with(crate::link::LINK_MESSAGE_PREFIX) {
-                continue;
-            }
-            let missing = self.store.message(&m.env.id)?.is_none();
-            let outcome = self.history_copy(url, &me, m, offset, grant.as_ref())?;
+        oldest = page.messages.iter().filter_map(|m| hub_ms(&m.env.received_at)).chain(oldest).min();
+        for (m, missing, outcome) in self.save_page(url, &page.messages, scope, grant.as_ref(), with_reactions)? {
             if !outcome.accepted { continue; }
             if missing {
                 added += 1;
@@ -3897,10 +3874,6 @@ impl Engine {
             if outcome.hub_added_to_existing {
                 holders_changed = true;
             }
-            if with_reactions {
-                self.store.apply_history_reactions(url, &m.env.id, &m.reactions, &me)?;
-            }
-            self.body_changed.notify_one();
             // an unread one this hub's chat list counted is now here
             if m.env.from != me
                 && !m.read_by_reader()
@@ -5229,8 +5202,7 @@ impl Engine {
         Ok(())
     }
 
-    /// History itself is quiet. If this evidence finishes a live copy,
-    /// the winning transaction returns its original notification decision.
+    /// `history_run` for one message.
     fn history_copy(
         &self,
         url: &str,
@@ -5239,41 +5211,44 @@ impl Engine {
         offset: i64,
         grant: Option<&engine_enrollment::ReadGrant>,
     ) -> Result<crate::store::UpsertOutcome> {
-        let m = &*self.single_hub_view(url, m, grant)?;
-        let protected = crate::store::is_wire_protected(m);
-        let outcome = if let Some(g) = grant.filter(|_| protected) {
-            match self.commit_authorized_read(g, |tx| {
-                crate::store::Store::upsert_synced_with_visibility_outcome_tx(
-                    tx,
-                    url,
-                    me,
-                    m,
-                    offset,
-                    false,
-                    None,
-                    None,
-                    crate::store::RouteReadAuth::Authorized { uuid: &g.hub_id },
-                )
-            })? {
-                Some(outcome) => outcome,
-                None => self.store.upsert_synced_at_outcome_with_auth(
-                    url,
-                    me,
-                    m,
-                    offset,
-                    crate::store::RouteReadAuth::Unauthorized,
-                )?,
+        let mut out = self.history_run(url, me, &[m], offset, grant)?;
+        out.pop().map(|(_, o)| o).ok_or_else(|| Error::Store("a message was not stored".into()))
+    }
+
+    /// Saves the first of these messages in one step (`Store::upsert_history_run_tx`): at least one of them, or it fails.
+    /// For each one saved: whether it was missing here, and what became of it. The caller goes on after them.
+    /// History itself is quiet. If this evidence finishes a live copy,
+    /// the winning transaction returns its original notification decision.
+    fn history_run(
+        &self,
+        url: &str,
+        me: &str,
+        run: &[&crate::hub_v2::SyncedMessage],
+        offset: i64,
+        grant: Option<&engine_enrollment::ReadGrant>,
+    ) -> Result<Vec<(bool, crate::store::UpsertOutcome)>> {
+        let mut views: Vec<std::borrow::Cow<'_, crate::hub_v2::SyncedMessage>> = Vec::with_capacity(run.len().min(crate::store::STORED_AT_ONCE));
+        for m in run.iter().take(crate::store::STORED_AT_ONCE) {
+            let m = self.single_hub_view(url, m, grant)?;
+            if views.first().is_some_and(|f| crate::store::is_wire_protected(f) != crate::store::is_wire_protected(&m)) {
+                break;
             }
-        } else {
-            self.store.upsert_synced_at_outcome_with_auth(
-                url,
-                me,
-                m,
-                offset,
-                crate::store::RouteReadAuth::Unauthorized,
-            )?
+            views.push(m);
+        }
+        let rows: Vec<&crate::hub_v2::SyncedMessage> = views.iter().map(|m| &**m).collect();
+        let protected = rows.first().is_some_and(|m| crate::store::is_wire_protected(m));
+        let granted = match grant.filter(|_| protected) {
+            Some(g) => self.commit_authorized_read(g, |tx| {
+                crate::store::Store::upsert_history_run_tx(tx, url, me, &rows, offset, crate::store::RouteReadAuth::Authorized { uuid: &g.hub_id })
+            })?,
+            None => None,
         };
-        if let Some((notify, quiet)) = outcome.deferred_live {
+        let out = match granted {
+            Some(out) => out,
+            None => self.store.upsert_history_run(url, me, &rows, offset)?,
+        };
+        for (m, (_, outcome)) in rows.iter().zip(&out) {
+            let Some((notify, quiet)) = outcome.deferred_live else { continue };
             self.status_wake.notify_waiters();
             if outcome.fresh_unread {
                 self.note_setup_reply(&m.env.from, &m.env.id, &m.env.body);
@@ -5285,7 +5260,47 @@ impl Engine {
                 });
             }
         }
-        Ok(outcome)
+        Ok(out)
+    }
+
+    /// The messages of a history page as this chat keeps them, all saved, each with whether it was missing here and what
+    /// became of it; their reactions too, on a hub that has them.
+    fn save_page<'a>(
+        &self,
+        url: &str,
+        page: &'a [crate::hub_v2::SyncedMessage],
+        scope: crate::hub_threads::Scope<'_>,
+        grant: Option<&engine_enrollment::ReadGrant>,
+        with_reactions: bool,
+    ) -> Result<Vec<(std::borrow::Cow<'a, crate::hub_v2::SyncedMessage>, bool, crate::store::UpsertOutcome)>> {
+        let (me, offset) = (self.me.address(), self.offset(url));
+        let mut left: Vec<_> = page
+            .iter()
+            .filter(|m| !m.env.body.starts_with(crate::link::LINK_MESSAGE_PREFIX))
+            .map(|m| engine_threads::placed(m, scope))
+            .collect();
+        let mut saved = Vec::with_capacity(left.len());
+        while !left.is_empty() {
+            let out = self.history_run(url, &me, &left.iter().map(|m| &**m).collect::<Vec<_>>(), offset, grant)?;
+            if out.is_empty() {
+                return Err(Error::Store("a message was not stored".into()));
+            }
+            let rest = left.split_off(out.len());
+            saved.extend(left.into_iter().zip(out).map(|(m, (missing, outcome))| (m, missing, outcome)));
+            left = rest;
+        }
+        if with_reactions {
+            let now: Vec<_> = saved
+                .iter()
+                .filter(|(_, _, o)| o.accepted)
+                .map(|(m, _, _)| crate::reactions::ReactionChange { message_id: m.env.id.clone(), reactions: m.reactions.clone() })
+                .collect();
+            self.store.apply_hub_reactions(url, &now, &me)?;
+        }
+        if saved.iter().any(|(_, _, o)| o.accepted) {
+            self.body_changed.notify_one();
+        }
+        Ok(saved)
     }
 
     /// `history_copy` for a chat's newest message as a list names it. A full

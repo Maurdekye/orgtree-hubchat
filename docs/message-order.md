@@ -25,6 +25,8 @@ hub sent them. A step of its own for each made Hubchat Web wait for the drive ab
 no write-ahead log): 1,000 messages took 17 s on a slow drive, 14 of them waiting. Read marks come back through the same
 sync, one change per message, so they gain as much.
 
+- History pages are saved the same way (`save_page` in `engine.rs`), with one step for the page's reactions. That is what a
+  new browser loads first: it starts from now and pages back.
 - A run ends at a deletion, at a message that can't be stored, and where signed copies and ordinary mail meet. What was
   stored before it stays, and is handled (alerts, receipts) as if each had come alone.
 - The place in the hub's mail moves only when the whole answer is stored. If the app ends before that, the hub sends the

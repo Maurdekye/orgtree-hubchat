@@ -1771,6 +1771,38 @@ impl Store {
         Ok(out)
     }
 
+    /// `upsert_live_run_tx` for older messages (a history page, a chat list): quiet. Each also with whether it was
+    /// missing here before.
+    pub(crate) fn upsert_history_run_tx(
+        tx: &mut rusqlite::Transaction<'_>,
+        hub: &str,
+        me: &str,
+        run: &[&SyncedMessage],
+        offset_ms: i64,
+        auth: RouteReadAuth<'_>,
+    ) -> rusqlite::Result<Vec<(bool, UpsertOutcome)>> {
+        let mut out = Vec::with_capacity(run.len());
+        for m in run {
+            let missing = tx.query_row("SELECT NOT EXISTS(SELECT 1 FROM messages WHERE id=?)", [&m.env.id], |r| r.get(0))?;
+            match Self::upsert_synced_with_visibility_outcome_tx(tx, hub, me, m, offset_ms, false, None, None, auth) {
+                Ok(o) => out.push((missing, o)),
+                Err(e) if out.is_empty() => return Err(e),
+                Err(_) => break,
+            }
+        }
+        Ok(out)
+    }
+
+    /// `upsert_history_run_tx` without a read grant.
+    pub(crate) fn upsert_history_run(&self, hub: &str, me: &str, run: &[&SyncedMessage], offset_ms: i64) -> Result<Vec<(bool, UpsertOutcome)>> {
+        self.with(|c| {
+            let mut tx = c.transaction()?;
+            let out = Self::upsert_history_run_tx(&mut tx, hub, me, run, offset_ms, RouteReadAuth::Unauthorized)?;
+            tx.commit()?;
+            Ok(out)
+        })
+    }
+
     /// `upsert_live_run_tx` without a read grant.
     pub(crate) fn upsert_live_run(&self, hub: &str, me: &str, run: &[&SyncedMessage], offset_ms: i64, delivery: Delivery<'_>) -> Result<Vec<UpsertOutcome>> {
         self.with(|c| {
