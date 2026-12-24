@@ -1002,9 +1002,9 @@ impl Store {
     /// choice written in the same transaction, so a row of a thread that went cannot have its choice recorded
     /// against the thread that took the name between the two (review 2026-12-04). `of`: the conversation
     /// (`Thread.of`) of the row the choice was made on; None (a choice by name: the draft row's Reopen) takes
-    /// the thread that is there. Each hub that does not already say so is owed the choice; one that is being
-    /// asked right now counts as having said what it is asked (`telling`). While the hubs say different things
-    /// every one is owed it: a message may have reopened the thread on a hub whose news is not here yet. For a
+    /// the thread that is there. Each hub that does not already say so is owed the choice, also one that is
+    /// being asked right now (`telling`): its answer ends that, and a request that breaks off is made again. While
+    /// the hubs say different things every one is owed it: a message may have reopened the thread on a hub whose news is not here yet. For a
     /// hub that has that state already it changes nothing.
     pub fn pick_thread_open(&self, contact: &str, thread: &str, open: bool, of: Option<&str>) -> Result<Picked> {
         self.with(|c| {
@@ -1023,7 +1023,7 @@ impl Store {
                 "UPDATE threads SET owed_rev=CASE WHEN done THEN NULL WHEN owed IS NULL THEN rev ELSE owed_rev END,
                                     owed=CASE WHEN done THEN NULL ELSE ?1 END,
                                     owed_at=CASE WHEN done THEN NULL ELSE ?4 END
-                   FROM (SELECT rowid AS n, COALESCE(telling=?1, open=?1 AND NOT ?5 AND owed IS NOT ?1) AS done FROM threads
+                   FROM (SELECT rowid AS n, telling IS NULL AND open=?1 AND NOT ?5 AND owed IS NOT ?1 AS done FROM threads
                           WHERE contact=?2 AND thread=?3) AS now
                   WHERE threads.rowid=now.n",
                 params![open, contact, thread, now, differ],
@@ -1920,6 +1920,22 @@ mod tests {
         pick(&s, false);
         pick(&s, true);
         assert!(s.threads_owed(HUB).unwrap().is_empty());
+        // the same choice again while the hub is being asked: it is still owed if that request breaks off...
+        pick(&s, false);
+        assert!(s.claim_thread_telling(HUB, ORG, name, "1", false, Some(3)).unwrap());
+        pick(&s, false);
+        s.clear_thread_telling(HUB).unwrap();
+        assert_eq!(s.threads_owed(HUB).unwrap(), [(ORG.to_owned(), name.to_owned(), false, Some(3), "1".to_owned())], "asked again");
+        // ...also when it was taken back in between, and nothing once it is answered
+        assert!(s.claim_thread_telling(HUB, ORG, name, "1", false, Some(3)).unwrap());
+        pick(&s, true);
+        pick(&s, false);
+        s.clear_thread_telling(HUB).unwrap();
+        assert_eq!(s.threads_owed(HUB).unwrap().len(), 1);
+        assert!(s.claim_thread_telling(HUB, ORG, name, "1", false, Some(3)).unwrap());
+        pick(&s, false);
+        assert!(s.thread_state_told(HUB, ORG, name, "1", false, None).unwrap());
+        assert!(s.threads_owed(HUB).unwrap().is_empty(), "answered");
         // a refusal of what was asked leaves a later choice that asks for what the hub has owed nothing
         pick(&s, false);
         assert!(s.claim_thread_telling(HUB, ORG, name, "1", false, Some(3)).unwrap());
@@ -2058,8 +2074,11 @@ mod tests {
         pick(&s, true);
         assert!(s.threads().unwrap()[0].open, "the reopen picked meanwhile shows");
         pick(&s, false);
-        assert_eq!(s.thread_hubs(ORG, name).unwrap()[0].owed, None, "taken back: the close on its way is what was wanted");
+        assert_eq!(s.thread_hubs(ORG, name).unwrap()[0].owed, Some(false), "taken back: still owed, should the close on its way break off");
         assert!(!s.threads().unwrap()[0].open, "and the window reads closed, not the state the hub last told");
+        assert!(s.thread_state_told(HUB, ORG, name, "1", false, Some(&t("1", name, "closed", 2))).unwrap());
+        assert_eq!(s.thread_hubs(ORG, name).unwrap()[0].owed, None, "the answer ends it");
+        assert!(!s.threads().unwrap()[0].open);
     }
 
     /// A Close picked on the row of a thread that went is not recorded against the thread that has its name now
