@@ -541,7 +541,18 @@ END;
     // an owed delete that is an unsend of our own message.
     "ALTER TABLE route_removed ADD COLUMN sender TEXT;
      ALTER TABLE pending_deletes ADD COLUMN unsend INTEGER NOT NULL DEFAULT 0;",
+    // 53: this account's devices as each hub last listed them, and our messages that one of them
+    // can't get though another hub would reach it (store_own_devices.rs).
+    "CREATE TABLE own_devices(
+       hub      TEXT PRIMARY KEY REFERENCES hubs(url) ON DELETE CASCADE,
+       heard_ms INTEGER NOT NULL,
+       list     TEXT NOT NULL);
+     CREATE TABLE send_own_short(id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE);",
 ];
+
+#[path = "store_own_devices.rs"]
+mod store_own_devices;
+pub(crate) use store_own_devices::OwnDeviceSeen;
 
 #[path = "store_legs.rs"]
 mod store_legs;

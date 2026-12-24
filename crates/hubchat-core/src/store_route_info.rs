@@ -96,6 +96,9 @@ pub struct MessageDelivery {
     /// `short` because a file in it couldn't be read on this device any more.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unreadable: bool,
+    /// True when one of our own devices doesn't get it, though a hub it didn't go to reaches that device.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own_short: bool,
 }
 
 fn valid_uuid(s: &str) -> bool {
@@ -744,6 +747,7 @@ fn routed_delivery(c: &Connection, msg: &Message, digest: &str) -> Sql<MessageDe
         waiting: Vec::new(),
         short: false,
         unreadable: false,
+        own_short: false,
     })
 }
 
@@ -882,6 +886,7 @@ fn legacy_delivery(c: &Connection, msg: &Message) -> Sql<MessageDelivery> {
         waiting: Vec::new(),
         short: false,
         unreadable: false,
+        own_short: false,
     })
 }
 
@@ -914,6 +919,7 @@ impl Store {
                     [&msg.id],
                     |r| r.get(0),
                 )?;
+                info.own_short = c.query_row("SELECT EXISTS(SELECT 1 FROM send_own_short WHERE id=?)", [&msg.id], |r| r.get(0))?;
                 info.unreadable = info.short
                     && c.query_row(
                         "SELECT EXISTS(SELECT 1 FROM send_legs WHERE id=? AND state='refused' AND json_extract(request,'$.unreadable') IS NOT NULL)",
