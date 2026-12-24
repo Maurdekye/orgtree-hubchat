@@ -881,6 +881,7 @@ function makeEnv(opts = {}) {
         getSnap: () => snap,
         useSnap: () => snap,
         usePendingRestore: () => null,
+        registerUnsentBox: () => () => {},
         takeRestore: () => {},
         holdsDraft: () => false,
       };

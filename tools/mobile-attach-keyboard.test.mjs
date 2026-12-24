@@ -592,6 +592,7 @@ function makeModuleLoader(dom, React, ReactDOM, opts = {}) {
         getSnap: () => snap,
         useSnap: () => snap,
         usePendingRestore: () => null,
+        registerUnsentBox: () => () => {},
         takeRestore: () => {},
         holdsDraft: () => false,
       };
