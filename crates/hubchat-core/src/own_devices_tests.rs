@@ -23,7 +23,7 @@ impl Own {
         Own::on(A, B, kind)
     }
     fn on(a: &str, b: &str, kind: &str) -> Own {
-        let features = [&all_r1_features()[..], &["devices", engine_enrollment::DEVICE_ROUTES_V1, "message_copies_v1", "push_ids_v1"]].concat();
+        let features = [&all_r1_features()[..], &["devices", "typing", engine_enrollment::DEVICE_ROUTES_V1, "message_copies_v1", "push_ids_v1"]].concat();
         let (e, _, s) = make_route_engine(a);
         let me = e.me().address();
         e.set_device("me", "Me");
@@ -172,6 +172,28 @@ async fn a_new_thread_is_made_on_the_hub_that_reaches_our_devices() {
     own.s.set_send_hub(THEM, Some(&a.url)).unwrap();
     let _ = own.e.create_thread(THEM, "other").await;
     assert_eq!((a.calls("POST", "/api/threads").len(), b.calls("POST", "/api/threads").len()), (1, 1));
+}
+
+/// "Is typing" goes where the message would go.
+#[tokio::test]
+async fn typing_goes_through_the_hubs_the_message_would_take() {
+    let health = |id: &str| secure_health_json(id, &pubkey_for_seed(46), "t", "member", false, &all_r1_features());
+    let beats = |h: &Auth2bHub| h.calls("POST", "/api/typing").len();
+    // the usual hub, the one with our phone; the contact is on both, on none of B, or A is their priority hub
+    for (on_b, pinned, want) in [(true, false, (false, true)), (false, false, (true, true)), (true, true, (true, false))] {
+        let (a, b) = Auth2bHub::start_ordered_pair(health(A_ID), health(B_ID)).await;
+        let own = Own::on(&a.url, &b.url, "agent/org");
+        if !on_b {
+            own.hears(B_ID, &[]);
+        }
+        if pinned {
+            own.s.set_send_hub(THEM, Some(&a.url)).unwrap();
+        }
+        own.e.composing(THEM, true);
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        own.e.composing(THEM, false);
+        assert_eq!((beats(&a) > 0, beats(&b) > 0), want, "on_b {on_b} pinned {pinned}");
+    }
 }
 
 /// Each hub is asked for our devices when it connects, beside the mail. One without such a list has none.

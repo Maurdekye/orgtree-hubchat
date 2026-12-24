@@ -103,12 +103,13 @@ impl Engine {
         self.store.note_own_short(&m.id, short)
     }
 
-    /// The hub a new thread with `contact` is made on: the one a message would go to now. None: the
+    /// The hub a new thread with `contact` is made on: the one a message would go to first. None: the
     /// usual one, as for a contact with a priority hub.
     pub(super) fn thread_first_on(&self, contact: &str, usual: Option<&HubRoute>) -> Result<Option<String>> {
         if self.store.send_hub(contact)?.is_some() {
             return Ok(None);
         }
-        self.best_of(contact, usual.map(|u| u.0.as_str()), |url| self.has_threads(url))
+        let Some((usual, ..)) = usual else { return Ok(None) };
+        Ok(self.would_take(contact, usual, |url| self.has_threads(url))?.into_iter().next())
     }
 }

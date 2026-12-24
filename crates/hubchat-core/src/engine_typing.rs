@@ -11,8 +11,8 @@
 //! message itself ends the row. Never a notification.
 //!
 //! **Sent.** While our user writes a message (the composer reports each
-//! edit), a heartbeat goes to the peer every `BEAT`, through the hub a
-//! message to it would take now, when that hub lists `typing`. It goes on
+//! edit), a heartbeat goes to the peer every `BEAT`, through the hub or hubs
+//! a message to it would take now, where they list `typing`. It goes on
 //! until the last edit is `IDLE` old, or the composer stops it: sent,
 //! cleared, chat left, app in the background. The device going out of use
 //! stops it too, and so does sending a message to that peer. Only the
@@ -139,23 +139,27 @@ impl Engine {
         self.composing.stop(peer);
     }
 
-    /// One heartbeat to `peer`, through the hub its next message would
-    /// take, when that hub relays typing. Best effort: a heartbeat that
+    /// One heartbeat to `peer`, through the hubs its next message would
+    /// take, those that relay typing. Best effort: a heartbeat that
     /// fails is simply missing (the hub's sync session sees to the hub).
     async fn typing_beat(&self, peer: &str) {
-        let next = match self.route(peer, &self.connected_hubs()) {
+        let connected = self.connected_hubs();
+        let next = match self.route(peer, &connected) {
             Ok(r) => r.next,
             Err(_) => None,
         };
-        let Some((url, client, _)) = next else { return };
-        let relays = self.hubs.lock().unwrap().get(&url).is_some_and(|h| h.status.features.iter().any(|f| f == "typing"));
-        if relays {
-            let _ = match crate::chat::split(peer) {
+        let Some((usual, ..)) = next else { return };
+        let Ok(urls) = self.would_take(peer, &usual, |_| true) else { return };
+        let relays = |url: &str| self.hubs.lock().unwrap().get(url).is_some_and(|h| h.status.features.iter().any(|f| f == "typing"));
+        let through = connected.iter().filter(|(url, ..)| urls.contains(url) && relays(url));
+        futures_util::future::join_all(through.map(|(_, client, _)| async move {
+            match crate::chat::split(peer) {
                 // a draft in a thread names it (the route holds the thread, so the hub knows the key)
                 (contact, Some(thread)) => client.typing_in(&self.me, contact, thread, BEAT).await,
                 (contact, None) => client.typing(&self.me, &[contact.to_string()], BEAT).await,
-            };
-        }
+            }
+        }))
+        .await;
     }
 }
 

@@ -355,18 +355,19 @@ impl Engine {
         book.choose(&ways, size, priority, from, day, now)
     }
 
-    /// The hub that a message to `contact`'s main chat would go to first, of those `fits`. None: the usual one.
-    pub(super) fn best_of(&self, contact: &str, usual: Option<&str>, fits: impl Fn(&str) -> bool) -> Result<Option<String>> {
-        let reach = self.store.hubs_reaching(contact)?;
+    /// The connected hubs a short message in chat `peer` would go to now, of those `fits`; `usual` is its usual one.
+    pub(super) fn would_take(&self, peer: &str, usual: &str, fits: impl Fn(&str) -> bool) -> Result<Vec<String>> {
+        let reach = self.reaching(peer)?;
         let mut list: Vec<HubNow> = self.hubs_now().into_iter().filter(|h| h.up && reach.iter().any(|(u, _)| *u == h.route.0) && fits(&h.route.0)).collect();
-        list.sort_by_key(|h| (Some(h.route.0.as_str()) != usual, h.route.0.clone()));
-        let (mut found, from) = self.found(contact, list.into_iter().map(|h| (h, None)).collect())?;
-        self.note_wrote_here(&mut found, contact)?;
-        let recent = self.store.last_send_hub(contact)?;
-        Ok(match self.choose(&found, 0, &from.unwrap_or_default(), &[], recent.as_deref(), None) {
-            Choice::Usual => None,
-            Choice::One { endpoint, .. } => Some(endpoint),
-            Choice::Several { legs, .. } => legs.into_iter().find(|l| !l.owed).map(|l| l.endpoint),
+        list.sort_by_key(|h| (h.route.0 != usual, h.route.0.clone()));
+        let (mut found, from) = self.found(crate::chat::contact(peer), list.into_iter().map(|h| (h, None)).collect())?;
+        self.note_wrote_here(&mut found, peer)?;
+        let (recent, pin) = (self.store.last_send_hub(peer)?, self.store.send_hub(peer)?);
+        Ok(match self.choose(&found, 0, &from.unwrap_or_default(), &[], recent.as_deref(), pin.as_deref()) {
+            // on its priority hub, whatever else is known (`plan_among`)
+            Choice::One { endpoint, .. } if pin.as_deref() != Some(usual) => vec![endpoint],
+            Choice::Several { legs, .. } => legs.into_iter().filter(|l| !l.owed).map(|l| l.endpoint).collect(),
+            _ => vec![usual.to_owned()],
         })
     }
 

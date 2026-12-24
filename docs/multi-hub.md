@@ -70,7 +70,8 @@ in sync) and picks the hubs. `engine_legs.rs` does the rest.
     asks about the contact alone.
   - When one of ours misses a message that another hub could have brought it, Message info says
     so (`send_own_short`, `own_short`), apart from the note about the contact's devices.
-  - A new thread is made first on the hub a message would go to (`thread_first_on`).
+  - A new thread is made first on the hub a message would go to (`thread_first_on`), and "is
+    typing" goes through the hubs one would take (`would_take`).
   - For about 5 minutes after a start, a message also goes to every hub the contact was on
     before: known and meant (a hub that restarted names nobody yet).
 - **A plan stays.** A message handed to one hub for somebody with a priority
