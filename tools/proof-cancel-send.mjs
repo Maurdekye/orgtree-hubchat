@@ -880,6 +880,103 @@ await group('C8g-open-menu-and-dialog', async () => {
     beforeReady && cancelCalls.length === 1 && cancelCalls[0] === 'm-open-menu' && !document.getElementById('m-m-open-menu') && composerTa()?.value === 'keep while menu open');
 });
 
+// C9: somebody had read it on a hub that couldn't be asked, so it comes back: the box is emptied, but only if it still
+// holds exactly what the unsend put there
+const unsendRow = async (id) => {
+  await rightClick(document.getElementById('m-' + id)?.querySelector('.bubble'));
+  await clickEl(pick('Unsend'));
+  await wait(120);
+};
+const comesBack = async (msg) => {
+  await act(async () => {
+    chatMsgs[MAYA] = [...chatMsgs[MAYA], {...msg, state: 'read', read_at: '2026-12-06T12:00:15Z'}];
+    emit({type: 'chat', peer: MAYA});
+  });
+  await wait(120);
+};
+const held = (id) => ({...chatMsgs[MAYA].find(m => m.id === id)});
+const chips = () => (document.querySelector('.composer .attrow [title*="pic.png"]') ? 1 : 0);
+
+await group('C9', async () => {
+  await mountConv(MAYA);
+  const was = held('m-sent');
+  await unsendRow('m-sent');
+  const put = composerTa()?.value === 'sent unread msg' && !document.getElementById('m-m-sent');
+  await act(async () => { emit({type: 'chat', peer: MAYA}); });
+  await wait();
+  check('C9 other news of the chat leaves the unsent text in the box', put && composerTa()?.value === 'sent unread msg');
+  await comesBack(was);
+  check('C9 the message is back and the box is empty, also its saved draft', put && !!document.getElementById('m-m-sent') && composerTa()?.value === '' && drafts[MAYA] === '');
+});
+for (const [name, change] of [['changed', 'sent unread msg, again'], ['shortened', 'sent'], ['replaced', 'something else']]) await group('C9 ' + name, async () => {
+  await mountConv(MAYA);
+  const was = held('m-sent');
+  await unsendRow('m-sent');
+  const put = composerTa()?.value === 'sent unread msg';
+  await typeInBox(change);
+  await comesBack(was);
+  check(`C9 ${name} text stays in the box`, put && !!document.getElementById('m-m-sent') && composerTa()?.value === change);
+});
+await group('C9 reply', async () => {
+  Object.assign(chatMsgs[MAYA].find(m => m.id === 'm-sent'), {reply_to: 'm-in'});
+  await mountConv(MAYA);
+  const was = held('m-sent');
+  await unsendRow('m-sent');
+  const put = draftAnswers[MAYA]?.replies?.[0] === 'm-in';
+  await comesBack(was);
+  check('C9 what it replied to goes with the text', put && composerTa()?.value === '' && draftAnswers[MAYA].replies.length === 0);
+});
+await group('C9 reply added', async () => {
+  await mountConv(MAYA);
+  const was = held('m-sent');
+  await unsendRow('m-sent');
+  const put = composerTa()?.value === 'sent unread msg';
+  await act(async () => { answers.addReplies(MAYA, ['m-in']); });
+  await comesBack(was);
+  check('C9 a reply chosen since then keeps the text too', put && composerTa()?.value === 'sent unread msg' && draftAnswers[MAYA].replies.length === 1);
+});
+await group('C9 photo', async () => {
+  await mountConv(MAYA);
+  const was = held('m-photo');
+  await unsendRow('m-photo');
+  const put = chips() === 1;
+  await comesBack(was);
+  check('C9 an attachment goes from the box as well', put && chips() === 0);
+});
+await group('C9 photo with words', async () => {
+  await mountConv(MAYA);
+  const was = held('m-photo');
+  await unsendRow('m-photo');
+  const put = chips() === 1;
+  await typeInBox('with words now');
+  await comesBack(was);
+  check('C9 words added to an attachment keep both', put && chips() === 1 && composerTa()?.value === 'with words now');
+});
+for (const [name, change, left] of [['untouched', null, ''], ['changed', 'sent unread msg, again', 'sent unread msg, again']]) await group('C9 left ' + name, async () => {
+  await mountConv(MAYA);
+  const was = held('m-sent');
+  await unsendRow('m-sent');
+  const put = composerTa()?.value === 'sent unread msg';
+  if (change) await typeInBox(change);
+  await mountConv(OLD_PEER);
+  const kept = drafts[MAYA] === (change ?? 'sent unread msg');
+  await comesBack(was);
+  const saved = drafts[MAYA];
+  await mountConv(MAYA);
+  check(`C9 the chat isn't open, ${name}: its saved draft is ${left ? 'kept' : 'emptied'}`, put && kept && saved === left && composerTa()?.value === left);
+});
+await group('C9 sent again', async () => {
+  await mountConv(MAYA);
+  const was = held('m-sent');
+  await unsendRow('m-sent');
+  await typeInBox('a new thought');
+  await keyInBox('Enter');
+  await wait(120);
+  await typeInBox('and one more');
+  await comesBack(was);
+  check('C9 a text written after sending stays', composerTa()?.value === 'and one more');
+});
+
 const out = process.env.HUBCHAT_RENDERER_OUT;
 const passed = checks.every(c => c.ok);
 const phase = process.env.HUBCHAT_PROOF_PHASE || 'green';

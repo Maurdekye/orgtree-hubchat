@@ -90,6 +90,15 @@ export function draftAnswersFromMessage(
       : undefined;
   return { replies, picks, ...(draft_question ? { draft_question } : {}) };
 }
+/** Whether `peer`'s held replies, picks and Options are exactly `d`. */
+export function holdsAnswers(peer: string, d: DraftAnswers): boolean {
+  const flat = (x: DraftAnswers) => JSON.stringify([
+    x.replies,
+    Object.entries(x.picks).filter(([, l]) => l.length).sort(([a], [b]) => (a < b ? -1 : 1)),
+    x.draft_question ? [x.draft_question.options, x.draft_question.multiple] : null,
+  ]);
+  return flat(cache.get(peer) ?? EMPTY) === flat(d);
+}
 /** Reply adds targets to the current draft; replying again never duplicates
  *  one or drops another. The composer orders them by the chat timeline. */
 export function addReplies(peer: string, ids: string[]) {
