@@ -56,9 +56,11 @@ impl Store {
     /// Whether `hub` shows `address` online, and whether it is an organization.
     pub(crate) fn online_on(&self, hub: &str, address: &str) -> Result<(bool, bool)> {
         self.with(|c| {
-            c.query_row("SELECT online, kind='org' FROM roster WHERE hub=? AND address=?", [hub, address], |r| Ok((r.get(0)?, r.get(1)?)))
-                .optional()
-                .map(Option::unwrap_or_default)
+            c.query_row("SELECT online, kind FROM roster WHERE hub=? AND address=?", [hub, address], |r| {
+                Ok((r.get(0)?, crate::kinds::base_kind(&r.get::<_, String>(1)?) == "org"))
+            })
+            .optional()
+            .map(Option::unwrap_or_default)
         })
     }
 }

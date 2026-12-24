@@ -105,9 +105,12 @@ async fn the_hub_that_also_reaches_our_devices_takes_the_message() {
 /// The same while that hub names no devices. It shows an organization online, which is one device.
 #[tokio::test]
 async fn an_organization_online_on_a_hub_that_names_no_devices_is_reached_there() {
-    let own = Own::new("org");
-    own.b_names_nobody();
-    assert_eq!(own.sends("m1"), just(B));
+    // as hubs say it since 2.8.0, and before
+    for kind in ["agent/org", "agent/org/Orgtree", "org"] {
+        let own = Own::new(kind);
+        own.b_names_nobody();
+        assert_eq!(own.sends("m1"), just(B), "{kind}");
+    }
     // a person may have more devices, which that hub doesn't say: the hub that names them, and a mark
     let own = Own::new("person");
     own.b_names_nobody();
