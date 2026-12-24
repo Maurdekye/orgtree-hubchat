@@ -237,3 +237,134 @@ async fn a_hub_is_asked_for_our_devices_when_it_connects() {
         }
     }
 }
+
+// ------------------------------------------------ a thread that is just being added to a hub
+
+/// Thread "plan" is on hub A alone. The contact has one device on A and another on B.
+fn thread_on_a() -> Own {
+    let own = Own::new("person");
+    own.hears(B_ID, &[2]);
+    own.lists(B, &[]);
+    own.s.put_thread(A, &plan("7")).unwrap();
+    own
+}
+fn plan(id: &str) -> crate::hub_threads::HubThread {
+    serde_json::from_value(json!({"id": id, "with": THEM, "thread": "plan", "state": "open", "rev": 1, "picture_owner": "b".repeat(64)})).unwrap()
+}
+fn in_plan(id: &str) -> NewOutgoing {
+    NewOutgoing { id: id.into(), peer: crate::chat::key(THEM, Some("plan")), body: "hello".into(), kind: None, reply_to: None, attachments: vec![] }
+}
+/// Hub B makes the copy it owes, if it does.
+fn b_gets_it(s: &Store) {
+    for copy in s.due_thread_copies(B, i64::MAX).unwrap() {
+        assert!(s.thread_copied(&copy, B, &plan("9")).unwrap());
+    }
+}
+/// What the send worker does with a queued message: the hubs it goes to, now or later.
+fn planned(e: &Engine, s: &Store, id: &str) -> Vec<String> {
+    s.set_state(id, "sending", None).unwrap();
+    let m = s.message(id).unwrap().unwrap();
+    let usual = e.connected_hubs().into_iter().find(|h| h.0 == A).unwrap();
+    let mut hubs = match e.plan_send(&m, &usual).unwrap() {
+        engine_legs::Plan::Usual => vec![usual.0],
+        engine_legs::Plan::Through(other) => vec![other.0],
+        engine_legs::Plan::Several => s.leg_hubs(id).unwrap(),
+        engine_legs::Plan::Wait => panic!("it waits"),
+    };
+    hubs.sort();
+    hubs
+}
+/// `what` happens once, just before the store is used for the `n`th time from now. Whether it did.
+fn at_use(s: &Store, n: usize, what: impl FnOnce() + Send + 'static) -> Arc<std::sync::atomic::AtomicBool> {
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (d, mut left, mut what) = (done.clone(), n, Some(what));
+    *s.before_each.lock().unwrap() = Some(Box::new(move || {
+        if left == 0 {
+            if let Some(f) = what.take() {
+                f();
+                d.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        left = left.saturating_sub(1);
+    }));
+    done
+}
+
+/// Whenever B gets the thread while the message's hubs are chosen, it gets the message too.
+#[tokio::test]
+async fn a_thread_that_reaches_a_hub_during_the_choice_takes_the_message_along() {
+    let mut missed = Vec::new();
+    for n in 0.. {
+        let own = thread_on_a();
+        own.e.send(in_plan("m1")).await.unwrap();
+        let s = own.s.clone();
+        let done = at_use(&own.s, n, move || b_gets_it(&s));
+        let hubs = planned(&own.e, &own.s, "m1");
+        if !done.load(std::sync::atomic::Ordering::Relaxed) {
+            assert!(n > 10, "CONTROL: only {n} moments");
+            break;
+        }
+        if hubs != [A, B] {
+            missed.push(n);
+        }
+    }
+    assert!(missed.is_empty(), "not sent to B: {missed:?}");
+}
+
+/// The worker may take a message the moment it is queued. B is owed the thread by then.
+#[tokio::test]
+async fn a_queued_message_never_goes_out_before_its_thread_is_owed() {
+    let mut missed = Vec::new();
+    for n in 0.. {
+        let own = thread_on_a();
+        let got = Arc::new(Mutex::new(None));
+        let (e, s, g) = (own.e.clone(), own.s.clone(), got.clone());
+        let done = at_use(&own.s, n, move || {
+            if s.message("m1").unwrap().is_some() {
+                *g.lock().unwrap() = Some(planned(&e, &s, "m1"));
+            }
+        });
+        own.e.send(in_plan("m1")).await.unwrap();
+        if !done.load(std::sync::atomic::Ordering::Relaxed) {
+            *own.s.before_each.lock().unwrap() = None;
+            assert_eq!(planned(&own.e, &own.s, "m1"), [A, B], "CONTROL: once it is queued");
+            assert!(n > 2, "CONTROL: only {n} moments");
+            break;
+        }
+        if got.lock().unwrap().take().is_some_and(|hubs| hubs != [A, B]) {
+            missed.push(n);
+        }
+    }
+    assert!(missed.is_empty(), "not sent to B: {missed:?}");
+}
+
+/// B gets the thread while a message is being written down, for example while its files are copied.
+#[tokio::test]
+async fn a_thread_that_reaches_a_hub_during_the_send_takes_the_message_along() {
+    let mut missed = Vec::new();
+    for n in 0.. {
+        let own = thread_on_a();
+        own.e.spread_thread(&in_plan("m1").peer).unwrap();
+        let s = own.s.clone();
+        let done = at_use(&own.s, n, move || b_gets_it(&s));
+        own.e.send(in_plan("m1")).await.unwrap();
+        if !done.load(std::sync::atomic::Ordering::Relaxed) {
+            assert!(n > 2, "CONTROL: only {n} moments");
+            break;
+        }
+        if planned(&own.e, &own.s, "m1") != [A, B] {
+            missed.push(n);
+        }
+    }
+    assert!(missed.is_empty(), "not sent to B: {missed:?}");
+}
+
+/// An answer typed in the notification adds the thread to the other hubs like any message.
+#[tokio::test]
+async fn an_answer_from_a_notification_reaches_every_hub_too() {
+    let own = thread_on_a();
+    let id = "bb05866b-b96c-46c0-ae3f-236b3dd65fa2";
+    let of = own.s.thread_admitted(THEM, "plan").unwrap().unwrap().of;
+    assert!(own.e.queue_notification_reply_of(&own.e.me().address(), id, &in_plan(id).peer, "hello", Some(&of)).unwrap());
+    assert_eq!(planned(&own.e, &own.s, id), [A, B]);
+}

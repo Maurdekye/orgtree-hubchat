@@ -588,6 +588,9 @@ pub struct Store {
     con: Mutex<Connection>,
     /// attachment statements run by `messages_where` (the send-scale tests count them)
     pub(crate) attach_queries: std::sync::atomic::AtomicUsize,
+    /// what else happens just before each use of the store
+    #[cfg(test)]
+    pub(crate) before_each: Mutex<Option<Box<dyn FnMut() + Send>>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -829,12 +832,26 @@ impl Store {
         Ok(Self {
             con: Mutex::new(con),
             attach_queries: Default::default(),
+            #[cfg(test)]
+            before_each: Default::default(),
         })
     }
 
     fn with<T>(&self, f: impl FnOnce(&mut Connection) -> rusqlite::Result<T>) -> Result<T> {
+        #[cfg(test)]
+        self.before_each_use();
         let mut con = self.con.lock().unwrap_or_else(|p| p.into_inner());
         f(&mut con).map_err(db)
+    }
+
+    #[cfg(test)]
+    fn before_each_use(&self) {
+        // (its own uses of the store count for nothing)
+        let taken = self.before_each.lock().unwrap().take();
+        if let Some(mut f) = taken {
+            f();
+            self.before_each.lock().unwrap().get_or_insert(f);
+        }
     }
 
     #[cfg(test)]

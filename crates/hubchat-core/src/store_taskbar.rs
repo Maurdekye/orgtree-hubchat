@@ -187,7 +187,7 @@ mod tests {
     fn taskbar_upgrade_backfills_existing_read_questions_and_answers() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("fixture.sqlite3");
-        let s = Store {con:std::sync::Mutex::new(legacy_schema_fixture(&path,18)),attach_queries:Default::default()};
+        let s = Store {con:std::sync::Mutex::new(legacy_schema_fixture(&path,18)),attach_queries:Default::default(),before_each:Default::default()};
         s.add_hub(HUB, "2026-10-19T00:00:00.000Z").unwrap();
         // Seed the historical schema with its own columns. The current
         // ingestion path requires later custody tables, absent in v18.
