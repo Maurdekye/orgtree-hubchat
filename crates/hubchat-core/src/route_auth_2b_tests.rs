@@ -1712,3 +1712,5 @@ async fn routes_2b_a3_two_hub_same_id_isolation_and_ordinary_progress_both_order
 mod grant;
 #[path = "route_unreadable_tests.rs"]
 mod unreadable;
+#[path = "own_devices_tests.rs"]
+mod own_devices;
