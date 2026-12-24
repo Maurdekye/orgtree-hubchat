@@ -1,0 +1,1 @@
+Messages sent through several hubs now show on your other devices too, and unread numbers are no longer twice too high. Hubchat Web can't go back to an older version.
