@@ -612,6 +612,7 @@ function makeModuleLoader(dom, React, ReactDOM, opts = {}) {
     if (id === "./ui") {
       return {
         FeedAvatar: () => null,
+        ThreadMark: () => null,
         KindGlyph: () => null,
         PeerAvatar: () => null,
         Switch: ({ on, disabled, label, onChange }) =>
@@ -634,6 +635,14 @@ function makeModuleLoader(dom, React, ReactDOM, opts = {}) {
         useRestoredRefreshState: () => null,
         useRefreshState: () => {},
       };
+    }
+    if (id.endsWith("/threadMentions")) {
+      // threads in the composer's mention list; these tests open chats only, and type no @thread: or #
+      return { threadMentionToken: () => null, hashThreadQuery: (q) => q, threadMentionCatalog: () => [], filterThreadMentions: () => [], hashMentionList: () => [] };
+    }
+    if (id.endsWith("/localOrgtree")) {
+      // this PC's orgs (an org's own slug in a thread mention); none here
+      return { useLocalOrgtree: () => ({ orgs: [] }) };
     }
     if (id.endsWith("/feedRefs")) {
       // B2's feed mentions in the composer; these tests open chats only, and type no # or @feed:

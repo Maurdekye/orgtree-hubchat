@@ -680,6 +680,9 @@ input:focus-visible, textarea:focus-visible { outline: none; }
 .mention-item:hover, .mention-item.active { background: var(--panel-2); color: var(--ink-strong); --ring: var(--panel-2); }
 .mention-name { font-weight: 600; color: var(--ink-strong); }
 .mention-addr { margin-left: auto; font-size: 12px; color: var(--dim); }
+/* a thread in the mention list: its mark in the 24 px slot the avatars take (its picture, else the thread icon) */
+.mention-thread-mark { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 24px; height: 24px; color: var(--dim); }
+.mention-thread-mark .tpic { width: 24px; height: 24px; border-radius: 6px; }
 .bubble a.addr.mention { font-weight: 600; }
 /* Inline mentions (user 2026-10-29): the DM list's avatar at text size before
    the name (letters drawn from data-initials, so a copied selection has none),

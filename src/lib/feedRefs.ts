@@ -165,7 +165,10 @@ export interface FeedMentionRow { key: string; hub: string; slug: string; name: 
  *  `findFeeds`, in its order; null before it answered), each once. Typing narrows by the words of the slug or the
  *  display name, as the contact list narrows. */
 export function rankFeedMentions<O extends Omit<FeedMentionRow, "own">, F extends Omit<FeedMentionRow, "own">>(own: readonly O[], found: readonly F[] | null, query: string): FeedMentionRow[] {
-  const words = query.trim().toLowerCase().replace(/^#/, "").split(/[-_./\s]+/).filter(Boolean);
+  const typed = query.trim().toLowerCase().replace(/^#/, "");
+  const words = typed.split(/[-_./\s]+/).filter(Boolean);
+  // typed, but no word in it (`#-`, `#/`): that names nothing, so nothing is offered and Enter sends the text
+  if (typed && !words.length) return [];
   const fits = (f: { slug: string; name: string | null }) => {
     const parts = [...f.slug.split("-"), ...(f.name ?? "").toLowerCase().split(/[-_./\s]+/)].filter(Boolean);
     return words.every((w) => parts.some((p) => p.startsWith(w)) || f.slug.startsWith(w));

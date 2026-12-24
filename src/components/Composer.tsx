@@ -41,7 +41,10 @@ import { refreshChats, noteDraft, usePreparation, getPreparation, submitOutgoing
 import { addReplies, draftAnswersFromMessage, holdsAnswers, replaceDraftAnswers, sentDraftAnswers, setReplies } from "../lib/answers";
 import { isSketchName, registerBox, requestSketch, type Made } from "../lib/sketch";
 import { attachStep, sketchLanded } from "../lib/sketchAttach";
-import { FeedAvatar, KindGlyph, PeerAvatar, useOs, usePlatform, useWeb } from "./ui";
+import { FeedAvatar, KindGlyph, PeerAvatar, ThreadMark, useOs, usePlatform, useWeb } from "./ui";
+import { filterThreadMentions, hashMentionList, hashThreadQuery, threadMentionCatalog, threadMentionToken, type ThreadMentionRow } from "../lib/threadMentions";
+import type { Thread } from "../api";
+import { useLocalOrgtree } from "../lib/localOrgtree";
 import { completeFeedMention, feedListQueries, feedMentionToken, rankFeedMentions, type FeedMentionRow } from "../lib/feedRefs";
 import { useFeedPicture, useOnScreen } from "../lib/pictures";
 import type { PictureMeta } from "../api";
@@ -141,7 +144,8 @@ function keepMentionItemInView(listEl: HTMLElement, activeEl: HTMLElement | null
 }
 
 /** A row of the mention list: a contact, or a feed (Mail hub feeds, design 5.5). `id`: the address or the feed key. */
-interface MentionItem { id: string; contact?: Contact; feed?: FeedMentionRow }
+/** `thread`: a thread a mention can name (lib/threadMentions.ts); its `id` is the thread's chat key. */
+interface MentionItem { id: string; contact?: Contact; feed?: FeedMentionRow; thread?: ThreadMentionRow<Thread> }
 
 /** The other feeds on your hubs for the mention list's query (B1's `findFeeds`), asked a moment after typing stops;
  *  null while the list is closed (`q` null) or before the hubs answered. */
@@ -302,16 +306,23 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
   };
   // feeds (Mail hub feeds, design 5.5): `@feed:` and `#` open a list of feeds only; a plain `@` lists the feeds of your
   // list after the contacts (never `@net:`, which is addresses, nor a kind filter word)
-  const feedTok = sending ? null : feedMentionToken(text, caret);
-  const contactTok = sending || feedTok ? null : activeMentionToken(text, caret);
-  const mentionTok = feedTok ? null : contactTok;
-  const listTok: { start: number; end: number } | null = feedTok ?? mentionTok;
-  const mentionKey = feedTok ? `feed:${feedTok.start}:${feedTok.by}:${feedTok.query}` : mentionTok ? `${mentionTok.start}:${mentionTok.kind ?? ""}:${mentionTok.query}` : null;
+  // threads (lib/threadMentions.ts): `@thread:` opens a list of threads only, `#` lists threads and feeds together, and
+  // a plain `@` lists the threads after the contacts, as it lists the feeds
+  const threadTok = sending ? null : threadMentionToken(text, caret);
+  const feedTok = sending || threadTok ? null : feedMentionToken(text, caret);
+  const contactTok = sending || feedTok || threadTok ? null : activeMentionToken(text, caret);
+  const mentionTok = feedTok || threadTok ? null : contactTok;
+  const listTok: { start: number; end: number } | null = threadTok ?? feedTok ?? mentionTok;
+  const mentionKey = threadTok ? `thread:${threadTok.start}:${threadTok.query}` : feedTok ? `feed:${feedTok.start}:${feedTok.by}:${feedTok.query}` : mentionTok ? `${mentionTok.start}:${mentionTok.kind ?? ""}:${mentionTok.query}` : null;
   const canShowMention = !sending && listTok !== null && dismissedAt !== mentionKey;
   // K36: a plain @ lists the feeds of your list only and asks no hub; @feed: and # search the hubs too
   const feedQ = !canShowMention ? { query: null, search: null } : feedListQueries(feedTok,
     mentionTok && !mentionTok.kind && !/^@net:/i.test(text.slice(mentionTok.start, mentionTok.end)) ? mentionTok.query : null);
   const feedQuery = feedQ.query;
+  // the thread list's query: `@thread:`, `#` (not `@feed:`, which lists feeds only), or the plain `@` the feeds follow
+  // (`#` and digits only, `See #1`: no thread is offered, so Enter sends the text; lib/threadMentions.ts `hashThreadQuery`)
+  const threadQuery = !canShowMention ? null : threadTok ? threadTok.query : feedTok ? (feedTok.by === "hash" ? hashThreadQuery(feedTok.query) : null) : feedQuery;
+  const localOrgs = useLocalOrgtree(platform === "desktop").orgs;
   const foundFeeds = useFeedFind(feedQ.search);
   const contacts = useMemo(
     () => mentionContacts(snap),
@@ -339,13 +350,38 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
     };
   }
   const activeRecency = recencySessionRef.current?.recency;
-  const mentioned = useAccountMentions(canShowMention, snap.chats, contacts, peer, msgs, snap.state?.me?.address);
+  // only the contact list ranks by who was mentioned: `@thread:`, `@feed:` and `#` must not read every chat for it
+  const mentioned = useAccountMentions(canShowMention && mentionTok !== null, snap.chats, contacts, peer, msgs, snap.state?.me?.address);
+  // THE THREADS A MENTION CAN NAME, IN ORDER (lib/threadMentions.ts): worked out when the threads, the chats or the
+  // open chat change, never on a keystroke. A thread's time is its chat's newest message; a feed's box has no contact.
+  const isFeed = Boolean(feed);
+  const myAddress = snap.state?.me?.address;
+  const threadsWanted = threadQuery !== null;
+  const threadCatalog = useMemo(() => {
+    if (!threadsWanted) return [];
+    const chatAt = new Map(snap.chats.map((x) => [x.peer, msgTime(x.last) || 0] as const));
+    return threadMentionCatalog(snap.threads, {
+      chat: isFeed ? null : contactOf(peer), me: myAddress, orgs: localOrgs,
+      kindOf: (c) => snap.byAddr.get(c)?.kind ?? "", nameOf: (c) => displayName(snap.byAddr.get(c), c),
+      at: (key) => chatAt.get(key) ?? 0,
+    });
+  }, [threadsWanted, snap.threads, snap.chats, snap.byAddr, myAddress, localOrgs, peer, isFeed]);
+  // (your feeds' times, read only while `#` lists them beside the threads)
+  const hashOpen = feedTok?.by === "hash";
+  const feedAt = useMemo(() => (hashOpen ? new Map(snap.feeds.map((x) => [x.key, Date.parse(x.sort_at ?? "") || 0] as const)) : null), [hashOpen, snap.feeds]);
   const rankedMentions = useMemo((): MentionItem[] => [
     ...(canShowMention && mentionTok
       ? filterMentionContacts(contacts, hubs, snap.chats, mentionTok.query, activeRecency, mentioned, mentionTok.kind).map((c) => ({ id: c.address, contact: c }))
       : []),
-    ...(feedQuery !== null ? rankFeedMentions(snap.feeds, foundFeeds, feedQuery).map((f) => ({ id: f.key, feed: f })) : []),
-  ], [canShowMention, mentionTok, contacts, hubs, snap.chats, activeRecency, mentioned, feedQuery, snap.feeds, foundFeeds]);
+    ...((): MentionItem[] => {
+      const feeds = feedQuery !== null ? rankFeedMentions(snap.feeds, foundFeeds, feedQuery) : [];
+      // a keystroke only narrows the catalog
+      const threads = threadQuery !== null ? filterThreadMentions(threadCatalog, threadQuery) : [];
+      // `#`: threads and feeds in one order (Orgtree's); elsewhere the threads, then the feeds
+      if (hashOpen) return hashMentionList(threads, feeds, (key) => feedAt?.get(key) ?? 0);
+      return [...threads.map((t) => ({ id: t.key, thread: t })), ...feeds.map((f) => ({ id: f.key, feed: f }))];
+    })(),
+  ], [canShowMention, mentionTok, contacts, hubs, snap.chats, activeRecency, mentioned, feedQuery, snap.feeds, foundFeeds, threadQuery, threadCatalog, feedAt, hashOpen]);
   const hasMentions = rankedMentions.length > 0;
   const sessionTokenKey = listTok && mentionKey ? `${text.slice(0, listTok.start)}:${mentionKey}` : null;
   if (!hasMentions || !mentionKey || !sessionTokenKey) {
@@ -472,7 +508,8 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
   const pickMention = (item: MentionItem) => {
     if (!listTok || sending || !mentionKey) return;
     // a feed: its full `@feed:<hub>/<slug>` (what is sent is always that form); a contact: `@net:<address>`
-    const res = item.feed ? completeFeedMention(text, listTok, item.feed.mention) : mentionTok && item.contact ? completeMentionText(text, mentionTok, item.contact) : null;
+    // a thread: its full `@thread:<org>/<my address>/<name>`, put in as a feed's mention is
+    const res = item.thread ? completeFeedMention(text, listTok, item.thread.mention) : item.feed ? completeFeedMention(text, listTok, item.feed.mention) : mentionTok && item.contact ? completeMentionText(text, mentionTok, item.contact) : null;
     if (!res) return;
     change(res.text);
     setCaret(res.caret);
@@ -783,7 +820,7 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
       ref={listRef}
       className={"mention-list" + (below ? " below" : "")}
       role="listbox"
-      aria-label={feedTok ? "Mention a feed" : "Mention a contact"}
+      aria-label={threadTok ? "Mention a thread" : feedTok?.by === "hash" ? "Mention a thread or a feed" : feedTok ? "Mention a feed" : "Mention a contact"}
       onScroll={(e) => {
         const el = e.currentTarget;
         if (programmaticScrollTopRef.current !== null && Math.abs(el.scrollTop - programmaticScrollTopRef.current) <= 1) {
@@ -801,7 +838,7 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
       {moreMentions ? <div ref={moreRef} className="mention-more" aria-hidden="true" /> : null}
       {mentionItems.map((item, idx) => {
         const active = idx === activeMentionIdx;
-        const c = item.contact, f = item.feed;
+        const c = item.contact, f = item.feed, th = item.thread;
         return (
           <button
             key={item.id}
@@ -810,7 +847,9 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
             aria-selected={active}
             data-mention-address={c ? c.address : undefined}
             data-mention-feed={f ? f.key : undefined}
-            className={"mention-item" + (f ? " feed" : "") + (active ? " active" : "")}
+            data-mention-thread={th ? th.key : undefined}
+            title={th ? th.mention : undefined}
+            className={"mention-item" + (f ? " feed" : "") + (th ? " thread" : "") + (active ? " active" : "")}
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => pickMention(item)}
           >
@@ -823,6 +862,11 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
               <FeedMentionAvatar f={f} quiet={f.own && snap.feeds.find((x) => x.key === f.key)?.references_only === true} />
               <span className="mention-name ell">{f.name || "#" + f.slug}</span>
               <span className="mention-addr mono ell">{f.mention}</span>
+            </> : th ? <>
+              {/* a thread: its mark (its picture, else the thread icon), its name, then whose thread it is */}
+              <span className="mention-thread-mark"><ThreadMark t={th.source} /></span>
+              <span className="mention-name ell">{th.thread}</span>
+              <span className="mention-addr ell">{th.contactName}{th.open ? "" : " · Closed"}</span>
             </> : null}
           </button>
         );
