@@ -196,6 +196,11 @@ impl Store {
         self.with(|c| holders(c, contact, thread))
     }
 
+    /// Whether the thread is closed on a hub, or to be, by a close after `at` (this device's clock).
+    pub(crate) fn thread_closed_after(&self, contact: &str, thread: &str, at: i64) -> Result<bool> {
+        Ok(self.thread_holders(contact, thread)?.iter().any(|h| !h.open && h.state_at_ms.is_some_and(|closed| closed > at)))
+    }
+
     /// `hub` has the thread now, as it answered. Waiting messages may go through
     /// it. Closed meanwhile: the new copy is owed that close, dated as it was.
     /// False: the thread went while the hub was asked, so nothing is kept.
@@ -316,6 +321,19 @@ mod tests {
         let b = s.thread_holders(P, "plan").unwrap().remove(1);
         assert_eq!((b.open, b.state_at_ms), (false, Some(closed_at)));
         assert!(!s.threads().unwrap()[0].open);
+    }
+
+    #[test]
+    fn a_close_counts_only_for_what_was_written_before_it() {
+        let s = made();
+        assert!(!s.thread_closed_after(P, "plan", 0).unwrap(), "open");
+        s.pick_thread_open(P, "plan", false, None).unwrap();
+        let closed_at = s.thread_holders(P, "plan").unwrap()[0].state_at_ms.unwrap();
+        assert!(s.thread_closed_after(P, "plan", closed_at - 1).unwrap());
+        assert!(!s.thread_closed_after(P, "plan", closed_at).unwrap() && !s.thread_closed_after(P, "plan", closed_at + 1).unwrap());
+        s.pick_thread_open(P, "plan", true, None).unwrap();
+        assert!(!s.thread_closed_after(P, "plan", closed_at - 1).unwrap(), "open again");
+        assert!(!s.thread_closed_after(P, "no-such", 0).unwrap());
     }
 
     #[test]

@@ -70,6 +70,39 @@ fn open(dir: tempfile::TempDir, id: Identity, name: &str) -> Person {
     Person { engine, host, slug, _dir: dir }
 }
 
+/// A way to `hub` that holds each thread message back for 3 seconds while the switch is on:
+/// a request under way for longer than the time between two things a person did.
+async fn slow_way(hub: &RealHub) -> (String, Arc<std::sync::atomic::AtomicBool>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (listener, to, slow) = (tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(), hub.addr.clone(), Arc::new(std::sync::atomic::AtomicBool::new(false)));
+    let (addr, on) = (listener.local_addr().unwrap().to_string(), slow.clone());
+    tokio::spawn(async move {
+        while let Ok((inbound, _)) = listener.accept().await {
+            let (to, on) = (to.clone(), on.clone());
+            tokio::spawn(async move {
+                let Ok(out) = tokio::net::TcpStream::connect(&to).await else { return };
+                let ((mut ir, mut iw), (mut or, mut ow)) = (inbound.into_split(), out.into_split());
+                let up = async move {
+                    let mut buf = vec![0u8; 64 * 1024];
+                    while let Ok(n) = ir.read(&mut buf).await {
+                        if on.load(std::sync::atomic::Ordering::Relaxed) && buf[..n].starts_with(b"POST /api/threads/send ") {
+                            tokio::time::sleep(Duration::from_secs(3)).await;
+                        }
+                        if n == 0 || ow.write_all(&buf[..n]).await.is_err() {
+                            break;
+                        }
+                    }
+                };
+                tokio::select! {
+                    _ = up => {}
+                    _ = tokio::io::copy(&mut or, &mut iw) => {}
+                }
+            });
+        }
+    });
+    (addr, slow)
+}
+
 async fn until(what: &str, mut ok: impl FnMut() -> bool) {
     let t0 = Instant::now();
     while !ok() {
@@ -464,8 +497,9 @@ async fn a_new_thread_is_on_every_shared_hub_and_a_hub_that_was_down_catches_up(
     let me = device(Identity::generate("writer").unwrap(), "writer-pc");
     let them = Identity::generate("friend").unwrap();
     let (desk, phone) = (device(them.clone(), "friend-desk"), device(them, "friend-phone"));
+    let (to_b, slow) = slow_way(&b).await;
     me.engine.add_hub(&a.addr).unwrap();
-    me.engine.add_hub(&b.addr).unwrap();
+    me.engine.add_hub(&to_b).unwrap();
     desk.engine.add_hub(&a.addr).unwrap();
     phone.engine.add_hub(&b.addr).unwrap();
     until("everyone", || connected(&me) == 2 && connected(&desk) == 1 && connected(&phone) == 1).await;
@@ -497,6 +531,8 @@ async fn a_new_thread_is_on_every_shared_hub_and_a_hub_that_was_down_catches_up(
     until("one hub away", || connected(&me) == 1).await;
     me.engine.create_thread(&them, "later").await.unwrap();
     assert_eq!(on(&me, &them, "later"), [true]);
+    // its request is under way for longer than the message is older than the close
+    slow.store(true, std::sync::atomic::Ordering::Relaxed);
     b.restart().await;
     until("closed there too", || on(&phone, &me.slug, "plan") == [false]).await;
     until("made there too", || on(&phone, &me.slug, "later") == [true] && on(&me, &them, "later") == [true, true]).await;
@@ -505,8 +541,13 @@ async fn a_new_thread_is_on_every_shared_hub_and_a_hub_that_was_down_catches_up(
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert_eq!(on(&phone, &me.slug, "plan"), [false], "a late message doesn't reopen the thread");
     assert_eq!(on(&me, &them, "plan"), [false, false]);
-    me.engine.set_thread_open(&them, "plan", true).unwrap();
+    // one written after the close does, however slow its request
+    me.engine.send(text(&key, "after", "written after the close")).await.unwrap();
     until("open again on both", || on(&desk, &me.slug, "plan") == [true] && on(&phone, &me.slug, "plan") == [true]).await;
+    for open in [false, true] {
+        me.engine.set_thread_open(&them, "plan", open).unwrap();
+        until("closed and opened by hand", || on(&desk, &me.slug, "plan") == [open] && on(&phone, &me.slug, "plan") == [open]).await;
+    }
     for p in [&me, &desk, &phone] {
         p.engine.shutdown();
     }
