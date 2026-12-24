@@ -589,6 +589,8 @@ impl Engine {
                 // - Explicit Close (`open == false`) converges across all connected holding hubs
                 //   (user 2026-12-08 ruling #3).
                 if o.2 && self.kept_off(&o.0, url) {
+                    // never told; and nothing to tell where it is open anyway, or a later close there wouldn't count
+                    self.store.forget_open_reopen(url, &o.0, &o.1)?;
                     waits.insert((o.0, o.1));
                     continue;
                 }

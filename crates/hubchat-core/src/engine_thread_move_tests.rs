@@ -650,6 +650,14 @@ async fn multi_hub_close_converges_by_latest_normalized_state_at_and_drains_to_c
         hub_a.seen()
     );
 
+    // Part 3: Reopened while Hub A still says open. A isn't told, and owes nothing: a later close there counts.
+    store.put_thread(&hub_a.url, &hub_thread_at(PAT, "release", "ta-1", "open", 20, "2026-12-08T10:03:00.000Z")).unwrap();
+    store.put_thread(&hub_b.url, &hub_thread_at(PAT, "release", "tb-1", "closed", 20, "2026-12-08T10:04:00.000Z")).unwrap();
+    hub_b.clear();
+    e.set_thread_open(PAT, "release", true).unwrap();
+    assert!(wait_until(10_000, || hub_b.seen().iter().any(|(_, p, b)| p == "/api/threads/state" && b["state"] == "open")).await, "CONTROL: B is told");
+    assert!(wait_until(10_000, || store.threads_owed(&hub_a.url).unwrap().is_empty()).await, "still owed to A: {:?}", store.threads_owed(&hub_a.url).unwrap());
+
     e.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
 }

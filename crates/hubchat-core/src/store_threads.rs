@@ -1052,6 +1052,18 @@ impl Store {
         })
     }
 
+    /// `hub` says the thread is open already: it is owed no reopen.
+    pub(crate) fn forget_open_reopen(&self, hub: &str, contact: &str, thread: &str) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE threads SET owed=NULL, owed_rev=NULL, owed_at=NULL
+                  WHERE hub=? AND contact=? AND thread=? AND owed=1 AND open=1 AND telling IS NULL",
+                [hub, contact, thread],
+            )
+            .map(|_| ())
+        })
+    }
+
     /// What `hub` is still to be told: (contact, thread, open, the revision
     /// the choice was made at, the hub's id of the thread it was made
     /// about). The id is the row's own: a thread of the name under another
