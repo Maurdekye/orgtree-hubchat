@@ -965,6 +965,27 @@ for (const [name, change, left] of [['untouched', null, ''], ['changed', 'sent u
   await mountConv(MAYA);
   check(`C9 the chat isn't open, ${name}: its saved draft is ${left ? 'kept' : 'emptied'}`, put && kept && saved === left && composerTa()?.value === left);
 });
+for (const [name, id] of [['words', 'm-sent'], ['picture', 'm-photo']]) await group('C9 left meanwhile, ' + name, async () => {
+  if (id === 'm-sent') Object.assign(chatMsgs[MAYA].find(m => m.id === id), {reply_to: 'm-in'});
+  drafts[MAYA] = 'written before';
+  await mountConv(MAYA);
+  const was = held(id);
+  const real = api.cancelMessage;
+  let answer;
+  const asked = new Promise(r => { answer = r; });
+  api.cancelMessage = async (x) => { await asked; return real(x); };
+  try {
+    await unsendRow(id);
+    await mountConv(OLD_PEER);
+    await act(async () => { answer(); });
+    await wait(120);
+  } finally { api.cancelMessage = real; }
+  const gone = !chatMsgs[MAYA].some(m => m.id === id);
+  await comesBack(was);
+  await mountConv(MAYA);
+  check(`C9 the chat was left while the unsend was under way (${name}): the box is as before it`,
+    gone && !!document.getElementById('m-' + id) && composerTa()?.value === 'written before' && chips() === 0 && !(draftAnswers[MAYA]?.replies ?? []).length);
+});
 await group('C9 sent again', async () => {
   await mountConv(MAYA);
   const was = held('m-sent');

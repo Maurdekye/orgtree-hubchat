@@ -674,6 +674,13 @@ export function registerUnsentBox(peer: string, empty: (m: NewOutgoing) => void)
 async function unsentReturned(peer: string): Promise<void> {
   const m = unsent.get(peer);
   if (!m?.id || !(await api.message(m.id).catch(() => null)) || unsent.get(peer) !== m) return;
+  if (restores.get(peer)?.msg === m) {
+    // the person left the chat while the unsend was under way: nothing is in the box yet, and nothing goes there now
+    unsent.delete(peer); restores.delete(peer); restoreSubs.forEach((f) => f());
+    if (holdsAnswers(peer, draftAnswersFromMessage(m))) replaceDraftAnswers(peer, { replies: [], picks: {} });
+    void clearFailedDraftCaptures(m.id, syncDraftCaptures);
+    return;
+  }
   const box = boxes.get(peer);
   if (box) { unsent.delete(peer); box(m); return; }
   // the chat isn't open: its saved draft (files don't stay in one)
