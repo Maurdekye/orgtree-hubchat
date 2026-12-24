@@ -1718,3 +1718,45 @@ async fn a_message_unsent_while_one_hub_is_away_is_gone_everywhere() {
         p.engine.shutdown();
     }
 }
+
+/// The user's case (2026-12-24 maf2c32124b93): both hubs reach the friend, but our second device is only on one.
+/// Alphabetically the other one comes first, so it was the usual hub.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a Mail hub built with the multihub feature"]
+async fn our_message_goes_through_the_hub_our_other_device_is_on() {
+    let pg = Pg::start("own");
+    let mut hubs = [RealHub::start_with(&pg, "owna", ON).await, RealHub::start_with(&pg, "ownb", ON).await];
+    hubs.sort_by_key(|h| h.addr.clone());
+    let [public, home] = &hubs;
+    let mine = Identity::generate("writer").unwrap();
+    let friend = device(Identity::generate("friend").unwrap(), "friend-pc");
+    let steam = device(mine.clone(), "steam");
+    steam.engine.add_hub(&home.addr).unwrap();
+    friend.engine.add_hub(&public.addr).unwrap();
+    friend.engine.add_hub(&home.addr).unwrap();
+    until("the others", || connected(&steam) == 1 && connected(&friend) == 2).await;
+    let desk = device(mine, "desk");
+    desk.engine.add_hub(&public.addr).unwrap();
+    desk.engine.add_hub(&home.addr).unwrap();
+    until("the desktop", || connected(&desk) == 2).await;
+    // each hub names the friend's device and lists ours
+    tokio::time::sleep(Duration::from_secs(4)).await;
+
+    let got = |p: &Person, id: &str| p.engine.store().message(id).unwrap();
+    let info = |id: &str| got(&desk, id).unwrap().delivery.unwrap();
+    desk.engine.send(text(&friend.slug, "m1", "seen on every device of ours")).await.unwrap();
+    until("the friend, and our other device", || got(&friend, "m1").is_some() && got(&steam, "m1").is_some()).await;
+    assert_eq!(desk.engine.store().message_hubs("m1").unwrap(), [format!("http://{}", home.addr)], "the public hub isn't needed");
+    assert!(!info("m1").own_short && !info("m1").short);
+
+    // a priority hub has the say, and the message tells what that costs
+    desk.engine.store().set_send_hub(&friend.slug, Some(&format!("http://{}", public.addr))).unwrap();
+    desk.engine.send(text(&friend.slug, "m2", "through the priority hub")).await.unwrap();
+    until("the friend", || got(&friend, "m2").is_some()).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(got(&steam, "m2").is_none());
+    assert!(info("m2").own_short && !info("m2").short);
+    for p in [&desk, &steam, &friend] {
+        p.engine.shutdown();
+    }
+}

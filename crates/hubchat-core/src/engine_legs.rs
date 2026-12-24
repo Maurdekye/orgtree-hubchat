@@ -4,7 +4,7 @@
 //! to each of the hubs; text too long to go inline still takes one hub.
 use super::*;
 use crate::store::{LegTaken, Message, SendLeg, SendRef, ThreadThere};
-use orgtree_mailhub_routing::sender::{self, Choice, Leg, Way};
+use orgtree_mailhub_routing::sender::{self, Choice, Leg, Online, Way};
 use orgtree_mailhub_routing::wire::{file_name, sha256, Content, FileDigest};
 use serde_json::{json, Value};
 use std::num::NonZeroU64;
@@ -66,6 +66,10 @@ struct Found {
     thread_ref: Option<String>,
     /// Connected. One that is down can only be owed a copy.
     up: bool,
+    /// As this hub shows the contact.
+    online: Online,
+    /// The contact's own newest message in this chat came through it.
+    wrote_here: bool,
 }
 
 fn ways<'a>(found: &'a [Found], quoted: &[String], recent: Option<&str>) -> Vec<Way<'a>> {
@@ -79,8 +83,8 @@ fn ways<'a>(found: &'a [Found], quoted: &[String], recent: Option<&str>) -> Vec<
             to_owner: f.to_owner.as_deref(),
             limit: Some(f.route.2),
             usable: f.up,
-            wrote_here: false,
-            online: sender::Online::No,
+            wrote_here: f.wrote_here,
+            online: f.online,
         })
         .collect()
 }
@@ -324,7 +328,13 @@ impl Engine {
                 _ => None,
             };
             if up || to_owner.is_some() {
-                found.push(Found { id: id.unwrap_or_else(|| url.to_owned()), route, to_owner, thread_ref, up });
+                let online = match self.store.online_on(url, contact)? {
+                    (false, _) => Online::No,
+                    (true, false) => Online::Some,
+                    // one device, so it is reached there
+                    (true, true) => Online::All,
+                };
+                found.push(Found { id: id.unwrap_or_else(|| url.to_owned()), route, to_owner, thread_ref, up, online, wrote_here: false });
             }
         }
         Ok((found, from))
@@ -332,9 +342,38 @@ impl Engine {
 
     fn choose(&self, found: &[Found], size: u64, from: &str, quoted: &[String], recent: Option<&str>, priority: Option<&str>) -> Choice {
         let ways = ways(found, quoted, recent);
-        let priority = priority.and_then(|p| found.iter().find(|f| f.up && f.route.0 == p)).map(|f| f.id.as_str());
+        // One that can't be used counts as none for the contact's devices. Ours still change nothing: no hub has this name.
+        let priority = priority.map(|p| found.iter().find(|f| f.up && f.route.0 == p).map_or("", |f| f.id.as_str()));
         let (day, now) = (self.route_day(), self.route_now());
-        self.book.lock().unwrap().choose(&ways, size, priority, from, day, now)
+        let mut book = self.book.lock().unwrap();
+        if priority.is_none() {
+            let known: Vec<(&str, &str)> = found.iter().map(|f| (f.route.0.as_str(), f.id.as_str())).collect();
+            if let Err(e) = self.heed_own_devices(&mut book, &known, now) {
+                crate::diag::failure("reading where our devices are", &e);
+            }
+        }
+        book.choose(&ways, size, priority, from, day, now)
+    }
+
+    /// The hub that a message to `contact`'s main chat would go to first, of those `fits`. None: the usual one.
+    pub(super) fn best_of(&self, contact: &str, usual: Option<&str>, fits: impl Fn(&str) -> bool) -> Result<Option<String>> {
+        let reach = self.store.hubs_reaching(contact)?;
+        let mut list: Vec<HubNow> = self.hubs_now().into_iter().filter(|h| h.up && reach.iter().any(|(u, _)| *u == h.route.0) && fits(&h.route.0)).collect();
+        list.sort_by_key(|h| (Some(h.route.0.as_str()) != usual, h.route.0.clone()));
+        let (mut found, from) = self.found(contact, list.into_iter().map(|h| (h, None)).collect())?;
+        self.note_wrote_here(&mut found, contact)?;
+        let recent = self.store.last_send_hub(contact)?;
+        Ok(match self.choose(&found, 0, &from.unwrap_or_default(), &[], recent.as_deref(), None) {
+            Choice::Usual => None,
+            Choice::One { endpoint, .. } => Some(endpoint),
+            Choice::Several { legs, .. } => legs.into_iter().find(|l| !l.owed).map(|l| l.endpoint),
+        })
+    }
+
+    fn note_wrote_here(&self, found: &mut [Found], peer: &str) -> Result<()> {
+        let heard = self.store.last_heard_hub(peer)?;
+        found.iter_mut().for_each(|f| f.wrote_here = heard.as_deref() == Some(f.route.0.as_str()));
+        Ok(())
     }
 
     /// The hubs of `m` gave no clear answer: write down the others that can take it. False: none
@@ -418,7 +457,8 @@ impl Engine {
         let list = list.into_iter().filter_map(|r| Some((HubNow { up: true, ..hubs.iter().find(|h| h.route.0 == r.0)?.clone() }, None))).collect();
         let (found, from) = self.found(crate::chat::contact(peer), list)?;
         let Some(from) = from else { return Ok((usable, false)) };
-        let reaches = |f: &&Found| matches!(self.choose(std::slice::from_ref(*f), 0, &from, &[], None, None), Choice::One { .. });
+        // our own devices say nothing about the person's: asked as for a priority hub
+        let reaches = |f: &&Found| matches!(self.choose(std::slice::from_ref(*f), 0, &from, &[], None, Some("")), Choice::One { .. });
         let known = found.iter().any(|f| reaches(&f));
         // online there without a device we know of: an older app
         if usable.is_some() && reaching.iter().any(|(u, online)| u == priority && *online) {
@@ -452,6 +492,34 @@ impl Engine {
     /// Which hubs `m` takes, `usual` being the one its chat uses now. Written
     /// down when there are several.
     pub(super) fn plan_send(&self, m: &Message, usual: &HubRoute) -> Result<Plan> {
+        let hubs = self.hubs_now();
+        let plan = self.plan_among(m, usual, &hubs)?;
+        let taken = match &plan {
+            Plan::Usual => vec![usual.0.clone()],
+            Plan::Through(other) => vec![other.0.clone()],
+            Plan::Several => self.store.leg_hubs(&m.id)?,
+            Plan::Wait => return Ok(plan),
+        };
+        // the hubs that could take it: those that have the contact, and for a thread the thread
+        let (contact, thread) = crate::chat::split(&m.peer);
+        let mut could: Vec<String> = self.reaching(&m.peer)?.into_iter().map(|(u, _)| u).collect();
+        if let Some(t) = thread {
+            could.extend(self.store.thread_owing(contact, t)?);
+        }
+        let size = m.body.len() as u64 + m.attachments.iter().map(|a| a.bytes).sum::<u64>();
+        let away = self.away(&hubs);
+        let mut ways = Vec::new();
+        for h in hubs.iter().filter(|h| h.up).chain(&away) {
+            let url = &h.route.0;
+            if taken.contains(url) || could.contains(url) && size <= h.route.2 {
+                ways.push((url.clone(), self.copies_as(h)?.unwrap_or_else(|| url.clone()), h.up));
+            }
+        }
+        self.note_own_short(m, &taken, &ways)?;
+        Ok(plan)
+    }
+
+    fn plan_among(&self, m: &Message, usual: &HubRoute, hubs: &[HubNow]) -> Result<Plan> {
         if m.body.len() as u64 > BODY_INLINE_MAX || !self.route_enrollment_eligible() {
             return Ok(Plan::Usual);
         }
@@ -467,13 +535,12 @@ impl Engine {
         let bytes: u64 = files.iter().map(|f| f.bytes).sum();
         let Some(sent_at) = m.sent_at.as_deref() else { return Ok(Plan::Usual) };
         let (contact, thread) = crate::chat::split(&m.peer);
-        let hubs = self.hubs_now();
         let reach: Vec<String> = self.reaching(&m.peer)?.into_iter().map(|(u, _)| u).collect();
         let owing = match thread {
             Some(t) => self.store.thread_owing(contact, t)?,
             None => Vec::new(),
         };
-        if self.starting(&hubs, contact)? {
+        if self.starting(hubs, contact)? {
             return Ok(Plan::Wait);
         }
         // the usual hub first, so it wins a tie
@@ -484,7 +551,7 @@ impl Engine {
                 return Ok(Plan::Wait);
             }
         }
-        list.extend(self.away(&hubs));
+        list.extend(self.away(hubs));
         let mut ways = Vec::new();
         for hub in list {
             let url = &hub.route.0;
@@ -503,8 +570,10 @@ impl Engine {
             };
             ways.push((hub, thread_ref));
         }
-        let (found, from) = self.found(contact, ways)?;
-        let Some(from) = from else { return Ok(Plan::Usual) };
+        let (mut found, from) = self.found(contact, ways)?;
+        self.note_wrote_here(&mut found, &m.peer)?;
+        // no hub that takes copies: then only one of them can be chosen
+        let from = from.unwrap_or_default();
         let quoted = match &m.reply_to {
             Some(id) => self.store.message_hubs(id)?,
             None => Vec::new(),

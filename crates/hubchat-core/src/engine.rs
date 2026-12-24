@@ -434,6 +434,8 @@ pub struct Engine {
     kept_hubs: Mutex<std::collections::HashSet<String>>,
     /// What was last kept of who is on a hub, and when (`keep_people`).
     people: Mutex<HashMap<String, (u64, Vec<(String, bool)>)>>,
+    /// The hubs whose list of our own devices the `book` was told (`heed_own_devices`).
+    own_told: Mutex<std::collections::HashSet<String>>,
     /// The hubs whose owed copies are being sent now, and whether it is those with files.
     finishing: Mutex<std::collections::HashSet<(String, bool)>>,
     /// How many answers in a row weren't taken in because the read grant went meanwhile, by hub.
@@ -631,6 +633,7 @@ impl Engine {
             kept_hubs: Mutex::default(),
             people: Mutex::default(),
             cut_short: Mutex::default(),
+            own_told: Mutex::default(),
             born: crate::rt::Instant::now(),
             legs_wake: Notify::new(),
             file_legs_wake: Notify::new(),
@@ -1978,6 +1981,14 @@ impl Engine {
     }
 
     async fn mail_session(&self, client: &HubClient, url: &str, stop: &CancelFlag, profile: &Profile, health: &crate::hub::Health) -> Result<SessionEnd> {
+        tokio::select! {
+            end = self.mail_session_alone(client, url, stop, profile, health) => end,
+            // where our own devices are, beside the mail: it never holds it up
+            _ = self.follow_own_devices(client, url, &health.features) => unreachable!("it never ends"),
+        }
+    }
+
+    async fn mail_session_alone(&self, client: &HubClient, url: &str, stop: &CancelFlag, profile: &Profile, health: &crate::hub::Health) -> Result<SessionEnd> {
         self.refresh_directory_once(client, url, health).await?;
         if health.supports("sync") {
             return self
@@ -5931,6 +5942,8 @@ mod engine_read_sync;
 mod engine_membership;
 #[path = "engine_legs.rs"]
 mod engine_legs;
+#[path = "engine_own_devices.rs"]
+mod engine_own_devices;
 #[path = "engine_cancel_send.rs"]
 mod engine_cancel_send;
 pub use engine_cancel_send::{

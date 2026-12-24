@@ -154,7 +154,10 @@ impl Engine {
             (u, c)
         } else {
             // the hub its messages take now first, then our other hubs that list it
-            let mut order: Vec<(String, HubClient)> = route.next.iter().map(|(u, c, _)| (u.clone(), c.clone())).collect();
+            // (what it reaches of the contact's devices and of ours decides, as for a message)
+            let first = self.thread_first_on(contact, route.next.as_ref())?;
+            let first = first.and_then(|f| connected.iter().find(|(u, _, _)| *u == f));
+            let mut order: Vec<(String, HubClient)> = first.or(route.next.as_ref()).map(|(u, c, _)| (u.clone(), c.clone())).into_iter().collect();
             for (u, c, _) in &connected {
                 if route.reaching.iter().any(|(r, _)| r == u) && !order.iter().any(|(o, _)| o == u) {
                     order.push((u.clone(), c.clone()));

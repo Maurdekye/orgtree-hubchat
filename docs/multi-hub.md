@@ -54,6 +54,25 @@ in sync) and picks the hubs. `engine_legs.rs` does the rest.
   others. Down, or reaching none: the smallest set without it
   (`priority_route`). Nothing known about their devices, or an older app of
   theirs online there: it alone, and the message waits while it is away.
+- **Our own devices** (user 2026-12-24 maf2c32124b93: "routed through star-hub instead,
+  because that's where all my devices are connected"). After the contact's devices, our other
+  ones count: the fewest hubs that reach both. The shared module has the rules
+  (`Book::own_devices`; the hub's `docs/multi-hub-v1.md`, "The sender's own devices").
+  - `engine_own_devices.rs` asks each hub for `GET /api/devices` when it connects and every 5
+    minutes, beside the mail, and keeps the list (`own_devices`), so it counts after a restart
+    too. A hub without that feature has an empty one. With no list from a connected hub in the
+    last hour, ours are left out. A message never waits for a list.
+  - What a hub that names no devices still tells (`Way::online`): an organization is one
+    device, so it is reached where it is online. An answer to a person goes back through such a
+    hub when *their* newest message came through it (`last_heard_hub`, never `last_send_hub`,
+    which counts ours too).
+  - They never add a hub to a priority hub, nor to those that stand in for it. `priority_route`
+    asks about the contact alone.
+  - When one of ours misses a message that another hub could have brought it, Message info says
+    so (`send_own_short`, `own_short`), apart from the note about the contact's devices.
+  - A new thread is made first on the hub a message would go to (`thread_first_on`).
+  - For about 5 minutes after a start, a message also goes to every hub the contact was on
+    before: known and meant (a hub that restarted names nobody yet).
 - **A plan stays.** A message handed to one hub for somebody with a priority
   hub is noted first (`send_handed`). Until that hub says no, or was surely
   never reached, only it is asked again, so no second hub gets an ordinary
