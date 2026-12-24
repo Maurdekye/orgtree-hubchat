@@ -103,6 +103,10 @@ async fn slow_way(hub: &RealHub) -> (String, Arc<std::sync::atomic::AtomicBool>)
     (addr, slow)
 }
 
+fn ms(at: &str) -> u128 {
+    humantime::parse_rfc3339(at).unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis()
+}
+
 async fn until(what: &str, mut ok: impl FnMut() -> bool) {
     let t0 = Instant::now();
     while !ok() {
@@ -533,6 +537,7 @@ async fn a_new_thread_is_on_every_shared_hub_and_a_hub_that_was_down_catches_up(
     assert_eq!(on(&me, &them, "later"), [true]);
     // its request is under way for longer than the message is older than the close
     slow.store(true, std::sync::atomic::Ordering::Relaxed);
+    let back = ms(&humantime::format_rfc3339_millis(std::time::SystemTime::now()).to_string());
     b.restart().await;
     until("closed there too", || on(&phone, &me.slug, "plan") == [false]).await;
     until("made there too", || on(&phone, &me.slug, "later") == [true] && on(&me, &them, "later") == [true, true]).await;
@@ -541,9 +546,18 @@ async fn a_new_thread_is_on_every_shared_hub_and_a_hub_that_was_down_catches_up(
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert_eq!(on(&phone, &me.slug, "plan"), [false], "a late message doesn't reopen the thread");
     assert_eq!(on(&me, &them, "plan"), [false, false]);
+    // the age counts for the thread's state alone: the message has its own time, came when it came, and stands where it was written
+    let late = |p: &Person| p.engine.store().message("late").unwrap().unwrap();
+    assert!(late(&phone).sent_at.is_some() && late(&phone).sent_at == late(&desk).sent_at && late(&phone).sent_at == late(&me).sent_at);
+    assert!(ms(late(&phone).received_at.as_deref().unwrap()) >= back, "{:?}", late(&phone).received_at);
     // one written after the close does, however slow its request
     me.engine.send(text(&key, "after", "written after the close")).await.unwrap();
     until("open again on both", || on(&desk, &me.slug, "plan") == [true] && on(&phone, &me.slug, "plan") == [true]).await;
+    for (p, key) in [(&me, &key), (&desk, &mine), (&phone, &mine)] {
+        until("the last message", || p.engine.store().message("after").unwrap().is_some()).await;
+        let order: Vec<String> = p.engine.store().chat(key, None, None, 50).unwrap().into_iter().map(|m| m.id).collect();
+        assert_eq!(order, ["in-plan", "late", "after"], "the same order for everyone");
+    }
     for open in [false, true] {
         me.engine.set_thread_open(&them, "plan", open).unwrap();
         until("closed and opened by hand", || on(&desk, &me.slug, "plan") == [open] && on(&phone, &me.slug, "plan") == [open]).await;
