@@ -3308,7 +3308,8 @@ impl Engine {
                     .last
                     .as_ref()
                     .is_some_and(|m| listed.is_some() && m.env.from != me && !m.read_by_reader());
-                let unread = c.unread - i64::from(listed_unread);
+                // and so do those that sync brought before this list
+                let unread = c.unread - i64::from(listed_unread) - self.store.unread_held(url, &c.with, listed)?;
                 let preview_digest = if listed_unread { preview } else { None };
                 let recorded = if let Some(g) = grant.filter(|_| preview_digest.is_some()) {
                     self.commit_authorized_read(g, |tx| {
