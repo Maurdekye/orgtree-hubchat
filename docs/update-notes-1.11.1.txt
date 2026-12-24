@@ -1,0 +1,1 @@
+Signing in on a new device is much faster, closed threads stay closed, and no text is left in the message box after a late unsend.
