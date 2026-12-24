@@ -2,6 +2,8 @@
 
 - 2026-12-20: [Voice notes](docs/voice-notes.md) record on press and preview on release. Only explicit Send queues the original audio file, preserving the separate draft and thread identity. [verified: src/components/VoiceNote.tsx, tools/voice-checks.mjs]
 
+- 2026-12-24: The message box lists threads: `@thread:` (the open chat's first, open before closed, newest first), `#` with the feeds, a plain `@` after the contacts. Only a thread `threadMention` can name is offered (an org contact, no leftover); a thread between two people has no `@thread:` form and none is invented. The reader's rule (`ownThread`) is unchanged. See [threads](docs/threads.md#mentioning-a-thread-from-the-message-box). [decided: user 2026-12-24 via the Orgtree coordinator; verified: src/lib/threadMentions.ts, Composer.tsx; tools/thread-mentions.test.ts, tools/proof-thread-mentions.mjs]
+
 - Rules for changes, each in docs/: threads.md, rich-messages.md, sketches.md, reactions.md, client-kinds.md, take-a-photo.md, android-local-network.md (Android 17 LAN), secure-hubs.md, feeds.md, hub-chips.md (a contact's hub chips), header-steps.md (a header short of room).
 - 2026-11-29: A person's profile, newest per field, on every device
   (`engine_profile.rs`; hub 2.6.1 `profile_at`). Fields keep set times
