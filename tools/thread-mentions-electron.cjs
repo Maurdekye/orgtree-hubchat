@@ -73,6 +73,22 @@ app.whenReady().then(async () => {
         }
       }
       check('@thread:1 still finds the numbered thread', same(await type('@thread:1'), ['phase-1']));
+      // typed one key at a time, both ways (Orgtree kept its list from the keystroke before here; second look
+      // 2026-12-24): the digit closes the list on that very keystroke, and the threads are back at a bare `#`
+      const hasThreads = rows => rows.some(x => !/\(/.test(x));
+      check('key by key: See # lists the threads', hasThreads(await type('See #')));
+      const digit = await type('See #1');
+      check('key by key: the digit closes the list at once', digit.length === 0, digit);
+      if (platform === 'desktop') {
+        const after = await js(`window.threadFixture.press('Enter')`);
+        const sent = await js('window.threadFixture.sent()');
+        check('key by key: See #1 + Enter is sent as written', after === '' && !sent.includes('@thread:'), { after, sent: sent.slice(-300) });
+      }
+      const word = await type('See #1a');
+      check('key by key: See #1a asks for a word and names nothing here', word.length === 0, word);
+      check('key by key: back at See #1 the list stays closed', (await type('See #1')).length === 0);
+      const back = await type('See #');
+      check('key by key: back at See # the threads are all there again', same(back.filter(x => !/\(/.test(x)), IN_CHAT), back);
       r.lists = { threads, hash, feeds };
       results.push(r); win.destroy();
     }
