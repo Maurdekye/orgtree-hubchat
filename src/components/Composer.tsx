@@ -37,8 +37,8 @@ import { foldAt } from "../lib/replies";
 import { cardOf, type CardKnown } from "../lib/questions";
 import { feedFilesNote, feedPlaceholder } from "../lib/feedview";
 import { VoiceNote } from "./VoiceNote";
-import { refreshChats, noteDraft, usePreparation, getPreparation, submitOutgoing, clearPreparation, getSnap, useSnap, usePendingRestore, takeRestore, holdsDraft } from "../lib/store";
-import { addReplies, sentDraftAnswers, setReplies } from "../lib/answers";
+import { refreshChats, noteDraft, usePreparation, getPreparation, submitOutgoing, clearPreparation, getSnap, useSnap, usePendingRestore, registerUnsentBox, takeRestore, holdsDraft } from "../lib/store";
+import { addReplies, draftAnswersFromMessage, holdsAnswers, replaceDraftAnswers, sentDraftAnswers, setReplies } from "../lib/answers";
 import { isSketchName, registerBox, requestSketch, type Made } from "../lib/sketch";
 import { attachStep, sketchLanded } from "../lib/sketchAttach";
 import { FeedAvatar, KindGlyph, PeerAvatar, useOs, usePlatform, useWeb } from "./ui";
@@ -759,6 +759,21 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
       try { el.setSelectionRange(m.body.length, m.body.length); } catch {}
     }
   }, [restore, peer]);
+  // The unsent message came back, since somebody had read it: its text goes from the box, or it is easily sent twice.
+  // Only if the box still holds exactly what the unsend put there; anything changed or added stays (coordinator 2026-12-24)
+  useEffect(() => registerUnsentBox(peer, (m) => {
+    const put = m.attachments ?? [], has = attsRef.current;
+    if (m.of && m.of !== ofs.current.get(peer)) return;
+    if (textRef.current !== m.body || has.length !== put.length || has.some((a, i) => a.source !== put[i].source)) return;
+    if (!holdsAnswers(peer, draftAnswersFromMessage(m))) return;
+    if (saveT.current) { clearTimeout(saveT.current); saveT.current = null; }
+    composingRef.current(false);
+    setText(""); setCaret(0); setSelection({ key: null, index: -1, pick: null }); setShownState({ key: null, count: MENU_STEP }); setDismissedAt(null);
+    setAtts([]); setErr(null); setOptionsOpen(false);
+    replaceDraftAnswers(peer, { replies: [], picks: {} });
+    noteDraft(peer, "");
+    void api.setDraft(peer, "", ofs.current.get(peer)).catch(() => {});
+  }), [peer]);
 
   const one = replies.length === 1 ? replies[0] : null;
   const who = one ? (one.outgoing ? "yourself" : feed ? feed.replyTo : displayName(c, contactOf(peer))) : "";

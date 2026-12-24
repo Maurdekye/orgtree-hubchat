@@ -281,6 +281,9 @@ pub fn meta_key(org: &str) -> String {
     format!("setup.{org}")
 }
 
+/// How the line begins that carries the code.
+pub(crate) const REPLY_LINE: &str = "Setup code: ";
+
 /// What the org's reply says about `code`: its last non-empty line is
 /// exactly `Setup code: <code> linked` or `... expired`. Anything else
 /// (an ordinary message, another code) is None.
@@ -289,7 +292,7 @@ pub fn reply_outcome(body: &str, code: &str) -> Option<Outcome> {
         .lines()
         .map(str::trim)
         .rfind(|l| !l.is_empty())?;
-    let rest = last.strip_prefix("Setup code: ")?;
+    let rest = last.strip_prefix(REPLY_LINE)?;
     let (c, word) = rest.split_once(' ')?;
     if c != code {
         return None;

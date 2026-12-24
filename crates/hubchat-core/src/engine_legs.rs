@@ -104,6 +104,9 @@ struct HubNow {
 /// A hub this message could take, and the thread's id there.
 type Could = (HubNow, Option<String>);
 
+/// The longest a hub has to take a copy.
+const LEG_WAIT: Duration = Duration::from_secs(30);
+
 #[cfg(test)]
 thread_local! {
     /// What a test lets happen right after the hubs were read.
@@ -884,12 +887,16 @@ impl Engine {
         if !self.store.leg_tried(id, &leg.hub, unix_ms())? {
             return Ok((leg.hub, Answer::Later));
         }
-        // how old it is by now: a late copy doesn't reopen a thread that was closed since
+        // how old it is by now: a late copy doesn't reopen a thread that was closed since. The hub counts back from
+        // when the request arrives, so with a close known here the age covers the longest a request can take
         if let (true, Some(at)) = (threaded, leg.request["sent_at"].as_str().and_then(crate::store::history_ms)) {
-            leg.request["copy"]["age_ms"] = json!((unix_ms() as i64 - at).max(0));
+            let (contact, thread) = crate::chat::split(&m.peer);
+            let closed = self.store.thread_closed_after(contact, thread.unwrap_or_default(), at)?;
+            let under_way = if closed { LEG_WAIT.as_millis() as i64 } else { 0 };
+            leg.request["copy"]["age_ms"] = json!((unix_ms() as i64 - at).max(0) + under_way);
         }
         let path = if threaded { "/api/threads/send" } else { "/api/send" };
-        let sent: Result<Value> = client.post_json(&self.me, path, &leg.request, Duration::from_secs(30)).await;
+        let sent: Result<Value> = client.post_json(&self.me, path, &leg.request, LEG_WAIT).await;
         let answer = match sent {
             Ok(v) => match v["received_at"].as_str() {
                 Some(at) => Answer::Accepted { received_at: at.to_owned(), fact: v["route_facts"]["facts"].get(0).cloned() },

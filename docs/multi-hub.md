@@ -186,7 +186,14 @@ the name are the same.
   is told when it is back, unless something newer was heard from another one.
 - **How old it is** (`age_ms`) goes with a copy of a thread, a close or reopen,
   and a message's copy, worked out again for each try: a hub orders them by
-  when they were decided or written, not by when they arrive.
+  when they were decided or written, not by when they arrive. The hub counts back
+  from the request's arrival, so a slow request makes a message look younger. A
+  message written before a close known here therefore gets 30 seconds more, the
+  longest a request can take (`thread_closed_after`), and never reopens the thread.
+  A close this device hasn't heard of can't be allowed for. The other way round, a
+  message written right after a close can count as older and leave the thread closed:
+  when the estimated clock difference is off by about that much, or the close's own
+  request was as slow. The message arrives all the same.
 - **Hubs without `message_copies_v1`** get no copies of a thread, and a
   reopen stays with the priority hub as before.
 

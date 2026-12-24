@@ -70,6 +70,43 @@ fn open(dir: tempfile::TempDir, id: Identity, name: &str) -> Person {
     Person { engine, host, slug, _dir: dir }
 }
 
+/// A way to `hub` that holds each thread message back for 3 seconds while the switch is on:
+/// a request under way for longer than the time between two things a person did.
+async fn slow_way(hub: &RealHub) -> (String, Arc<std::sync::atomic::AtomicBool>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (listener, to, slow) = (tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(), hub.addr.clone(), Arc::new(std::sync::atomic::AtomicBool::new(false)));
+    let (addr, on) = (listener.local_addr().unwrap().to_string(), slow.clone());
+    tokio::spawn(async move {
+        while let Ok((inbound, _)) = listener.accept().await {
+            let (to, on) = (to.clone(), on.clone());
+            tokio::spawn(async move {
+                let Ok(out) = tokio::net::TcpStream::connect(&to).await else { return };
+                let ((mut ir, mut iw), (mut or, mut ow)) = (inbound.into_split(), out.into_split());
+                let up = async move {
+                    let mut buf = vec![0u8; 64 * 1024];
+                    while let Ok(n) = ir.read(&mut buf).await {
+                        if on.load(std::sync::atomic::Ordering::Relaxed) && buf[..n].starts_with(b"POST /api/threads/send ") {
+                            tokio::time::sleep(Duration::from_secs(3)).await;
+                        }
+                        if n == 0 || ow.write_all(&buf[..n]).await.is_err() {
+                            break;
+                        }
+                    }
+                };
+                tokio::select! {
+                    _ = up => {}
+                    _ = tokio::io::copy(&mut or, &mut iw) => {}
+                }
+            });
+        }
+    });
+    (addr, slow)
+}
+
+fn ms(at: &str) -> u128 {
+    humantime::parse_rfc3339(at).unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis()
+}
+
 async fn until(what: &str, mut ok: impl FnMut() -> bool) {
     let t0 = Instant::now();
     while !ok() {
@@ -248,6 +285,75 @@ async fn a_hub_with_the_switch_off_is_used_as_today() {
     p.engine.shutdown();
 }
 
+/// The app is ended without a word (`kill`) again and again while it takes in 1,200 messages, each time at another
+/// moment, and started again on the same database: in the end every message is there once, in order, and unread.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a Mail hub"]
+async fn an_app_killed_during_its_sync_loses_and_doubles_nothing() {
+    // the app: this very test, started again below as a process of its own
+    if let Ok(dir) = std::env::var("HC_KILLED_APP") {
+        let dir = PathBuf::from(dir);
+        let store = Arc::new(Store::open(&dir.join("reader.db")).unwrap());
+        let key = std::fs::read_to_string(dir.join("key")).unwrap();
+        let (name, secret) = key.split_once(' ').unwrap();
+        let id = Identity::from_parts(name, secret).unwrap();
+        let profile = Profile { kind: "person".into(), org_name: "Reader".into(), username: "reader".into(), blurb: String::new() };
+        let engine = Engine::new(store, id, profile, Arc::new(Seen(Mutex::default(), dir)));
+        engine.set_device("reader-pc", "reader-pc");
+        engine.start().unwrap();
+        tokio::time::sleep(Duration::from_secs(120)).await;
+        return;
+    }
+    const MANY: usize = 1200;
+    let pg = Pg::start("kil");
+    let hub = RealHub::start_with(&pg, "kil", &[]).await;
+    let s = Sender::new();
+    s.register(&hub).await;
+    let id = Identity::generate("reader").unwrap();
+    let key = format!("{} {}", id.id(), id.secret());
+    let Person { engine, slug, _dir, .. } = device(id, "reader-pc");
+    engine.add_hub(&hub.addr).unwrap();
+    let cursor = format!("sync.cursor.http://{}", hub.addr);
+    until("its first receive", || engine.store().meta(&cursor).unwrap().is_some()).await;
+    engine.shutdown();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    drop(engine);
+    std::fs::write(_dir.path().join("key"), key).unwrap();
+    let ids: Vec<String> = (0..MANY).map(|i| format!("k{i:05}")).collect();
+    for id in &ids {
+        s.post(&hub, "/api/send", json!({"id": id, "to": slug, "body": format!("message {id}")})).await;
+    }
+    let path = _dir.path().join("reader.db");
+    let stored = || Store::open(&path).unwrap().chat(&s.slug, None, None, 5000).unwrap().len();
+    let (mut kills, mut midway) = (0, 0);
+    let mut last = 0;
+    while last < MANY {
+        assert!(kills < 200, "{last} after {kills} starts");
+        let mut app = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "an_app_killed_during_its_sync_loses_and_doubles_nothing"])
+            .env("HC_KILLED_APP", _dir.path())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        // a little later each time, so it ends in every stage of the sync
+        tokio::time::sleep(Duration::from_millis(250 + 37 * kills)).await;
+        app.kill().unwrap();
+        app.wait().unwrap();
+        let now = stored();
+        assert!(now >= last, "nothing that was stored goes");
+        midway += usize::from(now > last && now < MANY);
+        last = now;
+        kills += 1;
+    }
+    println!("killed {kills} times, {midway} of them midway");
+    assert!(midway >= 2, "it was ended during the sync");
+    let store = Store::open(&path).unwrap();
+    let shown: Vec<String> = store.chat(&s.slug, None, None, 5000).unwrap().into_iter().map(|m| m.id).collect();
+    assert_eq!(shown, ids, "each once, in order");
+    assert_eq!(store.unread(&s.slug).unwrap(), MANY as u64);
+}
+
 fn text(to: &str, id: &str, body: &str) -> NewOutgoing {
     NewOutgoing { id: id.into(), peer: to.into(), body: body.into(), kind: None, reply_to: None, attachments: vec![] }
 }
@@ -395,8 +501,9 @@ async fn a_new_thread_is_on_every_shared_hub_and_a_hub_that_was_down_catches_up(
     let me = device(Identity::generate("writer").unwrap(), "writer-pc");
     let them = Identity::generate("friend").unwrap();
     let (desk, phone) = (device(them.clone(), "friend-desk"), device(them, "friend-phone"));
+    let (to_b, slow) = slow_way(&b).await;
     me.engine.add_hub(&a.addr).unwrap();
-    me.engine.add_hub(&b.addr).unwrap();
+    me.engine.add_hub(&to_b).unwrap();
     desk.engine.add_hub(&a.addr).unwrap();
     phone.engine.add_hub(&b.addr).unwrap();
     until("everyone", || connected(&me) == 2 && connected(&desk) == 1 && connected(&phone) == 1).await;
@@ -428,6 +535,9 @@ async fn a_new_thread_is_on_every_shared_hub_and_a_hub_that_was_down_catches_up(
     until("one hub away", || connected(&me) == 1).await;
     me.engine.create_thread(&them, "later").await.unwrap();
     assert_eq!(on(&me, &them, "later"), [true]);
+    // its request is under way for longer than the message is older than the close
+    slow.store(true, std::sync::atomic::Ordering::Relaxed);
+    let back = ms(&humantime::format_rfc3339_millis(std::time::SystemTime::now()).to_string());
     b.restart().await;
     until("closed there too", || on(&phone, &me.slug, "plan") == [false]).await;
     until("made there too", || on(&phone, &me.slug, "later") == [true] && on(&me, &them, "later") == [true, true]).await;
@@ -436,8 +546,22 @@ async fn a_new_thread_is_on_every_shared_hub_and_a_hub_that_was_down_catches_up(
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert_eq!(on(&phone, &me.slug, "plan"), [false], "a late message doesn't reopen the thread");
     assert_eq!(on(&me, &them, "plan"), [false, false]);
-    me.engine.set_thread_open(&them, "plan", true).unwrap();
+    // the age counts for the thread's state alone: the message has its own time, came when it came, and stands where it was written
+    let late = |p: &Person| p.engine.store().message("late").unwrap().unwrap();
+    assert!(late(&phone).sent_at.is_some() && late(&phone).sent_at == late(&desk).sent_at && late(&phone).sent_at == late(&me).sent_at);
+    assert!(ms(late(&phone).received_at.as_deref().unwrap()) >= back, "{:?}", late(&phone).received_at);
+    // one written after the close does, however slow its request
+    me.engine.send(text(&key, "after", "written after the close")).await.unwrap();
     until("open again on both", || on(&desk, &me.slug, "plan") == [true] && on(&phone, &me.slug, "plan") == [true]).await;
+    for (p, key) in [(&me, &key), (&desk, &mine), (&phone, &mine)] {
+        until("the last message", || p.engine.store().message("after").unwrap().is_some()).await;
+        let order: Vec<String> = p.engine.store().chat(key, None, None, 50).unwrap().into_iter().map(|m| m.id).collect();
+        assert_eq!(order, ["in-plan", "late", "after"], "the same order for everyone");
+    }
+    for open in [false, true] {
+        me.engine.set_thread_open(&them, "plan", open).unwrap();
+        until("closed and opened by hand", || on(&desk, &me.slug, "plan") == [open] && on(&phone, &me.slug, "plan") == [open]).await;
+    }
     for p in [&me, &desk, &phone] {
         p.engine.shutdown();
     }

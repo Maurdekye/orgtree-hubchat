@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { typingTracker } from "./typing";
 export { TYPING_WINDOW_MS } from "./typing";
-import { forgetDraftAnswers } from "./answers";
+import { draftAnswersFromMessage, forgetDraftAnswers, holdsAnswers, replaceDraftAnswers } from "./answers";
 import { forgetSketches } from "./sketch";
 import { api, type ChatSummary, type Contact, type Feed, type FeedTimeline, type HcEvent, type HubStatus, type Message, type NewOutgoing, type OlderPage, type SendRoute, type State, type Thread, type TransferView } from "../api";
 import {
@@ -662,8 +662,40 @@ export function discardLocal(id: string) {
   if (!m) return;
   restores.set(m.peer, { msg: m, overwrite: false }); restoreSubs.forEach((f) => f());
 }
+/** What the last unsend put back into each chat's box. A hub that couldn't be asked may still say that the message
+ *  was read, and then it returns to the chat. Its text leaves the box again, unless it was changed there. */
+const unsent = new Map<string, NewOutgoing>();
+/** The open box of a chat: empties itself if it holds exactly `m`. */
+const boxes = new Map<string, (m: NewOutgoing) => void>();
+export function registerUnsentBox(peer: string, empty: (m: NewOutgoing) => void): () => void {
+  boxes.set(peer, empty);
+  return () => { if (boxes.get(peer) === empty) boxes.delete(peer); };
+}
+async function unsentReturned(peer: string): Promise<void> {
+  const m = unsent.get(peer);
+  if (!m?.id || !(await api.message(m.id).catch(() => null)) || unsent.get(peer) !== m) return;
+  if (restores.get(peer)?.msg === m) {
+    // the person left the chat while the unsend was under way: nothing is in the box yet, and nothing goes there now
+    unsent.delete(peer); restores.delete(peer); restoreSubs.forEach((f) => f());
+    if (holdsAnswers(peer, draftAnswersFromMessage(m))) replaceDraftAnswers(peer, { replies: [], picks: {} });
+    void clearFailedDraftCaptures(m.id, syncDraftCaptures);
+    return;
+  }
+  const box = boxes.get(peer);
+  if (box) { unsent.delete(peer); box(m); return; }
+  // the chat isn't open: its saved draft (files don't stay in one)
+  const draft = await api.draft(peer).catch(() => undefined);
+  if (draft === undefined || unsent.get(peer) !== m) return;
+  if (boxes.has(peer)) return unsentReturned(peer);
+  unsent.delete(peer);
+  if ((draft ?? "") !== m.body || !holdsAnswers(peer, draftAnswersFromMessage(m))) return;
+  replaceDraftAnswers(peer, { replies: [], picks: {} });
+  noteDraft(peer, "");
+  await api.setDraft(peer, "", m.of).catch(() => {});
+}
 /** Put an unsent message back into its conversation's composer, overwriting any existing draft. */
 export function restoreUnsent(msg: NewOutgoing) {
+  unsent.set(msg.peer, msg);
   restores.set(msg.peer, { msg, overwrite: true });
   restoreSubs.forEach((f) => f());
 }
@@ -682,7 +714,7 @@ export function setOnboarding(on: boolean) { set({ onboarding: on }); }
 export async function reloadAfterSwitch(): Promise<void> {
   generation += 1;
   preparations.clear(); preparationChanged();
-  outgoing.clear(); restores.clear(); restoreSubs.forEach((f) => f());
+  outgoing.clear(); unsent.clear(); restores.clear(); restoreSubs.forEach((f) => f());
   void clearAllOutgoingDraftCaptures(syncDraftCaptures);
   forgetDraftAnswers();
   forgetSketches();
@@ -727,15 +759,15 @@ function onEvent(e: HcEvent) {
       }
       break;
     }
-    case "chat": schedule("chats"); chatChanged(e.peer); schedule("transfers"); break;
-    case "chat_filled": schedule("chats"); chatChanged(e.peer, true); break;
+    case "chat": void unsentReturned(e.peer); schedule("chats"); chatChanged(e.peer); schedule("transfers"); break;
+    case "chat_filled": void unsentReturned(e.peer); schedule("chats"); chatChanged(e.peer, true); break;
     case "unread_removed": schedule("chats"); chatChanged(e.peer, true); schedule("transfers"); break;
     case "incoming": typingEnded(e.peer); schedule("chats"); chatChanged(e.peer); break;
     case "file_lifecycle": schedule("state"); schedule("transfers"); break;
     // a hub that connects brings its threads, one that goes takes them: the list follows either
     case "hub": schedule("state"); schedule("transfers"); schedule("threads"); schedule("feeds"); feedRowsChanged(); hubSubs.forEach((f) => f()); break;
     case "directory": schedule("dir"); schedule("state"); break;
-    case "attached": schedule("state"); schedule("chats"); schedule("dir"); schedule("transfers"); schedule("threads"); schedule("feeds"); feedSubs.forEach((_, k) => feedChanged(k, true)); feedRowsChanged(); hubSubs.forEach((f) => f()); break;
+    case "attached": [...unsent.keys()].forEach((p) => void unsentReturned(p)); schedule("state"); schedule("chats"); schedule("dir"); schedule("transfers"); schedule("threads"); schedule("feeds"); feedSubs.forEach((_, k) => feedChanged(k, true)); feedRowsChanged(); hubSubs.forEach((f) => f()); break;
     case "typing": noteTyping(e.peer); break;
     case "status": schedule("state"); break;
     case "profile": schedule("state"); break;

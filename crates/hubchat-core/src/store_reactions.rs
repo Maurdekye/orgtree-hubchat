@@ -441,23 +441,6 @@ impl Store {
         })
     }
 
-    /// Apply reactions returned on a `GET /api/history?reactions=1` message.
-    /// Always silent (history backfill never notifies).
-    pub fn apply_history_reactions(
-        &self,
-        hub: &str,
-        message_id: &str,
-        reactions: &[Reaction],
-        me: &str,
-    ) -> Result<bool> {
-        let ch = [ReactionChange {
-            message_id: message_id.to_owned(),
-            reactions: reactions.to_vec(),
-        }];
-        let deltas = self.apply_hub_reactions(hub, &ch, me)?;
-        Ok(!deltas.is_empty())
-    }
-
     /// Queue a local reaction add/remove across `target_hubs` and apply it
     /// optimistically to `message_reactions`. Repeated offline toggles on
     /// `(hub, message_id, emoji)` collapse into a single row with the latest `op`.
