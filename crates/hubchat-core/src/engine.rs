@@ -1473,6 +1473,10 @@ impl Engine {
     /// An incoming message: if it is the org's answer to our pending setup
     /// code, record the outcome (only from that org, naming our code).
     fn note_setup_reply(&self, from: &str, id: &str, body: &str) {
+        // asked for every message, a read mark too: no database read for the others
+        if !body.contains(crate::setup::REPLY_LINE) {
+            return;
+        }
         let Some(mut st) = self.setup_state(from) else {
             return;
         };
@@ -2817,7 +2821,8 @@ impl Engine {
                         if !incoming && (!m.env.attachments.is_empty() || m.env.body.len() as u64 > BODY_INLINE_MAX) {
                             self.host.file_work_changed();
                         }
-                        if incoming && fresh {
+                        // not only a new one: the app may have ended between saving it and noting it, and the hub sends it again
+                        if incoming {
                             self.note_setup_reply(&m.env.from, &m.env.id, &m.env.body);
                         }
                         // Tell the hub our Read receipts setting on delivery (Mail hub 2.9.0):

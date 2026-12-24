@@ -376,3 +376,30 @@ async fn a_sync_that_breaks_off_goes_on_without_losing_or_doubling() {
     stop.cancel();
     let _ = session.await;
 }
+
+/// The app ended after a setup's answer was saved and before it was noted: the hub sends it again, and it counts then.
+#[tokio::test]
+async fn a_setups_answer_that_was_only_saved_is_noted_when_it_comes_again() {
+    let pk = pubkey_for_seed(45);
+    let features = all_r1_features();
+    let health_json = secure_health_json(A_ID, &pk, "tok-a1", "member", false, &features);
+    let hub = Auth2bHub::start(health_json.clone()).await;
+    let url = hub.url.clone();
+    let (e, _, s) = make_route_engine(&url);
+    let me = e.me().address();
+    e.set_device("dev-setup", "Dev Setup");
+    let (client, stop) = attach_secure_hub(&e, &url, A_ID, Some(TOK_A), &features);
+    seed_roster(&s, &url, &me);
+    s.set_meta(&cursor_key(&url), FROM).unwrap();
+    let waiting = json!({"outcome": null, "code": "K7QD-4MXP", "orgname": "Org", "pc": "pc", "sent_at": "t0"});
+    s.set_meta(&crate::setup::meta_key(THEM), &waiting.to_string()).unwrap();
+    let reply = ordinary_msg("m-setup", &me, "Welcome!\n\nSetup code: K7QD-4MXP linked", "2026-12-20T00:00:09.000Z");
+    let delivery = crate::store::Delivery { at: "t0", public_reads: false, latch_unread: false, notify: true, quiet: false };
+    let saved = s.upsert_live_run(&url, &me, &[&serde_json::from_value(reply.clone()).unwrap()], 0, delivery).unwrap();
+    assert!(saved[0].fresh_unread && e.setup_state(THEM).unwrap().outcome.is_none());
+    hub.push("POST", "/api/sync", 200, answer(NEXT, vec![json!({"type": "message", "message": reply})], &me));
+    let health: Health = serde_json::from_value(health_json).unwrap();
+    let _ = tokio::time::timeout(Duration::from_secs(5), e.sync_session(&client, &url, &stop, &Profile::default(), &health)).await.unwrap();
+    let now = e.setup_state(THEM).unwrap();
+    assert_eq!((now.outcome, now.reply_id.as_deref()), (Some(crate::setup::Outcome::Linked), Some("m-setup")));
+}
