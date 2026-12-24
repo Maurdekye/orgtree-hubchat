@@ -213,6 +213,20 @@ nothing opens in its place. Any other `@thread:` reference is Orgtree's chip, li
 are in `tools/orgtree-thread-tokens.json`, written here by hand; they are to be mirrored in Orgtree's own fixture, and
 that file then goes.
 
+### Mentioning a thread from the message box
+
+`@thread:` in the message box opens a list of threads to mention (`src/lib/threadMentions.ts`, drawn by
+`Composer.tsx`; desktop, Android and Web share it). The threads with the open chat's contact come first, then all
+others; in each group the open ones before the closed ones, and the newest message first. Text after the colon narrows
+by the thread's name, a word of the contact's name, or the contact's address. `#` lists threads and feeds together:
+the open chat's threads, then the other open threads and your own feeds by their newest message or post, then the other
+closed threads, then the feeds found on the hubs. `@feed:` still lists only feeds, and a plain `@` lists the threads
+after the contacts, as it lists the feeds. Picking a thread writes the token **Copy mention** copies.
+
+Only a thread that token can name is offered: one with an org contact, not a leftover. A thread between two people
+has no `@thread:` form, so it is never in the list, and no other form is written for it. A mention only names a
+thread. Whether the reader's app opens it is `ownThread`'s rule above, which this list does not change.
+
 ## How it is built
 
 | File | What |
@@ -238,6 +252,7 @@ Pure logic, run with Node (`node --test <file>`):
   move-offer banner wording (`threadMoveOfferText`).
 - `tools/chatlink-threads.test.ts`: links and the Hubchat Web address.
 - `tools/orgtree-thread-tokens.test.ts`: the `@thread:` grammar and the own-thread decision.
+- `tools/thread-mentions.test.ts`: the message box's thread list (`@thread:`, `#`): which threads, in which order, and what picking writes.
 - `tools/forward.test.ts`: a forwarded message's header in a thread.
 
 Synthetic mounted checks cover selected desktop and Android renderer interactions. Those checks exercise the browser layouts and component behavior.
