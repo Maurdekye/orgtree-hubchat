@@ -1735,6 +1735,9 @@ async fn our_message_goes_through_the_hub_our_other_device_is_on() {
     friend.engine.add_hub(&public.addr).unwrap();
     friend.engine.add_hub(&home.addr).unwrap();
     until("the others", || connected(&steam) == 1 && connected(&friend) == 2).await;
+    // a hub lists a device from its first receive, and the desktop reads that list only as it connects
+    let first = format!("sync.cursor.http://{}", home.addr);
+    until("the other device's first receive", || steam.engine.store().meta(&first).unwrap().is_some()).await;
     let desk = device(mine, "desk");
     desk.engine.add_hub(&public.addr).unwrap();
     desk.engine.add_hub(&home.addr).unwrap();
