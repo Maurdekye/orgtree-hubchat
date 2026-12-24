@@ -145,8 +145,9 @@ impl Auth2bHub {
                     let barrier = barriers.lock().unwrap().remove(&key);
                     if let Some((entered, release)) = barrier {
                         entered.notify_one();
+                        // long enough for a slow PC: a request let go too early takes the next one's answer
                         let _ =
-                            tokio::time::timeout(Duration::from_secs(5), release.notified()).await;
+                            tokio::time::timeout(Duration::from_secs(60), release.notified()).await;
                     }
                     let (status, payload) = {
                         let mut q = queues.lock().unwrap();

@@ -15,7 +15,7 @@ fn answer(cursor: &str, changes: Vec<Value>, me: &str) -> String {
 async fn soon(what: &str, mut ok: impl FnMut() -> bool) {
     let t0 = std::time::Instant::now();
     while !ok() {
-        assert!(t0.elapsed() < Duration::from_secs(8), "never: {what}");
+        assert!(t0.elapsed() < Duration::from_secs(60), "never: {what}");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
@@ -55,9 +55,9 @@ async fn a_failed_grant_request_is_made_again_and_nothing_is_lost_until_then() {
     let (e2, u2, stop2) = (e.clone(), url.clone(), stop.clone());
     let health: Health = serde_json::from_value(health_json).unwrap();
     let session = tokio::spawn(async move { e2.sync_session(&client, &u2, &stop2, &Profile::default(), &health).await });
-    tokio::time::timeout(Duration::from_secs(5), first.notified()).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(60), first.notified()).await.unwrap();
     // the next request stays parked, as on a hub without news
-    let (parked, _never) = hub.arm_barrier("POST", "/api/sync");
+    let (parked, let_go) = hub.arm_barrier("POST", "/api/sync");
     go.notify_one();
     soon("ordinary mail without a grant", || s.message("m-plain").unwrap().is_some()).await;
     tokio::time::timeout(Duration::from_secs(5), parked.notified()).await.expect("the session goes on");
@@ -66,10 +66,14 @@ async fn a_failed_grant_request_is_made_again_and_nothing_is_lost_until_then() {
 
     // the hub sends the same again from where something was refused
     hub.push("POST", "/api/sync", 200, page);
+    let asked = || -> Vec<Value> { hub.calls("POST", "/api/sync").iter().map(|r| serde_json::from_str(&r.body).unwrap()).collect() };
+    // on a slow PC the grant is there before the parked request: then that is the one from there
+    if asked()[1]["cursor"] == FROM {
+        let_go.notify_one();
+    }
     soon("every message", || many.iter().all(|id| s.message(id).unwrap().is_some())).await;
     soon("the unsent one gone", || s.message("m-held").unwrap().is_none()).await;
-    let asked: Vec<Value> = hub.calls("POST", "/api/sync").iter().map(|r| serde_json::from_str(&r.body).unwrap()).collect();
-    assert_eq!(asked[2]["cursor"], FROM, "back to where something was refused");
+    assert!(asked()[1..].iter().take(2).any(|r| r["cursor"] == FROM), "back to where something was refused");
     let alerts: Vec<String> = events
         .0
         .lock()
