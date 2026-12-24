@@ -13,6 +13,7 @@ import {
   verificationLabel,
   type ResolvedMessageDelivery,
   DELIVERY_WAITING_NOTE,
+  OWN_SHORT_NOTE,
   SHORT_NOTE,
   UNREADABLE_NOTE,
   WAITING_FOR_HUB,
@@ -218,6 +219,7 @@ function SentThrough({
           </div>
         ))}
         {delivery.short ? <div className="route-info-incomplete" data-delivery-short="1">{delivery.unreadable ? UNREADABLE_NOTE : SHORT_NOTE}</div> : null}
+        {delivery.ownShort ? <div className="route-info-incomplete" data-delivery-own-short="1">{OWN_SHORT_NOTE}</div> : null}
         {section.incompleteText ? (
           <div className="route-info-incomplete" data-delivery-incomplete="1">
             {section.incompleteText}

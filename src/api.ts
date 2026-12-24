@@ -347,6 +347,8 @@ export interface MessageDelivery {
   short?: boolean;
   /** `short` because a file in it couldn't be read on this device any more. */
   unreadable?: boolean;
+  /** One of our own devices misses it, though a hub it didn't go to reaches that device. */
+  own_short?: boolean;
 }
 
 export interface Message {
