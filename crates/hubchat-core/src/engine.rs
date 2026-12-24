@@ -4061,6 +4061,8 @@ impl Engine {
         // Copy/hash on the blocking pool; no network and no SQLite lock during I/O.
         // Admission and ownership of the snapshot then commit without an await.
         let prepared = crate::staging::prepare_task(self.host.clone(), msg).await?;
+        // before the message is there: the worker may take it at once, and then goes by what is owed
+        self.spread_for(&prepared.message.peer, of.as_ref().map(|o| o.of.as_str()));
         if !self.store.queue_prepared_for(
             &prepared.message,
             &self.stamp(),
@@ -4079,10 +4081,6 @@ impl Engine {
         }
         if !msg.attachments.is_empty() || msg.body.len() as u64 > BODY_INLINE_MAX {
             self.host.file_work_changed();
-        }
-        // before the worker looks at it, so it waits for a thread that is being added
-        if let Err(e) = self.spread_thread(&msg.peer) {
-            crate::diag::failure("adding a thread to the other hubs", &e);
         }
         self.host.event(Event::Chat {
             peer: msg.peer.clone(),

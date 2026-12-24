@@ -1372,10 +1372,10 @@ impl Store {
             // id of it (`thread_ids`; review 2026-12-04, second batch, finding 2). The worker sends it only as
             // that thread (`thread_send_ref`), whatever takes the name afterwards
             // (admitted for a conversation: the ids it had when the send was taken, before its files were
-            // copied; a hub whose copy was replaced meanwhile is then not one the message goes to)
+            // copied; a hub whose copy was replaced meanwhile is then not one the message goes to. A hub that
+            // got the thread meanwhile is one)
             let thread_ids: Option<String> = match (of, crate::chat::split(&msg.peer)) {
-                (Some(of), (_, Some(_))) => Some(of.ids.clone()),
-                (None, (contact, Some(thread))) => Some(store_threads::ids_json(&tx, contact, thread)?),
+                (of, (contact, Some(thread))) => Some(store_threads::ids_since(&tx, contact, thread, of)?),
                 _ => None,
             };
             tx.execute(

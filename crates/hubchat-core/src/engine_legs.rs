@@ -503,10 +503,11 @@ impl Engine {
         };
         // the hubs that could take it: those that have the contact, and for a thread the thread
         let (contact, thread) = crate::chat::split(&m.peer);
-        let mut could: Vec<String> = self.reaching(&m.peer)?.into_iter().map(|(u, _)| u).collect();
-        if let Some(t) = thread {
-            could.extend(self.store.thread_owing(contact, t)?);
-        }
+        let mut could = match thread {
+            Some(t) => self.store.thread_owing(contact, t)?,
+            None => Vec::new(),
+        };
+        could.extend(self.reaching(&m.peer)?.into_iter().map(|(u, _)| u));
         let size = m.body.len() as u64 + m.attachments.iter().map(|a| a.bytes).sum::<u64>();
         let away = self.away(&hubs);
         let mut ways = Vec::new();
@@ -536,11 +537,12 @@ impl Engine {
         let bytes: u64 = files.iter().map(|f| f.bytes).sum();
         let Some(sent_at) = m.sent_at.as_deref() else { return Ok(Plan::Usual) };
         let (contact, thread) = crate::chat::split(&m.peer);
-        let reach: Vec<String> = self.reaching(&m.peer)?.into_iter().map(|(u, _)| u).collect();
+        // read in this order: a hub that gets the thread in between is then in both, never in neither
         let owing = match thread {
             Some(t) => self.store.thread_owing(contact, t)?,
             None => Vec::new(),
         };
+        let reach: Vec<String> = self.reaching(&m.peer)?.into_iter().map(|(u, _)| u).collect();
         if self.starting(hubs, contact)? {
             return Ok(Plan::Wait);
         }

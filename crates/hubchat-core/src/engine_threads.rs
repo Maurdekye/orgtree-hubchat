@@ -463,6 +463,19 @@ impl Engine {
         Ok(())
     }
 
+    /// `spread_thread` for a message about to be queued in the conversation `of` (None: in the thread that is
+    /// there). Nothing for one that is no longer it: that message is refused.
+    pub(super) fn spread_for(&self, peer: &str, of: Option<&str>) {
+        let (contact, Some(thread)) = chat::split(peer) else { return };
+        let done = self.store.thread_of(contact, thread).and_then(|now| match (of, now) {
+            (Some(of), now) if now.as_deref() != Some(of) => Ok(()),
+            _ => self.spread_thread(peer),
+        });
+        if let Err(e) = done {
+            crate::diag::failure("adding a thread to the other hubs", &e);
+        }
+    }
+
     /// A message in a thread that is just being added to other hubs waits a moment for the connected ones, so
     /// it can take them. Never long: one that is slow gets the thread later, and the message goes without it.
     pub(super) async fn wait_for_thread_copies(&self, peer: &str) -> Result<()> {

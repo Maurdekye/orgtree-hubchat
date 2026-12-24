@@ -39,6 +39,7 @@ impl Engine {
             return Err(Error::Invalid("The notification belongs to an identity that is no longer connected.".into()));
         }
         if self.stopped.load(std::sync::atomic::Ordering::Relaxed) { return Err(Error::Cancelled); }
+        self.spread_for(peer, of);
         let added = self.store.queue_notification_reply_of(owner, id, peer, body, of)?;
         if added {
             if body.len() as u64 > BODY_INLINE_MAX { self.host.file_work_changed(); }

@@ -196,12 +196,18 @@ the name are the same.
 - **An old thread** (user 2026-12-22) spreads when somebody writes in it:
   `spread_thread` owes it to every hub with multi-hub delivery that knows the same
   person and doesn't have it, also one that dropped its copy (hubs clean up closed,
-  empty threads). The message waits 3 seconds at most for the connected ones. Older
+  empty threads). It is owed before the message is queued (`spread_for`): the send
+  worker may take a message the moment it is there. A reply from a notification does
+  the same. The message waits 3 seconds at most for the connected ones. Older
   messages stay where they are. A closed thread isn't copied until it is open again.
 - **A hub that still owes the thread** counts as one that is down: when a device is
   only there, the message is owed to it (`thread_owing`), without the thread's id,
   which `send_leg` takes from the copy once it is made (`thread_there`). Refused for
   good, the copy is dropped, and Message info says a device may not get the message.
+  `plan_send` reads who owes the thread BEFORE who has it: a hub that gets it in
+  between is then in both. The other way round it was in neither, and the message
+  never went there. A hub that gets the thread while a message is being queued counts
+  for that message too (`ids_since`).
 - **Close and reopen** go to every hub that has the thread. A hub that is down
   is told when it is back, unless something newer was heard from another one.
 - **How old it is** (`age_ms`) goes with a copy of a thread, a close or reopen,

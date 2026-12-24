@@ -280,6 +280,16 @@ pub(crate) fn ids_json(c: &rusqlite::Connection, contact: &str, thread: &str) ->
     Ok(serde_json::Value::Object(map).to_string())
 }
 
+/// `ids_json`, with the ids a send was admitted with for the hubs that held the thread then.
+pub(crate) fn ids_since(c: &rusqlite::Connection, contact: &str, thread: &str, of: Option<&Admitted>) -> rusqlite::Result<String> {
+    let now = ids_json(c, contact, thread)?;
+    let Some(of) = of else { return Ok(now) };
+    let read = |s: &str| serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(s).unwrap_or_default();
+    let mut ids = read(&now);
+    ids.extend(read(&of.ids));
+    Ok(serde_json::Value::Object(ids).to_string())
+}
+
 /// Where `Thread.of` of a conversation is kept (the `meta` table).
 fn of_key(contact: &str, thread: &str) -> String {
     format!("threads.of.{}", crate::chat::key(contact, Some(thread)))
