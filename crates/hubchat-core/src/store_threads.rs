@@ -1003,7 +1003,9 @@ impl Store {
     /// against the thread that took the name between the two (review 2026-12-04). `of`: the conversation
     /// (`Thread.of`) of the row the choice was made on; None (a choice by name: the draft row's Reopen) takes
     /// the thread that is there. Each hub that does not already say so is owed the choice; one that is being
-    /// asked right now counts as having said what it is asked (`telling`).
+    /// asked right now counts as having said what it is asked (`telling`). While the hubs say different things
+    /// every one is owed it: a message may have reopened the thread on a hub whose news is not here yet. For a
+    /// hub that has that state already it changes nothing.
     pub fn pick_thread_open(&self, contact: &str, thread: &str, open: bool, of: Option<&str>) -> Result<Picked> {
         self.with(|c| {
             let tx = c.transaction()?;
@@ -1012,12 +1014,19 @@ impl Store {
                 return Ok(Picked::Other);
             }
             let now = crate::engine::now();
+            let differ: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM threads WHERE contact=?2 AND thread=?3 AND open<>?1)",
+                params![open, contact, thread],
+                |r| r.get(0),
+            )?;
             tx.execute(
-                "UPDATE threads SET owed_rev=CASE WHEN COALESCE(telling, open)=?1 THEN NULL WHEN owed IS NULL THEN rev ELSE owed_rev END,
-                                    owed=CASE WHEN COALESCE(telling, open)=?1 THEN NULL ELSE ?1 END,
-                                    owed_at=CASE WHEN COALESCE(telling, open)=?1 THEN NULL ELSE ?4 END
-                  WHERE contact=?2 AND thread=?3",
-                params![open, contact, thread, now],
+                "UPDATE threads SET owed_rev=CASE WHEN done THEN NULL WHEN owed IS NULL THEN rev ELSE owed_rev END,
+                                    owed=CASE WHEN done THEN NULL ELSE ?1 END,
+                                    owed_at=CASE WHEN done THEN NULL ELSE ?4 END
+                   FROM (SELECT rowid AS n, COALESCE(telling=?1, open=?1 AND NOT ?5 AND owed IS NOT ?1) AS done FROM threads
+                          WHERE contact=?2 AND thread=?3) AS now
+                  WHERE threads.rowid=now.n",
+                params![open, contact, thread, now, differ],
             )?;
             tx.commit()?;
             Ok(Picked::Owed)
@@ -1917,6 +1926,37 @@ mod tests {
         pick(&s, false);
         s.hear_threads(HUB, &[is("2", name, "open", 1)], false).unwrap();
         assert!(!s.claim_thread_telling(HUB, ORG, name, "1", false, Some(3)).unwrap());
+    }
+
+    /// A message reopened the thread on both hubs and this device has heard it from one so far. The choice goes
+    /// to both: the other one still says what it said before.
+    #[test]
+    fn a_choice_goes_to_every_hub_while_they_say_different_things() {
+        for close in [true, false] {
+            let s = store();
+            let name = "release-notes";
+            let (was, now) = if close { ("closed", "open") } else { ("open", "closed") };
+            s.hear_threads(HUB, &[is("1", name, was, 2)], false).unwrap();
+            s.hear_threads(HUB2, &[is("5", name, was, 2)], false).unwrap();
+            // CONTROL: what both say already is told to none
+            s.pick_thread_open(ORG, name, !close, None).unwrap();
+            assert!(s.threads_owed(HUB).unwrap().is_empty() && s.threads_owed(HUB2).unwrap().is_empty());
+            s.hear_threads(HUB, &[is("1", name, now, 3)], false).unwrap();
+            let owed = |hub: &str| s.threads_owed(hub).unwrap().into_iter().map(|o| (o.2, o.3)).collect::<Vec<_>>();
+            s.pick_thread_open(ORG, name, !close, None).unwrap();
+            assert_eq!(owed(HUB), [(!close, Some(3))]);
+            assert_eq!(owed(HUB2), [(!close, Some(2))], "it may have changed there too");
+            // the first hub is done; the same choice again takes nothing back from the other
+            assert!(s.thread_state_told(HUB, ORG, name, "1", !close, Some(&t("1", name, was, 4))).unwrap());
+            s.pick_thread_open(ORG, name, !close, None).unwrap();
+            assert!(owed(HUB).is_empty());
+            assert_eq!(owed(HUB2), [(!close, Some(2))]);
+            // the news comes, and the choice still stands
+            s.hear_threads(HUB2, &[is("5", name, now, 3)], false).unwrap();
+            assert_eq!(owed(HUB2).len(), 1);
+            assert!(s.thread_state_told(HUB2, ORG, name, "5", !close, Some(&t("5", name, was, 4))).unwrap());
+            assert!(owed(HUB2).is_empty());
+        }
     }
 
     /// Review 2026-12-04, HC-13: a reply typed on a thread's notification is a message of that thread, sent as

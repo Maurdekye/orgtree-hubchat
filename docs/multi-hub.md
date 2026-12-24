@@ -208,7 +208,10 @@ the name are the same.
   between is then in both. The other way round it was in neither, and the message
   never went there. A hub that gets the thread while a message is being queued counts
   for that message too (`ids_since`).
-- **Close and reopen** go to every hub that has the thread. A hub that is down
+- **Close and reopen** go to every hub that has the thread and doesn't say so
+  already. While the hubs say different things they go to all of them: a message may
+  have reopened the thread on a hub whose news isn't here yet (`pick_thread_open`).
+  A hub without multi-hub delivery then keeps its newer state. A hub that is down
   is told when it is back, unless something newer was heard from another one.
 - **How old it is** (`age_ms`) goes with a copy of a thread, a close or reopen,
   and a message's copy, worked out again for each try: a hub orders them by
