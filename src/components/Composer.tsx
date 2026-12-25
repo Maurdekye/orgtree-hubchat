@@ -538,8 +538,10 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
     () => (draftQuestion ? validateOptionsDraft(draftQuestion, replyMetaIds, pickedMetaAnswers) : null),
     [draftQuestion, replyMetaIds, pickedMetaAnswers],
   );
-  // (a thread's message goes through a hub that holds the thread: that hub's limit)
-  const lim = limitFor(c, hubs, threadOf(peer) ? findThread(snap.threads, peer)?.hubs ?? [] : null, via);
+  // (a thread's message goes through a hub that holds the thread: that hub's limit. A feed's key holds a "/" too, but
+  // its post goes to the feed's own hub, `via`)
+  const inThread = !feed && !!threadOf(peer);
+  const lim = limitFor(c, hubs, inThread ? findThread(snap.threads, peer)?.hubs ?? [] : null, via);
   const suffixBytes = optVal?.question ? utf8Len(optionsSuffix(optVal.question)) : 0;
   const total = utf8Len(text) + suffixBytes + atts.reduce((n, a) => n + a.bytes, 0);
   const over = lim ? total > lim.bytes : false;
@@ -598,6 +600,7 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
   };
   // sketches (docs/sketches.md): the sheet at the layout root hands its png here, and stays open until it is taken
   // sketches attached here and not sent yet, by file: what they were made from, so a tap reopens them (user 14:20Z)
+  const [voiceOpen, setVoiceOpen] = useState(false);
   const peerRef = useRef(peer);
   peerRef.current = peer;
   useEffect(() => { peerRef.current = peer; return () => { peerRef.current = ""; }; }, [peer]);
@@ -724,6 +727,8 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
     return { reply_to: ids[0] ?? null, replies: ids.length > 1 ? ids : undefined, answers: picked.length ? picked.map((p) => ({ question: p.card.id, picked: p.labels })) : undefined };
   };
 
+  const feedPost = (m: NewOutgoing) => api.feedSend({ id: m.id, key: m.peer, body: m.body, reply_to: m.reply_to ?? null, attachments: m.attachments ?? [] });
+
   const send = async () => {
     if (!can) {
       if (over) setErr(overNote);
@@ -748,7 +753,7 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
       // a feed's post: the core keeps it (queued, sending, failed) and the feed's window shows it; a refusal before it is
       // kept puts the draft back into an empty box
       const kept = { body: text, atts };
-      void api.feedSend({ id: message.id, key: peer, body: message.body, reply_to: message.reply_to ?? null, attachments: message.attachments ?? [] }).catch((e) => {
+      void feedPost(message).catch((e) => {
         if (peerRef.current !== peer) return;
         setErr(errText(e));
         if (!textRef.current && !attsRef.current.length) { setText(kept.body); setAtts(kept.atts); }
@@ -963,10 +968,10 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
   const meta = over
     ? <span style={{ color: "var(--bad)" }}>{overNote}</span>
     : <>
-        {platform === "desktop" ? (enter === "newline"
+        {platform === "desktop" && !(feed && voiceOpen) ? (enter === "newline"
           ? <span><kbd>Ctrl</kbd>+<kbd>Enter</kbd> send · <kbd>Enter</kbd> new line</span>
           : <span><kbd>Enter</kbd> send · <kbd>Shift</kbd>+<kbd>Enter</kbd> new line</span>) : null}
-        {feed && atts.length ? <span className="feed-files-note">{feedFilesNote(feed.hubName)}</span> : null}
+        {feed && (atts.length || voiceOpen) ? <span className="feed-files-note">{feedFilesNote(feed.hubName)}</span> : null}
         {picked.length ? <span className="answer-note">Picked cards use their options; other reply targets use your message.</span> : null}
         {checking ? <span className="skipnote">Checking whether {checking === 1 ? "the question you reply to is" : checking + " questions you reply to are"} still open</span>
           : skips && !text.trim() ? <span className="skipnote">Sending with no text skips {skips === 1 ? "the question" : skips + " questions"} you reply to</span> : null}
@@ -1062,11 +1067,16 @@ export function Composer({ peer, c, hubs, msgs, replies, picked, cardState, pos,
               && !document.querySelector(".modal, .dialog")) { e.stopPropagation(); e.preventDefault(); onCancelReply(); }
           }} />
       </div>
-      {!feed && <VoiceNote key={JSON.stringify([peer, of])} peer={peer} of={of}
-        disabled={sending || (!!threadOf(peer) && !of)} limit={Math.min(MAX_PASTED_BYTES, lim?.bytes ?? Infinity)}
+      <VoiceNote key={JSON.stringify([peer, of])} peer={peer} of={of} onOpen={setVoiceOpen}
+        disabled={sending || (inThread && !of)} limit={Math.min(MAX_PASTED_BYTES, lim?.bytes ?? Infinity)}
         typed={!!text.trim()} answering={answering}
         // (also when another chat has taken this one's place: the replies are cleared in the chat they belong to)
-        queued={(m) => { sentDraftAnswers(m.peer, m); void refreshChats(); }} />}
+        post={feed ? feedPost : api.send}
+        // (a feed's window holds its reply itself, and goes to the new post, unless another view has its place by now)
+        queued={(m) => {
+          if (!feed) { sentDraftAnswers(m.peer, m); void refreshChats(); }
+          else if (peerRef.current === m.peer) onSent(m);
+        }} />
       {/* pressing Send leaves the focus (and Android's keyboard) in the message box */}
       <button className="sendbtn" disabled={!can} onMouseDown={(e) => e.preventDefault()} onClick={send}title={platform === "desktop" ? (enter === "newline" ? "Send (Ctrl+Enter)" : "Send (Enter)") : "Send"} aria-label="Send"><Icon name="send" /></button>
     </div>

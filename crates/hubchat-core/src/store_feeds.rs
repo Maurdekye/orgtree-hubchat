@@ -259,7 +259,10 @@ fn quote_replies(c: &Connection, hub_id: &str, slug: &str, posts: &mut [FeedPost
             )
             .optional()?;
         p.quote = Some(match q {
-            Some((seq, from, body, false)) => FeedQuote { id: parent, seq: Some(seq.to_string()), from: Some(from), preview: Some(preview(&body)) },
+            Some((seq, from, body, false)) => {
+                let line = post_line(c, hub_id, slug, &parent, &body)?;
+                FeedQuote { id: parent, seq: Some(seq.to_string()), from: Some(from), preview: Some(line) }
+            }
             Some((seq, _, _, true)) => FeedQuote { id: parent, seq: Some(seq.to_string()), from: None, preview: None },
             None => FeedQuote { id: parent, seq: None, from: None, preview: None },
         });
@@ -270,6 +273,21 @@ fn quote_replies(c: &Connection, hub_id: &str, slug: &str, posts: &mut [FeedPost
 fn preview(body: &str) -> String {
     let one: String = body.split_whitespace().collect::<Vec<_>>().join(" ");
     one.chars().take(120).collect()
+}
+
+/// A post in one line, for the feed's row and for a quote of a post that isn't loaded: its text, or the file name of a
+/// voice note posted without any, as a chat's row and quotes have it (docs/voice-notes.md).
+fn post_line(c: &Connection, hub_id: &str, slug: &str, id: &str, body: &str) -> rusqlite::Result<String> {
+    let line = preview(body);
+    if !line.is_empty() {
+        return Ok(line);
+    }
+    let mut q = c.prepare("SELECT name FROM feed_files WHERE hub_id=? AND slug=? AND post_id=? ORDER BY position")?;
+    let names = q.query_map([hub_id, slug, id], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?;
+    Ok(match &names[..] {
+        [name] if crate::media::is_voice_note(name) => name.clone(),
+        _ => line,
+    })
 }
 
 /// Remove a saved URL's feeds (called with `remove_hub`): a feed reached
@@ -1906,7 +1924,7 @@ fn feed_rows(c: &rusqlite::Connection, filter: &str, args: &[&str], me: &str) ->
                     post_id: r.get(0)?,
                     outgoing: from == me,
                     from,
-                    preview: if removed { String::new() } else { preview(&r.get::<_, String>(2)?) },
+                    preview: if removed { String::new() } else { post_line(c, &hub_id, &slug, &r.get::<_, String>(0)?, &r.get::<_, String>(2)?)? },
                     files: r.get::<_, i64>(5)? as u64,
                     at: r.get(4)?,
                     removed,
@@ -2485,6 +2503,32 @@ mod tests {
         serde_json::json!({ "type": "post", "post": {
             "id": p.id, "feed_id": "build", "seq": seq.to_string(), "from": from, "author_ref": "u1", "at": p.at, "body": p.body,
             "files": [], "reactions": [], "read": false } })
+    }
+
+    #[test]
+    fn a_voice_note_without_text_goes_by_its_file_name_in_the_row_and_in_a_quote() {
+        let s = store();
+        s.hear_feed(HUB, ID, &feed("build", "subscribe", true)).unwrap();
+        let with = |seq: u64, body: &str, names: &[&str], reply_to: Option<&str>| {
+            let mut p = post("build", seq, ORG, Some(true));
+            p.body = body.into();
+            p.reply_to = reply_to.map(Into::into);
+            p.files = serde_json::from_value(names.iter().map(|n| serde_json::json!({ "id": format!("{seq}-{n}"), "name": n, "bytes": "10" })).collect()).unwrap();
+            p
+        };
+        let row = |p: HubFeedPost| {
+            s.put_posts(ID, "build", &[p], Came::Read, ME).unwrap();
+            let last = s.feeds(ME).unwrap().remove(0).last.unwrap();
+            (last.preview, last.files)
+        };
+        let note = "voice-note-1766484000000.webm";
+        assert_eq!(row(with(1, "", &[note], None)), (note.into(), 1));
+        assert_eq!(row(with(2, "Listen", &[note], None)), ("Listen".into(), 1), "its text goes first");
+        assert_eq!(row(with(3, "", &["report.pdf"], None)), (String::new(), 1), "any other file is counted by the row");
+        assert_eq!(row(with(4, "", &[note, "report.pdf"], None)), (String::new(), 2));
+        assert_eq!(row(with(5, "Thanks", &[], Some("p1"))), ("Thanks".into(), 0));
+        let quote = s.feed_posts(ID, "build", ME).unwrap().pop().unwrap().quote.unwrap();
+        assert_eq!(quote.preview.as_deref(), Some(note));
     }
 
     /// A delivery page is stored in one transaction with its cursor (A4:

@@ -10,6 +10,8 @@
 
 
 .composer:has(.voice.active) .comp-meta { visibility: hidden; }
+/* but who can open a feed's files is said before the recording is sent */
+.composer:has(.voice.active) .feed-files-note { visibility: visible; }
 .voice-player, .voice-wave, .voice-time { display: flex; align-items: center; }
 .voice-player { flex: 1; min-width: 76px; gap: 10px; }
 .voice-player .icon-btn { border-radius: 50%; background: var(--accent); color: var(--accent-ink); width: 40px; height: 40px; flex: none; }

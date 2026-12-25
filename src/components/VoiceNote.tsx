@@ -13,6 +13,10 @@ type Props = {
   answering: () => Pick<NewOutgoing, "reply_to" | "replies" | "answers">;
   /** `m` is in the outbox: what it answered is done with. */
   queued: (m: NewOutgoing) => void;
+  /** Hands the message to its outbox: a chat's, or a feed's (the same id twice is one message in both). */
+  post: (m: NewOutgoing) => Promise<unknown>;
+  /** The control has taken the message box's row, or given it back. */
+  onOpen: (open: boolean) => void;
 };
 
 // Mobile Chromium can synthesize a click at the release coordinates,
@@ -34,7 +38,7 @@ function guardReleaseClick() {
   window.addEventListener("click", guard, true);
 }
 
-export function VoiceNote({ peer, of, disabled, limit, typed, answering, queued }: Props) {
+export function VoiceNote({ peer, of, disabled, limit, typed, answering, queued, post, onOpen }: Props) {
   const root = useRef<HTMLDivElement>(null);
   const audio = useRef<HTMLAudioElement>(null);
   const press = useRef<{ id: number; down: number } | null>(null);
@@ -99,7 +103,7 @@ export function VoiceNote({ peer, of, disabled, limit, typed, answering, queued 
       // Queue directly: the message box's files and question stay as they are.
       // Its replies and picks go along, as with a text message.
       const m = { id: take.id, peer, of, body: "", kind: null, attachments: [{ name, bytes: blob.size, source: take.source }], ...answers };
-      await api.send(m);
+      await post(m);
       take.sent = true;
       if (unsent.get(chat) === take) unsent.delete(chat);
       queued(m);
@@ -109,6 +113,8 @@ export function VoiceNote({ peer, of, disabled, limit, typed, answering, queued 
     take.sending = false;
     take.tell?.();
   }
+  const open = phase !== "idle";
+  useLayoutEffect(() => { onOpen(open); }, [open]);
   useLayoutEffect(() => {
     if (phase !== "recording") return;
     const at = performance.now();

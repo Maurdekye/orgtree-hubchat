@@ -16,6 +16,7 @@
 // next number; the first post to a feed confirmed in New chat puts it on the hub and in the list. Reactions show as
 // pending, then as the hub's word. A text over 64 KiB comes back as its first 20,000 characters with `body_bytes`.
 import type { Api, DownloadStatus, Feed, FeedFile, FeedLoaded, FeedOpened, FeedPost, FeedRef, FeedTimeline, HcEvent, HubStatus, NewFeedPost, PictureRecord } from "../api";
+import { isVoiceNote } from "./media.ts";
 import { feedKey, feedLink, feedMention, feedOf, validFeedSlug } from "./feedkey.ts";
 
 export const MOCK_FEEDS_HUB_ID = "96f6f426-1c2b-4d5e-9f00-7a1b2c3d4e5f";
@@ -186,7 +187,7 @@ export function mockFeeds(ctx: MockFeedsContext) {
     const h = ctx.hubs().find((x) => x.url === hub);
     return h && !h.features.includes("feed_references") ? `${h.name} can't do this yet (it needs a newer Mail hub).` : null;
   };
-  const preview = (p: HubPost) => p.removed ? "" : p.body.replace(/\s+/g, " ").slice(0, 120);
+  const preview = (p: HubPost) => p.removed ? "" : p.body.replace(/\s+/g, " ").slice(0, 120) || (p.files.length === 1 && isVoiceNote(p.files[0]!.name) ? p.files[0]!.name : "");
 
   const feedRow = (f: MockFeed): Feed => {
     const visible = f.posts.filter((p) => !p.removed);

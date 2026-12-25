@@ -426,7 +426,7 @@ export function FeedView({ feedKey: key, reading, onBack, onLeave, onOpenAddr, o
   const list = useMemo(() => posts.map((p) => msgs.get(p.id)!), [posts, msgs]);
   // no feed, no box: a Composer for a feed key without its feed prop would be a chat's box and send to the key as a peer
   const box = !f ? null : <Composer ref={comp} peer={key} c={undefined} hubs={hubs} msgs={list} replies={replies} picked={NO_PICKS} cardState={settled} pos={pos}
-    onRemoveReply={() => setReplyTo(null)} onUnpick={noop} onCancelReply={() => setReplyTo(null)} onSent={() => { setReplyTo(null); feed.follow(); }}
+    onRemoveReply={() => setReplyTo(null)} onUnpick={noop} onCancelReply={() => setReplyTo(null)} onSent={(m) => { setReplyTo((r) => (r && r !== m.reply_to && msgs.has(r) ? r : null)); feed.follow(); }}
     via={hubUrl || null} off={why} feed={{ slug: f.slug, hubName: hubLabel, replyTo: replyTo ? nameOf(fromOf.current.get(replyTo) ?? "") : "" }} />;
   const timeline = (
     <div className="tl-wrap">

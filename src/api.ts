@@ -661,7 +661,7 @@ export interface FeedLast {
   post_id: string;
   /** The sender's hub address (the row shows the directory's name for it, else the address). */
   from: string;
-  /** One-line preview of the text (a file-only post: empty; `files` says how many). */
+  /** One-line preview of the text (a file-only post: empty, `files` says how many; a voice note: its file name). */
   preview: string;
   files: number;
   at: string;

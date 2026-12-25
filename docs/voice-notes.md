@@ -1,6 +1,6 @@
 # Voice notes
 
-In a main chat or named thread, hold the waveform and release to preview.
+In a main chat, a named thread or a feed, hold the waveform and release to preview.
 A tap records until Stop. On desktop use Alt+R, Space on Stop, Tab to move
 between controls, the arrow keys to seek and Escape to cancel. Play, discard
 or explicitly send the recording. The waveform is a decorative seek bar.
@@ -17,6 +17,20 @@ A voice note never uses keyboard dictation or sends text.
   file without text still skips it. Both sides tell by the file's name
   (`isVoiceNote`, `is_voice_note`). Hubchat 1.10.0 and older show such a card
   as skipped.
+
+## In a feed
+
+(user 2026-12-25 mc7e6d8474323)
+
+- The same control. The recording is a post with one file and no text, through `api.feedSend`, and answers the post
+  being replied to. The core keeps a post under its id once, so Send after a refusal is the same post. Once kept, it
+  shows in the feed as waiting or not sent, with Retry, as any post does.
+- The size limit is the feed's own hub's, for its other files too (a feed's key holds a `/`, but it is no thread).
+- "Everyone on ... can open files you post here" shows from the start of a recording until it is sent or discarded.
+- The feed's row and a quote of a post that isn't loaded name a voice note without text by its file name, as a chat
+  does (`post_line` in store_feeds.rs). The notification says "New post". No microphone where the feed takes no posts.
+- Hubchat Web records and sends, but shows voice notes as files there, as in chats.
+- Tests: tools/voice-feed.test.mjs.
 
 ## Lifetime and transport
 
