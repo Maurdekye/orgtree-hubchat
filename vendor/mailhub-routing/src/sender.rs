@@ -58,6 +58,9 @@ struct Seen {
     heard_ms: u64,
     /// the first complete answer since the connection was last lost
     first_ms: Option<u64>,
+    /// how much of the devices' time to come back was left at that answer: all of it, less
+    /// the time the hub said it had been listening for them already (`listening_ms`)
+    wait_ms: u64,
     paused_until: u64,
     before: Before,
 }
@@ -101,7 +104,7 @@ struct There {
 impl Seen {
     /// Nobody is forgotten in the devices' time to come back, or in an answer never given.
     fn returning(&self, now_ms: u64) -> bool {
-        self.first_ms.is_none_or(|t| now_ms < t.saturating_add(RETURN_MS))
+        self.first_ms.is_none_or(|t| now_ms < t.saturating_add(self.wait_ms))
     }
 
     fn keep_routes(&mut self, known: &Observations<Receiver>, now_ms: u64) {
@@ -316,7 +319,13 @@ impl Book {
                 Ok(()) if seen.routes.continuation().is_some() => more = true,
                 Ok(()) => {
                     seen.heard_ms = now_ms;
-                    seen.first_ms.get_or_insert(now_ms);
+                    if seen.first_ms.is_none() {
+                        // A hub that has been listening for a while has heard from the devices
+                        // that use it; one that doesn't say, or says it badly, started just now.
+                        let listening = v.get("listening_ms").and_then(Value::as_u64).unwrap_or(0);
+                        seen.first_ms = Some(now_ms);
+                        seen.wait_ms = RETURN_MS.saturating_sub(listening);
+                    }
                 }
                 // it said nothing usable, which forgets nobody
                 Err(known) => {
