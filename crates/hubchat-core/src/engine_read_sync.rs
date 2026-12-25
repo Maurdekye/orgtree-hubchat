@@ -121,6 +121,7 @@ impl Engine {
                 let Ok(page) = client.history_in(&self.me, crate::chat::contact(peer), scope, &before, PAGE).await else { break };
                 let t = now();
                 let mut items = Vec::new();
+                let mut loaded = Vec::new();
                 for m in &page.messages {
                     if m.env.from == me || m.read_by_reader() || u.listed_id.as_deref() == Some(m.env.id.as_str()) {
                         continue;
@@ -130,11 +131,18 @@ impl Engine {
                     {
                         continue;
                     }
-                    // one that came since is held here and was told already
-                    if self.store.message(&m.env.id).ok().flatten().is_some() {
-                        continue;
+                    // one held here was told when it was read. But the opened chat may have loaded it since the
+                    // count was cleared: then it is read here too, and the hub isn't told yet
+                    if let Some(held) = self.store.message(&m.env.id).ok().flatten() {
+                        if held.seen || held.outgoing || held.peer != peer {
+                            continue;
+                        }
+                        loaded.push(held.id);
                     }
                     items.push((m.env.id.clone(), state, t.clone()));
+                }
+                if self.store.see_messages(&loaded, &t).unwrap_or(0) > 0 {
+                    self.host.event(super::Event::Chat { peer: peer.into() });
                 }
                 owed -= items.len() as i64;
                 if self.kept_off(peer, &u.hub) {

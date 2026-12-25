@@ -80,17 +80,25 @@ export function useActive(foreground: boolean): boolean {
 export function useReadTracking(peer: string | null, foreground: boolean, reading = foreground): void {
   const snap = useSnap();
   const unread = peer ? snap.chats.find((c) => c.peer === peer)?.unread ?? 0 : 0;
-  const inflight = useRef(false);
+  // the chats being marked read now; true: more came meanwhile, so once again after it
+  const marking = useRef(new Map<string, boolean>());
   const visible = foreground && !!peer && !!snap.state?.me;
   const read = visible && reading;
+  const open = useRef<string | null>(null);
+  open.current = read ? peer : null;
 
   useEffect(() => { void api.uiState(foreground, visible ? peer : null).catch(() => {}); }, [foreground, visible, peer]);
 
   const mark = (p: string) => {
     // a feed's posts are marked as they come on screen (FeedView, api.feedShown), never all at once (Feeds B3)
-    if (inflight.current || isFeedKey(p)) return;
-    inflight.current = true;
-    api.markRead(p).catch(() => {}).finally(() => { inflight.current = false; });
+    if (isFeedKey(p)) return;
+    if (marking.current.has(p)) { marking.current.set(p, true); return; }
+    marking.current.set(p, false);
+    api.markRead(p).catch(() => {}).finally(() => {
+      const again = marking.current.get(p);
+      marking.current.delete(p);
+      if (again && open.current === p) mark(p);
+    });
   };
   // on open (and when coming back to the window, or to the keyboard)
   useEffect(() => { if (read && peer) mark(peer); }, [read, peer]); // eslint-disable-line react-hooks/exhaustive-deps

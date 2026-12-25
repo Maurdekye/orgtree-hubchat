@@ -22,7 +22,8 @@
 Reading a chat on one device clears its unread on the others: the read receipts go to the hub, which tells the address's other devices (Mail hub G1). This also holds for a device that started from now on a hub (lazy history), which counts that hub's older unread mail from its chat list without holding the messages (`history_marks.old_unread`):
 
 - Read elsewhere: the hub's sync tells it of a read receipt for such a message. The message is still not stored (it comes with its page), and the chat counts one fewer unread, once per message and hub (`Store::uncount_read_elsewhere`; the ids are kept in `meta` under `read_elsewhere.<hub> <chat>` until the count starts over).
-- Read there: the chat clears at once, then the core pages those messages' ids from each hub without storing them and sends their read receipts (`Engine::read_unloaded`, at most 25 pages of 200 per hub).
+- Read there: the chat clears at once, then the core pages those messages' ids from each hub without storing them and sends their read receipts (`Engine::read_unloaded`, at most 25 pages of 200 per hub). One of them that the opened chat loads and stores meanwhile is read here and told too.
+- The window asks again when unread messages come while a chat is being marked read (`useReadTracking`), and marks a feed's posts that were on screen for 250 ms also when a busy window hadn't got to it before the feed was left (`FeedView`; a shorter look isn't reading). Test: `tools/read-tracking.test.mjs`.
 
 Main conversations and threads alike. With Read receipts on, these are ordinary `read` receipts and the sender sees them as before.
 

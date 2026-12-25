@@ -68,6 +68,9 @@ interface Props {
   showPost?: { id: string } | null;
 }
 
+/** A post on screen for less than this hasn't been read (ms). */
+const SEEN_MS = 250;
+
 export function FeedView({ feedKey: key, reading, onBack, onLeave, onOpenAddr, onOpenFeed, onContactInfo, onFeedInfo, infoOn, onMenu, onInfo, onForward, showPost }: Props) {
   const platform = usePlatform();
   const snap = useSnap();
@@ -250,15 +253,18 @@ export function FeedView({ feedKey: key, reading, onBack, onLeave, onOpenAddr, o
   // opened, never in the background), and while the window is read, delivered unread ones are marked (feedShown).
   const readingRef = useRef(reading);
   readingRef.current = reading;
-  const visible = useRef<Set<string>>(new Set());
+  // each post on screen and since when; a post counts as seen after SEEN_MS in a window that is read
+  const visible = useRef(new Map<string, number>());
+  const readingSince = useRef(0);
+  useEffect(() => { if (reading) readingSince.current = performance.now(); }, [reading]);
   const shownT = useRef<ReturnType<typeof setTimeout> | null>(null);
   const postsRef = useRef(posts);
   postsRef.current = posts;
-  const flushShown = useCallback(() => {
+  const flushShown = useCallback((since = Infinity) => {
     shownT.current = null;
     if (!readingRef.current) return;
     const unread = new Set(postsRef.current.filter((p) => p.unread).map((p) => p.id));
-    const ids = [...visible.current].filter((id) => unread.has(id));
+    const ids = [...visible.current].filter(([id, at]) => unread.has(id) && Math.max(at, readingSince.current) <= since).map(([id]) => id);
     if (ids.length) void api.feedShown(key, ids).catch(() => {});
   }, [key]);
   const io = useRef<IntersectionObserver | null>(null);
@@ -269,20 +275,21 @@ export function FeedView({ feedKey: key, reading, onBack, onLeave, onOpenAddr, o
       const seen: string[] = [];
       for (const e of entries) {
         const id = (e.target as HTMLElement).id.slice(2);
-        if (e.isIntersecting) { visible.current.add(id); seen.push(id); } else visible.current.delete(id);
+        if (e.isIntersecting) { if (!visible.current.has(id)) visible.current.set(id, performance.now()); seen.push(id); } else visible.current.delete(id);
       }
       if (seen.length) postsOnScreen(key, seen);
-      if (!shownT.current) shownT.current = setTimeout(flushShown, 250);
+      if (!shownT.current) shownT.current = setTimeout(flushShown, SEEN_MS);
     }, { root });
     io.current = obs;
-    return () => { obs.disconnect(); io.current = null; visible.current.clear(); if (shownT.current) { clearTimeout(shownT.current); shownT.current = null; } };
+    // left while a busy window still owed the marking: what was on screen long enough is read
+    return () => { obs.disconnect(); io.current = null; if (shownT.current) { clearTimeout(shownT.current); flushShown(performance.now() - SEEN_MS); } visible.current.clear(); };
   }, [key, flushShown]);
   useLayoutEffect(() => {
     const obs = io.current, root = tlEl.current; if (!obs || !root) return;
     root.querySelectorAll<HTMLElement>(".tl-inner > [id^='m-']").forEach((el) => obs.observe(el));
   }, [rows]);
   // coming back to reading (the window in front again, in use): what is on screen now counts
-  useEffect(() => { if (reading && !shownT.current) shownT.current = setTimeout(flushShown, 250); }, [reading, posts, flushShown]);
+  useEffect(() => { if (reading && !shownT.current) shownT.current = setTimeout(flushShown, SEEN_MS); }, [reading, posts, flushShown]);
 
   // ------------------------------------------------------------ the posts' actions
   const comp = useRef<ComposerApi>(null);

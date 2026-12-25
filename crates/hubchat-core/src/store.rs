@@ -1635,6 +1635,17 @@ impl Store {
         })
     }
 
+    /// These incoming messages were read here. How many weren't before.
+    pub(crate) fn see_messages(&self, ids: &[String], now: &str) -> Result<usize> {
+        self.with(|c| {
+            let mut n = 0;
+            for id in ids {
+                n += c.execute("UPDATE messages SET seen=1, read_at=COALESCE(read_at, ?) WHERE id=? AND outgoing=0 AND seen=0", [now, id])?;
+            }
+            Ok(n)
+        })
+    }
+
     /// How many of a chat's incoming messages are not read yet (on any of
     /// our devices: a v2 hub's read time marks them read here too).
     pub fn unread(&self, peer: &str) -> Result<u64> {
