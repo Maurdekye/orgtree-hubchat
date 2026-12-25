@@ -1763,3 +1763,126 @@ async fn our_message_goes_through_the_hub_our_other_device_is_on() {
         p.engine.shutdown();
     }
 }
+/// A way to `hub` that can be cut like a tunnel: while the switch is on, every connection through it
+/// ends and no new one is made. The hub itself runs on and hears nothing.
+async fn tunnel(hub: &RealHub) -> (String, tokio::sync::watch::Sender<bool>) {
+    let (listener, to) = (tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(), hub.addr.clone());
+    let (cut, is_cut) = tokio::sync::watch::channel(false);
+    let addr = listener.local_addr().unwrap().to_string();
+    tokio::spawn(async move {
+        while let Ok((mut inbound, _)) = listener.accept().await {
+            let (to, mut is_cut) = (to.clone(), is_cut.clone());
+            if *is_cut.borrow() {
+                continue;
+            }
+            tokio::spawn(async move {
+                let Ok(mut out) = tokio::net::TcpStream::connect(&to).await else { return };
+                tokio::select! {
+                    _ = tokio::io::copy_bidirectional(&mut inbound, &mut out) => {}
+                    _ = is_cut.wait_for(|cut| *cut) => {}
+                }
+            });
+        }
+    });
+    (addr, cut)
+}
+
+/// How long a hub has to have listened before its first answer is believed at once
+/// (`listening_ms`, docs/multi-hub-v1.md section 3 rule 0), and a little more.
+const LISTENED: Duration = Duration::from_secs(310);
+
+/// The app is opened again long after its hubs started: its first message goes only through the hub
+/// the contact's device is on, not also through one the device left while the app was closed.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a Mail hub built with the multihub feature that says listening_ms; takes 6 minutes"]
+async fn the_first_message_after_a_start_takes_only_the_hub_it_needs() {
+    let started = Instant::now();
+    let pg = Pg::start("lsn");
+    let a = RealHub::start_with(&pg, "lsna", ON).await;
+    let b = RealHub::start_with(&pg, "lsnb", ON).await;
+    let id = Identity::generate("writer").unwrap();
+    let me = device(id.clone(), "writer-pc");
+    let desk = device(Identity::generate("friend").unwrap(), "friend-desk");
+    for p in [&me, &desk] {
+        p.engine.add_hub(&a.addr).unwrap();
+        p.engine.add_hub(&b.addr).unwrap();
+    }
+    until("everyone", || connected(&me) == 2 && connected(&desk) == 2).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let slug = desk.slug.clone();
+    let got = |p: &Person, id: &str| p.engine.store().message(id).unwrap();
+    me.engine.send(text(&slug, "both", "while the desk is on both")).await.unwrap();
+    until("the desk", || got(&desk, "both").is_some()).await;
+    // the friend stops using b; the writer's app is closed and knows nothing of it
+    me.engine.shutdown();
+    let dir = me._dir;
+    desk.engine.remove_hub(&format!("http://{}", b.addr), false).await.unwrap();
+    tokio::time::sleep(LISTENED.saturating_sub(started.elapsed())).await;
+
+    let me = open(dir, id, "writer-pc");
+    until("both hubs again", || connected(&me) == 2).await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    me.engine.send(text(&slug, "first", "the first one after the start")).await.unwrap();
+    until("the desk", || got(&desk, "first").is_some()).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let hubs = me.engine.store().message_hubs("first").unwrap();
+    assert_eq!(hubs.len(), 1, "it went through {hubs:?}");
+    let d = got(&me, "first").unwrap().delivery.unwrap();
+    assert!(d.waiting.is_empty() && !d.short, "nothing is owed");
+    assert_eq!(desk.host.alerts("first"), 1);
+    for p in [&me, &desk] {
+        p.engine.shutdown();
+    }
+}
+
+/// A hub ran on while its tunnel was down for longer than it shows any device as open. It has
+/// listened for a long time and its first answer is believed at once: the phone that is only on
+/// that hub, and closed when the tunnel is back, still gets the message.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a Mail hub built with the multihub feature that says listening_ms; takes 6 minutes"]
+async fn a_hub_whose_tunnel_was_down_still_gets_the_copy_for_its_closed_device() {
+    let started = Instant::now();
+    let pg = Pg::start("tun");
+    let a = RealHub::start_with(&pg, "tuna", ON).await;
+    let b = RealHub::start_with(&pg, "tunb", ON).await;
+    let (to_b, cut) = tunnel(&b).await;
+    let me = device(Identity::generate("writer").unwrap(), "writer-pc");
+    let them = Identity::generate("friend").unwrap();
+    let (desk, phone) = (device(them.clone(), "friend-desk"), device(them.clone(), "friend-phone"));
+    me.engine.add_hub(&a.addr).unwrap();
+    me.engine.add_hub(&to_b).unwrap();
+    desk.engine.add_hub(&a.addr).unwrap();
+    phone.engine.add_hub(&to_b).unwrap();
+    until("everyone", || connected(&me) == 2 && connected(&desk) == 1 && connected(&phone) == 1).await;
+    let slug = desk.slug.clone();
+    let got = |p: &Person, id: &str| p.engine.store().message(id).unwrap();
+    me.engine.send(text(&slug, "open", "while everyone is open")).await.unwrap();
+    until("both devices", || got(&desk, "open").is_some() && got(&phone, "open").is_some()).await;
+
+    // the tunnel goes down for 100 seconds, and the hub has listened long enough when it is back
+    tokio::time::sleep((LISTENED - Duration::from_secs(100)).saturating_sub(started.elapsed())).await;
+    cut.send(true).unwrap();
+    until("the hub out of reach", || connected(&me) == 1 && connected(&phone) == 0).await;
+    phone.engine.shutdown();
+    let dir = phone._dir;
+    tokio::time::sleep(Duration::from_secs(100)).await;
+    cut.send(false).unwrap();
+    until("the hub in reach again", || connected(&me) == 2).await;
+    // sent at once, and again a little later
+    me.engine.send(text(&slug, "back-0", "the tunnel is back")).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    me.engine.send(text(&slug, "back-1", "a little later")).await.unwrap();
+    let ids = ["back-0", "back-1"];
+    until("the desk", || ids.iter().all(|i| got(&desk, i).is_some())).await;
+    until("both hubs", || ids.iter().all(|i| me.engine.store().message_hubs(i).unwrap().len() == 2)).await;
+
+    let phone = open(dir, them, "friend-phone");
+    until("the phone", || ids.iter().all(|i| got(&phone, i).is_some())).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    for i in ids {
+        assert_eq!((desk.host.alerts(i), phone.host.alerts(i)), (1, 1), "{i}");
+    }
+    for p in [&me, &desk, &phone] {
+        p.engine.shutdown();
+    }
+}
