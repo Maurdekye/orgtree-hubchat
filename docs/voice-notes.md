@@ -26,7 +26,9 @@ A voice note never uses keyboard dictation or sends text.
   being replied to. The core keeps a post under its id once, so Send after a refusal is the same post. Once kept, it
   shows in the feed as waiting or not sent, with Retry, as any post does.
 - The size limit is the feed's own hub's, for its other files too (a feed's key holds a `/`, but it is no thread).
-- "Everyone on ... can open files you post here" shows from the start of a recording until it is sent or discarded.
+- "Everyone on ... can open files you post here" shows from the start of a recording until it is sent or discarded; in a
+  hold, from letting go. Shown earlier on Android, it moves under the finger, and the long press that selects it ends the hold.
+  The row's own text can't be selected for the same reason (`.voice.active`): the button's left half is over the time.
 - The feed's row and a quote of a post that isn't loaded name a voice note without text by its file name, as a chat
   does (`post_line` in store_feeds.rs). The notification says "New post". No microphone where the feed takes no posts.
 - Hubchat Web records and sends, but shows voice notes as files there, as in chats.

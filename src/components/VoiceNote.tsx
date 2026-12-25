@@ -15,7 +15,8 @@ type Props = {
   queued: (m: NewOutgoing) => void;
   /** Hands the message to its outbox: a chat's, or a feed's (the same id twice is one message in both). */
   post: (m: NewOutgoing) => Promise<unknown>;
-  /** The control has taken the message box's row, or given it back. */
+  /** The control has taken the message box's row, or given it back. While the button is held it isn't said yet: what is then
+   *  shown under the row on Android would come under the finger, whose long press selects that text and ends the hold. */
   onOpen: (open: boolean) => void;
 };
 
@@ -114,7 +115,7 @@ export function VoiceNote({ peer, of, disabled, limit, typed, answering, queued,
     take.tell?.();
   }
   const open = phase !== "idle";
-  useLayoutEffect(() => { onOpen(open); }, [open]);
+  useLayoutEffect(() => { onOpen(open && !holding); }, [open && !holding]);
   useLayoutEffect(() => {
     if (phase !== "recording") return;
     const at = performance.now();

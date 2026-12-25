@@ -4,6 +4,7 @@
 - **New: `#` lists threads and feeds together.** `@feed:` still lists only feeds, and a plain `@` now shows threads after the contacts.
 - **New: voice notes in feeds.** Hold or tap the record button in a feed's message box, as in a chat. You can listen to the recording before you post it, and it can answer a post.
 - **Changed: a file that is too big for a feed's hub is refused before you send it.** Until now this check was missing in feeds.
+- **Fixed: on Android, holding the record button could cancel the recording.** This happened when your finger was on the left half of the button.
 - **Fixed: a message in a thread could miss a device.** This could happen when you wrote in a thread at the very moment it was being added to your contact's second hub. A device that uses only that hub then never got the message.
 - **Fixed: a reply from a notification could miss a device.** Replying in an older thread now adds the thread to the other hubs you both use, as writing in the chat does.
 - **Fixed: a closed thread could stay open for the other person.** This happened when you closed it right after a message had reopened it. Closing or reopening twice in a row also no longer gets lost when the connection breaks off.

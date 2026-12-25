@@ -86,6 +86,21 @@ for (const platform of ["desktop", "android"]) {
   });
 }
 
+// Android's long press selects text that comes under the finger, and that ends the hold.
+test("nothing is added to the message box while the button is held", async () => {
+  await show(SHOP, "android");
+  const root = document.querySelector(".voice");
+  root.setPointerCapture = () => {};
+  const point = async (target, type) => { await act(async () => { target.dispatchEvent(new window.PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 1, isPrimary: true, button: 0 })); }); await wait(350); };
+  const meta = document.querySelector(".comp-meta").innerHTML;
+  await point(by("Record voice note"), "pointerdown");
+  assert.match(root.textContent, /Release to preview/);
+  assert.equal(document.querySelector(".comp-meta").innerHTML, meta);
+  await point(root, "pointerup");
+  assert.ok(by("Send voice note"), "a preview");
+  assert.ok(document.querySelector(".feed-files-note"), "said before it is sent");
+});
+
 test("Alt+R records in a feed", async () => {
   await show(SHOP);
   await act(async () => { document.body.dispatchEvent(new window.KeyboardEvent("keydown", { key: "r", code: "KeyR", altKey: true, bubbles: true, cancelable: true })); });
