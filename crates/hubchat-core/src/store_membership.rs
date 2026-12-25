@@ -471,7 +471,7 @@ impl Store {
         self.with(|c|c.query_row("SELECT CASE WHEN count(*)=0 THEN 'exact'
             WHEN max(member_preview IS NOT NULL OR member_status IN ('incomplete','detached')) THEN 'incomplete'
             WHEN count(member_scope)=0 AND EXISTS(
-               SELECT 1 FROM messages l JOIN routed_mail r USING(id) JOIN message_hubs h USING(id)
+               SELECT 1 FROM messages l INDEXED BY messages_unread JOIN routed_mail r USING(id) JOIN message_hubs h USING(id)
                JOIN history_marks m ON m.peer=l.peer AND m.hub<>h.hub AND m.old_unread>0
                WHERE l.peer=?1 AND l.outgoing=0 AND l.seen=0) THEN 'provisional'
             WHEN count(member_scope)=0 THEN 'legacy'

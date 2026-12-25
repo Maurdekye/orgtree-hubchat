@@ -59,6 +59,9 @@ CREATE TABLE IF NOT EXISTS messages (
   seen         INTEGER NOT NULL DEFAULT 0  -- incoming: shown to the user
 );
 CREATE INDEX IF NOT EXISTS messages_by_peer ON messages(peer, created_at);
+-- the unread messages of a chat. `seen` is stored after the text, so a query without this index reads the text of every
+-- message it looks at (docs/reads-per-event.md)
+CREATE INDEX IF NOT EXISTS messages_unread ON messages(peer, created_at) WHERE outgoing=0 AND seen=0;
 CREATE INDEX IF NOT EXISTS messages_queued ON messages(state) WHERE state IN ('queued','sending');
 CREATE TABLE IF NOT EXISTS attachments (
   local_id     TEXT PRIMARY KEY,
@@ -800,6 +803,26 @@ fn db(e: rusqlite::Error) -> Error {
     Error::Store(e.to_string())
 }
 
+/// The start of a query over `chats(peer, contact, last)`: every chat with messages and the time of its newest. Each
+/// chat costs two steps into the index `messages_by_peer`, however many messages it holds; a GROUP BY over `messages`
+/// walks the whole history (docs/reads-per-event.md).
+pub(crate) const CHATS: &str = "WITH RECURSIVE peers(peer) AS (
+      SELECT MIN(peer) FROM messages
+      UNION ALL SELECT (SELECT MIN(m.peer) FROM messages m WHERE m.peer>peers.peer) FROM peers WHERE peers.peer IS NOT NULL),
+    chats(peer, contact, last) AS MATERIALIZED (
+      SELECT peer, substr(peer, 1, instr(peer||'/','/')-1),
+             (SELECT MAX(m.created_at) FROM messages m WHERE m.peer=peers.peer)
+        FROM peers WHERE peer IS NOT NULL)";
+
+/// A query for `(peer, n)`: what is unread, by chat; a chat may have several rows. `only` is a condition on `peer`.
+/// It reads only the index of the unread messages, and what the hubs count beyond those kept here.
+pub(crate) fn unread_by_chat(only: &str) -> String {
+    format!(
+        "SELECT peer, COUNT(*) AS n FROM messages INDEXED BY messages_unread WHERE outgoing=0 AND seen=0 AND {only} GROUP BY peer
+         UNION ALL SELECT peer, SUM(old_unread) FROM effective_unread WHERE {only} GROUP BY peer"
+    )
+}
+
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         let con = Connection::open(path).map_err(db)?;
@@ -1530,7 +1553,8 @@ impl Store {
     pub fn newest_unread_incoming(&self, peer: &str) -> Result<Option<Message>> {
         Ok(self
             .messages_where(
-                "m.peer=?1 AND m.outgoing=0 AND m.seen=0 ORDER BY m.created_at DESC, m.id DESC LIMIT 1",
+                "m.id=(SELECT id FROM messages INDEXED BY messages_unread WHERE peer=?1 AND outgoing=0 AND seen=0
+                         ORDER BY created_at DESC, id DESC LIMIT 1)",
                 params![peer],
             )?
             .into_iter()
@@ -1585,16 +1609,17 @@ impl Store {
             let tx = c.transaction()?;
             let ids: Vec<(String, Option<String>)> = {
                 let mut st = tx.prepare(
-                    "SELECT id, hub FROM messages WHERE peer=? AND outgoing=0 AND seen=0",
+                    "SELECT id, hub FROM messages INDEXED BY messages_unread WHERE peer=? AND outgoing=0 AND seen=0",
                 )?;
                 let rows = st.query_map([peer], |r| Ok((r.get(0)?, r.get(1)?)))?;
                 rows.collect::<rusqlite::Result<_>>()?
             };
             tx.execute("UPDATE routed_mail SET read_kind=?,read_time=? WHERE read_kind IS NULL
-                AND id IN (SELECT id FROM messages WHERE peer=? AND outgoing=0 AND seen=0)",
+                AND id IN (SELECT id FROM messages INDEXED BY messages_unread WHERE peer=? AND outgoing=0 AND seen=0)",
                 params![if public {"read"} else {"seen"},now,peer])?;
             tx.execute(
-                "UPDATE messages SET seen=1, read_at=COALESCE(read_at, ?) WHERE peer=? AND outgoing=0 AND seen=0",
+                "UPDATE messages SET seen=1, read_at=COALESCE(read_at, ?)
+                  WHERE id IN (SELECT id FROM messages INDEXED BY messages_unread WHERE peer=? AND outgoing=0 AND seen=0)",
                 [now, peer],
             )?;
             tx.execute("UPDATE unread_members SET cleared=1 WHERE peer=? AND cleared=0",[peer])?;
@@ -1615,7 +1640,7 @@ impl Store {
     pub fn unread(&self, peer: &str) -> Result<u64> {
         self.with(|c| {
             c.query_row(
-                "SELECT (SELECT COUNT(*) FROM messages WHERE peer=?1 AND outgoing=0 AND seen=0)
+                "SELECT (SELECT COUNT(*) FROM messages INDEXED BY messages_unread WHERE peer=?1 AND outgoing=0 AND seen=0)
                    + (SELECT COALESCE(SUM(old_unread), 0) FROM effective_unread WHERE peer=?1)",
                 [peer],
                 |r| r.get(0),
@@ -1623,13 +1648,17 @@ impl Store {
         })
     }
 
+    /// Read again after nearly every hub event, so it may not grow with the history kept here (`CHATS`).
     pub fn chats(&self) -> Result<Vec<ChatSummary>> {
         let peers: Vec<(String, String, u64)> = self.with(|c| {
             let mut st = c.prepare(
-                "SELECT peer, MAX(created_at) AS last, SUM(CASE WHEN outgoing=0 AND seen=0 THEN 1 ELSE 0 END)
-                   + (SELECT COALESCE(SUM(h.old_unread), 0) FROM effective_unread h WHERE h.peer=messages.peer)
-                 FROM messages WHERE NOT EXISTS(SELECT 1 FROM closed_dms d WHERE d.peer=messages.contact)
-                 GROUP BY peer ORDER BY last DESC",
+                &format!(
+                    "{CHATS}, unread(peer, n) AS MATERIALIZED ({})
+                     SELECT c.peer, c.last, COALESCE((SELECT SUM(n) FROM unread u WHERE u.peer=c.peer), 0)
+                       FROM chats c WHERE NOT EXISTS(SELECT 1 FROM closed_dms d WHERE d.peer=c.contact)
+                      ORDER BY c.last DESC",
+                    unread_by_chat("1")
+                ),
             )?;
             let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? as u64)))?;
             rows.collect()
@@ -2405,7 +2434,7 @@ impl Store {
     pub(crate) fn unread_held(&self, hub: &str, peer: &str, listed: Option<&str>) -> Result<i64> {
         self.with(|c| {
             c.query_row(
-                "SELECT COUNT(*) FROM messages m JOIN message_hubs h ON h.id=m.id AND h.hub=?1
+                "SELECT COUNT(*) FROM messages m INDEXED BY messages_unread JOIN message_hubs h ON h.id=m.id AND h.hub=?1
                   WHERE m.peer=?2 AND m.outgoing=0 AND m.seen=0 AND m.id IS NOT ?3",
                 params![hub, peer, listed],
                 |r| r.get(0),

@@ -30,13 +30,13 @@ impl Store {
     fn shortcut_chats(&self, open_only: bool, limit: Option<u32>) -> Result<Vec<(String, ShortcutContact)>> {
         self.with(|c| {
             // one entry per contact: a thread's mail counts for its contact
-            let mut q = c.prepare("SELECT contact,
+            let mut q = c.prepare(&format!("{CHATS} SELECT contact,
                 COALESCE((SELECT NULLIF(MAX(NULLIF(org_name,'')), '') FROM roster WHERE address=m.contact),
                          (SELECT NULLIF(MAX(NULLIF(username,'')), '') FROM roster WHERE address=m.contact), contact),
-                MAX(created_at)
-                FROM messages m
+                MAX(last)
+                FROM chats m
                 WHERE (?1=0 OR NOT EXISTS(SELECT 1 FROM closed_dms d WHERE d.peer=m.contact))
-                GROUP BY contact ORDER BY MAX(created_at) DESC, contact ASC LIMIT ?2")?;
+                GROUP BY contact ORDER BY MAX(last) DESC, contact ASC LIMIT ?2"))?;
             let rows = q.query_map(params![open_only, limit.map(i64::from).unwrap_or(-1)], |r|
                 Ok((r.get(2)?, ShortcutContact { peer:r.get(0)?, name:r.get(1)? })))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;

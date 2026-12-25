@@ -100,12 +100,14 @@ impl Store {
             let counted = super::store_taskbar::counted;
             let any: bool = c.query_row(&format!("SELECT EXISTS(SELECT 1 FROM messages WHERE outgoing=0 AND seen=0 AND {})
                 OR EXISTS(SELECT 1 FROM effective_unread history_marks WHERE old_unread>0 AND {})", counted("messages.peer"), counted("history_marks.peer")), [], |r| r.get(0))?;
-            let mut q = c.prepare(&format!("SELECT contact, SUM(CASE WHEN outgoing=0 AND seen=0 AND {} THEN 1 ELSE 0 END)
-                + (SELECT COALESCE(SUM(old_unread),0) FROM effective_unread h
-                    WHERE (h.peer=m.contact OR substr(h.peer,1,length(m.contact)+1)=m.contact||'/') AND {})
-                , MAX(created_at)
-                FROM messages m WHERE NOT EXISTS(SELECT 1 FROM closed_dms d WHERE d.peer=m.contact)
-                GROUP BY contact ORDER BY MAX(created_at) DESC, contact ASC", counted("m.peer"), counted("h.peer")))?;
+            let mut q = c.prepare(&format!(
+                "{CHATS}, unread(contact, n) AS MATERIALIZED (
+                   SELECT substr(peer, 1, instr(peer||'/','/')-1), n FROM ({}))
+                 SELECT c.contact, COALESCE((SELECT SUM(n) FROM unread u WHERE u.contact=c.contact), 0), MAX(c.last)
+                   FROM chats c WHERE NOT EXISTS(SELECT 1 FROM closed_dms d WHERE d.peer=c.contact)
+                  GROUP BY c.contact ORDER BY MAX(c.last) DESC, c.contact ASC",
+                super::unread_by_chat(&counted("peer"))
+            ))?;
             let rows = q.query_map([], |r| Ok(TrayChat { peer: r.get(0)?, unread: r.get::<_, i64>(1)?.max(0) as u64, at: r.get(2)? }))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             Ok((rows, any))

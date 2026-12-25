@@ -216,7 +216,7 @@ mod tests {
             let rows = q.query_map([], |r| r.get(3))?.collect();
             rows
         }).unwrap();
-        for index in ["taskbar_unread", "taskbar_old_unread", "taskbar_questions_pending"] {
+        for index in ["messages_unread", "taskbar_old_unread", "taskbar_questions_pending"] {
             assert!(plan.iter().any(|line|line.contains(index)), "{index}: {plan:?}");
         }
     }
