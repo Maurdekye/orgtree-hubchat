@@ -260,8 +260,6 @@ pub struct Core {
     /// Set while Sign out of this device runs (its hub phase takes up to LEAVE_BUDGET): no identity is
     /// taken, loaded or started over meanwhile, and the sign-out isn't finished twice.
     signing_out_now: std::sync::atomic::AtomicBool,
-    #[cfg(windows)]
-    shortcut_projection: Mutex<Option<(String, Vec<hubchat_core::store::ShortcutContact>)>>,
 }
 
 /// This device had an identity, but its key is gone (user 2026-10-10: Windows
@@ -669,8 +667,6 @@ pub fn init(dir: PathBuf, platform: Arc<dyn Platform>) -> Result<&'static Core, 
         tokens_unreadable: Mutex::new(None),
         identity_load: Default::default(),
         signing_out_now: Default::default(),
-        #[cfg(windows)]
-        shortcut_projection: Mutex::new(None),
     };
     let core = match CORE.set(core) {
         Ok(()) => CORE.get().unwrap(),
@@ -735,22 +731,6 @@ impl Core {
         };
         publish(&owner, rows)
     }
-
-    #[cfg(windows)]
-    pub fn with_shortcuts(&self, open_only: bool, limit: Option<u32>, publish: impl FnOnce(&str, Vec<hubchat_core::store::ShortcutContact>) -> Result<(), String>) -> Result<(), String> {
-        self.with_shortcut_data(open_only, limit, |owner, rows| {
-            let mut last = self.shortcut_projection.lock().unwrap();
-            if last.as_ref().is_some_and(|(o,r)|o == owner && r == &rows) { return Ok(()); }
-            publish(owner, rows.clone())?;
-            *last = Some((owner.to_owned(), rows));
-            Ok(())
-        })
-    }
-
-    /// Windows adds picture state to the names/order projection; Android
-    /// coalesces its complete avatar payload in android_shortcuts instead.
-    #[cfg(windows)]
-    pub fn invalidate_shortcuts(&self) { *self.shortcut_projection.lock().unwrap() = None; }
 
     pub fn notify_settings(&self) -> NotifySettings {
         NotifySettings {
@@ -1923,7 +1903,6 @@ mod tray_identity_tests {
             tokens_unreadable: Mutex::new(None),
             identity_load: Default::default(),
             signing_out_now: Default::default(),
-            shortcut_projection: Mutex::new(None),
         }));
         let me = Identity::generate("alice").unwrap();
         core.store.set_meta("identity.address", &me.address()).unwrap();
@@ -2034,7 +2013,6 @@ mod sign_out_tests {
             tokens_unreadable: Mutex::new(None),
             identity_load: Default::default(),
             signing_out_now: Default::default(),
-            shortcut_projection: Mutex::new(None),
         };
         let me = Identity::generate("alice").unwrap();
         core.store.set_meta("identity.address", &me.address()).unwrap();

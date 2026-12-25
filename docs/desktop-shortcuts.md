@@ -78,3 +78,18 @@ No exact red count is claimed before measurement. Existing tool syntax and
 whitespace checks pass; rig red/green/typecheck and final inherited-titlebar
 approval are pending at this source hand-in. Native Refresh point, actual
 installed reload and Android are unmeasured. No app build/install/push.
+
+## The taskbar list
+
+`jumplist.rs` keeps the list Windows shows on a right-click of the taskbar icon: recent chats, waiting questions and
+tasks. Building it means hundreds of calls into Windows' shell and a file it writes.
+
+- It is brought up to date in a thread of its own, never in the window's, and publishes without holding the identity:
+  the window's thread asks for that too.
+- An update runs at the earliest 5 seconds after the last one (`PACE`) and 0.3 s after the first change that asked for
+  it, and only publishes when something in the list differs. Another identity's chats never wait.
+- So the list can be up to 5 seconds behind. An entry carries its identity and its chat, so an old one still opens the
+  right chat, or nothing.
+- The window draws the rows' avatars and hands them over (`shortcutAvatars.ts`). It compares what an avatar is drawn
+  from and sends only one that is new: until 1.12.1 every message drew, sent and stored the avatars of all chats again,
+  and each of them asked for the list again. Test: `tools/shortcut-avatars.test.mjs`.

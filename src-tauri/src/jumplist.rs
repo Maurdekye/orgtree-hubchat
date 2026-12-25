@@ -2,7 +2,7 @@
 //! routing reaches the running app without touching protocol registration.
 use hubchat_core::store::ShortcutContact;
 use hubchat_core::pictures::PictureMeta;
-use std::{collections::{HashMap, HashSet, VecDeque}, path::PathBuf, sync::{Mutex, atomic::{AtomicBool, Ordering}}};
+use std::{collections::{HashMap, HashSet, VecDeque}, path::PathBuf, sync::{Condvar, Mutex, OnceLock, atomic::{AtomicBool, Ordering}}, time::{Duration, Instant}};
 use tauri::{AppHandle, Manager};
 use windows::{core::{BSTR, HSTRING, Interface, Result}, Win32::{
     Foundation::PROPERTYKEY,
@@ -31,7 +31,7 @@ pub fn admit_task_icon(app: &AppHandle, view: &str, png: &str) -> std::result::R
     if app.try_state::<TaskIcons>().is_none() { app.manage(TaskIcons::default()); }
     let state = app.state::<TaskIcons>();
     let different = state.0.lock().unwrap().insert(view.to_owned(), path.clone()).as_ref() != Some(&path);
-    if different { c.invalidate_shortcuts(); changed(app); }
+    if different { changed(app); }
     Ok(())
 }
 
@@ -57,7 +57,7 @@ pub fn admit_avatar(app: &AppHandle, owner: &str, peer: &str, name: &str, kind: 
     let c = crate::core::get()?;
     let path = crate::jumplist_icons::avatar(&c.dir, png).ok_or("Invalid shortcut avatar")?;
     if app.try_state::<Avatars>().is_none() { app.manage(Avatars::default()); }
-    c.tray_with_identity(Some(owner), |_| {
+    let different = c.tray_with_identity(Some(owner), |_| {
         let rows = c.store.shortcut_rows(true, None, owner).map_err(|e|e.to_string())?;
         let meta = c.store.recent_picture_meta(owner, peer).map_err(|e|e.to_string())?;
         let directory = c.store.directory().map_err(|e|e.to_string())?;
@@ -69,19 +69,23 @@ pub fn admit_avatar(app: &AppHandle, owner: &str, peer: &str, name: &str, kind: 
         let state = app.state::<Avatars>();
         let mut icons = state.0.lock().unwrap();
         icons.retain(|(o,p), _| o == owner && rows.iter().any(|r| &r.peer == p));
-        icons.insert((owner.to_owned(), peer.to_owned()), (name.to_owned(), kind.to_owned(), path, background));
-        Ok(())
+        let new = (name.to_owned(), kind.to_owned(), path, background);
+        Ok(icons.insert((owner.to_owned(), peer.to_owned()), new.clone()).as_ref() != Some(&new))
     })?;
-    changed(app);
+    if different { changed(app); }
     Ok(())
 }
 
 #[derive(Default)]
 struct FetchQueue { pending: VecDeque<(String, String)>, known: HashSet<(String, String)> }
 
+/// Everything the list is built from: an equal one is not published again.
+#[derive(PartialEq)]
+struct Shown { owner: String, rows: Vec<ShortcutContact>, pictures: Vec<PictureStamp>, asking: Asking, tasks: HashMap<String, PathBuf> }
+
 #[derive(Default)]
 struct Pictures {
-    last: Mutex<Option<(String, Vec<PictureStamp>, Vec<(String, String, String)>)>>,
+    last: Mutex<Option<Shown>>,
     fetch: Mutex<FetchQueue>,
     fetching: AtomicBool,
 }
@@ -168,7 +172,7 @@ fn arguments(link: &IShellLinkW) -> Result<String> {
 type Asking = Vec<(String, String, String)>;
 const ASKING_MAX: usize = 10;
 
-fn publish(app: &AppHandle, owner: &str, rows: &[ShortcutContact], pictures: &[PictureStamp], asking: &Asking, c: &crate::core::Core) -> Result<()> {
+fn publish(app: &AppHandle, Shown { owner, rows, pictures, asking, tasks }: &Shown, c: &crate::core::Core) -> Result<()> {
     let Ok(exe) = std::env::current_exe() else { return Ok(()); };
     // Shell state belongs to this build's AppUserModelID, including .test builds.
     unsafe {
@@ -200,11 +204,7 @@ fn publish(app: &AppHandle, owner: &str, rows: &[ShortcutContact], pictures: &[P
                 }).or_else(||stamp.and_then(|p|p.avatar.clone()));
                 contacts.push(ContactLink { name: row.name.clone(), target, icon });
             }
-            let icons = app.try_state::<TaskIcons>().map(|state| {
-                let icons = state.0.lock().unwrap().clone();
-                icons
-            }).unwrap_or_default();
-            let (recent, tasks) = collections(&exe, &contacts, &icons)?;
+            let (recent, tasks) = collections(&exe, &contacts, tasks)?;
             // like Orgtree: pending questions, when there are any, take the category above Tasks
             let waiting: Vec<ContactLink> = asking.iter().map(|(id, peer, title)| ContactLink { name: title.clone(), target: question_link(owner, peer, id), icon: None })
                 .filter(|e| !removed_args.contains(&format!("\"{}\"", e.target))).collect();
@@ -219,63 +219,125 @@ fn publish(app: &AppHandle, owner: &str, rows: &[ShortcutContact], pictures: &[P
     }
 }
 
+/// The least time between two updates of the list.
+const PACE: Duration = Duration::from_secs(5);
+/// How long an update waits for what comes with the change that asked for it.
+const GATHER: Duration = Duration::from_millis(300);
+
+/// When the next update of the list may run. Building it is hundreds of calls into Windows' shell and a file it writes,
+/// and nearly every message reorders the chats: at each one, in the window's own thread, it held the window up
+/// (docs/desktop-shortcuts.md, "The taskbar list").
+#[derive(Default)]
+struct Due { asked: Option<Instant>, done: Option<(Instant, String)> }
+
+impl Due {
+    fn ask(&mut self, now: Instant) { self.asked.get_or_insert(now); }
+    /// How long until the update asked for may run; None: nothing is asked for. With another identity (`owner`) than the
+    /// list shows it never waits.
+    fn wait(&self, now: Instant, owner: &str) -> Option<Duration> {
+        let asked = self.asked?;
+        let at = match &self.done {
+            Some((_, shown)) if shown != owner => return Some(Duration::ZERO),
+            Some((done, _)) => (asked + GATHER).max(*done + PACE),
+            None => asked + GATHER,
+        };
+        Some(at.saturating_duration_since(now))
+    }
+}
+
+static DUE: OnceLock<&'static (Mutex<Due>, Condvar)> = OnceLock::new();
+
+/// Something the list may show has changed: it is brought up to date soon, in a thread of its own.
 pub fn changed(app: &AppHandle) {
-    let handle = app.clone();
-    let _ = app.run_on_main_thread(move || {
-        if let Ok(c) = crate::core::get() {
-            if handle.try_state::<Pictures>().is_none() { handle.manage(Pictures::default()); }
-            let state = handle.state::<Pictures>();
-            let engine = c.engine().ok();
-            let owner = engine.as_ref().map(|e|e.me().address()).unwrap_or_default();
-            let read = || -> std::result::Result<Vec<PictureStamp>, String> {
-                let directory = c.store.directory().map_err(|e|e.to_string())?;
-                c.store.shortcut_rows(true, None, &owner).map_err(|e|e.to_string())?.into_iter().map(|row| {
-                    let rendered = handle.try_state::<Avatars>().and_then(|state| {
-                        let avatar = state.0.lock().unwrap().get(&(owner.clone(), row.peer.clone()))
-                            .filter(|(name,kind,path,_)|name == &row.name && kind == &row_kind(&directory, &row.peer) && path.is_file())
-                            .map(|(_,_,path,background)|(path.clone(), *background));
-                        avatar
-                    });
-                    Ok(PictureStamp {
-                        avatar: rendered.as_ref().filter(|(_,bg)| !bg).map(|(p,_)|p.clone()),
-                        background: rendered.filter(|(_,bg)| *bg).map(|(p,_)|p),
-                        meta: c.store.recent_picture_meta(&owner, &row.peer).map_err(|e|e.to_string())?,
-                        available: c.store.recent_picture(&owner, &row.peer).map_err(|e|e.to_string())?.is_some_and(|r|r.data.is_some()),
-                        peer: row.peer,
-                    })
-                }).collect()
-            };
-            let pictures = if owner.is_empty() { Ok(vec![]) } else { c.tray_with_identity(Some(&owner), |_|read()) };
-            let Ok(pictures) = pictures else { return; };
-            let asking: Asking = if owner.is_empty() { vec![] } else {
-                c.tray_with_identity(Some(&owner), |_| {
-                    let directory = c.store.directory().map_err(|e|e.to_string())?;
-                    Ok(c.store.pending_questions(ASKING_MAX).map_err(|e|e.to_string())?.into_iter().map(|q| {
-                        // the question may be in a thread: its contact's name, then the thread's
-                        let (contact, thread) = hubchat_core::chat::split(&q.peer);
-                        let name = directory.iter().find(|d|d.address == contact).map(|d| if !d.org_name.is_empty() { d.org_name.clone() } else if !d.username.is_empty() { d.username.clone() } else { d.address.clone() })
-                            .unwrap_or_else(|| contact.to_owned());
-                        let name = hubchat_core::chat::titled(&name, thread);
-                        (q.id, q.peer, attention_title(&name, &q.body))
-                    }).collect())
-                }).unwrap_or_default()
-            };
-            let key = (owner.clone(), pictures.clone(), asking.clone());
-            if state.last.lock().unwrap().as_ref() != Some(&key) { c.invalidate_shortcuts(); }
-            let result = c.with_shortcuts(true, None, |current, rows| {
-                if current != owner { return Err("Identity changed".into()); }
-                publish(&handle, current, &rows, &pictures, &asking, c).map_err(|_|"Jump List unavailable".to_owned())
-            });
-            if result.is_ok() { *state.last.lock().unwrap() = Some(key); }
-            // Retrieval runs outside the UI/identity guard and uses the engine's
-            // existing admitted picture path. Hub events retry unavailable bytes.
-            let missing = pictures.iter().filter(|p| !p.available && p.meta.as_ref().is_some_and(|meta|
-                meta.sha256.is_some() && crate::jumplist_icons::cached(&c.dir, meta).is_none()))
-                .map(|p|(owner.clone(), p.peer.clone())).collect::<Vec<_>>();
-            fetch_missing(&handle, c, missing);
-            if result.is_err() { tracing::warn!("could not update taskbar shortcuts"); }
+    let (due, woken) = DUE.get_or_init(|| {
+        let shared: &'static (Mutex<Due>, Condvar) = Box::leak(Box::default());
+        let app = app.clone();
+        if std::thread::Builder::new().name("taskbar-list".into()).spawn(move || keep_current(&app, &shared.0, &shared.1)).is_err() {
+            tracing::warn!("could not start the thread for taskbar shortcuts");
         }
+        shared
     });
+    due.lock().unwrap().ask(Instant::now());
+    woken.notify_one();
+}
+
+fn owner_now() -> String {
+    crate::core::get().and_then(|c| c.engine()).map(|e| e.me().address()).unwrap_or_default()
+}
+
+fn keep_current(app: &AppHandle, due: &Mutex<Due>, woken: &Condvar) {
+    loop {
+        // (asked for without the lock: a caller of `changed` may hold the core's own)
+        let owner = owner_now();
+        let mut d = due.lock().unwrap();
+        match d.wait(Instant::now(), &owner) {
+            None => drop(woken.wait(d).unwrap()),
+            Some(left) if !left.is_zero() => drop(woken.wait_timeout(d, left).unwrap()),
+            Some(_) => {
+                d.asked = None;
+                drop(d);
+                update(app, &owner);
+                due.lock().unwrap().done = Some((Instant::now(), owner));
+            }
+        }
+    }
+}
+
+/// Reads what the list shows and publishes it when it differs from what it shows now. The reads keep the identity still;
+/// the publishing doesn't, because the window's thread asks for the identity too and would wait for Windows' shell. An
+/// identity that changes meanwhile asks for the next update, which doesn't wait (`Due::wait`), and an entry left from
+/// the old one carries its owner, so it opens nothing.
+fn update(app: &AppHandle, owner: &str) {
+    let Ok(c) = crate::core::get() else { return; };
+    if app.try_state::<Pictures>().is_none() { app.manage(Pictures::default()); }
+    let state = app.state::<Pictures>();
+    let tasks = app.try_state::<TaskIcons>().map(|t| t.0.lock().unwrap().clone()).unwrap_or_default();
+    let read = c.with_shortcut_data(true, None, |current, rows| {
+        if current != owner { return Err("Identity changed".into()); }
+        let directory = c.store.directory().map_err(|e|e.to_string())?;
+        let pictures = rows.iter().map(|row| {
+            let rendered = app.try_state::<Avatars>().and_then(|state| {
+                let avatar = state.0.lock().unwrap().get(&(owner.to_owned(), row.peer.clone()))
+                    .filter(|(name,kind,path,_)|name == &row.name && kind == &row_kind(&directory, &row.peer) && path.is_file())
+                    .map(|(_,_,path,background)|(path.clone(), *background));
+                avatar
+            });
+            Ok(PictureStamp {
+                avatar: rendered.as_ref().filter(|(_,bg)| !bg).map(|(p,_)|p.clone()),
+                background: rendered.filter(|(_,bg)| *bg).map(|(p,_)|p),
+                meta: c.store.recent_picture_meta(owner, &row.peer).map_err(|e|e.to_string())?,
+                available: c.store.recent_picture(owner, &row.peer).map_err(|e|e.to_string())?.is_some_and(|r|r.data.is_some()),
+                peer: row.peer.clone(),
+            })
+        }).collect::<std::result::Result<Vec<_>, String>>()?;
+        let asking = if owner.is_empty() { vec![] } else {
+            c.store.pending_questions(ASKING_MAX).map_err(|e|e.to_string())?.into_iter().map(|q| {
+                // the question may be in a thread: its contact's name, then the thread's
+                let (contact, thread) = hubchat_core::chat::split(&q.peer);
+                let name = directory.iter().find(|d|d.address == contact).map(|d| if !d.org_name.is_empty() { d.org_name.clone() } else if !d.username.is_empty() { d.username.clone() } else { d.address.clone() })
+                    .unwrap_or_else(|| contact.to_owned());
+                let name = hubchat_core::chat::titled(&name, thread);
+                (q.id, q.peer, attention_title(&name, &q.body))
+            }).collect()
+        };
+        Ok(Shown { owner: owner.to_owned(), rows, pictures, asking, tasks })
+    });
+    let Ok(shown) = read else { return; };
+    // Retrieval uses the engine's existing admitted picture path. Hub events retry unavailable bytes.
+    let missing = shown.pictures.iter().filter(|p| !p.available && p.meta.as_ref().is_some_and(|meta|
+        meta.sha256.is_some() && crate::jumplist_icons::cached(&c.dir, meta).is_none()))
+        .map(|p|(owner.to_owned(), p.peer.clone())).collect::<Vec<_>>();
+    if state.last.lock().unwrap().as_ref() != Some(&shown) {
+        let from = Instant::now();
+        match publish(app, &shown, c) {
+            Ok(()) => {
+                tracing::debug!(entries = shown.rows.len(), ms = from.elapsed().as_millis() as u64, "taskbar shortcuts updated");
+                *state.last.lock().unwrap() = Some(shown);
+            }
+            Err(_) => tracing::warn!("could not update taskbar shortcuts"),
+        }
+    }
+    fetch_missing(app, c, missing);
 }
 
 fn fetch_missing(app: &AppHandle, c: &'static crate::core::Core, jobs: Vec<(String, String)>) {
@@ -307,6 +369,25 @@ fn fetch_missing(app: &AppHandle, c: &'static crate::core::Core, jobs: Vec<(Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Nearly every message reorders the chats: the list follows in steps, and always ends up to date.
+    #[test]
+    fn changes_are_gathered_and_updates_keep_their_distance_except_for_another_identity() {
+        let t = Instant::now(); let at = |ms: u64| t + Duration::from_millis(ms);
+        let mut d = Due::default();
+        assert_eq!(d.wait(t, "me"), None, "nothing asked for");
+        d.ask(t); d.ask(at(200));
+        assert_eq!(d.wait(at(200), "me"), Some(Duration::from_millis(100)), "counted from the first change");
+        assert_eq!(d.wait(at(300), "me"), Some(Duration::ZERO));
+        d = Due { asked: None, done: Some((at(300), "me".into())) };
+        assert_eq!(d.wait(at(400), "me"), None);
+        d.ask(at(1_000));
+        assert_eq!(d.wait(at(1_000), "me"), Some(Duration::from_millis(4_300)), "5 s after the last one");
+        assert_eq!(d.wait(at(1_000), "someone"), Some(Duration::ZERO), "another identity's list goes at once");
+        assert_eq!(d.wait(at(5_300), "me"), Some(Duration::ZERO));
+        d = Due { asked: None, done: Some((at(300), "me".into())) };
+        d.ask(at(60_000));
+        assert_eq!(d.wait(at(60_000), "me"), Some(GATHER), "after a quiet time, soon");
+    }
     /// K20, K53: a feed row launches the feed link with the owner, never a chat link; a chat row its chat link.
     #[test]
     fn a_feed_row_launches_the_feed_link_and_a_chat_row_its_chat_link() {
