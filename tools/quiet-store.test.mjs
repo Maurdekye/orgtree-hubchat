@@ -9,6 +9,7 @@ const { mockApi } = src("lib/mock.ts");
 const store = src("lib/store.ts");
 const { PlatformCtx } = src("components/ui.tsx");
 const { Conversation } = src("components/Conversation.tsx");
+const { SettingsSection } = src("components/Settings.tsx");
 
 const ME = "alex.3be2c9", HUB = "https://office.invalid", A = "ana.111111", B = "ben.222222";
 let world, hear = () => {};
@@ -87,4 +88,29 @@ test("the dots of a typing contact stand still out of view and in a hidden windo
   assert.equal(still(), true, "window hidden");
   await hide(false);
   assert.equal(still(), false);
+});
+
+// The contacts are merged over our hubs, so a change on ONE hub, or to our own lockdown, can leave them as they were.
+test("what the lists don't show is asked again after an event that left them as they were", async () => {
+  let drawn = 0;
+  const Next = () => { drawn++; return h("p", { id: "next" }, store.useSendRoute(A)?.next ?? "none"); };
+  let route = { pinned: null, automatic: HUB, next: HUB, hubs: [{ url: HUB, online: true }] }, locked = [];
+  api.sendRoute = async () => structuredClone(route);
+  api.ownLockdown = async () => [...locked];
+  await act(async () => { root.render(h(PlatformCtx.Provider, { value: "desktop" }, h(Next), h(SettingsSection, { tab: "privacy" }))); });
+  await wait();
+  const next = () => document.getElementById("next").textContent, lockdown = () => [...document.querySelectorAll("#root *")].some((e) => e.textContent.trim() === "Lockdown");
+  assert.equal(next(), HUB);
+  assert.equal(lockdown(), false);
+  route = { ...route, automatic: "https://home.invalid", next: "https://home.invalid" };
+  locked = ["Office"];
+  assert.equal(await says([{ type: "directory" }]), 0, "the lists stay the same");
+  assert.equal(next(), "https://home.invalid", "the hub picker's answer");
+  assert.equal(lockdown(), true, "our own lockdown");
+  drawn = 0;
+  await says([{ type: "directory" }, { type: "status" }]);
+  assert.equal(drawn, 0, "the same answer draws nothing");
+  locked = [];
+  await says([{ type: "directory" }]);
+  assert.equal(lockdown(), false);
 });

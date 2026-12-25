@@ -71,9 +71,39 @@ export function keepSame<T>(shown: T[], fresh: T[], key: (row: T) => string): T[
   return rows.length === shown.length && rows.every((r, i) => r === shown[i]) ? shown : rows;
 }
 
+const rereadSubs = new Set<() => void>();
+const reread = () => rereadSubs.forEach((f) => f());
+/** An answer of the core about something the lists don't show, asked again after every re-read of the state or the
+ *  contacts, also one that brought the same: a contact's status on ONE of our hubs, or our own lockdown, comes with
+ *  those events and may leave the lists as they were. The same answer keeps its object, so nothing is drawn again.
+ *  `about` and `also`: asked at once when they change. Null until the first answer; a failed ask
+ *  keeps the last one. */
+export function useAsked<T>(about: string, ask: () => Promise<T>, also: unknown = null): T | null {
+  const [r, setR] = useState<{ about: string; answer: T } | null>(null);
+  const had = useRef(r);
+  const asking = useRef(ask);
+  asking.current = ask;
+  useEffect(() => {
+    let last = 0;
+    const again = () => {
+      const n = ++last;
+      asking.current().then((answer) => {
+        if (n !== last || (had.current?.about === about && same(had.current.answer, answer))) return;
+        setR(had.current = { about, answer });
+      },
+        (e) => console.warn(about, e));
+    };
+    again();
+    rereadSubs.add(again);
+    return () => { last = -1; rereadSubs.delete(again); };
+  }, [about, also]);
+  return r?.about === about ? r.answer : null;
+}
+
 export async function refreshState(): Promise<void> {
   try {
     const state = await api.state();
+    reread();
     if (snap.error === null && same(state, snap.state)) return;
     set({ state, error: null });
   } catch (e) { set({ error: errText(e) }); }
@@ -116,6 +146,7 @@ export async function refreshDirectory(): Promise<void> {
   if (!snap.state?.me) return;
   try {
     const directory = keepSame(snap.directory, await api.directory(), (c) => c.address);
+    reread();
     if (directory === snap.directory) return;
     set({ directory, byAddr: new Map(directory.map((c) => [c.address, c])) });
   } catch (e) { console.warn("hc_directory", e); }
@@ -287,16 +318,10 @@ export function useFeeds(): Feed[] { return useSyncExternalStore(subscribe, () =
 /** Where a chat's messages go (the hub picker), re-read when the chat, the
  *  hubs or the directory change. */
 export function useSendRoute(peer: string): SendRoute | null {
-  const snap = useSnap();
-  const [r, setR] = useState<{ peer: string; route: SendRoute } | null>(null);
+  const threads = useSnap().threads;
   const [tick, setTick] = useState(0);
   useEffect(() => onChatChange(peer, () => setTick((t) => t + 1)), [peer]);
-  useEffect(() => {
-    let live = true;
-    api.sendRoute(peer).then((route) => { if (live) setR({ peer, route }); }, (e) => console.warn("hc_send_route", e));
-    return () => { live = false; };
-  }, [peer, tick, snap.state, snap.directory, snap.threads]);
-  return r?.peer === peer ? r.route : null;
+  return useAsked("hc_send_route " + peer, () => api.sendRoute(peer), useMemo(() => [threads, tick], [threads, tick]));
 }
 
 /** History comes a page at a time (lazy history, user 23:46Z). */

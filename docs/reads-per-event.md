@@ -31,4 +31,7 @@ row by row. Add a read there when an event starts to need it. `measure_event_cos
 Most events change nothing in most lists. `refreshState`, `refreshChats` and `refreshDirectory` (src/lib/store.ts) keep
 every row that says what it said before as the same object, and tell the window nothing when all are the same, as the
 threads and feeds always did. Otherwise each presence change redraws every component that reads the store.
+What the lists don't show may still have changed with such an event: a contact's status on one of our hubs (the hub
+picker), our own lockdown. Whatever shows one of those uses `useAsked`, which asks again after every re-read; an effect
+on `snap.directory` or `snap.state` would miss it.
 Test: `tools/quiet-store.test.mjs`.

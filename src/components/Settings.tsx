@@ -15,7 +15,7 @@ import { routeLink, startJoin } from "../lib/join";
 import { displayName, hubCls, hubStatusText, hubSummary, hubVersion } from "../lib/peers";
 import { classifyCredentialInput, parseHubInviteLink, tokenRequiredStatusText } from "../lib/secureHubs";
 import { blockNeedsUpdate, canBlock, unblock } from "./Block";
-import { refreshAll, refreshDirectory, refreshState, useSnap } from "../lib/store";
+import { refreshAll, refreshDirectory, refreshState, useAsked, useSnap } from "../lib/store";
 import { unsent } from "../lib/voice";
 import { signOutText, unreachedText } from "../lib/signOut";
 import { setThemePref, useThemePref, type ThemePref } from "../lib/theme";
@@ -977,10 +977,7 @@ function Privacy() {
 /** Settings › Privacy: a read-only line while our own address is in lockdown on any hub (Mail hub 2.6.0; set by
  *  another client, as Hubchat 1.4.0 has no switch: review I9, or nobody could tell why no one reaches them). */
 function OwnLockdown() {
-  const snap = useSnap();
-  const [hubs, setHubs] = useState<string[]>([]);
-  useEffect(() => { let live = true; api.ownLockdown().then((l) => { if (live) setHubs(l); }).catch(() => { if (live) setHubs([]); }); return () => { live = false; }; }, [snap.directory]);
-  const text = ownLockdownText(hubs);
+  const text = ownLockdownText(useAsked("hc_own_lockdown", () => api.ownLockdown().catch(() => [])) ?? []);
   return text ? <Sec title="Lockdown"><Card><Row icon="lock" t1={text} /></Card></Sec> : null;
 }
 
