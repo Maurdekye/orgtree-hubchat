@@ -1854,6 +1854,8 @@ async fn a_hub_whose_tunnel_was_down_still_gets_the_copy_for_its_closed_device()
     desk.engine.add_hub(&a.addr).unwrap();
     phone.engine.add_hub(&to_b).unwrap();
     until("everyone", || connected(&me) == 2 && connected(&desk) == 1 && connected(&phone) == 1).await;
+    // as in the tests above: until each hub has listed its device to the writer
+    tokio::time::sleep(Duration::from_secs(5)).await;
     let slug = desk.slug.clone();
     let got = |p: &Person, id: &str| p.engine.store().message(id).unwrap();
     me.engine.send(text(&slug, "open", "while everyone is open")).await.unwrap();
