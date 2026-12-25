@@ -72,8 +72,10 @@ in sync) and picks the hubs. `engine_legs.rs` does the rest.
     so (`send_own_short`, `own_short`), apart from the note about the contact's devices.
   - A new thread is made first on the hub a message would go to (`thread_first_on`), and "is
     typing" goes through the hubs one would take (`would_take`).
-  - For about 5 minutes after a start, a message also goes to every hub the contact was on
-    before: known and meant (a hub that restarted names nobody yet).
+  - After a start, a message also goes to every hub the contact was on before, until that
+    hub has answered and its devices had time to come back: 5 minutes, less the time the hub
+    says it has listened already (`listening_ms`). A hub that ran for 5 minutes or more is
+    believed at its first answer; one that doesn't say is waited for the whole 5 minutes.
 - **A plan stays.** A message handed to one hub for somebody with a priority
   hub is noted first (`send_handed`). Until that hub says no, or was surely
   never reached, only it is asked again, so no second hub gets an ordinary
@@ -86,8 +88,9 @@ in sync) and picks the hubs. `engine_legs.rs` does the rest.
   answer the person sees.
 - **A hub that is down** still counts for the devices it reached. `Engine::hub_lost`
   tells the shared `Book`, which remembers them for 30 days, in memory only, and
-  for 5 minutes beyond the hub's first answer (a hub that restarted names nobody
-  until they are back). A device that only such a hub reached is owed a copy there
+  for 5 minutes beyond the hub's first answer, less the hub's `listening_ms` (a hub
+  that restarted shows nobody as open until they are back; one that ran on names
+  its devices as closed, and those keep their copy). A device that only such a hub reached is owed a copy there
   (`send_legs.owed`), sent when it is back; Message info names it as waiting. A
   remembered device never makes another hub unnecessary.
 - **After a restart** it is still known who had a device on which hub
