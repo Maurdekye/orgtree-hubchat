@@ -2968,6 +2968,10 @@ mod block_tests;
 mod lockdown_tests;
 
 #[cfg(test)]
+#[path = "store_event_cost_tests.rs"]
+mod event_cost_tests;
+
+#[cfg(test)]
 #[path = "store_send_scale_tests.rs"]
 mod send_scale_tests;
 
