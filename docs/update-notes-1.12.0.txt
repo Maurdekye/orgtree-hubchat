@@ -1,0 +1,1 @@
+You can now record voice notes in feeds and mention a thread with @thread:. A message or a close in a thread also no longer misses one of the hubs.
