@@ -146,9 +146,20 @@ impl RealHub {
         RealHub::start_with(pg, tag, &[]).await
     }
 
-    /// `start`, with more settings (`HUB_MULTIHUB`).
+    /// `start`, with more settings (`HUB_MULTIHUB`, which only hubs before 2.13 read).
     pub async fn start_with(pg: &Pg, tag: &str, env: &[(&'static str, &'static str)]) -> RealHub {
-        let exe = PathBuf::from(std::env::var("HUBCHAT_TEST_MAILHUB").expect(NEED_HUB));
+        RealHub::start_exe("HUBCHAT_TEST_MAILHUB", pg, tag, env).await
+    }
+
+    /// A 2.12 hub with delivery through several hubs switched off, which a later hub can't do
+    /// (`HUBCHAT_TEST_MAILHUB_212` names its executable).
+    #[allow(dead_code)]
+    pub async fn start_single(pg: &Pg, tag: &str) -> RealHub {
+        RealHub::start_exe("HUBCHAT_TEST_MAILHUB_212", pg, tag, &[("HUB_MULTIHUB", "0")]).await
+    }
+
+    async fn start_exe(var: &str, pg: &Pg, tag: &str, env: &[(&'static str, &'static str)]) -> RealHub {
+        let exe = PathBuf::from(std::env::var(var).unwrap_or_else(|_| panic!("{var} is not set. {NEED_HUB}")));
         assert!(exe.is_file(), "{NEED_HUB}: {} is not a file", exe.display());
         let db = pg.database(tag);
         let data = tempfile::tempdir().unwrap();

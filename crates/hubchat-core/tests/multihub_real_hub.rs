@@ -1,4 +1,4 @@
-//! One message through two REAL Mail hubs (`HUB_MULTIHUB=1`), read by the
+//! One message through two REAL Mail hubs (`HUB_MULTIHUB=1` for a hub before 2.13), read by the
 //! engine the apps run (`Engine::new`): it announces itself, shows the message
 //! once, alerts once, and tells both hubs. The sender is scripted over the
 //! hubs' own API. Then the engine sends: to a person whose two devices are on
@@ -265,10 +265,10 @@ async fn a_message_through_two_hubs_shows_once_and_survives_one_hub_stopping() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs a Mail hub built with the multihub feature"]
+#[ignore = "needs a Mail hub 2.12 (HUBCHAT_TEST_MAILHUB_212); later hubs have no switch"]
 async fn a_hub_with_the_switch_off_is_used_as_today() {
     let pg = Pg::start("off");
-    let hub = RealHub::start_with(&pg, "off", &[("HUB_MULTIHUB", "0")]).await;
+    let hub = RealHub::start_single(&pg, "off").await;
     let (p, s) = (person(), Sender::new());
     s.register(&hub).await;
     p.engine.add_hub(&hub.addr).unwrap();
