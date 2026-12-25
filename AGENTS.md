@@ -2,12 +2,7 @@
 
 - 2026-12-20: [Voice notes](docs/voice-notes.md) record on press and preview on release. Only explicit Send queues the original audio file, preserving the separate draft and thread identity. [verified: src/components/VoiceNote.tsx, tools/voice-checks.mjs]
 
-- 2026-12-25: What the window or the tray reads after a hub event never grows with the history
-  ([reads-per-event](docs/reads-per-event.md)). No GROUP BY over `messages`; `seen` and later columns lie after the text
-  and cost all of it, so find unread messages through the index `messages_unread`. [verified: store.rs `CHATS`,
-  store_event_cost_tests.rs]
-
-- Rules for changes, each in docs/: threads.md, rich-messages.md, sketches.md, reactions.md, client-kinds.md, take-a-photo.md, android-local-network.md (Android 17 LAN), secure-hubs.md, feeds.md, hub-chips.md (a contact's hub chips), header-steps.md (a header short of room).
+- Rules for changes, each in docs/: threads.md, rich-messages.md, sketches.md, reactions.md, client-kinds.md, take-a-photo.md, android-local-network.md (Android 17 LAN), secure-hubs.md, feeds.md, hub-chips.md (a contact's hub chips), header-steps.md, reads-per-event.md (never read all messages).
 - 2026-11-29: A person's profile, newest per field, on every device
   (`engine_profile.rs`; hub 2.6.1 `profile_at`). Fields keep set times
   (`profile.name_at`/`about_at`, `language.at`), stamped only when an edit
