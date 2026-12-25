@@ -1,7 +1,7 @@
 # Hubchat 1.12.1
 
-- **Hubchat uses far less of your device.** After almost every message, read receipt or change in someone's status, it read all messages stored on the device again. The longer your history, the slower that got. It now reads only what it needs: in our test with 12,000 messages, less than 1 MB each time instead of 98 MB.
-- **Less drawing.** The window draws its lists again only when something in them has changed. The moving dots of "is typing" stand still while you can't see them.
+- **Hubchat reads far less from your device.** After almost every message, read receipt or change in someone's status, it read all messages stored on the device again. The longer your history, the slower that got. Now it reads only what it needs. In our test with 12,000 stored messages and one new message per second, it read about 99% less. The processor had only a little less to do.
+- **The moving dots of "is typing" stand still while you can't see them.**
 
 ## Before you update
 
@@ -10,5 +10,6 @@
 
 ## Known limits
 
-- Chats with many large pictures still take a lot of memory. We're working on that next.
+- On Windows, new messages still keep the processor busier than they should. We're working on that next.
+- Chats with many large pictures still take a lot of memory.
 - The known limits of 1.12.0 still apply.

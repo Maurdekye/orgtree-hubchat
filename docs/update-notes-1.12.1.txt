@@ -1,1 +1,1 @@
-Hubchat uses far less of your device: it no longer reads all stored messages again after every event, and draws only what has changed.
+Hubchat reads far less from your device: it no longer goes through all stored messages again after every event.
