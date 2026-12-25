@@ -1796,10 +1796,13 @@ const LISTENED: Duration = Duration::from_secs(310);
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs a Mail hub built with the multihub feature that says listening_ms; takes 6 minutes"]
 async fn the_first_message_after_a_start_takes_only_the_hub_it_needs() {
-    let started = Instant::now();
+    let before = Instant::now();
     let pg = Pg::start("lsn");
     let a = RealHub::start_with(&pg, "lsna", ON).await;
     let b = RealHub::start_with(&pg, "lsnb", ON).await;
+    // both hubs listen from here on, however long a busy PC took to start them
+    let started = Instant::now();
+    println!("hubs up after {} ms", before.elapsed().as_millis());
     let id = Identity::generate("writer").unwrap();
     let me = device(id.clone(), "writer-pc");
     let desk = device(Identity::generate("friend").unwrap(), "friend-desk");
@@ -1841,10 +1844,10 @@ async fn the_first_message_after_a_start_takes_only_the_hub_it_needs() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs a Mail hub built with the multihub feature that says listening_ms; takes 6 minutes"]
 async fn a_hub_whose_tunnel_was_down_still_gets_the_copy_for_its_closed_device() {
-    let started = Instant::now();
     let pg = Pg::start("tun");
     let a = RealHub::start_with(&pg, "tuna", ON).await;
     let b = RealHub::start_with(&pg, "tunb", ON).await;
+    let started = Instant::now();
     let (to_b, cut) = tunnel(&b).await;
     let me = device(Identity::generate("writer").unwrap(), "writer-pc");
     let them = Identity::generate("friend").unwrap();
