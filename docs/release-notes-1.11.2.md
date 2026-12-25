@@ -11,6 +11,7 @@
 
 ## Known limits
 
+- If you write in a thread at the very moment it's being added to your contact's second hub, a device that uses only that hub may not get the message. We're working on a fix.
 - For about five minutes after you open Hubchat, a message can also go through hubs it doesn't need, including a public one. Nothing goes missing, and nobody sees it twice in an up-to-date app.
 - When one of your devices connects to a hub for the first time, it can take up to five minutes until your other devices take it into account.
 - Right after you sign in, the unread number of a chat can still be too high until you open the chat.
