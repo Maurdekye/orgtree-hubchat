@@ -726,8 +726,20 @@ export function Conversation({ peer, onBack, onInfo, onOpenAddr, onOpenFeed, onL
 /** Under the newest message while the peer is writing to us (hub feature
  *  `typing`): its name and three dots, announced politely. */
 function TypingRow({ name }: { name: string }) {
+  // Moving dots keep the page and the window drawing for as long as the peer writes, seen or not: they stand still
+  // while the row is scrolled out of view or the window is hidden (docs/typing.md).
+  const row = useRef<HTMLDivElement>(null);
+  const [inView, setInView] = useState(true);
+  const [hidden, setHidden] = useState(document.hidden);
+  useEffect(() => {
+    const seen = new IntersectionObserver((es) => setInView(es[es.length - 1]!.isIntersecting));
+    seen.observe(row.current!);
+    const vis = () => setHidden(document.hidden);
+    document.addEventListener("visibilitychange", vis);
+    return () => { seen.disconnect(); document.removeEventListener("visibilitychange", vis); };
+  }, []);
   return (
-    <div className="typing-row" role="status" aria-live="polite" data-typing="1">
+    <div ref={row} className={"typing-row" + (inView && !hidden ? "" : " still")} role="status" aria-live="polite" data-typing="1">
       <span className="typing-dots" aria-hidden="true"><i /><i /><i /></span>
       <span>{name} is typing…</span>
     </div>

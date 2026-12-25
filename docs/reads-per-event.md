@@ -25,3 +25,10 @@ The first two were the whole file, each time. Two traps made it so:
 
 `store_event_cost_tests.rs` counts the pages with a short and a long history, and compares the lists with the counts made
 row by row. Add a read there when an event starts to need it. `measure_event_cost` (ignored) prints the table above.
+
+## What the window does with it
+
+Most events change nothing in most lists. `refreshState`, `refreshChats` and `refreshDirectory` (src/lib/store.ts) keep
+every row that says what it said before as the same object, and tell the window nothing when all are the same, as the
+threads and feeds always did. Otherwise each presence change redraws every component that reads the store.
+Test: `tools/quiet-store.test.mjs`.

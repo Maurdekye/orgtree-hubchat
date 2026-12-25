@@ -78,6 +78,13 @@ leaves nothing behind, and clock skew between machines plays no part.
   is not passed on); the display timer is separate: the row stays 3 s after the
   last heartbeat that arrived (USER 2026-12-04 m42450a542540).
 
+## What the dots cost
+
+Moving dots make the page and the window draw every frame for as long as the peer writes, also where nobody sees them.
+So they stand still (`.typing-row.still`) while the row is scrolled out of view or the window is hidden. On the Steam
+Frame page and core each used about 10% of a processor core for a minute with nothing new on screen (measured
+2026-12-25; that the dots were the cause is likely, not proven). Test: `tools/quiet-store.test.mjs`.
+
 ## Tests
 
 - Core unit tests (`engine_typing.rs`): a draft beats until its last edit is

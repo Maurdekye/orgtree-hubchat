@@ -61,12 +61,29 @@ export const subscribeSnap = subscribe;
 export function useSnap(): Snap { return useSyncExternalStore(subscribe, getSnap); }
 
 // ------------------------------------------------------------------ loads
+// Most hub events change nothing in most of these lists, and whatever reads the store draws itself again when it
+// changes: a re-read that brings the same keeps the objects it had, and says nothing when all of them are the same.
+const same = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b);
+/** `fresh`, with every row that says what it said before kept as the object already shown; the list itself when all do. */
+export function keepSame<T>(shown: T[], fresh: T[], key: (row: T) => string): T[] {
+  const old = new Map(shown.map((r) => [key(r), r]));
+  const rows = fresh.map((r) => { const was = old.get(key(r)); return was !== undefined && same(was, r) ? was : r; });
+  return rows.length === shown.length && rows.every((r, i) => r === shown[i]) ? shown : rows;
+}
+
 export async function refreshState(): Promise<void> {
-  try { set({ state: await api.state(), error: null }); } catch (e) { set({ error: errText(e) }); }
+  try {
+    const state = await api.state();
+    if (snap.error === null && same(state, snap.state)) return;
+    set({ state, error: null });
+  } catch (e) { set({ error: errText(e) }); }
 }
 export async function refreshChats(): Promise<void> {
   if (!snap.state?.me) return;
-  try { set({ chats: await api.chats(), chatsReady: true }); } catch (e) { console.warn("hc_chats", e); }
+  try {
+    const chats = keepSame(snap.chats, await api.chats(), (c) => c.peer);
+    if (!snap.chatsReady || chats !== snap.chats) set({ chats, chatsReady: true });
+  } catch (e) { console.warn("hc_chats", e); }
   void releaseGone();
 }
 /** A thread went: what this window still shows for it as a local row, and the core now keeps under what is left of
@@ -98,7 +115,8 @@ function releaseGone(): Promise<string[]> {
 export async function refreshDirectory(): Promise<void> {
   if (!snap.state?.me) return;
   try {
-    const directory = await api.directory();
+    const directory = keepSame(snap.directory, await api.directory(), (c) => c.address);
+    if (directory === snap.directory) return;
     set({ directory, byAddr: new Map(directory.map((c) => [c.address, c])) });
   } catch (e) { console.warn("hc_directory", e); }
 }
