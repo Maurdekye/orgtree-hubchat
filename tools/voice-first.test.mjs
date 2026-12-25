@@ -1,0 +1,100 @@
+// The first recording on Android: the system asks for the microphone, so the finger lets go before it is open
+// (docs/voice-notes.md). The real recorder code and Conversation in jsdom, with a microphone that opens when told to.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { act, createRoot, done, document, h, src, window } from "./dom-harness.mjs";
+
+const { api } = src("api.ts");
+const { mockApi } = src("lib/mock.ts");
+const store = src("lib/store.ts");
+const { PlatformCtx } = src("components/ui.tsx");
+const { Conversation } = src("components/Conversation.tsx");
+
+const HUB = "https://office.invalid", BOB = "bob.b2c3d4";
+Object.assign(api, mockApi, {
+  state: async () => ({ me: { id: "me", address: "me.123456", name: "Me", about: "" }, hubs: [{ url: HUB, name: "Office", state: "connected", error: null, features: ["v2"], enabled: true }], platform: "android", recovery_saved: true }),
+  chats: async () => [], threads: async () => [], feeds: async () => [], transfers: async () => ({ rows: [], next: null }), chat: async () => [], onEvent: async () => () => {},
+  directory: async () => [{ address: BOB, kind: "person", org_name: "", username: "Bob", blurb: "", online: true, last_seen: null, hubs: [HUB] }],
+  setupStatus: async () => null, draft: async () => "", setDraft: async () => {}, uiState: async () => {}, picture: async () => null, localOrgtreeOrgs: async () => [], orgtreeLinks: async () => false,
+});
+let ask, stopped, recorders;
+const track = () => ({ stop() { stopped++; }, addEventListener() {} });
+Object.defineProperty(globalThis.navigator, "mediaDevices", { configurable: true, value: { getUserMedia: () => new Promise((yes, no) => {
+  ask = { allow: () => yes({ getTracks: () => [track()], getAudioTracks: () => [track()] }), refuse: () => no(Object.assign(new Error("no"), { name: "NotAllowedError" })) };
+}) } });
+globalThis.MediaRecorder = window.MediaRecorder = class {
+  static isTypeSupported() { return true; }
+  constructor() { recorders++; this.state = "inactive"; }
+  start() { this.state = "recording"; }
+  stop() { this.state = "inactive"; }
+};
+window.HTMLMediaElement.prototype.canPlayType = () => "probably";
+window.HTMLMediaElement.prototype.pause = window.HTMLMediaElement.prototype.load = function () {};
+
+const root = createRoot(document.getElementById("root"));
+const wait = (ms = 30) => act(async () => { await new Promise((r) => setTimeout(r, ms)); });
+await act(async () => { await store.startStore(); await store.refreshAll(); });
+test.after(async () => { await act(async () => { root.unmount(); }); done(); });
+const by = (label) => document.querySelector(`.voice [aria-label="${label}"]`);
+const point = async (target, type) => { await act(async () => { target.dispatchEvent(new window.PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 1, isPrimary: true, button: 0 })); }); };
+// the system's question takes the focus from the app's window
+const asks = () => act(async () => { window.dispatchEvent(new window.Event("blur")); });
+const press = async (ms, asked = true) => {
+  const v = document.querySelector(".voice"); v.setPointerCapture = () => {};
+  await point(by("Record voice note"), "pointerdown"); if (asked) await asks(); await wait(ms); await point(v, "pointerup"); await wait();
+};
+test.beforeEach(async () => {
+  ask = null; stopped = recorders = 0;
+  await act(async () => { root.render(null); });
+  await act(async () => { root.render(h(PlatformCtx.Provider, { value: "android" }, h(Conversation, { peer: BOB, onInfo() {}, onOpenAddr() {} }))); });
+  await wait(80);
+});
+
+test("a hold that ends while the system asks is no error, and records nothing by itself", async () => {
+  await press(350);
+  assert.ok(!document.querySelector(".voice-error"), "no error");
+  assert.match(document.querySelector(".voice").textContent, /Opening microphone/);
+  await act(async () => { ask.allow(); }); await wait();
+  assert.ok(by("Record voice note"), "ready again");
+  assert.ok(!document.querySelector(".voice-error"), "no error");
+  assert.deepEqual([recorders, stopped], [0, 1], "nothing recorded, and the microphone is let go");
+  await press(20);
+  await act(async () => { ask.allow(); }); await wait();
+  assert.ok(by("Stop recording") && !by("Stop recording").disabled, "a tap then records");
+  await act(async () => { by("Cancel recording").click(); });
+});
+
+test("a microphone that only opens slowly, with access already given, says that nothing was recorded", async () => {
+  await press(350, false);
+  await act(async () => { ask.allow(); }); await wait();
+  assert.match(document.querySelector(".voice-error").textContent, /Microphone wasn't ready/);
+  assert.deepEqual([recorders, stopped], [0, 1]);
+  await act(async () => { by("Cancel recording").click(); });
+  await asks(); // focus lost before or after counts for nothing
+  await press(350, false);
+  await act(async () => { ask.allow(); }); await wait();
+  assert.match(document.querySelector(".voice-error").textContent, /Microphone wasn't ready/);
+});
+
+test("access refused after the hold still says so", async () => {
+  await press(350);
+  await act(async () => { ask.refuse(); }); await wait();
+  assert.match(document.querySelector(".voice-error").textContent, /Microphone blocked/);
+});
+
+test("the wait can be cancelled", async () => {
+  await press(350);
+  await act(async () => { by("Cancel recording").click(); });
+  assert.ok(by("Record voice note"));
+  await act(async () => { ask.allow(); }); await wait();
+  assert.ok(by("Record voice note"));
+  assert.deepEqual([recorders, stopped], [0, 1]);
+});
+
+test("a tap records as soon as access is allowed", async () => {
+  await press(20);
+  await act(async () => { ask.allow(); }); await wait();
+  assert.equal(recorders, 1);
+  assert.equal(by("Stop recording").disabled, false);
+  await act(async () => { by("Cancel recording").click(); });
+});

@@ -1,3 +1,5 @@
+import { isWeb } from "../api";
+
 // Recording belongs to one mounted composer. Never fall back to a network
 // recorder or request even a temporary microphone until the user starts it.
 const formats = [
@@ -38,6 +40,18 @@ export function pauseOthers(except?: HTMLMediaElement) {
   });
 }
 
+/** Whether the user is asked for access while the microphone opens. A browser says so beforehand. The apps' web views
+ *  don't say it reliably; there the system's question takes the focus from the window, which a slow microphone doesn't. */
+function watchAsked() {
+  let asked = false;
+  const lost = () => { asked = true; };
+  if (isWeb) void navigator.permissions?.query({ name: "microphone" as PermissionName }).then(p => { asked = p.state === "prompt"; }, () => {});
+  else window.addEventListener("blur", lost);
+  return () => { window.removeEventListener("blur", lost); return asked; };
+}
+
+/** `finish("")`: it was stopped before the microphone was open because the user was asked for access (on Android the
+ *  finger lets go for that): nothing was recorded, and that is no fault. */
 export function recordVoice(limit: number, started: () => void, finish: (result: Clip | string) => void) {
   let live = true, stopping = false, bytes = 0, start = 0, end = 0;
   let stream: MediaStream | undefined, recorder: MediaRecorder | undefined;
@@ -57,7 +71,7 @@ export function recordVoice(limit: number, started: () => void, finish: (result:
     if (!live || stopping) return;
     stopping = true;
     end = performance.now();
-    if (!recorder) { done("Microphone wasn't ready. Try again."); return; }
+    if (!recorder) return; // still opening: `open` ends it, or says why it can't be opened
     try { if (recorder.state === "recording") recorder.stop(); }
     catch { done("Couldn't finish recording. Try again."); }
     release();
@@ -68,7 +82,11 @@ export function recordVoice(limit: number, started: () => void, finish: (result:
     const format = formats.find(([mime]) => MediaRecorder.isTypeSupported(mime) && player.canPlayType(mime));
     if (!format) return done(unavailable);
     const [mimeType, ext] = format;
-    stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 }, video: false });
+    const wasAsked = watchAsked();
+    let asked = false;
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 }, video: false }); }
+    finally { asked = wasAsked(); }
+    if (live && stopping) return done(asked ? "" : "Microphone wasn't ready. Try again.");
     if (!live || document.hidden) { release(); done("Recording interrupted."); return; }
     recorder = new MediaRecorder(stream, { mimeType, audioBitsPerSecond: 64000 });
     recorder.onerror = () => done("Recording failed. Check the microphone and try again.");

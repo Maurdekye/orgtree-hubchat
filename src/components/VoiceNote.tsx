@@ -80,6 +80,7 @@ export function VoiceNote({ peer, of, disabled, limit, typed, answering, queued,
     show(take);
     take.capture = recordVoice(limit, () => { take.started = true; take.tell?.(); }, result => {
       take.capture = undefined;
+      if (result === "") { if (active.current === take) reset(); return; }
       if (typeof result === "string") {
         take.failed = result;
         if (unsent.get(chat) === take) unsent.delete(chat);
