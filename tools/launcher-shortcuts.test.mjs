@@ -31,7 +31,7 @@ test('Windows contacts are in a Recent category separate from fixed tasks', () =
 test('Windows links use cached profile ICOs and picture changes invalidate the projection', () => {
   const src = read('src-tauri/src/jumplist.rs');
   assert.ok(src.includes('GetIconLocation'), 'real COM icon-location check');
-  assert.ok(src.includes('invalidate_shortcuts'), 'picture changes can refresh a names-only projection');
+  assert.match(src, /struct Shown {[^}]*pictures: Vec<PictureStamp>/, 'the list is published again when a picture changes');
   const file = 'src-tauri/src/jumplist_icons.rs';
   assert.ok(existsSync(new URL(file, root)), 'profile ICO cache exists');
   assert.ok(read(file).includes('jump-list-icons'), 'cache is in app data');
