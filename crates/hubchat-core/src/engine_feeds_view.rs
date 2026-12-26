@@ -367,6 +367,21 @@ impl Engine {
         }
     }
 
+    /// The held positions of `url`'s feeds were forgotten (`forget_feed_changes`: the blocks changed). The feed on
+    /// screen can't be followed without one, so its view is told to read it again.
+    pub(crate) fn view_forgotten(&self, url: &str) {
+        let Some(key) = self.feed_viewed() else { return };
+        let Some((hub_id, slug)) = crate::store::feed_of(&key) else { return };
+        if !matches!(self.store().hub_feeds(url), Ok((Some(id), true, _)) if id == hub_id) {
+            return;
+        }
+        let followed = matches!(self.store().feed_window(hub_id, slug, &self.me().address()), Ok(Some(w)) if !(w.gone || w.pending_create || w.subscribed));
+        // a load under way keeps a position of its own
+        if followed && !self.feed_loads.lock().unwrap().get(&key).is_some_and(|l| l.loading) {
+            self.view_hole(hub_id, slug);
+        }
+    }
+
     /// `gone`, or a view fetch's 410: as `resolve`'s 410.
     fn view_gone(&self, hub_id: &str, slug: &str) {
         let key = crate::store::feed_key(hub_id, slug);

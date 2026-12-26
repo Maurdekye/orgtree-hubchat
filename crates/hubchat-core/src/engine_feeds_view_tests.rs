@@ -530,6 +530,28 @@ async fn k66_a_scope_hint_is_a_hole_told_once_and_never_bridged() {
     e.shutdown();
 }
 
+/// A hub's first word on blocks, that there are none, keeps the position of the feed on screen (a feed opened right after
+/// a hub's first connection wasn't followed until it was opened again). A block that changes forgets it, and the view is told.
+#[tokio::test]
+async fn an_empty_first_list_of_blocks_keeps_the_feed_followed_and_a_changed_one_tells_the_view() {
+    let hub = scripted_hub(World { view: true, ..Default::default() }).await;
+    let (e, cap) = room_engine(&hub, "off");
+    let held = || e.store.feed_window(HUB_ID, "build", &e.me().address()).unwrap().unwrap().read_changes;
+    e.feed_viewing(Some(&key("build"))).unwrap();
+    e.hub_said_blocks(&hub.url, Some(&[]), Some(&[])).unwrap();
+    assert_eq!(held().as_deref(), Some("M17"));
+    assert_eq!(stale_events(&cap), 0);
+    e.hub_said_blocks(&hub.url, Some(&["blocked.000001".to_string()]), Some(&[])).unwrap();
+    assert_eq!(held(), None);
+    assert_eq!(stale_events(&cap), 1, "the window reads the feed again");
+    // the last block goes: a change too; no feed of this hub on screen: nobody to tell
+    e.store.set_read_changes(HUB_ID, "build", Some("M17")).unwrap();
+    e.feed_viewing(None).unwrap();
+    e.hub_said_blocks(&hub.url, Some(&[]), Some(&[])).unwrap();
+    assert_eq!(held(), None);
+    assert_eq!(stale_events(&cap), 1);
+}
+
 /// V5.3: more than 4 pages is a hole: the 4 pages are kept, the position
 /// is forgotten (never continued across the hole), the view is told, and the
 /// feed isn't named.

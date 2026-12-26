@@ -58,7 +58,8 @@ impl Engine {
         for (key, list) in [(blocks_mine_key(url), mine), (blocks_by_key(url), by)] {
             let Some(list) = list else { continue };
             let text = serde_json::to_string(list).unwrap_or_default();
-            if self.store.meta(&key)?.as_deref() != Some(text.as_str()) {
+            // nothing kept yet is no block: a hub's first empty list changes nothing
+            if self.store.meta(&key)?.unwrap_or_else(|| "[]".into()) != text {
                 self.store.set_meta(&key, &text)?;
                 moved = true;
             }
@@ -66,6 +67,7 @@ impl Engine {
         if moved {
             // what this account sees in that hub's feeds changed (K45)
             self.store.forget_feed_changes(url)?;
+            self.view_forgotten(url);
             self.host.event(Event::Directory);
         }
         Ok(())
@@ -90,6 +92,7 @@ impl Engine {
                 Ok(list) => {
                     self.store.set_meta(&blocks_mine_key(url), &serde_json::to_string(&list).unwrap_or_default())?;
                     self.store.forget_feed_changes(url)?;
+                    self.view_forgotten(url);
                     true
                 }
                 Err(e) => match e.status() {
