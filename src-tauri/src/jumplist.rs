@@ -232,6 +232,11 @@ struct Due { asked: Option<Instant>, done: Option<(Instant, String)> }
 
 impl Due {
     fn ask(&mut self, now: Instant) { self.asked.get_or_insert(now); }
+    /// An update ended. `read`: false when another identity had come before it could read this one's list. What asked for
+    /// the new identity's list may have been taken for this update, and after a sign-out little else asks: once more.
+    fn ended(&mut self, now: Instant, owner: String, read: bool) {
+        if read { self.done = Some((now, owner)); } else { self.ask(now); }
+    }
     /// How long until the update asked for may run; None: nothing is asked for. With another identity (`owner`) than the
     /// list shows it never waits.
     fn wait(&self, now: Instant, owner: &str) -> Option<Duration> {
@@ -276,8 +281,8 @@ fn keep_current(app: &AppHandle, due: &Mutex<Due>, woken: &Condvar) {
             Some(_) => {
                 d.asked = None;
                 drop(d);
-                update(app, &owner);
-                due.lock().unwrap().done = Some((Instant::now(), owner));
+                let read = update(app, &owner);
+                due.lock().unwrap().ended(Instant::now(), owner, read);
             }
         }
     }
@@ -287,13 +292,14 @@ fn keep_current(app: &AppHandle, due: &Mutex<Due>, woken: &Condvar) {
 /// the publishing doesn't, because the window's thread asks for the identity too and would wait for Windows' shell. An
 /// identity that changes meanwhile asks for the next update, which doesn't wait (`Due::wait`), and an entry left from
 /// the old one carries its owner, so it opens nothing.
-fn update(app: &AppHandle, owner: &str) {
-    let Ok(c) = crate::core::get() else { return; };
+/// False when `owner` is no longer the identity.
+fn update(app: &AppHandle, owner: &str) -> bool {
+    let Ok(c) = crate::core::get() else { return true; };
     if app.try_state::<Pictures>().is_none() { app.manage(Pictures::default()); }
     let state = app.state::<Pictures>();
     let tasks = app.try_state::<TaskIcons>().map(|t| t.0.lock().unwrap().clone()).unwrap_or_default();
     let read = c.with_shortcut_data(true, None, |current, rows| {
-        if current != owner { return Err("Identity changed".into()); }
+        if current != owner { return Ok(None); }
         let directory = c.store.directory().map_err(|e|e.to_string())?;
         let pictures = rows.iter().map(|row| {
             let rendered = app.try_state::<Avatars>().and_then(|state| {
@@ -320,9 +326,13 @@ fn update(app: &AppHandle, owner: &str) {
                 (q.id, q.peer, attention_title(&name, &q.body))
             }).collect()
         };
-        Ok(Shown { owner: owner.to_owned(), rows, pictures, asking, tasks })
+        Ok(Some(Shown { owner: owner.to_owned(), rows, pictures, asking, tasks }))
     });
-    let Ok(shown) = read else { return; };
+    let shown = match read {
+        Ok(Some(shown)) => shown,
+        Ok(None) => return false,
+        Err(_) => return true,
+    };
     // Retrieval uses the engine's existing admitted picture path. Hub events retry unavailable bytes.
     let missing = shown.pictures.iter().filter(|p| !p.available && p.meta.as_ref().is_some_and(|meta|
         meta.sha256.is_some() && crate::jumplist_icons::cached(&c.dir, meta).is_none()))
@@ -338,6 +348,7 @@ fn update(app: &AppHandle, owner: &str) {
         }
     }
     fetch_missing(app, c, missing);
+    true
 }
 
 fn fetch_missing(app: &AppHandle, c: &'static crate::core::Core, jobs: Vec<(String, String)>) {
@@ -387,6 +398,12 @@ mod tests {
         d = Due { asked: None, done: Some((at(300), "me".into())) };
         d.ask(at(60_000));
         assert_eq!(d.wait(at(60_000), "me"), Some(GATHER), "after a quiet time, soon");
+        d.asked = None;
+        d.ended(at(60_300), "me".into(), false);
+        assert_eq!(d.wait(at(60_300), "someone"), Some(Duration::ZERO), "the identity changed before the read: asked for again, for the new one");
+        d.asked = None;
+        d.ended(at(60_400), "someone".into(), true);
+        assert_eq!(d.wait(at(60_400), "someone"), None);
     }
     /// K20, K53: a feed row launches the feed link with the owner, never a chat link; a chat row its chat link.
     #[test]
