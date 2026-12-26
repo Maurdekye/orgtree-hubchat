@@ -2,7 +2,7 @@
 
 - **Fixed: the very first voice recording on Android said "Microphone wasn't ready".** This happened when you let go of the record button before or while Android asked for access to the microphone. Now the button is simply ready again after you allow access: press it once more to record. If you refuse access, Hubchat now always says that the microphone is blocked. Until now, nothing happened when you held the button.
 - **On Linux and macOS, chats with many large pictures take much less memory.** The chat now shows a smaller version of large pictures. When you open, copy, save or sketch on a picture, you still get the original. In our test on Linux with 30 screenshots in 4K, Hubchat's window needed about 600 to 700 MB instead of 1.6 GB.
-- **Fixed: an open feed could miss new posts until you opened it again.** This happened with a feed you hadn't subscribed to, right after Hubchat connected to a hub for the first time, or when you blocked or unblocked someone while the feed was open.
+- **Fixed: new posts could be missing from a feed you had just opened.** This happened with feeds you haven't subscribed to, right after Hubchat first connected to a hub, or when you blocked or unblocked someone. The posts only came when you opened the feed again.
 
 ## Good to know
 
