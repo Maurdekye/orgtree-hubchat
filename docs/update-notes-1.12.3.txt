@@ -1,0 +1,1 @@
+The first voice recording on Android works. On Linux and macOS, chats with many large pictures take much less memory.
