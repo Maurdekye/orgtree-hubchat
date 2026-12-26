@@ -24,7 +24,7 @@ import "../styles/images.css";
 export function AttImage({ a, m, fallback }: { a: Attachment; m: Message; fallback: ReactNode }) {
   const prog = useTransfer(a.local_id);
   const v = attView(a, m, prog && (a.state === "uploading" || a.state === "downloading") ? prog : undefined);
-  const { url, failed } = usePreview(m, a);
+  const { url, failed } = usePreview(m, a, true);
   // The placeholder keeps its box until the picture itself has loaded. Taking it away as soon as the address was
   // known left the bubble 0 px high until the decode (150 px, then 0, then the picture): a chat at its end lost its
   // place on the way (docs/follow-bottom.md).

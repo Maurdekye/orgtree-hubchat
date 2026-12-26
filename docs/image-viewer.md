@@ -67,3 +67,16 @@ scaled the whole page, and nothing put it back on close.
 
 Orgtree's own inline image viewer (`canvas/gallery.tsx`) has no touch handling
 either; its desktop is driven by a mouse and the bug was not checked there.
+
+## The bubble shows a small version
+
+The web view keeps every picture it draws decoded in full: 32 MB for a 4K screenshot, however small it is on screen.
+So a bubble shows a smaller drawing of a large picture (`src/lib/smallPicture.ts`), at least twice the bubble's size,
+and more on a screen of a higher density. The viewer, Copy image and sketches use the original, of which only the
+latest 8 are kept in the page; an older one is read from the app again.
+
+- Never drawn small: GIFs and other animations (they would stop), and pictures under one megapixel.
+- One picture at a time, the newest message's first.
+- Measured with WebKitGTK 2.50 in a container (2026-12-26): a page with 30 pictures of 3840 x 2160, scrolled down and
+  up, took 393 MB instead of 1319 MB, at its peak 465 instead of 1818. Turned photos, see-through parts and very wide
+  pictures came out as the originals. The finished app has not been measured with it yet.

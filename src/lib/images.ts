@@ -8,6 +8,7 @@ import { errText } from "./native";
 import { attPreview } from "./attops";
 import { toast } from "./toast";
 import { scanSketch } from "./sketch";
+import { smallPicture } from "./smallPicture";
 
 /** Larger images keep the file card. In step with src-tauri/src/media.rs. */
 export const PREVIEW_MAX = 20 * 1024 * 1024;
@@ -18,45 +19,55 @@ export const isImage = (name: string) => name.includes(".") && ext(name) in MIME
 /** Shown as a picture in the bubble. */
 export const previewable = (a: Attachment) => isImage(a.name) && a.bytes <= PREVIEW_MAX && a.state !== "expired";
 
-// each preview keeps its Blob beside its URL: "Sketch on it" draws on the same bytes, with no second fetch
-const urls = new Map<string, Promise<{ url: string; blob: Blob }>>();
-const KEEP = 80;
+type Shown = { url: string; blob: Blob };
+/** The last `keep` pictures made; the one unused longest goes first, and its URL with it. */
+function kept(keep: number) {
+  const urls = new Map<string, Promise<Shown>>();
+  return (k: string, make: () => Promise<Blob>): Promise<Shown> => {
+    let p = urls.get(k);
+    if (p) { urls.delete(k); urls.set(k, p); return p; } // most recently used last
+    p = make().then((blob) => ({ url: URL.createObjectURL(blob), blob }));
+    p.catch(() => { if (urls.get(k) === p) urls.delete(k); }); // tried again next time
+    urls.set(k, p);
+    for (const [old, q] of urls) {
+      if (urls.size <= keep) break;
+      urls.delete(old);
+      q.then((x) => URL.revokeObjectURL(x.url), () => {});
+    }
+    return p;
+  };
+}
+// the originals, for the viewer, "Sketch on it" and copying: only the latest few, they can be 20 MB each
+const originals = kept(8);
+// what the bubbles show: a small version of a large picture (lib/smallPicture.ts), else the original
+const bubbles = kept(80);
 
 /** The picture type a file name says it is. */
 export const imageType = (name: string): string | undefined => MIME[ext(name)];
 
-function preview(m: Message, a: Attachment): Promise<{ url: string; blob: Blob }> {
-  const k = m.id + "/" + a.local_id;
-  let p = urls.get(k);
-  if (p) { urls.delete(k); urls.set(k, p); return p; } // most recently used last
-  p = attPreview(m, a).then((buf) => {
-    // a sketch made in Hubchat carries its shapes: noted here, from the bytes already in hand (lib/sketch.ts)
-    scanSketch(k, a.name, new Uint8Array(buf));
-    const blob = new Blob([buf], { type: MIME[ext(a.name)] });
-    return { url: URL.createObjectURL(blob), blob };
-  });
-  p.catch(() => { if (urls.get(k) === p) urls.delete(k); }); // tried again next time
-  urls.set(k, p);
-  for (const [old, q] of urls) {
-    if (urls.size <= KEEP) break;
-    urls.delete(old);
-    q.then((x) => URL.revokeObjectURL(x.url), () => {});
-  }
-  return p;
-}
-const previewUrl = (m: Message, a: Attachment): Promise<string> => preview(m, a).then((x) => x.url);
+const keyOf = (m: Message, a: Attachment) => m.id + "/" + a.local_id;
+const preview = (m: Message, a: Attachment): Promise<Shown> => originals(keyOf(m, a), async () => {
+  const buf = await attPreview(m, a);
+  // a sketch made in Hubchat carries its shapes: noted here, from the bytes already in hand (lib/sketch.ts)
+  scanSketch(keyOf(m, a), a.name, new Uint8Array(buf));
+  return new Blob([buf], { type: MIME[ext(a.name)] });
+});
+const bubble = (m: Message, a: Attachment): Promise<Shown> => bubbles(keyOf(m, a), async () => {
+  const { blob } = await preview(m, a);
+  return await smallPicture(blob, new Uint8Array(await blob.arrayBuffer()), window.devicePixelRatio) ?? blob;
+});
 /** The preview's bytes as a Blob, from the same cache as its URL. */
 export const previewBlob = (m: Message, a: Attachment): Promise<Blob> => preview(m, a).then((x) => x.blob);
 
-/** The preview's URL once loaded; `failed` when there is none (the caller
+/** The preview's URL once loaded (`small`: as a bubble shows it); `failed` when there is none (the caller
  *  shows the file card). Tried again when the attachment changes (a
  *  download finishing, a hub coming back). */
-export function usePreview(m: Message, a: Attachment): { url: string | null; failed: boolean } {
+export function usePreview(m: Message, a: Attachment, small = false): { url: string | null; failed: boolean } {
   const [r, setR] = useState<{ key: string; url: string | null; failed: boolean }>({ key: "", url: null, failed: false });
   const key = m.id + "/" + a.local_id + "/" + a.state + "/" + (a.local_path || "");
   useEffect(() => {
     let live = true;
-    previewUrl(m, a).then((url) => { if (live) setR({ key, url, failed: false }); }, () => { if (live) setR({ key, url: null, failed: true }); });
+    (small ? bubble(m, a) : preview(m, a)).then(({ url }) => { if (live) setR({ key, url, failed: false }); }, () => { if (live) setR({ key, url: null, failed: true }); });
     return () => { live = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
@@ -92,8 +103,7 @@ export function useFilePreview(source: string, name: string): string | null | "f
  *  every clipboard takes (a JPEG, WebP or GIF is drawn into PNG first; a GIF's first frame). The write starts inside
  *  the menu click, with the picture still on its way, so the click is the user gesture the clipboard asks for. */
 export async function copyImage(m: Message, a: Attachment): Promise<void> {
-  const png = previewUrl(m, a).then(async (url) => {
-    const blob = await (await fetch(url)).blob();
+  const png = previewBlob(m, a).then(async (blob) => {
     if (blob.type === "image/png") return blob;
     const bmp = await createImageBitmap(blob);
     const c = document.createElement("canvas");
