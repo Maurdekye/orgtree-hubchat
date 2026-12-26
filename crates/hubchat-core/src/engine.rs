@@ -2677,6 +2677,7 @@ impl Engine {
             self.hub_said_blocks(url, r.blocks.as_deref(), r.blocked_by.as_deref())?;
             // who is in lockdown there, and our own (Mail hub 2.6.0): only an answer with presence says it
             if r.online.is_some() && self.store.hear_locked(url, r.locked.as_ref(), r.lockdown.as_ref())? {
+                self.view_forgotten(url);
                 self.host.event(Event::Directory);
             }
             // which threads the other side is active in now (Mail hub 2.8.0,

@@ -87,6 +87,8 @@ struct World {
     page_size: usize,
     /// Answer a parked sync now (once).
     kick: bool,
+    /// What a parked sync answers now (once), over the usual fields.
+    say: Option<Value>,
     /// Every request: (ms since the start, path, body).
     seen: Vec<(u64, String, Value)>,
     /// Every view fetch: (start ms, end ms).
@@ -222,6 +224,11 @@ async fn scripted_hub(world: World) -> Hub {
                                             g.hints_at.push(ms());
                                             break sync_answer(Some(json!([{ "feed_id": "build", "type": kind }])));
                                         }
+                                    }
+                                    if let Some(Value::Object(more)) = g.say.take() {
+                                        let mut a = sync_answer(None);
+                                        a.1.as_object_mut().unwrap().extend(more);
+                                        break a;
                                     }
                                     if std::mem::take(&mut g.kick) {
                                         break sync_answer(None);
@@ -544,12 +551,36 @@ async fn an_empty_first_list_of_blocks_keeps_the_feed_followed_and_a_changed_one
     e.hub_said_blocks(&hub.url, Some(&["blocked.000001".to_string()]), Some(&[])).unwrap();
     assert_eq!(held(), None);
     assert_eq!(stale_events(&cap), 1, "the window reads the feed again");
-    // the last block goes: a change too; no feed of this hub on screen: nobody to tell
+    // unblocked a moment later, with a position again: told again, however soon
     e.store.set_read_changes(HUB_ID, "build", Some("M17")).unwrap();
-    e.feed_viewing(None).unwrap();
     e.hub_said_blocks(&hub.url, Some(&[]), Some(&[])).unwrap();
     assert_eq!(held(), None);
-    assert_eq!(stale_events(&cap), 1);
+    assert_eq!(stale_events(&cap), 2);
+    // no feed of this hub on screen: nobody to tell
+    e.store.set_read_changes(HUB_ID, "build", Some("M17")).unwrap();
+    e.feed_viewing(None).unwrap();
+    e.hub_said_blocks(&hub.url, Some(&["blocked.000001".to_string()]), Some(&[])).unwrap();
+    assert_eq!(held(), None);
+    assert_eq!(stale_events(&cap), 2);
+}
+
+/// Our own lockdown on the hub forgets the position too, and the view is told; somebody else's tells it nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn our_own_lockdown_tells_the_view_of_the_feed_on_screen() {
+    let hub = scripted_hub(World { view: true, ..Default::default() }).await;
+    let (e, cap) = room_engine(&hub, "off");
+    let held = || e.store.feed_window(HUB_ID, "build", &e.me().address()).unwrap().unwrap().read_changes;
+    e.feed_viewing(Some(&key("build"))).unwrap();
+    start(&e, &hub);
+    hub.until("followed", |h| h.named().iter().any(|(_, c)| c == "M17")).await;
+    hub.w.lock().unwrap().say = Some(json!({ "online": [], "locked": { "dev.11abcd": "closed" } }));
+    hub.until("somebody else's lockdown is heard", |h| h.w.lock().unwrap().say.is_none()).await;
+    hub.until("named again", |h| h.named().len() >= 2).await;
+    assert_eq!((held().as_deref(), stale_events(&cap)), (Some("M17"), 0));
+    hub.w.lock().unwrap().say = Some(json!({ "online": [], "locked": { "dev.11abcd": "closed" }, "lockdown": { "on": true } }));
+    hub.until("the view is told", |_| stale_events(&cap) == 1).await;
+    assert_eq!(held(), None);
+    e.shutdown();
 }
 
 /// V5.3: more than 4 pages is a hole: the 4 pages are kept, the position
