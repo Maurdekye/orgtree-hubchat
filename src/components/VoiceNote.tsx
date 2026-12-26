@@ -73,6 +73,13 @@ export function VoiceNote({ peer, of, disabled, limit, typed, answering, queued,
     };
     take.tell();
   }
+  /** The press was taken away: what it recorded goes. Before the microphone is open that is Android's question, which
+   *  hides the page and takes the touch: the answer is waited for, as a refusal has to say where access is given. */
+  function interrupted() {
+    if (!active.current || active.current.started) return reset();
+    press.current = null; setHolding(false);
+    active.current.capture?.stop();
+  }
   function begin() {
     if (disabled || typed || active.current || document.hidden) return;
     pauseOthers();
@@ -148,7 +155,7 @@ export function VoiceNote({ peer, of, disabled, limit, typed, answering, queued,
     const hidden = () => {
       if (!document.hidden) return;
       audio.current?.pause();
-      if (press.current) reset();
+      if (press.current) interrupted();
       else active.current?.capture?.stop();
     };
     const key = (e: KeyboardEvent) => {
@@ -177,7 +184,7 @@ export function VoiceNote({ peer, of, disabled, limit, typed, answering, queued,
   useLayoutEffect(() => {
     if (!press.current) root.current?.querySelector<HTMLButtonElement>("[data-focus]")?.focus({ preventScroll: true });
   }, [phase, holding]);
-  const cancel = (e: React.PointerEvent) => { if (e.pointerId === press.current?.id) reset(); };
+  const cancel = (e: React.PointerEvent) => { if (e.pointerId === press.current?.id) interrupted(); };
   // (hidden, its shortcut does nothing either)
   return <div ref={root} className={"voice" + (phase === "idle" ? "" : " active")} hidden={typed && phase === "idle"}
     onPointerCancel={cancel} onLostPointerCapture={cancel}

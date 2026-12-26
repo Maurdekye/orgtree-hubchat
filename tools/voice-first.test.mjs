@@ -102,6 +102,42 @@ test("access refused after the hold still says so", async () => {
   assert.match(document.querySelector(".voice-error").textContent, /Microphone blocked/);
 });
 
+// Android's question hides the page and then takes the touch away
+const taken = async (how) => {
+  const v = document.querySelector(".voice"); v.setPointerCapture = () => {};
+  android = true; allowed = false;
+  await point(by("Record voice note"), "pointerdown"); await wait(50);
+  const hide = (yes) => act(async () => { Object.defineProperty(document, "hidden", { configurable: true, value: yes }); document.dispatchEvent(new window.Event("visibilitychange")); });
+  if (how === "hidden") await hide(true);
+  await point(v, "pointercancel"); await wait();
+  assert.match(v.textContent, /Opening microphone/);
+  if (how === "hidden") await hide(false);
+};
+for (const how of ["hidden", "touch taken"]) test("a press taken away by Android's question (" + how + ") waits for the answer", async () => {
+  await taken(how);
+  await act(async () => { ask.refuse(); }); await wait();
+  assert.match(document.querySelector(".voice-error").textContent, /Microphone blocked/);
+  await act(async () => { by("Cancel recording").click(); });
+  await taken(how);
+  await act(async () => { ask.allow(); }); await wait();
+  assert.ok(by("Record voice note") && !document.querySelector(".voice-error"), "ready again");
+  assert.deepEqual([recorders, stopped], [0, 1]);
+  await press(20, false);
+  await act(async () => { ask.allow(); }); await wait();
+  assert.ok(!by("Stop recording").disabled, "and the next press records");
+  await act(async () => { by("Cancel recording").click(); });
+});
+
+test("a recording is still thrown away when its press is taken away", async () => {
+  const v = document.querySelector(".voice"); v.setPointerCapture = () => {};
+  await point(by("Record voice note"), "pointerdown");
+  await act(async () => { ask.allow(); }); await wait();
+  assert.equal(recorders, 1);
+  await point(v, "pointercancel"); await wait();
+  assert.ok(by("Record voice note"));
+  assert.equal(stopped, 1);
+});
+
 test("the wait can be cancelled", async () => {
   await press(350);
   await act(async () => { by("Cancel recording").click(); });

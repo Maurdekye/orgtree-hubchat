@@ -79,13 +79,13 @@ class ConnectionService : Service() {
 
     /** Rust entry: one check (design D6); blocks, so never on the main thread. */
     @JvmStatic external fun checkNow(timeoutSecs: Int): Boolean
-    /** `of`: the conversation the answered notification was of (a thread's `Thread.of`; empty for a plain chat). */
     /** Whether the user has given access to the microphone ("" when it can't be told). Without it Android asks as soon as
      *  the page opens the microphone. */
     @JvmStatic fun microphoneAllowed(): String =
       appContext?.let {
         if (ContextCompat.checkSelfPermission(it, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) "1" else "0"
       } ?: ""
+    /** `of`: the conversation the answered notification was of (a thread's `Thread.of`; empty for a plain chat). */
     @JvmStatic external fun queueNotificationReply(owner: String, id: String, peer: String, body: String, of: String): String
     @JvmStatic external fun checkNotificationReply(owner: String, id: String, peer: String, timeoutSecs: Int): String
     @JvmStatic external fun pushWork(action: String, capability: String): String

@@ -50,7 +50,9 @@ A voice note never uses keyboard dictation or sends text.
   (`watchAsked`: the Android app asks the system before it opens the
   microphone, `hc_microphone_allowed`, as its page often has no focus to lose
   to the question). A tap records once it is open; but in the Android app the
-  question hides the page, which ends the wait: the button is ready again.
+  question hides the page, which ends the wait: the button is ready again. A
+  press taken away by the question still waits for the answer (`interrupted`):
+  refused access says where to allow it.
   Test: tools/voice-first.test.mjs.
 - A compatibility click can land on
   Stop or Send after touch release. Consume it until the next pointer down
