@@ -2,7 +2,6 @@
 
 - **Fixed: on Windows, every message kept the processor busy for about half a second.** After each message, Hubchat drew the pictures of all your chats again for the list you get by right-clicking its taskbar icon. Now it does that only when something in them has changed. In our test with 40 chats and one new message per second, Hubchat needed about 85% less processor time than 1.12.1.
 - **Fixed: an unread number could stay although you had read everything.** This happened when a message was still loading while you opened its chat, mostly on a device you had just signed in on, or when you left a feed on a very busy computer.
-- **Fixed: the very first voice recording on Android said "Microphone wasn't ready".** This happened after you had allowed access to the microphone. Now the record button is simply ready again.
 
 ## Good to know
 
@@ -15,5 +14,6 @@
 
 ## Known limits
 
+- On Android, the very first voice recording can still show "Microphone wasn't ready" after you allow access to the microphone. Try again, and it works.
 - Chats with many large pictures still take a lot of memory.
 - The known limits of 1.12.0 still apply.

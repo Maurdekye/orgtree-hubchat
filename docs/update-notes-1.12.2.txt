@@ -1,1 +1,1 @@
-On Windows, new messages now need far less processor time. Unread numbers no longer stay behind, and the first voice recording on Android works.
+On Windows, new messages now need far less processor time. Unread numbers no longer stay behind.
