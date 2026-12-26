@@ -810,6 +810,7 @@ pub fn run() {
             commands::hc_orgtree_links,
             commands::hc_open_orgtree_link,
             commands::hc_vpn_active,
+            commands::hc_microphone_allowed,
             commands::hc_local_network_permission,
             commands::hc_request_local_network_permission,
             commands::hc_is_local_network_target,

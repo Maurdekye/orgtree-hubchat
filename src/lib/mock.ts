@@ -1349,6 +1349,7 @@ export const mockApi: Api = {
   openOrgtreeOrg: async (slug) => { toast("[Opens " + slug + " in Orgtree]"); },
   orgtreeLinks: async () => st.platform !== "android" && params.get("orgtree") !== "none",
   openOrgtreeLink: async (org, token) => { toast("[Opens " + (token ?? org) + " in Orgtree]"); },
+  microphoneAllowed: async () => null,
   vpnActive: async () => (st.platform !== "android" ? null : (window as unknown as { __hcVpn?: boolean }).__hcVpn ?? params.get("vpn") !== "off"),
   localNetworkPermission: async () => (st.platform !== "android" ? "not_needed" : ((window as unknown as { __hcLocalNetPerm?: "not_needed" | "granted" | "can_ask" | "denied_permanently" }).__hcLocalNetPerm ?? "not_needed")),
   requestLocalNetworkPermission: async () => (st.platform !== "android" ? "not_needed" : ((window as unknown as { __hcLocalNetPerm?: "not_needed" | "granted" | "can_ask" | "denied_permanently" }).__hcLocalNetPerm ?? "not_needed")),

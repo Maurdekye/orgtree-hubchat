@@ -37,9 +37,14 @@ await act(async () => { await store.startStore(); await store.refreshAll(); });
 test.after(async () => { await act(async () => { root.unmount(); }); done(); });
 const by = (label) => document.querySelector(`.voice [aria-label="${label}"]`);
 const point = async (target, type) => { await act(async () => { target.dispatchEvent(new window.PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 1, isPrimary: true, button: 0 })); }); };
-// the system's question takes the focus from the app's window
-const asks = () => act(async () => { window.dispatchEvent(new window.Event("blur")); });
+// Android says beforehand whether it will ask; its page notices nothing. On a desktop the question takes the focus.
+let android = true, allowed = false;
+const agent = window.navigator.userAgent;
+Object.defineProperty(window.navigator, "userAgent", { configurable: true, get: () => (android ? "Mozilla/5.0 (Linux; Android 15) " : "") + agent });
+api.microphoneAllowed = async () => allowed;
+const asks = () => act(async () => { if (!android) window.dispatchEvent(new window.Event("blur")); });
 const press = async (ms, asked = true) => {
+  allowed = !asked;
   const v = document.querySelector(".voice"); v.setPointerCapture = () => {};
   await point(by("Record voice note"), "pointerdown"); if (asked) await asks(); await wait(ms); await point(v, "pointerup"); await wait();
 };
@@ -50,7 +55,8 @@ test.beforeEach(async () => {
   await wait(80);
 });
 
-test("a hold that ends while the system asks is no error, and records nothing by itself", async () => {
+for (const on of ["Android", "a desktop"]) test(on + ": a hold that ends while the system asks is no error, and records nothing by itself", async () => {
+  android = on === "Android";
   await press(350);
   assert.ok(!document.querySelector(".voice-error"), "no error");
   assert.match(document.querySelector(".voice").textContent, /Opening microphone/);
@@ -64,7 +70,8 @@ test("a hold that ends while the system asks is no error, and records nothing by
   await act(async () => { by("Cancel recording").click(); });
 });
 
-test("a microphone that only opens slowly, with access already given, says that nothing was recorded", async () => {
+for (const on of ["Android", "a desktop"]) test(on + ": a microphone that only opens slowly, with access already given, says that nothing was recorded", async () => {
+  android = on === "Android";
   await press(350, false);
   await act(async () => { ask.allow(); }); await wait();
   assert.match(document.querySelector(".voice-error").textContent, /Microphone wasn't ready/);
@@ -74,6 +81,19 @@ test("a microphone that only opens slowly, with access already given, says that 
   await press(350, false);
   await act(async () => { ask.allow(); }); await wait();
   assert.match(document.querySelector(".voice-error").textContent, /Microphone wasn't ready/);
+});
+
+test("Android can't say whether it asks: the message appears", async () => {
+  android = true;
+  const say = api.microphoneAllowed;
+  for (const answer of [async () => null, async () => { throw Error("no"); }]) {
+    api.microphoneAllowed = answer;
+    await press(350, false);
+    await act(async () => { ask.allow(); }); await wait();
+    assert.match(document.querySelector(".voice-error").textContent, /Microphone wasn't ready/);
+    await act(async () => { by("Cancel recording").click(); });
+  }
+  api.microphoneAllowed = say;
 });
 
 test("access refused after the hold still says so", async () => {

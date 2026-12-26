@@ -114,6 +114,10 @@ pub trait Platform: Send + Sync + 'static {
     fn vpn_active(&self) -> Option<bool> {
         None
     }
+    /// Android: whether the user has given access to the microphone. None where it can't be told.
+    fn microphone_allowed(&self) -> Option<bool> {
+        None
+    }
     /// Android 17 (API 37+): runtime state of `ACCESS_LOCAL_NETWORK`.
     /// Elsewhere (desktop and Android <= 16), `NotNeeded`.
     fn local_network_permission(&self) -> hubchat_core::local_net::LocalNetworkPermission {

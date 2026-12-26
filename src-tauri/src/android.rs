@@ -232,6 +232,14 @@ impl crate::core::Platform for AndroidPlatform {
             _ => None,
         }
     }
+    fn microphone_allowed(&self) -> Option<bool> {
+        let j = JNI.get()?;
+        match call(&j.service, "microphoneAllowed", &[], true)?.as_str() {
+            "1" => Some(true),
+            "0" => Some(false),
+            _ => None,
+        }
+    }
     fn local_network_permission(&self) -> hubchat_core::local_net::LocalNetworkPermission {
         JNI.get()
             .and_then(|j| call(&j.service, "localNetworkPermission", &[], true))

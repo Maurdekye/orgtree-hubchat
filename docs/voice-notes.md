@@ -47,7 +47,11 @@ A voice note never uses keyboard dictation or sends text.
   of at least 300 ms stops on release. Released before the microphone is
   open, it records nothing. It says so ("Microphone wasn't ready") unless the
   user was being asked for access, as Android does at the first recording
-  (`watchAsked`). A tap records once it is open. Test: tools/voice-first.test.mjs.
+  (`watchAsked`: the Android app asks the system before it opens the
+  microphone, `hc_microphone_allowed`, as its page often has no focus to lose
+  to the question). A tap records once it is open; but in the Android app the
+  question hides the page, which ends the wait: the button is ready again.
+  Test: tools/voice-first.test.mjs.
 - A compatibility click can land on
   Stop or Send after touch release. Consume it until the next pointer down
   and keep keyboard clicks available.

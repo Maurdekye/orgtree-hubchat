@@ -1584,6 +1584,13 @@ pub fn hc_vpn_active() -> R<Option<bool>> {
     Ok(core::get()?.platform().vpn_active())
 }
 
+/// Whether the user has given access to the microphone (Android); None where it can't be told. Not on the main thread:
+/// Android's question comes there at the same moment.
+#[tauri::command]
+pub async fn hc_microphone_allowed() -> R<Option<bool>> {
+    Ok(core::get()?.platform().microphone_allowed())
+}
+
 /// Android 17 (API 37+): runtime state of `ACCESS_LOCAL_NETWORK`.
 /// Elsewhere (desktop, Android <= 16): `"not_needed"`.
 #[tauri::command]

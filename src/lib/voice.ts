@@ -1,4 +1,4 @@
-import { isWeb } from "../api";
+import { androidApp, api, isWeb } from "../api";
 
 // Recording belongs to one mounted composer. Never fall back to a network
 // recorder or request even a temporary microphone until the user starts it.
@@ -40,14 +40,20 @@ export function pauseOthers(except?: HTMLMediaElement) {
   });
 }
 
-/** Whether the user is asked for access while the microphone opens. A browser says so beforehand. The apps' web views
- *  don't say it reliably; there the system's question takes the focus from the window, which a slow microphone doesn't. */
-function watchAsked() {
+/** Whether the user is asked for access while the microphone opens, told once it is open. Android and a browser say
+ *  beforehand whether they will ask: the Android app's page often has no focus to lose to the question (measured
+ *  2026-12-26). On a desktop the question takes the focus from the window, which a slow microphone doesn't. */
+function watchAsked(): () => Promise<boolean> {
+  const before = isWeb ? navigator.permissions?.query({ name: "microphone" as PermissionName }).then(p => p.state === "prompt")
+    : androidApp() ? api.microphoneAllowed().then(yes => yes === false) : null;
+  if (isWeb || before) {
+    const known = Promise.resolve(before ?? false).catch(() => false);
+    return () => known;
+  }
   let asked = false;
   const lost = () => { asked = true; };
-  if (isWeb) void navigator.permissions?.query({ name: "microphone" as PermissionName }).then(p => { asked = p.state === "prompt"; }, () => {});
-  else window.addEventListener("blur", lost);
-  return () => { window.removeEventListener("blur", lost); return asked; };
+  window.addEventListener("blur", lost);
+  return async () => { window.removeEventListener("blur", lost); return asked; };
 }
 
 /** `finish("")`: it was stopped before the microphone was open because the user was asked for access (on Android the
@@ -83,10 +89,10 @@ export function recordVoice(limit: number, started: () => void, finish: (result:
     if (!format) return done(unavailable);
     const [mimeType, ext] = format;
     const wasAsked = watchAsked();
-    let asked = false;
     try { stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 }, video: false }); }
-    finally { asked = wasAsked(); }
-    if (live && stopping) return done(asked ? "" : "Microphone wasn't ready. Try again.");
+    catch (e) { void wasAsked(); throw e; }
+    const asked = wasAsked();
+    if (live && stopping) return done(await asked ? "" : "Microphone wasn't ready. Try again.");
     if (!live || document.hidden) { release(); done("Recording interrupted."); return; }
     recorder = new MediaRecorder(stream, { mimeType, audioBitsPerSecond: 64000 });
     recorder.onerror = () => done("Recording failed. Check the microphone and try again.");

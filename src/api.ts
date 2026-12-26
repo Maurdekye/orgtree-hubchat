@@ -1367,6 +1367,8 @@ export const makeApi = ({ invoke, listen, mediaUrl }: Transport) => ({
   openOrgtreeLink: (org: string, token: string | null) => invoke<void>("hc_open_orgtree_link", { org, token }),
   /** Android: whether this device's traffic goes through a VPN now; null where it can't be told. */
   vpnActive: () => invoke<boolean | null>("hc_vpn_active"),
+  /** Whether the user has given access to the microphone (Android); null where it can't be told. */
+  microphoneAllowed: () => invoke<boolean | null>("hc_microphone_allowed"),
   /** Android 17 (API 37+): runtime state of ACCESS_LOCAL_NETWORK ("not_needed" elsewhere). */
   localNetworkPermission: () => invoke<LocalNetworkPermission>("hc_local_network_permission"),
   /** Android 17 (API 37+): request ACCESS_LOCAL_NETWORK in context (never at cold start). */

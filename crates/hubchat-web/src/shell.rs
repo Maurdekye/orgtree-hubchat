@@ -1034,7 +1034,7 @@ impl Shell {
             "hc_set_draft" => unit(self.store.set_draft_of(&arg::<String>(args, "peer")?, &arg::<String>(args, "body")?, arg::<Option<String>>(args, "of")?.as_deref())),
             "hc_setup_status" => out(self.engine()?.setup_state(&arg::<String>(args, "org")?)),
             // ------------------- what belongs to an installed app: nothing here
-            "hc_take_pending_chat" | "hc_take_pending_link" | "hc_take_pending_invite_file" | "hc_app_update_check" | "hc_vpn_active" | "hc_app_installed" | "hc_clipboard_text" => Ok(Value::Null),
+            "hc_take_pending_chat" | "hc_take_pending_link" | "hc_take_pending_invite_file" | "hc_app_update_check" | "hc_vpn_active" | "hc_microphone_allowed" | "hc_app_installed" | "hc_clipboard_text" => Ok(Value::Null),
             "hc_local_network_permission" | "hc_request_local_network_permission" => Ok(json!("not_needed")),
             "hc_tray_updates" => Ok(Value::Null),
             "hc_exit_on_close" | "hc_set_exit_on_close" | "hc_set_autostart" | "hc_orgtree_links" | "hc_open_app" | "hc_is_local_network_target" => Ok(json!(false)),
