@@ -1,6 +1,10 @@
-// The small version of a picture for its bubble. A bubble is at most 360 x 320 px, but the web view keeps every picture
-// it draws decoded in full: a 4K screenshot is 32 MB, and a chat with 30 of them took 1.2 GB more than one with small
-// pictures (Linux, 2026-12-26). The viewer, copying and sketching keep using the original (lib/images.ts).
+// The small version of a picture for its bubble. A bubble is at most 360 x 320 px, but WebKit (the web view on Linux)
+// keeps every picture it has drawn decoded in full: a 4K screenshot is 32 MB, and a chat with 30 of them took 1.2 GB more
+// than one with small pictures (2026-12-26). The viewer, copying and sketching keep using the original (lib/images.ts).
+
+/** Chromium (Windows, Android) lets go of what is off the screen by itself: small versions saved it nothing, and
+ *  pictures came later while scrolling. */
+export const keepsDecoded = (agent: string): boolean => /AppleWebKit\//.test(agent) && !/Chrome\//.test(agent);
 
 /** The bubble's largest picture (styles/images.css). */
 export const BOX = { w: 360, h: 320 };
@@ -40,22 +44,50 @@ function inTurn<T>(f: () => Promise<T>): Promise<T> {
   });
 }
 
-/** The picture drawn small, or null when the original is to be shown (small already, moving, or it can't be drawn). */
-export function smallPicture(blob: Blob, bytes: Uint8Array, dpr: number): Promise<Blob | null> {
-  if (mayMove(bytes)) return Promise.resolve(null);
+/** Whether a drawn picture can be read back. Browsers that guard against fingerprinting (Firefox with that setting, Tor)
+ *  answer white or noise, and every small picture would be that. A shade off is fine: some only change the last bits. */
+export function readsBack(): boolean {
+  try {
+    const c = document.createElement("canvas");
+    c.width = c.height = 16;
+    const g = c.getContext("2d")!;
+    const colour = (i: number) => [i * 16, 255 - i * 16, (i * 80) % 256];
+    for (let i = 0; i < 16; i++) { g.fillStyle = `rgb(${colour(i).join()})`; g.fillRect(i, 0, 1, 16); }
+    const d = g.getImageData(0, 0, 16, 16).data;
+    for (let i = 0; i < 256; i++) if (colour(i % 16).some((v, k) => Math.abs(d[i * 4 + k]! - v) > 4)) return false;
+    return true;
+  } catch { return false; }
+}
+let reads: boolean | undefined;
+export const canRead = (): boolean => (reads ??= readsBack());
+
+/** The picture's own size, turned as it is shown. Reading it decodes nothing. */
+export async function pictureSize(blob: Blob): Promise<{ w: number; h: number } | null> {
+  const url = URL.createObjectURL(blob);
+  try {
+    return await new Promise((ok) => {
+      const i = new Image();
+      i.onload = () => ok(i.naturalWidth && i.naturalHeight ? { w: i.naturalWidth, h: i.naturalHeight } : null);
+      i.onerror = () => ok(null);
+      i.src = url;
+    });
+  } finally { URL.revokeObjectURL(url); }
+}
+
+/** The picture drawn at size `to`, or null when it can't be: then the original is shown. */
+export function smallPicture(blob: Blob, to: { w: number; h: number }): Promise<Blob | null> {
   return inTurn(async () => {
     const bmp = await createImageBitmap(blob);
     try {
-      const to = smallSize(bmp.width, bmp.height, dpr);
-      if (!to) return null;
       const c = document.createElement("canvas");
       c.width = to.w; c.height = to.h;
       const g = c.getContext("2d");
       if (!g) return null;
       g.imageSmoothingQuality = "high";
       g.drawImage(bmp, 0, 0, to.w, to.h);
-      // a photo stays a photo; anything else may have see-through parts
-      return await new Promise<Blob | null>((ok) => c.toBlob(ok, blob.type === "image/jpeg" ? "image/jpeg" : "image/png", 0.92));
+      // a photo stays a photo; anything else may have see-through parts. By its bytes: names can be wrong
+      const b = new Uint8Array(await blob.slice(0, 2).arrayBuffer()), photo = b[0] === 0xff && b[1] === 0xd8;
+      return await new Promise<Blob | null>((ok) => c.toBlob(ok, photo ? "image/jpeg" : "image/png", 0.92));
     } finally { bmp.close(); }
   }).catch(() => null);
 }

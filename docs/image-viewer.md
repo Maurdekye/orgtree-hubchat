@@ -68,15 +68,31 @@ scaled the whole page, and nothing put it back on close.
 Orgtree's own inline image viewer (`canvas/gallery.tsx`) has no touch handling
 either; its desktop is driven by a mouse and the bug was not checked there.
 
-## The bubble shows a small version
+## On Linux and macOS the bubble shows a small version
 
-The web view keeps every picture it draws decoded in full: 32 MB for a 4K screenshot, however small it is on screen.
-So a bubble shows a smaller drawing of a large picture (`src/lib/smallPicture.ts`), at least twice the bubble's size,
-and more on a screen of a higher density. The viewer, Copy image and sketches use the original, of which only the
-latest 8 are kept in the page; an older one is read from the app again.
+WebKit keeps every picture it has drawn decoded in full: 32 MB for a 4K screenshot, however small it is on screen.
+So there a bubble shows a smaller drawing of a large picture (`src/lib/smallPicture.ts`), at least twice the bubble's
+size, and more on a screen of a higher density. The viewer, Copy image and sketches use the original.
 
-- Never drawn small: GIFs and other animations (they would stop), and pictures under one megapixel.
-- One picture at a time, the newest message's first.
-- Measured with WebKitGTK 2.50 in a container (2026-12-26): a page with 30 pictures of 3840 x 2160, scrolled down and
-  up, took 393 MB instead of 1319 MB, at its peak 465 instead of 1818. Turned photos, see-through parts and very wide
-  pictures came out as the originals. The finished app has not been measured with it yet.
+- **Only WebKit** (`keepsDecoded`). Chromium (Windows, Android) lets go of pictures off the screen by itself: there it
+  saved nothing, and pictures came later while scrolling.
+- **Only near the screen:** within one screen of it (`useNear`), one at a time, the last asked for first. Farther away a
+  bubble is an empty picture of the right size (`blank`), so nothing moves when the real one comes.
+- **Never drawn small:** animations (they would stop), pictures under one megapixel, and everything in a browser that
+  guards against fingerprinting and answers a drawn picture with white or noise (`canRead`).
+- **Opening a picture** shows the bubble's version at the original's size until the original can be drawn, and keeps it
+  if the original can't be read (`drawnAlready`; on every system). Only the latest 8 originals stay in the page; an older
+  one is read from the app again.
+
+Measured 2026-12-26 with the interface on its mock data, a chat with 30 pictures of 3840 x 2160, scrolled up and down
+(WebKitGTK 2.50 in a container without graphics hardware, 4 processors):
+
+| | before | after |
+| --- | --- | --- |
+| page process, memory | 1602 to 1653 MB | 594 to 693 MB |
+| at its peak | 2265 to 2418 MB | 696 to 847 MB |
+| processor time, whole run | 38 to 39 s | 41 to 46 s |
+| longest frame while scrolling | 363 to 504 ms | 138 to 211 ms |
+
+Typing while the chat opens stayed as smooth as before. While scrolling fast, a picture can be empty for a moment.
+The finished app and the Steam Frame have not been measured with it yet.

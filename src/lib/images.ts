@@ -8,7 +8,7 @@ import { errText } from "./native";
 import { attPreview } from "./attops";
 import { toast } from "./toast";
 import { scanSketch } from "./sketch";
-import { smallPicture } from "./smallPicture";
+import { canRead, keepsDecoded, mayMove, pictureSize, smallPicture, smallSize } from "./smallPicture";
 
 /** Larger images keep the file card. In step with src-tauri/src/media.rs. */
 export const PREVIEW_MAX = 20 * 1024 * 1024;
@@ -19,59 +19,119 @@ export const isImage = (name: string) => name.includes(".") && ext(name) in MIME
 /** Shown as a picture in the bubble. */
 export const previewable = (a: Attachment) => isImage(a.name) && a.bytes <= PREVIEW_MAX && a.state !== "expired";
 
+type Size = { w: number; h: number };
 type Shown = { url: string; blob: Blob };
 /** The last `keep` pictures made; the one unused longest goes first, and its URL with it. */
 function kept(keep: number) {
-  const urls = new Map<string, Promise<Shown>>();
-  return (k: string, make: () => Promise<Blob>): Promise<Shown> => {
+  const urls = new Map<string, Promise<Shown>>(), ready = new Map<string, Shown>();
+  const get = (k: string, make: () => Promise<Blob>): Promise<Shown> => {
     let p = urls.get(k);
     if (p) { urls.delete(k); urls.set(k, p); return p; } // most recently used last
-    p = make().then((blob) => ({ url: URL.createObjectURL(blob), blob }));
+    p = make().then((blob) => {
+      const x = { url: URL.createObjectURL(blob), blob };
+      if (urls.get(k) === p) ready.set(k, x);
+      return x;
+    });
     p.catch(() => { if (urls.get(k) === p) urls.delete(k); }); // tried again next time
     urls.set(k, p);
     for (const [old, q] of urls) {
       if (urls.size <= keep) break;
       urls.delete(old);
+      ready.delete(old);
       q.then((x) => URL.revokeObjectURL(x.url), () => {});
     }
     return p;
   };
+  return { get, ready: (k: string) => ready.get(k) };
 }
 // the originals, for the viewer, "Sketch on it" and copying: only the latest few, they can be 20 MB each
 const originals = kept(8);
 // what the bubbles show: a small version of a large picture (lib/smallPicture.ts), else the original
 const bubbles = kept(80);
+/** Each picture's own size once known, and the size its bubble draws it at (null: the original). */
+const sizes = new Map<string, { size: Size | null; to: Size | null }>();
 
 /** The picture type a file name says it is. */
 export const imageType = (name: string): string | undefined => MIME[ext(name)];
 
 const keyOf = (m: Message, a: Attachment) => m.id + "/" + a.local_id;
-const preview = (m: Message, a: Attachment): Promise<Shown> => originals(keyOf(m, a), async () => {
+const preview = (m: Message, a: Attachment): Promise<Shown> => originals.get(keyOf(m, a), async () => {
   const buf = await attPreview(m, a);
   // a sketch made in Hubchat carries its shapes: noted here, from the bytes already in hand (lib/sketch.ts)
   scanSketch(keyOf(m, a), a.name, new Uint8Array(buf));
   return new Blob([buf], { type: MIME[ext(a.name)] });
 });
-const bubble = (m: Message, a: Attachment): Promise<Shown> => bubbles(keyOf(m, a), async () => {
-  const { blob } = await preview(m, a);
-  return await smallPicture(blob, new Uint8Array(await blob.arrayBuffer()), window.devicePixelRatio) ?? blob;
-});
 /** The preview's bytes as a Blob, from the same cache as its URL. */
 export const previewBlob = (m: Message, a: Attachment): Promise<Blob> => preview(m, a).then((x) => x.blob);
 
-/** The preview's URL once loaded (`small`: as a bubble shows it); `failed` when there is none (the caller
- *  shows the file card). Tried again when the attachment changes (a
+const loadKey = (m: Message, a: Attachment) => keyOf(m, a) + "/" + a.state + "/" + (a.local_path || "");
+
+/** The original's URL once loaded; `failed` when there is none. Tried again when the attachment changes (a
  *  download finishing, a hub coming back). */
-export function usePreview(m: Message, a: Attachment, small = false): { url: string | null; failed: boolean } {
+export function usePreview(m: Message, a: Attachment): { url: string | null; failed: boolean } {
   const [r, setR] = useState<{ key: string; url: string | null; failed: boolean }>({ key: "", url: null, failed: false });
-  const key = m.id + "/" + a.local_id + "/" + a.state + "/" + (a.local_path || "");
+  const key = loadKey(m, a);
   useEffect(() => {
     let live = true;
-    (small ? bubble(m, a) : preview(m, a)).then(({ url }) => { if (live) setR({ key, url, failed: false }); }, () => { if (live) setR({ key, url: null, failed: true }); });
+    preview(m, a).then(({ url }) => { if (live) setR({ key, url, failed: false }); }, () => { if (live) setR({ key, url: null, failed: true }); });
     return () => { live = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
   return r.key === key ? r : { url: r.url, failed: false };
+}
+
+type Bubble = { url: string | null; size: Size | null; failed: boolean };
+/** What a picture's bubble shows. Its size is known as soon as the file is there; a large picture is drawn small only
+ *  once it is `near` the screen, which takes real work. `failed`: the caller shows the file card. */
+export function useBubble(m: Message, a: Attachment, near: boolean): Bubble {
+  const [r, setR] = useState<Bubble & { key: string }>({ key: "", url: null, size: null, failed: false });
+  const key = loadKey(m, a);
+  useEffect(() => {
+    let live = true;
+    const k = keyOf(m, a);
+    void (async () => {
+      try {
+        let of = keepsDecoded(navigator.userAgent) ? sizes.get(k) : { size: null, to: null };
+        if (!of) {
+          const { blob } = await preview(m, a);
+          const size = await pictureSize(blob);
+          const to = size && smallSize(size.w, size.h, window.devicePixelRatio);
+          sizes.set(k, of = { size, to: to && canRead() && !mayMove(new Uint8Array(await blob.arrayBuffer())) ? to : null });
+        }
+        const { size, to } = of;
+        if (to && !near) { if (live) setR((o) => (o.key === key && o.url ? o : { key, url: null, size, failed: false })); return; }
+        const { url } = await bubbles.get(k, async () => { const { blob } = await preview(m, a); return (to && await smallPicture(blob, to)) || blob; });
+        if (live) setR({ key, url, size, failed: false });
+      } catch { if (live) setR({ key, url: null, size: null, failed: true }); }
+    })();
+    return () => { live = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, near]);
+  return r.key === key ? r : { url: r.url, size: r.size, failed: false };
+}
+
+/** What a bubble has drawn of this picture already, for the viewer to show until the original is there: a `srcset` that
+ *  gives it the original's size. */
+export function drawnAlready(m: Message, a: Attachment): string | null {
+  const x = bubbles.ready(keyOf(m, a)), of = sizes.get(keyOf(m, a));
+  return x ? `${x.url} ${of?.size && of.to ? of.to.w / of.size.w : 1}x` : null;
+}
+
+/** A picture that shows nothing yet, of the size the real one will have. */
+export const blank = (s: Size): string => `data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='${s.w}' height='${s.h}'/%3E`;
+
+/** Whether the element is within a screen of being seen in the list it scrolls in; stays true from then on. */
+export function useNear(el: HTMLElement | null): boolean {
+  const [near, setNear] = useState(typeof IntersectionObserver === "undefined");
+  useEffect(() => {
+    if (near || !el) return;
+    let root = el.parentElement;
+    while (root && !/auto|scroll/.test(getComputedStyle(root).overflowY)) root = root.parentElement;
+    const seen = new IntersectionObserver((es) => { if (es.some((e) => e.isIntersecting)) setNear(true); }, { root, rootMargin: "100% 0px" });
+    seen.observe(el);
+    return () => seen.disconnect();
+  }, [near, el]);
+  return near;
 }
 
 /** Shown as a thumbnail in the composer (user 2026-10-09 07:06Z). */

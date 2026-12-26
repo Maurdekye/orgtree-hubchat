@@ -10,7 +10,7 @@ import { bytes } from "../lib/format";
 import { Icon } from "../lib/icons";
 import { attachmentMenu } from "../lib/attachmentActions";
 import { closeMenu, menuIsOpen, openMenu } from "../lib/ctxmenu";
-import { closeImage, openImage, usePreview, useShownImage } from "../lib/images";
+import { blank, closeImage, drawnAlready, openImage, useBubble, useNear, usePreview, useShownImage } from "../lib/images";
 import { errText, openFile } from "../lib/native";
 import { attView } from "../lib/peers";
 import { useTransfer } from "../lib/store";
@@ -24,22 +24,26 @@ import "../styles/images.css";
 export function AttImage({ a, m, fallback }: { a: Attachment; m: Message; fallback: ReactNode }) {
   const prog = useTransfer(a.local_id);
   const v = attView(a, m, prog && (a.state === "uploading" || a.state === "downloading") ? prog : undefined);
-  const { url, failed } = usePreview(m, a, true);
+  const [box, setBox] = useState<HTMLDivElement | null>(null);
+  const { url, size, failed } = useBubble(m, a, useNear(box));
+  // a large picture away from the screen takes its place without being drawn (lib/smallPicture.ts)
+  const src = url ?? (size ? blank(size) : null);
   // The placeholder keeps its box until the picture itself has loaded. Taking it away as soon as the address was
   // known left the bubble 0 px high until the decode (150 px, then 0, then the picture): a chat at its end lost its
   // place on the way (docs/follow-bottom.md).
-  const [loadedUrl, setLoadedUrl] = useState<string | null>(null);
+  // Once it had its size it keeps it: the web view shows the old one until the new one has loaded.
+  const [loaded, setLoaded] = useState(false);
   const img = useRef<HTMLImageElement>(null);
-  useEffect(() => { const i = img.current; if (i && url && i.complete && i.naturalWidth > 0) setLoadedUrl(url); }, [url]);
+  useEffect(() => { const i = img.current; if (i && src && i.complete && i.naturalWidth > 0) setLoaded(true); }, [src]);
   if (failed) return <>{fallback}</>;
   const moving = v.st === "busy" || v.st === "bad";
-  const shown = !!url && loadedUrl === url;
+  const shown = !!src && loaded;
   return (
-    <div className={"att-img" + (moving ? " xfer" : "") + (shown ? "" : " wait")} data-att={a.local_id} role="button" tabIndex={0} title={a.name} aria-label={"Image " + a.name}
-      onKeyDown={pressKeys(() => { if (url) openImage(m, a); })}
-      onClick={(e) => { e.stopPropagation(); if (url) openImage(m, a); }}>
-      {url ? <img ref={img} src={url} alt={a.name} draggable={false} style={shown ? undefined : { display: "none" }} onLoad={() => setLoadedUrl(url)} onError={() => setLoadedUrl(url)} /> : null}
-      {shown ? null : <span className="att-ph"><Icon name="image" /></span>}
+    <div ref={setBox} className={"att-img" + (moving ? " xfer" : "") + (!shown ? " wait" : url ? "" : " blank")} data-att={a.local_id} role="button" tabIndex={0} title={a.name} aria-label={"Image " + a.name}
+      onKeyDown={pressKeys(() => { if (src) openImage(m, a); })}
+      onClick={(e) => { e.stopPropagation(); if (src) openImage(m, a); }}>
+      {src ? <img ref={img} src={src} alt={a.name} draggable={false} style={shown ? undefined : { display: "none" }} onLoad={() => setLoaded(true)} onError={() => setLoaded(true)} /> : null}
+      {shown && url ? null : <span className="att-ph"><Icon name="image" /></span>}
       {moving ? (
         <span className={"att-ovl " + v.st}>
           <span className="att-s">{v.sub}</span>
@@ -60,6 +64,18 @@ export function ImageViewer() {
 function Viewer({ m, a }: { m: Message; a: Attachment }) {
   const platform = usePlatform();
   const { url } = usePreview(m, a);
+  // the bubble's small picture stands in until the original can be drawn, and stays if there is none
+  const [small] = useState(() => drawnAlready(m, a));
+  const [drawable, setDrawable] = useState<string | null>(null);
+  useEffect(() => {
+    if (!url || !small) return;
+    let live = true;
+    const i = new Image();
+    i.src = url;
+    i.decode().then(() => { if (live) setDrawable(url); }, () => {});
+    return () => { live = false; };
+  }, [url, small]);
+  const full = small ? drawable : url;
   const [current, setCurrent] = useState(a);
   const [requesting, setRequesting] = useState(false);
   useEffect(() => {
@@ -189,7 +205,7 @@ function Viewer({ m, a }: { m: Message; a: Attachment }) {
       <button className="icon-btn iv-close" onClick={(e) => { e.stopPropagation(); close(); }} title={platform === "desktop" ? "Close (Esc)" : undefined} aria-label="Close">
         <Icon name={platform === "android" ? "back" : "close"} />
       </button>
-      {url ? <img ref={img} src={url} alt={a.name} draggable={false} style={{ transform: `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.scale})` }} onClick={(e) => e.stopPropagation()} onDoubleClick={dbl}
+      {full || small ? <img ref={img} {...(full ? { src: full } : { srcSet: small! })} alt={a.name} draggable={false} style={{ transform: `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.scale})` }} onClick={(e) => e.stopPropagation()} onDoubleClick={dbl}
         onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); openMenu(e.clientX, e.clientY, attachmentMenu(m, current, platform, true)); }} /> : <span className="att-ph"><Icon name="image" /></span>}
       <div className="iv-cap" onClick={(e) => e.stopPropagation()}>
         <span className="ell">{a.name}</span><span className="dim"> · {bytes(a.bytes)}</span>{actions || (box && url) ? <span className="iv-acts">{box && url ? <button className="link" onClick={sketch}>{carried ? "Edit sketch" : "Sketch on it"}</button> : null}{actions}</span> : null}
