@@ -10,7 +10,7 @@
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { api, type AcceptInviteFileResult, type PendingInviteFile } from "../api";
 import { Icon } from "../lib/icons";
-import { formatInviteExpiry, hubOfInvite, parseInviteFile, type ParsedInviteFile } from "../lib/inviteFile";
+import { formatInviteExpiry, hubOfInvite, parseInviteFile, stripControls, type ParsedInviteFile } from "../lib/inviteFile";
 import { errText } from "../lib/native";
 import { FINISH_IDENTITY_NOTICE, isMismatchState } from "../lib/mismatchFlow";
 import { getSnap, refreshDirectory, refreshState, useSnap } from "../lib/store";
@@ -25,8 +25,8 @@ export interface InviteFileDialogReq {
   name?: string | null;
   fixedHub?: string | null;
   onJoined?: (res: AcceptInviteFileResult) => void;
-  /** Joining started, or ended with this error (null: joined). */
-  onTry?: (t: { busy: boolean; error: string | null }) => void;
+  /** Joining started, or ended: with this error, or at the hub `url`. */
+  onTry?: (t: { busy: boolean; error: string | null; url?: string }) => void;
 }
 
 let activeReq: InviteFileDialogReq | null = null;
@@ -201,12 +201,14 @@ function InviteFileModalInner({ req }: { req: InviteFileDialogReq }) {
           ? (res.re_enabled ? `Re-enabled ${res.hub_name} with new token` : `Updated access token for ${res.hub_name}`)
           : `Joined ${res.hub_name}`,
       );
-      req.onTry?.({ busy: false, error: null });
+      req.onTry?.({ busy: false, error: null, url: res.url });
       req.onJoined?.(res);
       closeInviteFileDialog();
     } catch (e) {
-      setErr(errText(e));
-      req.onTry?.({ busy: false, error: errText(e) });
+      // it can quote the hub's own words; "invalid input: " is the core's own prefix
+      const why = stripControls(errText(e).replace(/^invalid input: /, ""), 500) ?? "Joining failed.";
+      setErr(why);
+      req.onTry?.({ busy: false, error: why });
     } finally {
       setBusy(false);
     }
@@ -307,7 +309,7 @@ function InviteFileModalInner({ req }: { req: InviteFileDialogReq }) {
       {err ? (
         <div className="probe-card bad" style={{ marginBottom: 8 }}>
           <Icon name="error" />
-          <div>{err}</div>
+          <div><bdi>{err}</bdi></div>
         </div>
       ) : null}
     </>

@@ -41,7 +41,7 @@ export function InviteCard({ a, m, fallback }: { a: Attachment; m: Message; fall
   const none = i.addresses.length ? "" : "No address in the file. You enter it when you join.";
   const more = i.more ? `${i.more} more address${i.more > 1 ? "es" : ""}` : "";
   const expiry = i.expiry ? (i.expiry.expired ? "" : "Expires ") + i.expiry.text : "";
-  const label = [(i.joined ? "Open invite to " : "Join hub ") + i.title, i.status.text, ...i.addresses.map((x) => `${x.url}, ${encryption(x)}`), none, more, expiry, tried?.error].filter(Boolean).join(". ");
+  const label = [(i.joined ? "Open invite to " : "Join hub ") + i.title, i.status?.text, ...i.addresses.map((x) => `${x.url}, ${encryption(x)}`), none, more, expiry, i.error].filter(Boolean).join(". ");
   return frame(label, (
     <>
       <span className="att-n"><bdi>{i.title}</bdi></span>
@@ -52,8 +52,8 @@ export function InviteCard({ a, m, fallback }: { a: Attachment; m: Message; fall
       ))}
       {none || more ? <span className="att-s">{none || more}</span> : null}
       {expiry ? <span className={"att-s" + (i.expiry?.expired ? " inv-late" : "")}>{expiry}</span> : null}
-      <span className={"hubst " + i.status.cls}><span className="dot" />{i.status.text}</span>
-      {tried?.error ? <span className="inv-line bad" role="status"><Icon name="error" /><span>{tried.error}</span></span> : null}
+      {i.status ? <span className={"hubst " + i.status.cls}><span className="dot" />{i.status.text}</span> : null}
+      {i.error ? <span className="inv-line bad" role="status"><Icon name="error" /><bdi>{i.error}</bdi></span> : null}
     </>
   ));
 }

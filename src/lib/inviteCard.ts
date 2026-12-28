@@ -13,7 +13,8 @@ import { toast } from "./toast";
 
 /** `bad`: not an invite this Hubchat can read, with the reason for its file card. `away`: not fetched, asked again later. */
 export type InviteRead = { st: "loading" | "away" } | { st: "ok"; file: ParsedInviteFile } | { st: "bad"; why: string };
-export interface InviteTry { busy: boolean; error: string | null }
+/** `url`: the hub it joined, which a file without an address can't tell. Known until Hubchat restarts. */
+export interface InviteTry { busy: boolean; error: string | null; url?: string }
 
 const reads = new Map<string, InviteRead>(), tries = new Map<string, InviteTry>();
 const subs = new Set<() => void>();
@@ -61,18 +62,21 @@ export async function openInvite(m: Message, a: Attachment): Promise<void> {
   try {
     const got = await read(m, a);
     if (got.st === "bad") toast(got.why);
-    else if (got.st === "ok") openInviteFileDialog({ raw: got.file.raw, name: a.name, onTry: (t) => put(tries, keyOf(m, a), t) });
+    else if (got.st === "ok") openInviteFileDialog({ raw: got.file.raw, name: a.name, onTry: (t) => put(tries, keyOf(m, a), { url: tries.get(keyOf(m, a))?.url, ...t }) });
   } catch (e) {
     toast("Couldn't load this invite: " + errText(e));
   }
 }
+
+/** The addresses it is for: the file's, and the one it was joined at. */
+const addressesOf = (file: ParsedInviteFile, tried: InviteTry | undefined) => (tried?.url && !file.hubs.includes(tried.url) ? [tried.url, ...file.hubs] : file.hubs);
 
 /** The menu's entry for it, or null for a file that isn't a readable invite. */
 export function inviteAction(m: Message, a: Attachment): string | null {
   if (!isInvite(a)) return null;
   const got = reads.get(keyOf(m, a));
   if (got?.st === "bad") return null;
-  return got?.st === "ok" && hubOfInvite(got.file.hubs, getSnap().state?.hubs ?? []) ? "Open invite…" : "Join hub…";
+  return got?.st === "ok" && hubOfInvite(addressesOf(got.file, tries.get(keyOf(m, a))), getSnap().state?.hubs ?? []) ? "Open invite…" : "Join hub…";
 }
 
 export interface InviteView {
@@ -82,16 +86,18 @@ export interface InviteView {
   /** How many more the file has. */
   more: number;
   expiry: { text: string; expired: boolean } | null;
-  /** `cls`: the state's class under Settings > Hubs (`.hubst`). */
-  status: { text: string; cls: string };
+  /** `cls`: the state's class under Settings > Hubs (`.hubst`). Null: not known, the file has no address. */
+  status: { text: string; cls: string } | null;
+  /** Why the last try failed, unless you are connected to the hub by now. */
+  error: string | null;
   joined: boolean;
 }
 
 const SHOWN = 3;
 /** Everything the card says, from the file, your hubs and the last try. */
 export function inviteView(file: ParsedInviteFile, hubs: readonly HubStatus[], tried: InviteTry | undefined, now: number, web: boolean): InviteView {
-  const mine = hubOfInvite(file.hubs, hubs);
-  const urls = mine ? [mine.address, ...file.hubs.filter((u) => u !== mine.address)] : file.hubs;
+  const all = addressesOf(file, tried), mine = hubOfInvite(all, hubs);
+  const urls = mine ? [mine.address, ...all.filter((u) => u !== mine.address)] : all;
   // a page reaches https and this device only (invite_file.rs page_can_reach_url)
   const unreachable = web && urls.length > 0 && !urls.some((u) => /^https:|^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:|$)/.test(u));
   return {
@@ -101,7 +107,9 @@ export function inviteView(file: ParsedInviteFile, hubs: readonly HubStatus[], t
     expiry: formatInviteExpiry(file.expiresAt),
     status: tried?.busy ? { text: "Joining…", cls: "connecting" }
       : mine ? { text: hubStatusText(mine.hub, now), cls: hubCls(mine.hub) }
+      : !urls.length ? null
       : { text: "Not joined" + (unreachable ? ". Hubchat Web can only join over HTTPS" : ""), cls: "" },
+    error: mine?.hub.state === "connected" ? null : tried?.error ?? null,
     joined: !!mine,
   };
 }

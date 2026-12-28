@@ -82,12 +82,12 @@ test("a click opens the join screen; only Join there joins, and the card shows t
 
 test("a refused invite says so on the card after the join screen is closed", async () => {
   await show(invite());
-  join = async () => { throw "Kim's hub could not redeem this invite: already used"; };
+  join = async () => { throw "invalid input: Kim's hub could not redeem this invite: already used"; };
   await press(card());
   await press(button("Join"));
   await press(button("Cancel"));
   assert.equal(dialog(), null);
-  assert.match(text(), /already used/);
+  assert.match(text(), /Not joinedKim's hub could not redeem this invite: already used/);
   assert.match(text(), /Not joined/);
 });
 
@@ -133,9 +133,37 @@ test("an expired invite says so; one without an address asks for it on the join 
   assert.match(text(), /Expired \(/);
   await show(invite({ hubs: [], hub_name: undefined }));
   assert.match(text(), /No address in the file\. You enter it when you join\./);
-  assert.match(text(), /Not joined/);
+  assert.doesNotMatch(text(), /Not joined/, "it may have been used at a typed address: not known");
   await press(card());
   assert.match(dialog().textContent, /Enter hub address/);
+});
+
+test("joined at an address you typed: the card and its menu know that hub from then on", async () => {
+  const { a, m } = await show(invite({ hubs: [], hub_name: undefined }));
+  await press(card());
+  const input = document.querySelector("#invite-hub-addr");
+  await act(async () => { Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set.call(input, "typed.invalid"); input.dispatchEvent(new window.Event("input", { bubbles: true })); });
+  await press(button("Continue"));
+  join = async () => { hubs = [...hubs, hub("http://typed.invalid:7370", "Typed hub")]; return { url: "http://typed.invalid:7370", hub_name: "Typed hub", already_connected: false, re_enabled: false }; };
+  await press(button("Join"));
+  await wait(60);
+  assert.equal(joins[0][1], "typed.invalid");
+  assert.match(text(), /Typed hub/);
+  assert.match(text(), /Connected/);
+  assert.equal(attachmentMenu(m, a, "desktop")[0].label, "Open invite…");
+});
+
+test("an earlier error goes once you're connected to the hub another way, and carries no direction tricks", async () => {
+  await show(invite());
+  join = async () => { throw "Kim\u202Es hub: already used"; };
+  await press(card());
+  await press(button("Join"));
+  assert.ok(![...dialog().textContent].includes("\u202E"), "on the join screen");
+  await press(button("Cancel"));
+  assert.match(text(), /Kims hub: already used/);
+  await hubsAre(hub(NEW, "Kim's hub"));
+  assert.match(text(), /Connected/);
+  assert.doesNotMatch(text(), /already used/);
 });
 
 test("text direction tricks in the name are taken out", async () => {

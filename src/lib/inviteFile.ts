@@ -23,8 +23,8 @@ export function isInviteFileName(name: string): boolean {
   return name.trim().toLowerCase().endsWith(INVITE_FILE_EXT);
 }
 
-/** A name or label from the file, for display: no control characters, and none that turn the text direction around. */
-function stripControls(raw: string, maxChars: number): string | null {
+/** Text from an invite file or its hub, for display: no control characters, and none that turn the text direction around. */
+export function stripControls(raw: string, maxChars: number): string | null {
   const cleaned = raw.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "").trim();
   return cleaned ? cleaned.slice(0, maxChars) : null;
 }
