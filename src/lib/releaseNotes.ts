@@ -62,6 +62,7 @@ import v1_12_0 from "../../docs/release-notes-1.12.0.md?raw";
 import v1_12_1 from "../../docs/release-notes-1.12.1.md?raw";
 import v1_12_2 from "../../docs/release-notes-1.12.2.md?raw";
 import v1_12_3 from "../../docs/release-notes-1.12.3.md?raw";
+import v1_13_0 from "../../docs/release-notes-1.13.0.md?raw";
 
 export const RELEASE_NOTES: { file: string; text: string }[] = [
   { file: "release-notes-0.1.3.md", text: v0_1_3 },
@@ -124,4 +125,5 @@ export const RELEASE_NOTES: { file: string; text: string }[] = [
   { file: "release-notes-1.12.1.md", text: v1_12_1 },
   { file: "release-notes-1.12.2.md", text: v1_12_2 },
   { file: "release-notes-1.12.3.md", text: v1_12_3 },
+  { file: "release-notes-1.13.0.md", text: v1_13_0 },
 ];

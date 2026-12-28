@@ -1,0 +1,1 @@
+Join a mail hub straight from a chat: an invite file now shows as a card with the hub's name, address and your connection to it.
