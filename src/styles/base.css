@@ -341,6 +341,7 @@ input:focus-visible, textarea:focus-visible { outline: none; }
 .inv-enc { white-space: nowrap; opacity: .75; }
 .att-invite .att-t .hubst { color: inherit; font-size: 12.5px; margin-top: 2px; align-items: flex-start; }
 .att-invite .hubst .dot { flex: none; margin-top: 5px; }
+.att-invite .link { font-size: inherit; padding: 6px 8px; margin: -6px -8px; }
 /* inline video and audio (AttMedia.tsx): the player above the file row, as Orgtree's media card */
 .att-media { display: flex; flex-direction: column; gap: 6px; width: 360px; max-width: 100%; container-type: inline-size; }
 .att-media video { display: block; width: 100%; max-height: 320px; object-fit: contain; background: #111; border-radius: 8px; }

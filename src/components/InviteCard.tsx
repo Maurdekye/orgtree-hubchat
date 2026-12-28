@@ -4,9 +4,12 @@
 import type { ReactNode } from "react";
 import type { Attachment, Message } from "../api";
 import { Icon } from "../lib/icons";
+import { attOpen } from "../lib/attops";
 import { inviteView, openInvite, useInvite } from "../lib/inviteCard";
+import { errText } from "../lib/native";
 import { attView } from "../lib/peers";
 import { useHubs, useTransfer } from "../lib/store";
+import { toast } from "../lib/toast";
 import { pressKeys, useNow, usePlatform, useWeb } from "./ui";
 
 const encryption = (x: { encrypted: boolean }) => (x.encrypted ? "Encrypted" : "Not encrypted");
@@ -30,6 +33,7 @@ export function InviteCard({ a, m, fallback }: { a: Attachment; m: Message; fall
         <span className="inv-kind">Mail hub invite</span>
         {body}
         {moving ? <span className="att-s">{v.sub}</span> : null}
+        {web && v.open && a.local_path ? <span className="att-s">Saved · <button className="link" onClick={(e) => { e.stopPropagation(); attOpen(m, a, false).catch((err) => toast(errText(err))); }}>Open</button></span> : null}
       </span>
     </div>
   );
@@ -41,7 +45,7 @@ export function InviteCard({ a, m, fallback }: { a: Attachment; m: Message; fall
   const none = i.addresses.length ? "" : "No address in the file. You enter it when you join.";
   const more = i.more ? `${i.more} more address${i.more > 1 ? "es" : ""}` : "";
   const expiry = i.expiry ? (i.expiry.expired ? "" : "Expires ") + i.expiry.text : "";
-  const label = [(i.joined ? "Open invite to " : "Join hub ") + i.title, i.status?.text, ...i.addresses.map((x) => `${x.url}, ${encryption(x)}`), none, more, expiry, i.error].filter(Boolean).join(". ");
+  const label = [(i.joined ? "Open invite to " : "Join hub ") + i.title, i.status?.text, ...i.addresses.map((x) => `${x.url}, ${encryption(x)}`), none, more, expiry, i.error].filter(Boolean).map((x) => x!.replace(/\.$/, "")).join(". ");
   return frame(label, (
     <>
       <span className="att-n"><bdi>{i.title}</bdi></span>

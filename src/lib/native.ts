@@ -26,6 +26,8 @@ export interface WebNative {
   pickInviteFile(): Promise<string | null>;
   /** What stands for "where to save the key file" in `api.keyFileExport`: the browser decides where. */
   saveKeyFileTo(): Promise<string | null>;
+  /** Hand bytes to the browser as a file. False: the click is too long ago, nothing was saved. */
+  saveBytes(bytes: ArrayBuffer, name: string): Promise<boolean>;
   /** Hub addresses to offer for the first hub (spec R6.2a). `listed`: the server named them, so each
    *  is shown whatever its check finds; else they are guesses, shown only when a hub answers. */
   suggestedHubs(): Promise<SuggestedHubs>;
@@ -54,6 +56,9 @@ function onWeb(): WebNative {
   if (!webNative) throw NOT_ON_WEB;
   return webNative;
 }
+
+/** Hubchat Web: save bytes the page has as a file (`WebNative.saveBytes`). */
+export const saveBytesOnWeb = (bytes: ArrayBuffer, name: string): Promise<boolean> => onWeb().saveBytes(bytes, name);
 
 /** Pick files to attach: paths (desktop) or content:// URIs (Android). */
 export async function pickFiles(): Promise<string[]> {

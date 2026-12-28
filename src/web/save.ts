@@ -10,6 +10,13 @@ export function saveText(name: string, text: string): Promise<boolean> {
   return saveFile(new File([text], name, { type: "text/plain" }));
 }
 
+/** Bytes the page has, as a file. False: not tried, the click behind this call is too long ago for the browser. */
+export async function saveBytes(bytes: ArrayBuffer, name: string): Promise<boolean> {
+  if (navigator.userActivation && !navigator.userActivation.isActive) return false;
+  await saveFile(new File([bytes], name));
+  return true;
+}
+
 /** The same for any file (an attachment saved from a chat). */
 export async function saveFile(file: File): Promise<boolean> {
   const name = file.name;

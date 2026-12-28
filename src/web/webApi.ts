@@ -12,7 +12,7 @@ import { parseInviteFile, MAX_INVITE_FILE_BYTES } from "../lib/inviteFile";
 import { installWebNative } from "../lib/native";
 import { deviceName, layout } from "./device";
 import { pickFile, pickFilesToSend, pickedText, stageWebPhoto, takePhotoFile } from "./files";
-import { saveFile, saveText } from "./save";
+import { saveBytes, saveFile, saveText } from "./save";
 import { scanQr } from "./scan";
 import { serverName, suggestedHubs } from "./suggest";
 import { alertingUnread, feedTagsToClose, type FeedUnread } from "../lib/feednotify";
@@ -290,6 +290,7 @@ export async function openCore(takeOver = false): Promise<Core | null> {
       return await stageWebPhoto(file, keepFile);
     },
     saveKeyFileTo: () => Promise.resolve(KEY_FILE_DEST),
+    saveBytes,
     suggestedHubs: tellSuggested,
     serverName,
     newerBuild,

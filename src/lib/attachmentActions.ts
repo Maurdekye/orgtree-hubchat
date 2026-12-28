@@ -3,7 +3,7 @@ import { isWeb, type Attachment, type Message } from "../api";
 import { attCancel, attCanRemove, attDownload, attOpen, attRemove, attRetrySend } from "./attops";
 import type { MenuEntry } from "./ctxmenu";
 import { closeImage, copyImage, openImage, previewable } from "./images";
-import { inviteAction, openInvite } from "./inviteCard";
+import { inviteAction, openInvite, saveInvite } from "./inviteCard";
 import { openSketch, sketchAction } from "./sketchOpen";
 import { errText } from "./native";
 import { attView } from "./peers";
@@ -33,8 +33,9 @@ export function attachmentMenu(m: Message, a: Attachment, platform: "desktop" | 
   // a mail hub invite: its card's click, then the file's own actions (user 2026-12-28)
   const invite = inviteAction(m, a);
   if (invite) out.push({ label: invite, icon: "dns", run: () => void openInvite(m, a) });
-  if (v.download) out.push({ label: "Download", icon: "download", run: () => run(attDownload(m, a)) });
-  if (v.retry === "download") out.push({ label: "Retry download", icon: "refresh", run: () => run(attDownload(m, a)) });
+  const download = () => run(invite && isWeb ? saveInvite(m, a) : attDownload(m, a));
+  if (v.download) out.push({ label: "Download", icon: "download", run: download });
+  if (v.retry === "download") out.push({ label: "Retry download", icon: "refresh", run: download });
   if (v.retry === "send") out.push({ label: "Retry upload", icon: "refresh", run: () => run(attRetrySend(m)) });
   if (localAttachment(m, a)) {
     out.push({ label: "Open", icon: "open_in_new", run: () => run(attOpen(m, a, false)) });

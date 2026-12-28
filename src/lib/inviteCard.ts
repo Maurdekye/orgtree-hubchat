@@ -4,15 +4,15 @@
 import { useEffect, useSyncExternalStore } from "react";
 import type { Attachment, HubStatus, Message } from "../api";
 import { openInviteFileDialog } from "../components/InviteFileModal";
-import { attPreview } from "./attops";
+import { attDownload, attPreview } from "./attops";
 import { formatInviteExpiry, hubOfInvite, isInviteFileName, MAX_INVITE_FILE_BYTES, NewerInviteError, parseInviteFile, type ParsedInviteFile } from "./inviteFile";
-import { errText } from "./native";
+import { errText, saveBytesOnWeb } from "./native";
 import { hubCls, hubStatusText } from "./peers";
 import { getSnap } from "./store";
 import { toast } from "./toast";
 
 /** `bad`: not an invite this Hubchat can read, with the reason for its file card. `away`: not fetched, asked again later. */
-export type InviteRead = { st: "loading" | "away" } | { st: "ok"; file: ParsedInviteFile } | { st: "bad"; why: string };
+export type InviteRead = { st: "loading" | "away" } | { st: "ok"; file: ParsedInviteFile; bytes: ArrayBuffer } | { st: "bad"; why: string };
 /** `url`: the hub it joined, which a file without an address can't tell. Known until Hubchat restarts. */
 export interface InviteTry { busy: boolean; error: string | null; url?: string }
 
@@ -38,7 +38,7 @@ async function read(m: Message, a: Attachment): Promise<InviteRead> {
   }
   let got: InviteRead;
   try {
-    got = { st: "ok", file: parseInviteFile(new TextDecoder("utf-8", { fatal: true }).decode(buf)) };
+    got = { st: "ok", file: parseInviteFile(new TextDecoder("utf-8", { fatal: true }).decode(buf)), bytes: buf };
   } catch (e) {
     got = { st: "bad", why: e instanceof NewerInviteError ? "Update Hubchat to join with this invite" : "Not a valid invite file" };
   }
@@ -66,6 +66,15 @@ export async function openInvite(m: Message, a: Attachment): Promise<void> {
   } catch (e) {
     toast("Couldn't load this invite: " + errText(e));
   }
+}
+
+/** Download in Hubchat Web: saved in this one step, from the bytes the card has. Only if there are none, or fetching them
+ *  took longer than the browser lets a click count, it is downloaded as other files are, and the card says "Saved · Open". */
+export async function saveInvite(m: Message, a: Attachment): Promise<void> {
+  const got = reads.get(keyOf(m, a));
+  // nothing is awaited before saving when the card has the file: the browser saves only for a click
+  const bytes = got?.st === "ok" ? got.bytes : await attPreview(m, a).catch(() => null);
+  if (!bytes || !(await saveBytesOnWeb(bytes, a.name))) await attDownload(m, a);
 }
 
 /** The addresses it is for: the file's, and the one it was joined at. */

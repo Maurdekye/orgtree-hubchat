@@ -135,7 +135,7 @@ page (React UI, src/)  <- postMessage ->  worker (hubchat-core as WebAssembly)  
   key QR code or key file brings only the hubs a page can reach; with none
   it says so in one sentence.
 - **What only a page can do goes through `WebNative`**
-  (`src/lib/native.ts`): the camera scan, choosing and saving a key file,
+  (`src/lib/native.ts`): the camera scan, choosing and saving a key file, saving an invite file,
   the suggested hubs. `src/web/webApi.ts` fills it in at start, so the
   components keep calling `scanQr()`, `pickKeyFile()` and the rest, and
   nothing outside `src/web` imports from it.
