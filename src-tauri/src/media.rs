@@ -391,6 +391,14 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_and_an_invite_show_their_content_and_nothing_else_does() {
+        assert_eq!(shown_max("a.PNG"), Some(MAX_PREVIEW_BYTES));
+        assert_eq!(shown_max("Office.MailHub-Invite"), Some(16 * 1024));
+        assert_eq!(shown_max("office.json"), None);
+        assert_eq!(shown_max("office.mailhub-invite.exe"), None);
+    }
+
+    #[test]
     fn pasted_bytes_come_raw_or_as_a_json_array() {
         use tauri::ipc::InvokeBody;
         let raw = InvokeBody::Raw(vec![137, 80, 78, 71]);

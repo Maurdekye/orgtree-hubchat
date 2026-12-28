@@ -325,6 +325,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_invite_file_is_read_for_its_card_and_other_files_are_not() {
+        let root = folder();
+        let (sh, _) = fresh_in(root.clone());
+        take(&sh, "hc_create_identity", json!({ "id": "maya", "name": "Maya" })).await;
+        let send = |id: &'static str, name: &'static str, data: Vec<u8>| {
+            let sh = &sh;
+            async move {
+                let (path, mut f) = sh.new_picked(name).await.unwrap();
+                f.write_all(&data).await.unwrap();
+                f.flush().await.unwrap();
+                drop(f);
+                sh.call("hc_send", &json!({ "msg": { "id": id, "peer": "ann.111111", "body": "", "attachments": [{ "name": name, "bytes": data.len(), "source": path }] } })).await.unwrap();
+                let m = sh.call("hc_message", &json!({ "id": id })).await.unwrap();
+                sh.bytes("hc_attachment_preview", &json!({ "messageId": id, "localId": m["attachments"][0]["local_id"] })).await
+            }
+        };
+        let invite = br#"{"format":"orgtree-mailhub-invite","version":1,"invite":"mhi1_scratch"}"#.to_vec();
+        assert_eq!(send("i1", "Office.MailHub-Invite", invite.clone()).await.unwrap(), invite);
+        assert_eq!(send("i2", "office.json", invite).await.unwrap_err(), "no preview for this file");
+        assert_eq!(send("i3", "big.mailhub-invite", vec![b' '; 16 * 1024 + 1]).await.unwrap_err(), "no preview for this file");
+        sh.shutdown();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
     async fn the_start_sweeps_what_nothing_needs() {
         let root = folder();
         let (sh, _) = fresh_in(root.clone());

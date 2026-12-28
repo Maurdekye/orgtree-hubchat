@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 
 use hubchat_core::engine::{Engine, Event, Host, HubState};
 use hubchat_core::hub::Profile;
-use hubchat_core::invite_file::{InviteFile, MAX_INVITE_FILE_BYTES};
+use hubchat_core::invite_file::{is_invite_name, InviteFile, MAX_INVITE_FILE_BYTES};
 use hubchat_core::store::Store;
 use hubchat_core::Identity;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -93,6 +93,12 @@ async fn read_http(stream: &mut tokio::net::TcpStream) -> (String, String, Strin
     let method = parts.next().unwrap_or("").to_string();
     let path = parts.next().unwrap_or("").to_string();
     (method, path, head, body)
+}
+
+#[test]
+fn an_invite_file_is_known_by_its_name_in_any_letter_case() {
+    assert!(is_invite_name("office.mailhub-invite") && is_invite_name("Office.MailHub-Invite "));
+    assert!(!is_invite_name("office.json") && !is_invite_name("office.mailhub-invite.txt") && !is_invite_name("mailhub-invite"));
 }
 
 #[test]
