@@ -31,6 +31,18 @@ pub fn is_image(name: &str) -> bool {
         .is_some_and(|(_, ext)| IMAGE_EXTS.contains(&ext.to_ascii_lowercase().as_str()))
 }
 
+/// The most bytes of a file with this name that the chat reads to show it: a picture, or an invite file for its card.
+/// None: such a file shows nothing of its content.
+fn shown_max(name: &str) -> Option<u64> {
+    if is_image(name) {
+        Some(MAX_PREVIEW_BYTES)
+    } else if hubchat_core::invite_file::is_invite_name(name) {
+        Some(hubchat_core::invite_file::MAX_INVITE_FILE_BYTES as u64)
+    } else {
+        None
+    }
+}
+
 /// Our own ids, kept to safe path characters all the same.
 fn safe(id: &str) -> String {
     id.chars()
@@ -46,11 +58,14 @@ fn preview_path(c: &core::Core, message_id: &str, local_id: &str) -> PathBuf {
     previews_dir(c).join(safe(message_id)).join(safe(local_id))
 }
 
-/// A picked or downloaded file: a path, or on Android a content:// URI.
-fn read_source(c: &core::Core, source: &str) -> R<Vec<u8>> {
-    let mut f = c.platform().open_source(source).map_err(s)?;
+/// A picked or downloaded file of at most `max` bytes: a path, or on Android a content:// URI.
+fn read_source(c: &core::Core, source: &str, max: u64) -> R<Vec<u8>> {
+    let f = c.platform().open_source(source).map_err(s)?;
     let mut b = Vec::new();
-    f.read_to_end(&mut b).map_err(s)?;
+    f.take(max + 1).read_to_end(&mut b).map_err(s)?;
+    if b.len() as u64 > max {
+        return Err("too big for a preview".into());
+    }
     Ok(b)
 }
 
@@ -86,7 +101,8 @@ fn sweep(c: &core::Core) {
     }
 }
 
-/// The bytes of an image attachment, for its preview in the chat.
+/// The bytes of an image attachment for its preview in the chat, or of an invite file for its card
+/// (src/components/InviteCard.tsx).
 #[tauri::command]
 pub async fn hc_attachment_preview(message_id: String, local_id: String) -> R<tauri::ipc::Response> {
     let c = core::get()?;
@@ -98,9 +114,7 @@ pub async fn hc_attachment_preview(message_id: String, local_id: String) -> R<ta
         .iter()
         .find(|a| a.local_id == local_id)
         .ok_or("no such attachment")?;
-    if !is_image(&a.name) || a.bytes > MAX_PREVIEW_BYTES {
-        return Err("no preview for this file".into());
-    }
+    let max = shown_max(&a.name).filter(|max| a.bytes <= *max).ok_or("no preview for this file")?;
     let copy = preview_path(c, &message_id, &local_id);
     if let Ok(b) = std::fs::read(&copy) {
         return Ok(tauri::ipc::Response::new(b));
@@ -110,8 +124,8 @@ pub async fn hc_attachment_preview(message_id: String, local_id: String) -> R<ta
         let bytes = a
             .staged_path
             .as_ref()
-            .and_then(|p| read_source(c, p).ok())
-            .or_else(|| a.source.as_ref().and_then(|src| read_source(c, src).ok()));
+            .and_then(|p| read_source(c, p, max).ok())
+            .or_else(|| a.source.as_ref().and_then(|src| read_source(c, src, max).ok()));
         if let Some(b) = bytes {
             // kept, so the preview outlives the original (moved, deleted, or
             // an Android picker's permission that ends with the app)
@@ -126,7 +140,7 @@ pub async fn hc_attachment_preview(message_id: String, local_id: String) -> R<ta
     // downloaded already: read it from where downloads went, unless the
     // user has moved or deleted it since
     if let Some(p) = &a.local_path {
-        if let Ok(b) = read_source(c, p) {
+        if let Ok(b) = read_source(c, p, max) {
             return Ok(tauri::ipc::Response::new(b));
         }
     }
@@ -279,15 +293,13 @@ pub async fn feed_file_preview(key: String, id: String, file: String) -> R<tauri
     SWEEP.call_once(|| sweep_feed_previews(c));
     let e = c.engine()?;
     let info = e.feed_preview_info(&key, &id, &file).map_err(s)?;
-    if !is_image(&info.name) || info.bytes > MAX_PREVIEW_BYTES {
-        return Err("no preview for this file".into());
-    }
+    let max = shown_max(&info.name).filter(|max| info.bytes <= *max).ok_or("no preview for this file")?;
     let copy = feed_preview_path(c, &key, &id, &file);
     if let Ok(b) = std::fs::read(&copy) {
         return Ok(tauri::ipc::Response::new(b));
     }
     for source in &info.sources {
-        if let Ok(b) = read_source(c, source) {
+        if let Ok(b) = read_source(c, source, max) {
             if info.own {
                 if let Some(dir) = copy.parent() {
                     if std::fs::create_dir_all(dir).is_ok() {
@@ -299,7 +311,7 @@ pub async fn feed_file_preview(key: String, id: String, file: String) -> R<tauri
         }
     }
     let dest = copy.clone();
-    on_core(async move { e.feed_fetch_preview(&key, &id, &file, &dest, MAX_PREVIEW_BYTES).await.map_err(s) }).await?;
+    on_core(async move { e.feed_fetch_preview(&key, &id, &file, &dest, max).await.map_err(s) }).await?;
     std::fs::read(&copy).map(tauri::ipc::Response::new).map_err(s)
 }
 

@@ -3,6 +3,7 @@ import { isWeb, type Attachment, type Message } from "../api";
 import { attCancel, attCanRemove, attDownload, attOpen, attRemove, attRetrySend } from "./attops";
 import type { MenuEntry } from "./ctxmenu";
 import { closeImage, copyImage, openImage, previewable } from "./images";
+import { inviteAction, openInvite } from "./inviteCard";
 import { openSketch, sketchAction } from "./sketchOpen";
 import { errText } from "./native";
 import { attView } from "./peers";
@@ -29,6 +30,9 @@ export function attachmentMenu(m: Message, a: Attachment, platform: "desktop" | 
       out.push({ label: act === "edit" ? "Edit sketch" : "Sketch on it", icon: "edit", run: () => void openSketch(m, a, leave) });
     }
   }
+  // a mail hub invite: its card's click, then the file's own actions (user 2026-12-28)
+  const invite = inviteAction(m, a);
+  if (invite) out.push({ label: invite, icon: "dns", run: () => void openInvite(m, a) });
   if (v.download) out.push({ label: "Download", icon: "download", run: () => run(attDownload(m, a)) });
   if (v.retry === "download") out.push({ label: "Retry download", icon: "refresh", run: () => run(attDownload(m, a)) });
   if (v.retry === "send") out.push({ label: "Retry upload", icon: "refresh", run: () => run(attRetrySend(m)) });

@@ -14,6 +14,7 @@ import { contactEntries, copyMentionEntry } from "./ChatList";
 import { foldAt, replyIds } from "../lib/replies";
 import { cardOf, type AnswerNote, type CardState } from "../lib/questions";
 import { previewable } from "../lib/images";
+import { isInvite } from "../lib/inviteCard";
 import { playable } from "../lib/media";
 import { menuIsOpen, openMenu, selectionIn, type MenuEntry, type MenuReactions } from "../lib/ctxmenu";
 import { QUICK_EMOJIS, aggregateReactions, canReactOn, reactionTooltip, type ReactGateResult } from "../lib/reactions";
@@ -30,6 +31,7 @@ import { toast } from "../lib/toast";
 import { languageInEnglish, toggleOriginal, translatedText, untranslatedReason, useShowingOriginal } from "../lib/translation";
 import { AttImage } from "./AttImage";
 import { AttMedia } from "./AttMedia";
+import { InviteCard } from "./InviteCard";
 import { useMentionMarks, useThreadRefMarks } from "./MentionMark";
 import { feedChipMenu, openFeedChip, useFeedMentionMarks } from "./FeedMention";
 import { PeerAvatar, pressKeys, useIsWindowsDesktop, usePlatform } from "./ui";
@@ -45,14 +47,15 @@ function metaHTML(m: Message): string {
 }
 
 /** An attachment: an image shows as itself (falling back to its card), a
- *  video or audio file with its player above its card (lib/media.ts),
- *  anything else as a file card. */
+ *  video or audio file with its player above its card (lib/media.ts), a mail
+ *  hub invite as the hub's card, anything else as a file card. */
 export function AttCard({ a, m }: { a: Attachment; m: Message }) {
+  if (isInvite(a)) return <InviteCard a={a} m={m} fallback={(note) => <FileCard a={a} m={m} note={note} />} />;
   const card = <FileCard a={a} m={m} />;
   return playable(a) ? <AttMedia a={a} m={m} fallback={card} /> : previewable(a) ? <AttImage a={a} m={m} fallback={card} /> : card;
 }
 
-function FileCard({ a, m }: { a: Attachment; m: Message }) {
+function FileCard({ a, m, note }: { a: Attachment; m: Message; note?: string }) {
   const platform = usePlatform();
   const prog = useTransfer(a.local_id);
   const v = attView(a, m, prog && (a.state === "uploading" || a.state === "downloading") ? prog : undefined);
@@ -71,6 +74,7 @@ function FileCard({ a, m }: { a: Attachment; m: Message }) {
       <span className="att-t">
         <span className="att-n">{a.name}</span>
         <span className="att-s" title={sub}>{sub}</span>
+        {note ? <span className="att-s">{note}</span> : null}
         {remove ? <button className="link" onClick={(e) => { e.stopPropagation(); attRemove(m, a).catch(err=>toast(errText(err))); }}>Remove file</button> : null}
         {v.bar != null ? <span className="att-bar"><i style={{ width: v.bar + "%" }} /></span> : null}
         {v.open && a.local_path && platform === "desktop" && !isWeb ? <button className="link" style={{ fontSize: 12, alignSelf: "flex-start", marginTop: 2 }} onClick={(e) => { e.stopPropagation(); attOpen(m, a, true).catch((err) => toast(errText(err))); }}>Show in folder</button> : null}

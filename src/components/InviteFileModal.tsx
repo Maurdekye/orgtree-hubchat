@@ -10,11 +10,12 @@
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { api, type AcceptInviteFileResult, type PendingInviteFile } from "../api";
 import { Icon } from "../lib/icons";
-import { formatInviteExpiry, parseInviteFile, type ParsedInviteFile } from "../lib/inviteFile";
+import { formatInviteExpiry, hubOfInvite, parseInviteFile, type ParsedInviteFile } from "../lib/inviteFile";
 import { errText } from "../lib/native";
 import { FINISH_IDENTITY_NOTICE, isMismatchState } from "../lib/mismatchFlow";
 import { getSnap, refreshDirectory, refreshState, useSnap } from "../lib/store";
 import { toast } from "../lib/toast";
+import { useBackCloses } from "./HubHelp";
 import { Modal, ModalHead, usePlatform, useWeb } from "./ui";
 
 export interface InviteFileDialogReq {
@@ -24,6 +25,8 @@ export interface InviteFileDialogReq {
   name?: string | null;
   fixedHub?: string | null;
   onJoined?: (res: AcceptInviteFileResult) => void;
+  /** Joining started, or ended with this error (null: joined). */
+  onTry?: (t: { busy: boolean; error: string | null }) => void;
 }
 
 let activeReq: InviteFileDialogReq | null = null;
@@ -73,6 +76,7 @@ export function syncInviteFileGate(mismatch: boolean, canOpen: boolean): void {
         name: activeReq.name,
         fixedHub: activeReq.fixedHub,
         onJoined: activeReq.onJoined,
+        onTry: activeReq.onTry,
       };
       activeReq = null;
       notify();
@@ -142,6 +146,8 @@ function InviteFileModalInner({ req }: { req: InviteFileDialogReq }) {
   const close = () => {
     if (!busy) closeInviteFileDialog();
   };
+  // Android's Back closes this screen, and leaves the chat under it
+  useBackCloses(platform === "android", () => { close(); return !busy; });
 
   if (parseErr || !parsed) {
     const body = (
@@ -164,9 +170,7 @@ function InviteFileModalInner({ req }: { req: InviteFileDialogReq }) {
   const expiry = formatInviteExpiry(parsed.expiresAt);
   const explicitTarget = fixedHub || (needsAddress ? enteredHub.trim() : "");
   const displayHubs = explicitTarget ? [explicitTarget] : parsed.hubs;
-  const matchedExisting = hubs.find((h) =>
-    displayHubs.some((u) => u.replace(/\/+$/, "").toLowerCase() === h.url.replace(/\/+$/, "").toLowerCase()),
-  );
+  const matchedExisting = hubOfInvite(displayHubs, hubs)?.hub;
 
   const continueFromAddress = () => {
     const trimmed = enteredHub.trim();
@@ -186,6 +190,7 @@ function InviteFileModalInner({ req }: { req: InviteFileDialogReq }) {
     if (busy) return;
     setBusy(true);
     setErr(null);
+    req.onTry?.({ busy: true, error: null });
     try {
       const target = fixedHub || (needsAddress ? enteredHub.trim() : null);
       const res = await api.acceptHubInviteFile(parsed!.raw, target);
@@ -196,10 +201,12 @@ function InviteFileModalInner({ req }: { req: InviteFileDialogReq }) {
           ? (res.re_enabled ? `Re-enabled ${res.hub_name} with new token` : `Updated access token for ${res.hub_name}`)
           : `Joined ${res.hub_name}`,
       );
+      req.onTry?.({ busy: false, error: null });
       req.onJoined?.(res);
       closeInviteFileDialog();
     } catch (e) {
       setErr(errText(e));
+      req.onTry?.({ busy: false, error: errText(e) });
     } finally {
       setBusy(false);
     }
@@ -278,7 +285,7 @@ function InviteFileModalInner({ req }: { req: InviteFileDialogReq }) {
       <div className="probe-card" style={{ marginTop: 0, marginBottom: 10 }}>
         <Icon name="dns" />
         <div style={{ minWidth: 0 }}>
-          <b>{parsed.hubName || matchedExisting?.name || displayHubs[0]}</b>
+          <b><bdi>{matchedExisting?.name || parsed.hubName || displayHubs[0]}</bdi></b>
           {displayHubs.map((u) => (
             <div key={u} className="mono" style={{ fontSize: 12.5, wordBreak: "break-all" }}>{u}</div>
           ))}

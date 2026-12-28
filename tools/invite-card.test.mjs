@@ -53,7 +53,7 @@ test("the card names the hub, its address, the encryption, the expiry and that y
   await show(invite());
   assert.match(text(), /Mail hub invite/);
   assert.match(text(), /Kim's hub/);
-  assert.match(text(), /https:\/\/new\.invalid:7378 · Encrypted/);
+  assert.match(text(), /https:\/\/new\.invalid:7378 Encrypted/);
   assert.match(text(), /Expires .*2099/);
   assert.match(text(), /Not joined/);
   assert.equal(card().getAttribute("role"), "button");
@@ -118,7 +118,7 @@ test("the same address written another way is the same hub", async () => {
   await hubsAre(hub("http://hub.invalid:7370", "Lab"));
   await show(invite({ hubs: ["HTTP://Hub.INVALID/"] }));
   assert.match(text(), /Connected/);
-  assert.match(text(), /http:\/\/hub\.invalid:7370 · Not encrypted/);
+  assert.match(text(), /http:\/\/hub\.invalid:7370 Not encrypted/);
 });
 
 test("several addresses: yours first, three shown", async () => {

@@ -23,8 +23,9 @@ export function isInviteFileName(name: string): boolean {
   return name.trim().toLowerCase().endsWith(INVITE_FILE_EXT);
 }
 
+/** A name or label from the file, for display: no control characters, and none that turn the text direction around. */
 function stripControls(raw: string, maxChars: number): string | null {
-  const cleaned = raw.replace(/[\u0000-\u001f\u007f]/g, " ").trim();
+  const cleaned = raw.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "").trim();
   return cleaned ? cleaned.slice(0, maxChars) : null;
 }
 
@@ -53,8 +54,19 @@ function validateHubUrl(raw: string): string {
   if (u.pathname && u.pathname !== "/") {
     throw new Error("Invite file hub address cannot include a path.");
   }
-  return trimmed.replace(/\/+$/, "");
+  // as the core writes it (hub.rs HubAddress::parse): an http address without a port means the hub's usual one
+  return u.origin + (u.protocol === "http:" && !u.port && !/:\d+\/?$/.test(trimmed) ? ":7370" : "");
 }
+
+const originOf = (u: string): string => { try { return new URL(u).origin; } catch { return u.trim().replace(/\/+$/, "").toLowerCase(); } };
+/** Which of your hubs an invite is for, by its addresses only: the hub id in a file is whatever its writer put there. */
+export function hubOfInvite<H extends { url: string; state?: string }>(addresses: readonly string[], hubs: readonly H[]): { hub: H; address: string } | null {
+  const mine = addresses.flatMap((address) => { const hub = hubs.find((h) => originOf(h.url) === originOf(address)); return hub ? [{ hub, address }] : []; });
+  return mine.find((x) => x.hub.state === "connected") ?? mine[0] ?? null;
+}
+
+/** The file is of a later version than this Hubchat reads. */
+export class NewerInviteError extends Error {}
 
 function validateInviteCode(raw: string): string {
   const trimmed = raw.trim();
@@ -106,7 +118,7 @@ export function parseInviteFile(raw: string): ParsedInviteFile {
       throw new Error("Invite file is missing a valid version number.");
     }
     if (v > INVITE_FILE_VERSION) {
-      throw new Error(`This invite file uses a newer format (version ${v}). Update Hubchat to open it.`);
+      throw new NewerInviteError(`This invite file uses a newer format (version ${v}). Update Hubchat to open it.`);
     }
     version = v;
   }

@@ -33,6 +33,27 @@ pub fn is_image(name: &str) -> bool {
     name.rsplit_once('.').is_some_and(|(_, ext)| IMAGE_EXTS.contains(&ext.to_ascii_lowercase().as_str()))
 }
 
+/// The most bytes of a file with this name that the chat reads to show it: a picture, or an invite file for its card.
+/// None: such a file shows nothing of its content.
+fn shown_max(name: &str) -> Option<u64> {
+    if is_image(name) {
+        Some(MAX_PREVIEW_BYTES)
+    } else if hubchat_core::invite_file::is_invite_name(name) {
+        Some(hubchat_core::invite_file::MAX_INVITE_FILE_BYTES as u64)
+    } else {
+        None
+    }
+}
+
+/// A file of this browser, if it is at most `max` bytes.
+async fn read_up_to(path: impl AsRef<Path>, max: u64) -> Option<Vec<u8>> {
+    let path = path.as_ref();
+    if rt::fs::metadata(path).await.ok()?.len() > max {
+        return None;
+    }
+    rt::fs::read(path).await.ok()
+}
+
 /// Our own ids, kept to safe path characters all the same.
 fn safe(id: &str) -> String {
     id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect()
@@ -88,15 +109,13 @@ impl Shell {
     async fn feed_preview(&self, key: &str, id: &str, file: &str) -> R<Vec<u8>> {
         let e = self.engine()?;
         let info = e.feed_preview_info(key, id, file).map_err(s)?;
-        if !is_image(&info.name) || info.bytes > MAX_PREVIEW_BYTES {
-            return Err("no preview for this file".into());
-        }
+        let max = shown_max(&info.name).filter(|max| info.bytes <= *max).ok_or("no preview for this file")?;
         let copy = self.feed_preview_path(key, id, file);
         if let Ok(b) = rt::fs::read(&copy).await {
             return Ok(b);
         }
         for source in &info.sources {
-            if let Ok(b) = rt::fs::read(source).await {
+            if let Some(b) = read_up_to(source, max).await {
                 if info.own {
                     if let Some(dir) = copy.parent() {
                         if rt::fs::create_dir_all(dir).await.is_ok() {
@@ -107,7 +126,7 @@ impl Shell {
                 return Ok(b);
             }
         }
-        e.feed_fetch_preview(key, id, file, &copy, MAX_PREVIEW_BYTES).await.map_err(s)?;
+        e.feed_fetch_preview(key, id, file, &copy, max).await.map_err(s)?;
         rt::fs::read(&copy).await.map_err(s)
     }
 
@@ -156,14 +175,12 @@ impl Shell {
         rt::fs::read(source).await.map_err(s)
     }
 
-    /// `hc_attachment_preview`: an image attachment's bytes, from this
+    /// `hc_attachment_preview`: an image's or invite file's bytes, from this
     /// browser's copy or once from the hub (never into Downloads).
     async fn attachment_preview(&self, message_id: &str, local_id: &str) -> R<Vec<u8>> {
         let m = self.store().message(message_id).map_err(s)?.ok_or("no such message")?;
         let a = m.attachments.iter().find(|a| a.local_id == local_id).ok_or("no such attachment")?;
-        if !is_image(&a.name) || a.bytes > MAX_PREVIEW_BYTES {
-            return Err("no preview for this file".into());
-        }
+        let max = shown_max(&a.name).filter(|max| a.bytes <= *max).ok_or("no preview for this file")?;
         let copy = self.preview_path(message_id, local_id);
         if let Ok(b) = rt::fs::read(&copy).await {
             return Ok(b);
@@ -172,7 +189,7 @@ impl Shell {
         // preview is kept apart, so it outlives that
         if m.outgoing {
             if let Some(src) = &a.source {
-                if let Ok(b) = rt::fs::read(src).await {
+                if let Some(b) = read_up_to(src, max).await {
                     if let Some(dir) = copy.parent() {
                         if rt::fs::create_dir_all(dir).await.is_ok() {
                             let _ = rt::fs::write(&copy, &b).await;
@@ -183,7 +200,7 @@ impl Shell {
             }
         }
         if let Some(p) = &a.local_path {
-            if let Ok(b) = rt::fs::read(p).await {
+            if let Some(b) = read_up_to(p, max).await {
                 return Ok(b);
             }
         }

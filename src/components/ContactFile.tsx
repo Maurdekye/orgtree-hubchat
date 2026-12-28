@@ -6,6 +6,7 @@ import { openMenu } from "../lib/ctxmenu";
 import { shortWhen } from "../lib/format";
 import { openImage, previewable } from "../lib/images";
 import { Icon } from "../lib/icons";
+import { inviteAction, openInvite } from "../lib/inviteCard";
 import { errText } from "../lib/native";
 import { attView, msgTime } from "../lib/peers";
 import { getSnap, useTransfer } from "../lib/store";
@@ -23,6 +24,7 @@ export function ContactFile({ a, m, owner, onShowMessage }: { a: Attachment; m: 
   const current = () => live.current && getSnap().state?.me?.address === owner;
   const fail = (e: unknown) => { if (current()) { const text = errText(e); setError(text); toast(text); } };
   const saved = localAttachment(m, a), image = previewable(a) && v.st !== "expired";
+  const invite = inviteAction(m, a) !== null;
   const canDownload = v.download || v.retry === "download";
   // A click may fetch a remote file first. A save-only menu action never opens
   // it later, and leaving this panel/identity cancels that deferred open.
@@ -35,6 +37,7 @@ export function ContactFile({ a, m, owner, onShowMessage }: { a: Attachment; m: 
     if (!current() || pending.current) return;
     setError("");
     if (image) { openImage(m, a); return; }
+    if (invite) { await openInvite(m, a); return; }
     if (!saved && !canDownload && v.retry !== "send") return;
     pending.current = true; setRequesting(true);
     try {
@@ -52,10 +55,10 @@ export function ContactFile({ a, m, owner, onShowMessage }: { a: Attachment; m: 
     const r = e.currentTarget.getBoundingClientRect();
     openMenu(e.type === "contextmenu" && e.clientX ? e.clientX : r.left, e.type === "contextmenu" && e.clientY ? e.clientY : r.bottom, entries);
   };
-  const disabled = requesting || (!image && !saved && !canDownload && v.retry !== "send");
+  const disabled = requesting || (!image && !invite && !saved && !canDownload && v.retry !== "send");
   return <div className={"contact-file " + (platform === "android" ? "li" : "filerow") + " " + v.st} data-contact-file={a.local_id} onContextMenu={menu}>
-    <button className="contact-file-open" onClick={() => void activate()} disabled={disabled} title={a.name} aria-label={(image ? "View " : saved ? "Open " : canDownload ? "Download and open " : "File ") + a.name}>
-      <span className="att-ic"><Icon name={image ? "image" : v.ic} /></span>
+    <button className="contact-file-open" onClick={() => void activate()} disabled={disabled} title={a.name} aria-label={(image ? "View " : invite ? "Open invite " : saved ? "Open " : canDownload ? "Download and open " : "File ") + a.name}>
+      <span className="att-ic"><Icon name={image ? "image" : invite ? "dns" : v.ic} /></span>
       <span className="t"><span className="contact-file-name">{a.name}</span><span className="contact-file-meta">{requesting ? "Working…" : v.sub} · {shortWhen(msgTime(m))}{threadOf(m.peer) ? " · " + threadOf(m.peer) : ""}</span>
         {error && <span className="contact-file-error" role="status">{error}</span>}
         {v.bar != null && <span className="contact-file-progress"><i style={{width:v.bar+"%"}} /></span>}

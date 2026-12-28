@@ -21,6 +21,11 @@ pub const INVITE_FILE_FORMAT: &str = "orgtree-mailhub-invite";
 pub const INVITE_FILE_VERSION: u32 = 1;
 pub const MAX_INVITE_HUBS: usize = 8;
 
+/// Whether a file's name says it is an invite file, in any letter case (`isInviteFileName` in src/lib/inviteFile.ts).
+pub fn is_invite_name(name: &str) -> bool {
+    name.trim().to_ascii_lowercase().ends_with(".mailhub-invite")
+}
+
 /// Parsed `.mailhub-invite` file. `Debug` always redacts `invite`.
 #[derive(Clone, PartialEq, Eq)]
 pub struct InviteFile {

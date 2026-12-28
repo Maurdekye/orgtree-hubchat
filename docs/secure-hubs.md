@@ -39,6 +39,17 @@ Decided: user 2026-12-13 `m05012268b5dd` via Orgtree docket `mail-hub-secure-hub
   - UI entry points: **Import invite file** and drag-and-drop in **Settings > Hubs**, onboarding **Add a hub**, and **HubTokenModal** (existing hub).
   - Double-click / OS Open With / Android Share: Windows (`src-tauri/windows/installer-hooks.nsh` `OpenWithProgids` only, never overwriting `.mailhub-invite` `(Default)`), macOS (`src-tauri/Info.plist` `LSHandlerRank: Alternate`), Linux (`src-tauri/src/linux_scheme.rs` `dev.orgtree.hubchat.invite.desktop` + shared-mime-info XML without editing `mimeapps.list` defaults), and Android (`ACTION_VIEW` + `ACTION_SEND` in `AndroidManifest.xml`, reading <= 16 KiB immediately in `ConnectionService.captureInviteIntent` before temporary URI grants expire). Opening shows `InviteFileModal` (address-less files prompt for the hub address first, then confirm hub/label/expiry + **Join**; nothing is redeemed before **Join**).
 
+### The card in a chat
+
+A file named `*.mailhub-invite` (any letter case, at most 16 KiB) shows in a chat, thread or feed as the hub's card (`src/components/InviteCard.tsx`, `src/lib/inviteCard.ts`), received or sent (user 2026-12-28).
+
+- **Reading:** through the picture preview commands (`hc_attachment_preview`, `hc_feed_file_preview`; `shown_max` in `src-tauri/src/media.rs` and `crates/hubchat-web/src/files.rs`), so from this device or the hub that holds the message, never into Downloads. Showing the card never contacts a hub named in the file.
+- **Shown:** the hub's name (your own for a hub you have), its addresses and whether each is `https`, the expiry, your state with the hub, and the last try's error. Never the invite code.
+- **A hub you have** is found by address only (`hubOfInvite`): the `hub_id` in a file is a claim of whoever wrote it. The state is the one under **Settings > Hubs** (`hubStatusText`).
+- **A click** opens `InviteFileModal`, for a hub you have too; only **Join** there redeems. The menu has **Join hub…** or **Open invite…** above the file's own entries (**Download**). Contact info's file list opens the same screen.
+- **The normal file card stays** for a damaged file or a newer format (with a note), and while the file is being sent.
+- **Hubchat Web** joins the same way, over HTTPS only; for a hub with only `http` addresses the card says so.
+
 ## Settings UI
 
 - In **Settings > Hubs**, each hub row uses an icon-only key button (`icon-btn` with `<Icon name="key" />`, no text or resting border, `.icon-btn:hover` background on hover) matching the adjacent **Remove hub** button: `title="Token"` / `aria-label="Token for hub <name>"` normally, and accented `icon-btn on` with `title="Set token"` / `aria-label="Set token for hub <name>"` when `state === "token_required"` (`src/components/Settings.tsx`).
