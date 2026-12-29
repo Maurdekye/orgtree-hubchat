@@ -251,6 +251,12 @@ pub struct Health {
     /// Mail hub 2.10.0 (`secure_hubs`): stable opaque hub UUID for deduplication.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hub_id: Option<String>,
+    /// The hub's short name in feed mentions, and its earlier ones (admitted callers only).
+    /// Absent before Mail hub 2.14.0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slug: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub former_slugs: Vec<String>,
     #[serde(default, skip_serializing)]
     pub route_key: serde_json::Value,
     #[serde(default, skip_serializing)]
@@ -281,6 +287,10 @@ pub struct DoorAt {
 }
 
 impl Health {
+    pub(crate) fn names(&self) -> crate::hub_names::HubNames {
+        crate::hub_names::HubNames::heard(self.slug.as_deref(), &self.former_slugs)
+    }
+
     pub fn supports(&self, feature: &str) -> bool {
         self.features.iter().any(|f| f == feature)
     }

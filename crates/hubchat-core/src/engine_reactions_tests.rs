@@ -303,6 +303,8 @@ mod upgrade_reprobe_tests {
         /// Mail hub 2.11.0 `/healthz`: the hub's id and its `max_feed_history` (feeds), sent when set.
         hub_id: Option<String>,
         max_feed_history: Option<u32>,
+        /// The hub's short name and one earlier one, sent when set.
+        slug: Option<[&'static str; 2]>,
         /// Requests to `/api/feeds...` (a feed call reached the hub).
         feed_requests: usize,
     }
@@ -333,6 +335,7 @@ mod upgrade_reprobe_tests {
                 close_ws_code: None,
                 hub_id: None,
                 max_feed_history: None,
+                slug: None,
                 feed_requests: 0,
                 pending_typing_only: false,
                 pending_changes: Vec::new(),
@@ -507,6 +510,10 @@ mod upgrade_reprobe_tests {
             }
             if let Some(m) = st.max_feed_history {
                 h["max_feed_history"] = json!(m);
+            }
+            if let Some([now, former]) = st.slug {
+                h["slug"] = json!(now);
+                h["former_slugs"] = json!([former]);
             }
             (200, h)
         } else if first.contains("/api/feeds") {
@@ -690,6 +697,7 @@ mod upgrade_reprobe_tests {
             let mut st = hub.state.lock().unwrap();
             st.hub_id = Some(H1.into());
             st.max_feed_history = Some(256);
+            st.slug = Some(["star-hub", "old-name"]);
         }
         let (e, s, cap, me) = setup();
         seed(&s, &[&hub.url], "m-1", "bob.222222", &me, "hello");
@@ -701,6 +709,8 @@ mod upgrade_reprobe_tests {
         })
         .await;
         assert_eq!(s.hub_feeds(&hub.url).unwrap(), (Some(H1.to_string()), true, Some(256)), "the record from /healthz");
+        assert_eq!(s.hub_names(&hub.url).unwrap(), crate::hub_names::HubNames { slug: Some("star-hub".into()), former: vec!["old-name".into()] });
+        assert!(e.hub_statuses().iter().any(|h| h.slug.as_deref() == Some("star-hub")), "the window hears the short name");
         let before = hub.state.lock().unwrap().feed_requests;
         match e.resolve_feed(&hub.url, "build").await {
             Ok(crate::engine::engine_feeds::FeedOpened::Unavailable { reason }) => panic!("resolve answered: {reason}"),
@@ -714,6 +724,7 @@ mod upgrade_reprobe_tests {
             st.features = vec!["sync".into(), "stream".into(), "typing".into()];
             st.hub_id = Some(H2.into());
             st.max_feed_history = None;
+            st.slug = None;
             st.close_ws_code = Some(1012);
         }
         hub.notify.notify_waiters();
@@ -722,6 +733,7 @@ mod upgrade_reprobe_tests {
             cap.0.lock().unwrap().iter().any(|ev| matches!(ev, Event::Feeds)),
             "the feeds event fires when the record changes, so the list redraws"
         );
+        assert_eq!(s.hub_names(&hub.url).unwrap(), Default::default(), "a hub that tells no name has none");
         e.shutdown();
     }
 

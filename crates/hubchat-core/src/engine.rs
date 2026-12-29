@@ -351,6 +351,8 @@ pub struct HubStatus {
     /// The hub's own id from /healthz (Mail hub feeds), kept per URL once it
     /// answered (`Store::hub_feeds`); feeds name the hub by it.
     pub hub_id: Option<String>,
+    /// The hub's short name (hub_names.rs), kept per URL; None: it announces none.
+    pub slug: Option<String>,
     /// The hub's `max_feed_history` (Mail hub 2.11.0); None: unknown.
     pub max_feed_history: Option<u32>,
 }
@@ -393,6 +395,7 @@ fn health_changed(prev: &crate::hub::Health, next: &crate::hub::Health) -> bool 
     prev.features != next.features
         || prev.version != next.version
         || prev.hub_id != next.hub_id
+        || prev.names() != next.names()
         || prev.route_key != next.route_key
         || prev.route_keys != next.route_keys
         || prev.name != next.name
@@ -520,7 +523,7 @@ pub struct Engine {
     this: std::sync::Weak<Engine>,
     /// `feedRefs`' answers by (mention, via), kept for the window's life
     /// (engine_feeds; memory only).
-    feed_refs: Mutex<HashMap<(String, Option<String>), engine_feeds::FeedRef>>,
+    feed_refs: Mutex<HashMap<engine_feeds::RefAsk, (engine_feeds::RefHubs, engine_feeds::FeedRef)>>,
 }
 
 struct SendWriter<'a> {
@@ -1214,6 +1217,7 @@ impl Engine {
         let _ = self.set_hub_token(url, None);
         let held_peers = self.store.peers_with_messages_on_hub(url)?;
         let touched = self.store.remove_hub(url)?;
+        self.recheck_feed_refs();
         self.host.event(Event::Hub { url: url.into() });
         self.host.event(Event::Directory);
         // its threads went with it: the list of threads, and each chat whose rows moved (a thread no other hub
@@ -1570,11 +1574,12 @@ impl Engine {
             let supports_reactions_cached = self.store.hub_supports_reactions(&h.url).unwrap_or(false);
             let tok = self.tokens.lock().unwrap().get(&h.url).cloned();
             let kept = self.store.hub_feeds(&h.url).unwrap_or_default();
+            let slug = self.store.hub_names(&h.url).unwrap_or_default().slug;
             v.push(HubStatus { url: h.url, name: h.name, state: HubState::Disabled, error: None,
                 retry_at_ms: None, max_attachment_bytes: h.max_attachment_bytes.unwrap_or(crate::hub::LEGACY_MAX_ATTACHMENT_BYTES),
                 features: Vec::new(), version: None, answered_ms: None, waiting_since_ms: None, translation: None, clock_offset_ms: None, supports_reactions_cached,
                 secure: false, has_token: tok.is_some(), token_hint: tok.as_ref().map(crate::hub::SecretToken::hint), token_error: None,
-                hub_id: kept.0, max_feed_history: kept.2 });
+                hub_id: kept.0, slug, max_feed_history: kept.2 });
         }
         v.sort_by(|a, b| a.url.cmp(&b.url));
         v
@@ -1620,6 +1625,7 @@ impl Engine {
                 token_hint,
                 token_error: None,
                 hub_id: kept.0,
+                slug: self.store.hub_names(addr.as_str()).unwrap_or_default().slug,
                 max_feed_history: kept.2,
             },
             retry_now: Arc::new(Notify::new()),
@@ -1895,8 +1901,10 @@ impl Engine {
         let feeds = health.supports(crate::hub_feeds::FEATURE);
         let references = feeds && health.supports(crate::hub_feeds::FEATURE_REFERENCES);
         let refs_changed = self.store.set_hub_feed_references(url, references)?;
-        if self.store.set_hub_feeds(url, health.hub_id.as_deref(), feeds, health.max_feed_history)? || refs_changed {
+        let names_changed = self.store.set_hub_names(url, &health.names())?;
+        if self.store.set_hub_feeds(url, health.hub_id.as_deref(), feeds, health.max_feed_history)? || refs_changed || names_changed {
             self.host.event(Event::Feeds);
+            self.recheck_feed_refs();
         }
         self.store.wake_transfer_retries(Some(url))?;
         self.body_changed.notify_one();
@@ -1916,6 +1924,7 @@ impl Engine {
             s.token_hint = client.access_token_hint();
             s.token_error = None;
             s.hub_id = health.hub_id.clone();
+            s.slug = health.names().slug;
             s.max_feed_history = health.max_feed_history;
         });
         self.queue_changed.notify_one();

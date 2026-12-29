@@ -7,6 +7,7 @@
 use super::*;
 
 use crate::hub_feeds::{FeedChange, FeedDeliveryPage, FeedReadPage, HubFeed, HubFeedPost, HubFeedReaction};
+use crate::hub_names::HubNames;
 use crate::pictures::PictureMeta;
 
 /// A feed's key: `#<hub_id>/<slug>`. A client address never holds `#`, so a
@@ -23,27 +24,9 @@ pub fn feed_of(key: &str) -> Option<(&str, &str)> {
     (hub_ok && crate::chat::valid_thread(slug)).then_some((hub_id, slug))
 }
 
-/// The hub part of a mention of a feed on `hub_id` (clarification K18): the
-/// first 8 lowercase hex digits of the id without hyphens, written longer, 4
-/// at a time up to 32, while another of the writer's hubs shares them.
-pub fn feed_mention_hub(hub_id: &str, my_hub_ids: &[String]) -> String {
-    let hex = |s: &str| s.to_ascii_lowercase().replace('-', "");
-    let own = hex(hub_id);
-    let others: Vec<String> = my_hub_ids.iter().map(|h| hex(h)).filter(|h| *h != own).collect();
-    let mut n = 8;
-    while n < 32 && n < own.len() {
-        let p = &own[..n];
-        if !others.iter().any(|o| o.starts_with(p)) {
-            return p.to_owned();
-        }
-        n += 4;
-    }
-    own.chars().take(32).collect()
-}
-
-/// `@feed:<h>/<slug>` (K18).
-pub fn feed_mention(hub_id: &str, slug: &str, my_hub_ids: &[String]) -> String {
-    format!("@feed:{}/{slug}", feed_mention_hub(hub_id, my_hub_ids))
+/// `@feed:<h>/<slug>` as the owner of the hubs `mine` writes it (K18, hub_names.rs).
+pub fn feed_mention(hub_id: &str, slug: &str, mine: &[(String, HubNames)]) -> String {
+    format!("@feed:{}/{slug}", crate::hub_names::mention_hub(hub_id, mine))
 }
 
 /// `hubchat://feed?hub=<hub_id>&feed=<slug>` (lead 2026-12-17, question 2 = A).
@@ -225,6 +208,10 @@ pub(crate) fn hub_feeds_key(url: &str) -> String {
 pub(crate) fn hub_max_feed_history_key(url: &str) -> String {
     format!("hub.max_feed_history.{url}")
 }
+/// The short names the hub announced (hub_names.rs), as JSON.
+pub(crate) fn hub_names_key(url: &str) -> String {
+    format!("hub.names.{url}")
+}
 /// The URL's last /healthz listed `feed_references` (5b).
 pub(crate) fn hub_feed_references_key(url: &str) -> String {
     format!("hub.feed_references.{url}")
@@ -238,11 +225,18 @@ pub(crate) fn feeds_news_rebuild_key(url: &str) -> String {
     format!("feeds.news_rebuild.{url}")
 }
 
-/// Every hub id a saved URL has reported, once each (the K18 writer's hubs).
-fn known_hub_ids(c: &Connection) -> rusqlite::Result<Vec<String>> {
-    let mut q = c.prepare("SELECT DISTINCT m.value FROM meta m JOIN hubs h ON m.key = 'hub.hub_id.' || h.url ORDER BY m.value")?;
-    let v = q.query_map([], |r| r.get(0))?.collect();
+/// Every hub a saved URL has reported, with its names (the K18 writer's hubs).
+fn known_hubs(c: &Connection) -> rusqlite::Result<Vec<(String, HubNames)>> {
+    let mut q = c.prepare(
+        "SELECT m.value, n.value FROM hubs h JOIN meta m ON m.key = 'hub.hub_id.' || h.url
+           LEFT JOIN meta n ON n.key = 'hub.names.' || h.url ORDER BY h.added_at, h.url",
+    )?;
+    let v = q.query_map([], |r| Ok((r.get(0)?, names_of(r.get::<_, Option<String>>(1)?.as_deref()))))?.collect();
     v
+}
+
+fn names_of(kept: Option<&str>) -> HubNames {
+    kept.and_then(|j| serde_json::from_str(j).ok()).unwrap_or_default()
 }
 
 /// Each reply's quote, from the table (one lookup for the cached posts and
@@ -354,6 +348,23 @@ impl Store {
     /// Whether a saved URL's last /healthz listed `feed_references` (5b).
     pub fn hub_feed_references(&self, url: &str) -> Result<bool> {
         Ok(self.meta(&hub_feed_references_key(url))?.is_some())
+    }
+
+    /// The short names a saved URL's hub announced. Returns whether they changed.
+    pub fn set_hub_names(&self, url: &str, names: &HubNames) -> Result<bool> {
+        if self.hub_names(url)? == *names {
+            return Ok(false);
+        }
+        let (key, kept) = (hub_names_key(url), serde_json::to_string(names).unwrap_or_default());
+        self.with(|c| match names.slug {
+            Some(_) => c.execute("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [key, kept]).map(|_| ()),
+            None => c.execute("DELETE FROM meta WHERE key=?", [key]).map(|_| ()),
+        })?;
+        Ok(true)
+    }
+
+    pub fn hub_names(&self, url: &str) -> Result<HubNames> {
+        Ok(names_of(self.meta(&hub_names_key(url))?.as_deref()))
     }
 
     /// The hub id a saved URL last reported, whether it has feeds, and its cap.
@@ -1880,7 +1891,7 @@ fn put_posts_in(tx: &rusqlite::Transaction, hub_id: &str, slug: &str, posts: &[H
 /// The rows of the feeds `filter` picks (SQL over `feeds f`, `args` its
 /// parameters), in key order, as the window shows them.
 fn feed_rows(c: &rusqlite::Connection, filter: &str, args: &[&str], me: &str) -> rusqlite::Result<Vec<Feed>> {
-    let ids = known_hub_ids(c)?;
+    let ids = known_hubs(c)?;
     let mut q = c.prepare(&format!(
         "SELECT hub_id, slug, hub, COALESCE(name, pending_name), name_by, name_at, picture_meta, picture_by, picture_at, mode, listed, gone,
                 last_inspected_at, last_seen_post, pending_create, head, references_only
@@ -2063,9 +2074,10 @@ mod tests {
         let fx: serde_json::Value = serde_json::from_str(include_str!("../../../tools/feed-mention-fixture.json")).unwrap();
         let id = |h: &str| fx["_hubs"][h].as_str().map(str::to_owned).unwrap_or_else(|| h.to_owned());
         let rows = fx["write"].as_array().unwrap();
-        assert!(rows.len() >= 13);
+        assert!(rows.len() >= 24);
         for row in rows {
-            let hubs: Vec<String> = row["hubs"].as_array().unwrap().iter().map(|h| id(h.as_str().unwrap())).collect();
+            let hubs: Vec<(String, HubNames)> = row["hubs"].as_array().unwrap().iter().map(|h| h.as_str().unwrap())
+                .map(|h| (id(h), serde_json::from_value(fx["_names"][h].clone()).unwrap_or_default())).collect();
             let got = feed_mention(&id(row["hub"].as_str().unwrap()), row["slug"].as_str().unwrap(), &hubs);
             assert_eq!(got, row["mention"].as_str().unwrap(), "{row}");
         }
@@ -2269,7 +2281,7 @@ mod tests {
         assert_eq!(rows.iter().map(|f| (f.slug.as_str(), f.hub.as_str())).collect::<Vec<_>>(), [("notes", OTHER), ("build", HUB2)]);
         assert_eq!(s.feed_posts(ID, "build", ME).unwrap().len(), 1, "the cache stays with the feed");
         // every per-URL feed key went with the URL
-        for k in [feeds_news_key(HUB), hub_id_key(HUB), hub_feeds_key(HUB), hub_max_feed_history_key(HUB)] {
+        for k in [feeds_news_key(HUB), hub_id_key(HUB), hub_names_key(HUB), hub_feeds_key(HUB), hub_max_feed_history_key(HUB)] {
             assert_eq!(s.meta(&k).unwrap(), None, "{k}");
         }
         // the last URL of a hub: its feeds go with it, and their leftovers go

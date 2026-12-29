@@ -29,6 +29,7 @@ impl Engine {
         }
         self.queue_changed.notify_one();
         self.body_changed.notify_one();
+        self.recheck_feed_refs();
         self.host.event(Event::Hub { url: url.into() });
         self.host.event(Event::Directory);
         Ok(())

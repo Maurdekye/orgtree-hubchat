@@ -11,6 +11,7 @@ pub mod error;
 pub mod hub;
 pub mod hub_feeds;
 pub mod hub_feeds_write;
+pub mod hub_names;
 pub mod hub_threads;
 pub mod hub_v2;
 pub mod identity;

@@ -173,7 +173,7 @@ fn attach(e: &Engine, url: &str) {
             kick: Default::default(),
             fill: Default::default(),
             status: HubStatus {
-                hub_id: None, max_feed_history: None, url: url.to_owned(), name: "Office".into(), state: HubState::Connected, error: None,
+                hub_id: None, slug: None, max_feed_history: None, url: url.to_owned(), name: "Office".into(), state: HubState::Connected, error: None,
                 retry_at_ms: None, max_attachment_bytes: 1_000_000, features: vec!["v2".into(), "threads".into()], version: Some("2.13.0".into()),
                 answered_ms: None, waiting_since_ms: None, clock_offset_ms: None, translation: None, supports_reactions_cached: false,
                 secure: false, has_token: false, token_hint: None, token_error: None,

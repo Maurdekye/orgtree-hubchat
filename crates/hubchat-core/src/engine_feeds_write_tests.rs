@@ -467,7 +467,7 @@ fn attach(e: &Engine, base: HubClient) -> HubClient {
             retry_now: Arc::new(tokio::sync::Notify::new()),
             kick: Arc::new(tokio::sync::Notify::new()),
             fill: Arc::new(tokio::sync::Notify::new()),
-            status: super::super::HubStatus { hub_id: None, max_feed_history: None,
+            status: super::super::HubStatus { hub_id: None, slug: None, max_feed_history: None,
                 url,
                 name: "feed-proof".into(),
                 state: super::super::HubState::Connected,
@@ -1955,7 +1955,7 @@ async fn k68_found_feeds_and_chips_carry_picture_at_listed_or_not() {
     assert_eq!(at("build"), Some((true, Some(P1.to_owned()))), "{found:?}");
     assert_eq!(at("ops"), Some((false, Some(P2.to_owned()))));
     assert_eq!(at("plain"), Some((false, None)));
-    let refs = e.feed_refs(&[(format!("@feed:{}/ops", &HUB_ID.replace('-', "")[..8]), None)]).await.unwrap();
+    let refs = e.feed_refs(&[super::super::engine_feeds::RefAsk { mention: format!("@feed:{}/ops", &HUB_ID.replace('-', "")[..8]), ..Default::default() }]).await.unwrap();
     assert_eq!((refs[0].status.as_str(), refs[0].picture_at.as_deref(), refs[0].picture.is_none()), ("found", Some(P2), true), "{refs:?}");
 }
 

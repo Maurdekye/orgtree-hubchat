@@ -28,6 +28,8 @@ impl Engine {
         if online.is_some()||dnd.is_some() {self.store.set_dnd(url,dnd.unwrap_or(&[]))?;changed=true;}
         let woke_moves = if !entries.is_empty() { self.store.requeue_not_listed_thread_moves(url)? > 0 } else { false };
         if changed {self.host.event(Event::Directory);}
+        // a mention by its hub's short name counts only where its writer is
+        if snapshot||!entries.is_empty()||!removed.is_empty() {self.recheck_feed_refs();}
         if woke_moves {
             self.host.event(Event::Threads);
             self.status_wake.notify_waiters();
@@ -165,7 +167,7 @@ mod tests {
         e.store.add_hub(&url,"picture-proof").unwrap();
         e.hubs.lock().unwrap().insert(url.clone(),HubRuntime {
             client:client.clone(),stop,read_grant:None,retry_now:Arc::new(Notify::new()),kick:Arc::new(Notify::new()),fill:Arc::new(Notify::new()),
-            status:HubStatus { hub_id: None, max_feed_history: None,url,name:"picture-proof".into(),state:HubState::Connected,error:None,retry_at_ms:None,
+            status:HubStatus { hub_id: None, slug: None, max_feed_history: None,url,name:"picture-proof".into(),state:HubState::Connected,error:None,retry_at_ms:None,
                 max_attachment_bytes:1_000_000,features:vec!["profile_pictures".into()],version:None,
                 answered_ms:None,waiting_since_ms:None,translation: None,clock_offset_ms:None,supports_reactions_cached:false,secure:false,has_token:false,token_hint:None,token_error:None},
         });

@@ -179,7 +179,7 @@ fn attach_hub(e: &Engine, url: &str, name: &str, state: HubState, features: &[&s
         HubRuntime {
             client,
             read_grant: None,
-            status: HubStatus { hub_id: None, max_feed_history: None,
+            status: HubStatus { hub_id: None, slug: None, max_feed_history: None,
                 url: url.to_owned(),
                 name: name.to_owned(),
                 state,
@@ -435,6 +435,8 @@ async fn delivered_receipt_carries_read_receipts_setting_and_webpush_opts_in() {
         .to_string(),
     );
     let health = crate::hub::Health {
+        slug: None,
+        former_slugs: Vec::new(),
         ok: true,
         name: "fake".into(),
         retention_days: None,
@@ -576,6 +578,8 @@ async fn recipient_sync_deleted_removes_row_drops_unread_drops_held_and_emits_un
         .to_string(),
     );
     let health = crate::hub::Health {
+        slug: None,
+        former_slugs: Vec::new(),
         ok: true,
         name: "fake".into(),
         retention_days: None,

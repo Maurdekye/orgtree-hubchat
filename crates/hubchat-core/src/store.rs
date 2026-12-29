@@ -3177,6 +3177,7 @@ fn forget_hub_sync(tx: &rusqlite::Transaction, url: &str) -> rusqlite::Result<()
         store_reactions::hub_reactions_key(url),
         store_hub_enabled::disabled_key(url),
         store_feeds::hub_id_key(url),
+        store_feeds::hub_names_key(url),
         store_feeds::hub_feeds_key(url),
         store_feeds::hub_max_feed_history_key(url),
         store_feeds::hub_feed_references_key(url),

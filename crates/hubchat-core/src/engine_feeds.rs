@@ -15,6 +15,7 @@ use serde_json::{json, Value};
 
 use super::Engine;
 use crate::hub_feeds::{FeedReadPage, MarkAnswer, ReadAnswer, Resolved, StateAnswer, SubscribersAnswer, NEEDS_FEEDS, NEEDS_REFERENCES};
+use crate::hub_names::HubPart;
 use crate::store::Feed;
 use crate::{Error, Result};
 
@@ -85,12 +86,12 @@ impl Engine {
             "hc_feed_reveal" => Ok(json!(self.feed_reveal(text("key")?, text("id")?).await?)),
             "hc_feed_subscribe" => Ok(json!(self.feed_subscribe(text("key")?).await?)),
             "hc_feed_refs" => {
-                let refs: Vec<(String, Option<String>)> = _args
+                let refs: Vec<RefAsk> = _args
                     .get("refs")
                     .and_then(Value::as_array)
                     .ok_or_else(|| Error::Invalid(format!("{cmd}: `refs` is missing")))?
                     .iter()
-                    .filter_map(|r| Some((r.get("mention")?.as_str()?.to_owned(), r.get("via").and_then(Value::as_str).map(str::to_owned))))
+                    .filter_map(|r| serde_json::from_value(r.clone()).ok())
                     .collect();
                 Ok(json!(self.feed_refs(&refs).await?))
             }
@@ -214,7 +215,8 @@ impl Engine {
         for h in self.store().hubs()? {
             let (hub_id, feeds, _) = self.store().hub_feeds(&h.url)?;
             let references = self.store().hub_feed_references(&h.url)?;
-            saved.push(Reach { url: h.url, name: h.name, enabled: h.enabled, hub_id, feeds, references });
+            let names = self.store().hub_names(&h.url)?;
+            saved.push(Reach { url: h.url, name: h.name, enabled: h.enabled, hub_id, names, feeds, references });
         }
         Ok(saved)
     }
@@ -1099,40 +1101,73 @@ impl Engine {
     }
 
     /// `feedRefs`: mention chips resolved in one batch (K18, K19, K23; the
-    /// shared fixture's `resolve` rows). A hub part (8 to 32 hex digits)
-    /// names the reader's hub whose id starts with it; a bare `@feed:<slug>`
-    /// is the hub that carried the message (`via`) when given, else whichever
-    /// one of the reader's hubs has the feed. Answers are kept for the
-    /// window's life; one that changes later (a hub connects, the feed goes)
-    /// emits `feed_refs`. Never creates a feed or connects to a hub.
-    pub async fn feed_refs(&self, refs: &[(String, Option<String>)]) -> Result<Vec<FeedRef>> {
+    /// shared fixture's `resolve` rows): `mention_hubs` says which hub is
+    /// meant, that hub whether it has the feed. Answers are kept for the
+    /// window's life, each with the hubs it was decided for; one that changes
+    /// later (a hub connects, the feed goes, the writer joins the hub) emits
+    /// `feed_refs`. Never creates a feed or connects to a hub.
+    pub async fn feed_refs(&self, refs: &[RefAsk]) -> Result<Vec<FeedRef>> {
         let mut out = Vec::with_capacity(refs.len());
-        for (mention, via) in refs {
-            let k = (mention.clone(), via.clone());
-            if let Some(r) = self.feed_refs.lock().unwrap().get(&k).cloned() {
-                out.push(r);
-                continue;
+        for ask in refs {
+            let hubs = self.ref_hubs(ask, &self.reach()?)?;
+            let kept = self.feed_refs.lock().unwrap().get(ask).filter(|(h, _)| *h == hubs).map(|(_, r)| r.clone());
+            let mut r = match kept {
+                Some(r) => r,
+                None => {
+                    let r = self.resolve_ref(ask, &hubs).await?;
+                    self.feed_refs.lock().unwrap().insert(ask.clone(), (hubs, r.clone()));
+                    // decided anew while the hub was asked: the window asks again
+                    self.recheck_feed_refs();
+                    r
+                }
+            };
+            // my own words for it, never kept: they change with my hubs
+            if let Some((hub_id, slug)) = r.key.as_deref().and_then(crate::store::feed_of) {
+                r.own_mention = Some(crate::store::feed_mention(hub_id, slug, &names_of(&self.reach()?)));
             }
-            let r = self.resolve_ref(mention, via.as_deref()).await?;
-            self.feed_refs.lock().unwrap().insert(k, r.clone());
             out.push(r);
         }
         Ok(out)
     }
 
-    async fn resolve_ref(&self, mention: &str, via: Option<&str>) -> Result<FeedRef> {
+    /// The hubs `ask` can mean now, from what this device knows.
+    fn ref_hubs(&self, ask: &RefAsk, saved: &[Reach]) -> Result<RefHubs> {
+        let Some((part, _)) = parse_feed_mention(&ask.mention) else { return Ok(Err(RefMiss::NoHub)) };
+        let mut on = Vec::new();
+        let writer = match ask.writer.as_deref() {
+            Some(w) if w != self.me().address() => {
+                for h in saved {
+                    if self.store().hub_lists_contact(&h.url, w)? {
+                        on.push(h.url.as_str());
+                    }
+                }
+                Some(&on[..])
+            }
+            _ => None,
+        };
+        Ok(mention_hubs(part.as_ref(), ask.via.as_deref(), writer, saved))
+    }
+
+    async fn resolve_ref(&self, ask: &RefAsk, hubs: &RefHubs) -> Result<FeedRef> {
+        let mention = ask.mention.as_str();
         let none = |status: &str, reason: String| FeedRef { mention: mention.into(), status: status.into(), reason: Some(reason), ..Default::default() };
         let Some((part, slug)) = parse_feed_mention(mention) else {
             return Ok(none("missing", "That isn't a feed mention.".into()));
         };
         let saved = self.reach()?;
-        let ids = ref_candidates(part.as_deref(), via, &saved);
-        if ids.is_empty() {
-            return Ok(none("unreachable", "That feed's hub isn't one of yours.".into()));
-        }
-        if part.is_some() && ids.len() > 1 {
-            return Ok(none("ambiguous", "More than one of your hubs could be meant.".into()));
-        }
+        let ids: Vec<&Reach> = match hubs {
+            Ok(urls) => urls.iter().filter_map(|u| saved.iter().find(|h| h.url == *u)).collect(),
+            Err(RefMiss::NoHub) => return Ok(none("unreachable", "That feed's hub isn't one of yours.".into())),
+            Err(RefMiss::Off(hub)) => return Ok(none("unreachable", format!("{hub} is turned off on this device."))),
+            Err(RefMiss::Ambiguous) => return Ok(none("ambiguous", "More than one of your hubs could be meant.".into())),
+            Err(RefMiss::Unproven) => {
+                let name = match &part {
+                    Some(HubPart::Name(n)) => n.as_str(),
+                    _ => "that",
+                };
+                return Ok(none("unproven", format!("You're on a hub called {name}, but the writer isn't, so this may be a different one.")));
+            }
+        };
         let (mut found, mut why) = (Vec::new(), None);
         for h in &ids {
             let hub_id = h.hub_id.clone().unwrap_or_default();
@@ -1155,7 +1190,7 @@ impl Engine {
                     name: head.feed.name.clone(),
                     picture: row.and_then(|r| r.picture),
                     picture_at: head.feed.picture_at.clone(),
-                    reason: None,
+                    ..Default::default()
                 }),
                 Ok(Resolved::Gone) => found.push(FeedRef {
                     mention: mention.into(),
@@ -1163,9 +1198,8 @@ impl Engine {
                     key: Some(key),
                     hub: Some(url),
                     name: row.and_then(|r| r.name),
-                    picture: None,
-                    picture_at: None,
                     reason: Some(GONE_WORDS.into()),
+                    ..Default::default()
                 }),
                 Ok(Resolved::Missing) => {
                     if ids.len() == 1 {
@@ -1190,11 +1224,28 @@ impl Engine {
     pub(crate) fn forget_feed_refs(&self, gone_key: Option<&str>) {
         let mut refs = self.feed_refs.lock().unwrap();
         let before = refs.len();
-        refs.retain(|_, r| match gone_key {
+        refs.retain(|_, (_, r)| match gone_key {
             Some(k) => r.key.as_deref() != Some(k),
             None => r.status == "found" || r.status == "gone",
         });
         if refs.len() != before {
+            drop(refs);
+            self.host.event(crate::engine::Event::FeedRefs);
+        }
+    }
+
+    /// My hubs, their names or who is on them changed: the kept answers that
+    /// would name another hub now are dropped and the window re-asks.
+    pub(crate) fn recheck_feed_refs(&self) {
+        let kept: Vec<(RefAsk, RefHubs)> = self.feed_refs.lock().unwrap().iter().map(|(k, (h, _))| (k.clone(), h.clone())).collect();
+        if kept.is_empty() {
+            return;
+        }
+        let Ok(saved) = self.reach() else { return };
+        let stale: Vec<RefAsk> = kept.into_iter().filter(|(k, h)| self.ref_hubs(k, &saved).is_ok_and(|now| now != *h)).map(|(k, _)| k).collect();
+        if !stale.is_empty() {
+            let mut refs = self.feed_refs.lock().unwrap();
+            stale.iter().for_each(|k| drop(refs.remove(k)));
             drop(refs);
             self.host.event(crate::engine::Event::FeedRefs);
         }
@@ -1211,7 +1262,7 @@ impl Engine {
         let me = self.me();
         let rows = self.feeds()?;
         let saved = self.reach()?;
-        let ids: Vec<String> = saved.iter().filter_map(|h| h.hub_id.clone()).collect();
+        let ids = names_of(&saved);
         let mut done = std::collections::BTreeSet::new();
         let (mut yours, mut others, mut unavailable) = (Vec::new(), Vec::new(), Vec::new());
         for h in &saved {
@@ -1443,7 +1494,7 @@ fn block_top(loaded: &mut [(u64, String, Option<bool>, bool)]) -> (Option<String
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct FeedRef {
     pub mention: String,
-    /// found | missing | gone | unreachable | ambiguous
+    /// found | missing | gone | unreachable | ambiguous | unproven (its writer isn't on my hub of that name)
     pub status: String,
     pub key: Option<String>,
     pub hub: Option<String>,
@@ -1454,44 +1505,103 @@ pub struct FeedRef {
     /// the list's row's.
     pub picture_at: Option<String>,
     pub reason: Option<String>,
+    /// The same feed as I would write it (K18): what Copy mention copies. Set when found or gone.
+    pub own_mention: Option<String>,
 }
 
-/// `@feed:` then an optional hub part of 8 to 32 lowercase hex digits and
-/// `/`, then a slug (K18; the shared fixture's `parse` rows): the hub part
-/// and the slug, or None when the whole string isn't one mention.
-pub(crate) fn parse_feed_mention(s: &str) -> Option<(Option<String>, String)> {
+/// A mention to resolve (api.ts `feedRefs`): the hub URL that carried the
+/// text, and who wrote it (none: me).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, serde::Deserialize)]
+pub struct RefAsk {
+    pub mention: String,
+    #[serde(default)]
+    pub via: Option<String>,
+    #[serde(default)]
+    pub writer: Option<String>,
+}
+
+/// Why a mention names none of my hubs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RefMiss {
+    NoHub,
+    /// Mine, but turned off on this device (its name).
+    Off(String),
+    Ambiguous,
+    /// I have a hub with this name, but the writer isn't known there: it may be another one.
+    Unproven,
+}
+
+/// The saved URLs of the hubs a mention can mean, one per hub (more than one only for a bare mention).
+pub(crate) type RefHubs = std::result::Result<Vec<String>, RefMiss>;
+
+fn names_of(saved: &[Reach]) -> Vec<(String, crate::hub_names::HubNames)> {
+    saved.iter().filter_map(|h| Some((h.hub_id.clone()?, h.names.clone()))).collect()
+}
+
+/// `@feed:` then an optional hub part (hub_names.rs) and `/`, then a slug
+/// (K18; the shared fixture's `parse` rows): the hub part and the slug, or
+/// None when the whole string isn't one mention.
+pub(crate) fn parse_feed_mention(s: &str) -> Option<(Option<HubPart>, String)> {
     let rest = s.strip_prefix("@feed:")?;
     let (part, slug) = match rest.split_once('/') {
-        Some((p, slug)) => {
-            if !(8..=32).contains(&p.len()) || !p.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
-                return None;
-            }
-            (Some(p.to_owned()), slug)
-        }
+        Some((p, slug)) => (Some(HubPart::parse(p)?), slug),
         None => (None, rest),
     };
     crate::chat::valid_thread(slug).then(|| (part, slug.to_owned()))
 }
 
-/// The reader's hubs a mention may name (the shared fixture's `resolve`
-/// rows): with a hub part, those whose id (hyphens removed) starts with it;
-/// a bare one, the hub that carried the message (`via`, a saved URL) or every
-/// hub. Enabled hubs with a known id only, each id once.
-pub(crate) fn ref_candidates<'a>(part: Option<&str>, via: Option<&str>, saved: &'a [Reach]) -> Vec<&'a Reach> {
-    let mut ids: Vec<&Reach> = Vec::new();
-    for h in saved.iter().filter(|h| h.enabled) {
-        let Some(id) = h.hub_id.as_deref() else { continue };
-        let hex = id.to_ascii_lowercase().replace('-', "");
-        let wanted = match (part, via) {
-            (Some(p), _) => hex.starts_with(p),
-            (None, Some(v)) => h.url == v,
-            (None, None) => true,
-        };
-        if wanted && !ids.iter().any(|o| o.hub_id == h.hub_id) {
-            ids.push(h);
+/// The reader's hubs a mention may name (K18; the shared fixture's `resolve`
+/// rows), each hub once whatever number of saved URLs it has.
+/// - With id digits, my enabled hub whose id starts with them.
+/// - A bare one: the hub that carried the text (`via`, a saved URL), else
+///   every enabled hub (whichever has the feed is meant).
+/// - A short name alone: my hub that has or once had it. In someone else's
+///   text (`writer`: the saved URLs whose hub lists the writer) only a hub
+///   the writer is on counts, and the one that carried the text: another hub
+///   may have the same name. Hubs turned off here count too, so that no other
+///   hub is taken for one of them.
+pub(crate) fn mention_hubs(part: Option<&HubPart>, via: Option<&str>, writer: Option<&[&str]>, saved: &[Reach]) -> RefHubs {
+    let id = |h: &Reach| h.hub_id.as_deref().map(crate::hub_names::id_digits);
+    let once = |fits: &dyn Fn(&Reach) -> bool| {
+        let (mut ids, mut out) = (Vec::new(), Vec::new());
+        for h in saved.iter().filter(|h| fits(h)) {
+            if let Some(i) = id(h).filter(|i| !ids.contains(i)) {
+                ids.push(i);
+                out.push(h);
+            }
+        }
+        out
+    };
+    let urls = |hubs: Vec<&Reach>| hubs.into_iter().map(|h| h.url.clone()).collect::<Vec<_>>();
+    match part {
+        None => match urls(once(&|h| h.enabled && via.is_none_or(|v| h.url == v))) {
+            none if none.is_empty() => Err(RefMiss::NoHub),
+            some => Ok(some),
+        },
+        Some(HubPart::Id(digits)) => match &once(&|h| h.enabled && id(h).is_some_and(|i| i.starts_with(digits.as_str())))[..] {
+            [] => Err(RefMiss::NoHub),
+            [one] => Ok(vec![one.url.clone()]),
+            _ => Err(RefMiss::Ambiguous),
+        },
+        Some(HubPart::Name(name)) => {
+            let named = once(&|h| h.names.has(name));
+            if named.is_empty() {
+                return Err(RefMiss::NoHub);
+            }
+            let there: Vec<&Reach> = match writer {
+                None => named,
+                Some(on) => named.into_iter().filter(|n| saved.iter().any(|h| id(h) == id(n) && (via == Some(h.url.as_str()) || on.contains(&h.url.as_str())))).collect(),
+            };
+            match there[..] {
+                [] => Err(RefMiss::Unproven),
+                [one] => match saved.iter().find(|h| h.enabled && id(h) == id(one)) {
+                    Some(h) => Ok(vec![h.url.clone()]),
+                    None => Err(RefMiss::Off(hub_name(one))),
+                },
+                _ => Err(RefMiss::Ambiguous),
+            }
         }
     }
-    ids
 }
 
 /// A feed `findFeeds` found (api.ts `FeedHit`): always usable, since it
@@ -1669,6 +1779,8 @@ pub(crate) struct Reach {
     pub name: String,
     pub enabled: bool,
     pub hub_id: Option<String>,
+    /// The short names it announced.
+    pub names: crate::hub_names::HubNames,
     pub feeds: bool,
     /// Its last /healthz listed `feed_references` (5b).
     pub references: bool,
@@ -1700,7 +1812,7 @@ mod tests {
     use super::*;
 
     fn reach(url: &str, enabled: bool, hub_id: Option<&str>, feeds: bool) -> Reach {
-        Reach { url: url.into(), name: format!("hub {url}"), enabled, hub_id: hub_id.map(Into::into), feeds, references: false }
+        Reach { url: url.into(), name: format!("hub {url}"), enabled, hub_id: hub_id.map(Into::into), names: Default::default(), feeds, references: false }
     }
 
     /// K20 (lead review m952d6e82d45d, 2): one hub under two saved URLs. The
@@ -1792,7 +1904,7 @@ mod open_tests {
                 retry_now: std::sync::Arc::new(tokio::sync::Notify::new()),
                 kick: std::sync::Arc::new(tokio::sync::Notify::new()),
                 fill: std::sync::Arc::new(tokio::sync::Notify::new()),
-                status: crate::engine::HubStatus { hub_id: None, max_feed_history: None,
+                status: crate::engine::HubStatus { hub_id: None, slug: None, max_feed_history: None,
                     url: url.to_string(),
                     name: "Office".into(),
                     state: if connected { HubState::Connected } else { HubState::Connecting },
@@ -3740,13 +3852,18 @@ mod open_tests {
     fn the_mention_parser_follows_every_parse_row_of_the_shared_fixture() {
         let fx: serde_json::Value = serde_json::from_str(include_str!("../../../tools/feed-mention-fixture.json")).unwrap();
         let rows = fx["parse"].as_object().unwrap();
-        assert!(rows.len() >= 12);
+        assert!(rows.len() >= 60);
         for (text, want) in rows {
             let got = parse_feed_mention(text);
             match want.get("kind").and_then(|k| k.as_str()) {
                 Some("feed") => {
                     let (hub, slug) = got.unwrap_or_else(|| panic!("{text} is a feed mention"));
-                    assert_eq!(hub.as_deref(), want["hub"].as_str(), "{text}");
+                    let want_hub = want["hub"].as_str().map(|h| match h.split_once('_') {
+                        Some((_, id)) => HubPart::Id(id.into()),
+                        None if h.len() >= 8 && u128::from_str_radix(h, 16).is_ok() => HubPart::Id(h.into()),
+                        None => HubPart::Name(h.into()),
+                    });
+                    assert_eq!(hub, want_hub, "{text}");
                     assert_eq!(slug, want["id"].as_str().unwrap(), "{text}");
                 }
                 _ => assert!(got.is_none(), "{text} is not one"),
@@ -3767,16 +3884,20 @@ mod open_tests {
                 continue;
             }
             let saved: Vec<Reach> = row["hubs"].as_array().unwrap().iter().enumerate()
-                .map(|(i, h)| Reach { url: format!("http://{}-{i}/", h.as_str().unwrap()), name: String::new(), enabled: true, hub_id: Some(id(h.as_str().unwrap())), feeds: true, references: false })
+                .map(|(i, h)| Reach { url: format!("http://{}-{i}/", h.as_str().unwrap()), name: String::new(), enabled: true, hub_id: Some(id(h.as_str().unwrap())),
+                    names: serde_json::from_value(fx["_names"][h.as_str().unwrap()].clone()).unwrap_or_default(), feeds: true, references: false })
                 .collect();
             let via = row["via"].as_str().map(|v| saved.iter().find(|r| r.hub_id.as_deref() == Some(id(v).as_str())).unwrap().url.clone());
             let (part, _) = parse_feed_mention(row["mention"].as_str().unwrap()).unwrap();
-            let got = ref_candidates(part.as_deref(), via.as_deref(), &saved);
-            let got = match (got.len(), part.is_some()) {
-                (0, _) => "no_hub".to_owned(),
-                (1, _) => got[0].hub_id.clone().unwrap(),
-                (_, true) => "ambiguous".to_owned(),
-                _ => "ask".to_owned(),
+            let on = row["writer"].as_array().map(|w| w.iter().map(|h| id(h.as_str().unwrap())).collect::<Vec<_>>());
+            let on = on.map(|on| saved.iter().filter(|h| on.contains(h.hub_id.as_ref().unwrap())).map(|h| h.url.as_str()).collect::<Vec<_>>());
+            let got = match mention_hubs(part.as_ref(), via.as_deref(), on.as_deref(), &saved) {
+                Ok(urls) if urls.len() == 1 => saved.iter().find(|h| h.url == urls[0]).unwrap().hub_id.clone().unwrap(),
+                Ok(_) => "ask".to_owned(),
+                Err(RefMiss::NoHub) => "no_hub".to_owned(),
+                Err(RefMiss::Ambiguous) => "ambiguous".to_owned(),
+                Err(RefMiss::Unproven) => "unproven".to_owned(),
+                Err(RefMiss::Off(h)) => panic!("{h} is on"),
             };
             let want = match row["result"].get("hub").and_then(|h| h.as_str()) {
                 Some(h) => id(h),
@@ -3785,7 +3906,56 @@ mod open_tests {
             assert_eq!(got, want, "{row}");
             ran += 1;
         }
-        assert!(ran >= 13);
+        assert!(ran >= 37, "{ran}");
+    }
+
+    /// A hub turned off on this device still holds its name: no other hub is taken for it.
+    #[test]
+    fn a_name_that_only_a_hub_turned_off_can_mean_is_never_another_hubs() {
+        let hub = |url: &str, enabled: bool, id: &str, name: &str| Reach {
+            url: url.into(), name: format!("Hub {url}"), enabled, hub_id: Some(id.into()),
+            names: crate::hub_names::HubNames { slug: Some(name.into()), former: vec![] }, feeds: true, references: false,
+        };
+        let part = HubPart::Name("star-hub".into());
+        let saved = [hub("a", false, "aa", "star-hub"), hub("b", true, "bb", "star-hub")];
+        assert_eq!(mention_hubs(Some(&part), Some("a"), Some(&[]), &saved), Err(RefMiss::Off("Hub a".into())), "carried by the hub that is off");
+        assert_eq!(mention_hubs(Some(&part), None, None, &saved), Err(RefMiss::Ambiguous));
+        // one hub under two saved URLs: the one that is on
+        let saved = [hub("a", false, "aa", "star-hub"), hub("b", true, "aa", "star-hub")];
+        assert_eq!(mention_hubs(Some(&part), Some("a"), Some(&[]), &saved), Ok(vec!["b".into()]));
+    }
+
+    /// A short name in someone else's text opens only where its writer is, follows that hub's list of people, and is
+    /// kept per writer; my own text needs no proof. Copy mention's text is mine: digits once two of my hubs share it.
+    #[tokio::test]
+    async fn a_mention_by_short_name_opens_only_where_its_writer_is() {
+        let e = test_engine();
+        let (url, hub) = mock_hub(vec![(200, head(true, "off", "1", "3")), (200, head(true, "off", "1", "3")), (200, head(true, "off", "1", "3"))]).await;
+        attach_hub(&e, &url, true);
+        let names = |s: &str| crate::hub_names::HubNames { slug: Some(s.into()), former: vec!["old-name".into()] };
+        e.store.set_hub_names(&url, &names("star-hub")).unwrap();
+        let asks = |m: &str, w: Option<&str>| RefAsk { mention: m.into(), via: None, writer: w.map(Into::into) };
+        let status = |r: &[FeedRef]| r.iter().map(|r| r.status.clone()).collect::<Vec<_>>();
+        let all = [asks("@feed:star-hub/build", Some("pat.4d5e6f")), asks("@feed:star-hub/build", None), asks("@feed:old-name/build", Some(&e.me().address()))];
+        let got = e.feed_refs(&all).await.unwrap();
+        assert_eq!(status(&got), ["unproven", "found", "found"]);
+        assert_eq!(got[0].reason.as_deref(), Some("You're on a hub called star-hub, but the writer isn't, so this may be a different one."));
+        assert_eq!(got[2].own_mention.as_deref(), Some("@feed:star-hub/build"), "the present name");
+        // the writer joins
+        let pat: crate::hub::RosterEntry = serde_json::from_value(json!({ "slug": "pat.4d5e6f", "kind": "person", "org_name": "Pat" })).unwrap();
+        e.store.set_roster(&url, &[pat]).unwrap();
+        e.recheck_feed_refs();
+        assert_eq!(e.feed_refs.lock().unwrap().len(), 2, "only the answer that changed is dropped");
+        assert_eq!(status(&e.feed_refs(&all).await.unwrap()), ["found", "found", "found"]);
+        // a second hub with this name
+        e.store.add_hub("http://other.invalid:7370/", "Other").unwrap();
+        e.store.set_hub_feeds("http://other.invalid:7370/", Some("0b7e11aa-0000-4000-8000-000000000001"), true, None).unwrap();
+        e.store.set_hub_names("http://other.invalid:7370/", &names("star-hub")).unwrap();
+        let got = e.feed_refs(&all[..2]).await.unwrap();
+        assert_eq!(status(&got), ["found", "ambiguous"]);
+        assert_eq!(got[0].own_mention.as_deref(), Some("@feed:star-hub_96f6f4/build"));
+        assert_eq!(hub.await.unwrap().len(), 3);
+        e.shutdown();
     }
 
     /// A chip's answer comes from its hub's `resolve`, is kept for the
@@ -3801,8 +3971,8 @@ mod open_tests {
         .await;
         attach_hub(&e, &url, true);
         e.store.hub_ok(&url, "Office", None, "2026-12-17T10:00:00Z").unwrap();
-        let asks = |m: &str| (m.to_owned(), Some(url.clone()));
-        let refs = e.feed_refs(&[asks("@feed:build"), asks("@feed:build"), asks("@feed:nope"), asks("@feed:old"), (String::from("@feed:Bad"), None)]).await.unwrap();
+        let asks = |m: &str| RefAsk { mention: m.into(), via: Some(url.clone()), writer: Some("pat.4d5e6f".into()) };
+        let refs = e.feed_refs(&[asks("@feed:build"), asks("@feed:build"), asks("@feed:nope"), asks("@feed:old"), RefAsk { mention: "@feed:Bad".into(), ..Default::default() }]).await.unwrap();
         let got: Vec<(&str, Option<&str>, Option<&str>)> = refs.iter().map(|r| (r.status.as_str(), r.name.as_deref(), r.reason.as_deref())).collect();
         assert_eq!(got, [
             ("found", Some("Build updates"), None),
