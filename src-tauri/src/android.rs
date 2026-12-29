@@ -249,11 +249,12 @@ impl crate::core::Platform for AndroidPlatform {
     /// The sound follows Android's own settings for the Messages channel
     /// (the design has no sound switch on Android).
     fn notify(&self, title: &str, body: &str, peer: &str, sound: bool) {
-        self.notify_incoming("", title, body, peer, "", sound);
+        self.notify_incoming("", title, body, peer, "", sound, None);
     }
-    fn notify_incoming(&self, owner: &str, title: &str, body: &str, peer: &str, of: &str, _sound: bool) {
+    fn notify_incoming(&self, owner: &str, title: &str, body: &str, peer: &str, of: &str, _sound: bool, avatar: Option<&crate::notice_avatar::NoticeAvatar>) {
         if let Some(j) = JNI.get() {
-            call(&j.service, "notifyMessage", &[title, body, peer, owner, of], false);
+            let avatar = avatar.and_then(|a| serde_json::to_string(a).ok()).unwrap_or_default();
+            call(&j.service, "notifyMessage", &[title, body, peer, owner, of, &avatar], false);
         }
     }
     fn notify_transfer(&self, notice:&hubchat_core::store::TransferFailure,title:&str,body:&str,_sound:bool)->std::io::Result<()> {

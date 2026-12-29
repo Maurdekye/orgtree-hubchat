@@ -33,6 +33,8 @@ export interface WebNative {
   suggestedHubs(): Promise<SuggestedHubs>;
   /** The label the server's operator gave this Hubchat Web, for the welcome screen. Empty: none. */
   serverName(): Promise<string>;
+  /** Keep a chat's avatar (a PNG data URL) for its notifications, which the service worker shows. */
+  keepNoticeAvatar(peer: string, png: string): Promise<void>;
   /** A newer build of the web app waiting to load (`install` reloads into it). Null: none. */
   newerBuild(): Promise<{ version: string; install: () => Promise<void> } | null>;
 }
@@ -59,6 +61,8 @@ function onWeb(): WebNative {
 
 /** Hubchat Web: save bytes the page has as a file (`WebNative.saveBytes`). */
 export const saveBytesOnWeb = (bytes: ArrayBuffer, name: string): Promise<boolean> => onWeb().saveBytes(bytes, name);
+
+export const keepNoticeAvatar = (peer: string, png: string): Promise<void> => onWeb().keepNoticeAvatar(peer, png);
 
 /** Pick files to attach: paths (desktop) or content:// URIs (Android). */
 export async function pickFiles(): Promise<string[]> {

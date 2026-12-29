@@ -15,6 +15,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
 use crate::keylog::{self, Fact};
+use crate::notice_avatar::NoticeAvatar;
 use crate::secrets::Loaded;
 
 /// A `.mailhub-invite` file opened through OS double-click / Open With / Android Share,
@@ -48,9 +49,10 @@ pub trait Platform: Send + Sync + 'static {
     fn notify(&self, title: &str, body: &str, peer: &str, sound: bool);
     /// Incoming notifications retain the identity of the producing engine.
     /// `of`: which conversation the notification is of (a thread's `Thread.of`; empty for a plain chat), for a
-    /// platform whose notifications can be answered.
-    fn notify_incoming(&self, owner: &str, title: &str, body: &str, peer: &str, of: &str, sound: bool) {
-        let _ = (owner, of);
+    /// platform whose notifications can be answered. `avatar`: the chat's avatar (none: it could not be read).
+    #[allow(clippy::too_many_arguments)]
+    fn notify_incoming(&self, owner: &str, title: &str, body: &str, peer: &str, of: &str, sound: bool, avatar: Option<&NoticeAvatar>) {
+        let _ = (owner, of, avatar);
         self.notify(title, body, peer, sound);
     }
     /// A local transfer failure uses its own replacement key, separate from
@@ -370,7 +372,7 @@ fn failure_notice(
 
 /// What a feed is called in a notification: its display name, or `#slug`
 /// (masked for a filtered setter already, K15).
-fn feed_label(store: &Store, key: &str) -> String {
+pub(crate) fn feed_label(store: &Store, key: &str) -> String {
     let me = store.meta("identity.address").ok().flatten().unwrap_or_default();
     let slug = hubchat_core::store::feed_of(key).map(|(_, s)| s.to_owned()).unwrap_or_default();
     store.feeds(&me).ok().and_then(|fs| fs.into_iter().find(|f| f.key == key)).and_then(|f| f.name).unwrap_or_else(|| format!("#{slug}"))
@@ -454,6 +456,27 @@ impl ShellHost {
         };
         notify_now(settings, hubchat_core::engine::chosen_status(&self.store) == "dnd")
     }
+
+    /// The avatar for a notification of `peer`, from what is stored here. A picture that isn't here yet is fetched
+    /// for the next notification: this one never waits for it.
+    fn notice_avatar(&self, peer: &str, from: Option<&str>) -> Option<NoticeAvatar> {
+        let me = self.store.meta("identity.address").ok().flatten()?;
+        let (avatar, missing) = crate::notice_avatar::of_notice(&self.store, &me, peer, from)
+            .map_err(|e| tracing::warn!("a notification without its picture: {e}")).ok()?;
+        if !missing.is_empty() {
+            if let Some((c, engine)) = get().ok().and_then(|c| Some((c, c.engine().ok()?))) {
+                c.rt.spawn(async move {
+                    for peer in missing {
+                        let _ = match hubchat_core::chat::split(&peer) {
+                            (contact, Some(thread)) if hubchat_core::store::feed_of(&peer).is_none() => engine.thread_picture(contact, thread).await.map(|_| ()),
+                            _ => engine.recent_picture_fetch(&peer).await,
+                        };
+                    }
+                });
+            }
+        }
+        Some(avatar)
+    }
 }
 
 impl Host for ShellHost {
@@ -490,7 +513,7 @@ impl Host for ShellHost {
                     // a notification that cannot be answered (a thread's, without its conversation proven) goes
                     // out as a plain one: with no owner the platform attaches no reply action
                     let owner = if n.can_reply() { n.owner.as_str() } else { "" };
-                    self.platform.notify_incoming(owner, &n.title, &n.body, &n.peer, &n.of, now.sound);
+                    self.platform.notify_incoming(owner, &n.title, &n.body, &n.peer, &n.of, now.sound, self.notice_avatar(&n.peer, None).as_ref());
                 }
             }
         }
@@ -504,7 +527,8 @@ impl Host for ShellHost {
             if !showing && !quiet && now.enabled {
                 let sender = self.store.display_name(from).ok().flatten().unwrap_or_else(|| from.clone());
                 let (title, body) = feed_notice(&feed_label(&self.store, key), &sender, *count, preview, now.preview);
-                self.platform.notify_incoming("", &title, &body, key, "", now.sound);
+                let by = (*count == 1).then_some(from.as_str());
+                self.platform.notify_incoming("", &title, &body, key, "", now.sound, self.notice_avatar(key, by).as_ref());
             }
         }
         // a feed read on any device: its notification goes, as a chat's does
@@ -520,7 +544,7 @@ impl Host for ShellHost {
             if !showing && !quiet && now.enabled && now.reactions {
                 if let Some(n) = hubchat_core::notification_reply::reaction_notice(&ev, &self.store, now.preview) {
                     // Empty owner -> never attaches inline reply (can_reply() is always false).
-                    self.platform.notify_incoming("", &n.title, &n.body, &n.peer, &n.of, now.sound);
+                    self.platform.notify_incoming("", &n.title, &n.body, &n.peer, &n.of, now.sound, self.notice_avatar(&n.peer, None).as_ref());
                 }
             }
         }
@@ -572,7 +596,7 @@ impl Host for ShellHost {
                             if let Some(n) = hubchat_core::notification_reply::incoming_notice(&synthetic, &self.store, now.preview) {
                                 let reply_owner = if n.can_reply() { n.owner.as_str() } else { "" };
                                 // sound=false: quiet replacement with remaining newest unread
-                                self.platform.notify_incoming(reply_owner, &n.title, &n.body, &n.peer, &n.of, false);
+                                self.platform.notify_incoming(reply_owner, &n.title, &n.body, &n.peer, &n.of, false, self.notice_avatar(&n.peer, None).as_ref());
                             }
                         }
                         None => self.platform.clear_notification(peer),
@@ -1075,6 +1099,13 @@ impl Core {
         }
     }
 
+    /// This device's data of an identity: the store's, and the notifications' pictures beside it.
+    fn wipe_local(&self) -> hubchat_core::Result<()> {
+        #[cfg(any(windows, target_os = "linux"))]
+        crate::notice_avatar::drawn::forget(&self.dir);
+        self.store.wipe()
+    }
+
     /// The lost-key screen's Start over: this device's local data and any
     /// trace of the old key go; the address keeps working on other devices.
     pub fn start_over(&self) -> Result<(), String> {
@@ -1091,7 +1122,7 @@ impl Core {
         crate::secrets::forget_identity(&self.dir)?;
         let _ = crate::secrets::forget_hub_tokens(&self.dir);
         *self.tokens_unreadable.lock().unwrap() = None;
-        self.store.wipe().map_err(|e| e.to_string())?;
+        self.wipe_local().map_err(|e| e.to_string())?;
         *self.key_lost.lock().unwrap() = None;
         keylog::note(&self.dir, "started over: the local data of the lost identity was removed", &[Fact::StartedOver]);
         Ok(())
@@ -1202,7 +1233,7 @@ impl Core {
         match forget(&self.dir).and_then(|_| {
             let _ = crate::secrets::forget_hub_tokens(&self.dir);
             *self.tokens_unreadable.lock().unwrap() = None;
-            self.store.wipe().map_err(|e| e.to_string())
+            self.wipe_local().map_err(|e| e.to_string())
         }) {
             Ok(()) => {
                 *self.key_lost.lock().unwrap() = None;
@@ -1239,7 +1270,7 @@ impl Core {
         crate::secrets::forget_identity(&self.dir)?;
         let _ = crate::secrets::forget_hub_tokens(&self.dir);
         *self.tokens_unreadable.lock().unwrap() = None;
-        self.store.wipe().map_err(|e| e.to_string())?;
+        self.wipe_local().map_err(|e| e.to_string())?;
         *self.key_lost.lock().unwrap() = None;
         keylog::note(&self.dir, "left this identity: key and local data forgotten", &[Fact::LeftIdentity]);
         self.host.platform.status("Switching identity");
@@ -1294,7 +1325,7 @@ impl Core {
             self.forget_push();
             let _ = crate::secrets::forget_hub_tokens(&self.dir);
             *self.tokens_unreadable.lock().unwrap() = None;
-            self.store.wipe().map_err(|e| e.to_string())?;
+            self.wipe_local().map_err(|e| e.to_string())?;
             keylog::note(&self.dir, "another identity's local data was removed before taking this one", &[Fact::OtherLocalDataRemoved]);
         }
         for (k, v) in meta {

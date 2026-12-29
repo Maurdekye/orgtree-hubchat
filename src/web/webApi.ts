@@ -10,6 +10,7 @@ import type { InvokeArgs, InvokeOptions } from "@tauri-apps/api/core";
 import { makeApi, type Api, type Probe } from "../api";
 import { parseInviteFile, MAX_INVITE_FILE_BYTES } from "../lib/inviteFile";
 import { installWebNative } from "../lib/native";
+import { forgetNoticeAvatars, keepNoticeAvatar } from "./noticeAvatars";
 import { deviceName, layout } from "./device";
 import { pickFile, pickFilesToSend, pickedText, stageWebPhoto, takePhotoFile } from "./files";
 import { saveBytes, saveFile, saveText } from "./save";
@@ -236,7 +237,7 @@ export async function openCore(takeOver = false): Promise<Core | null> {
     if (cmd === "hc_start_over" || cmd === "hc_sign_out") {
       // the subscription ends first; the hubs forget it while there is still a key to ask with (Sign
       // out: in its own budgeted hub step, signOut.ts pushOffTellsHubs)
-      return afterForgettingPush(() => disablePush(call, pushOffTellsHubs(cmd)), () => call<T>(cmd, args));
+      return afterForgettingPush(() => disablePush(call, pushOffTellsHubs(cmd)), () => call<T>(cmd, args).finally(forgetNoticeAvatars));
     }
     if (cmd === "hc_file_preview" || cmd === "hc_attachment_preview" || cmd === "hc_feed_file_preview") return picture(cmd, (args ?? {}) as Record<string, unknown>) as Promise<T>;
     if (cmd === "hc_open_attachment") return openAttachment((args ?? {}) as Record<string, unknown>) as Promise<T>;
@@ -291,6 +292,7 @@ export async function openCore(takeOver = false): Promise<Core | null> {
     },
     saveKeyFileTo: () => Promise.resolve(KEY_FILE_DEST),
     saveBytes,
+    keepNoticeAvatar,
     suggestedHubs: tellSuggested,
     serverName,
     newerBuild,

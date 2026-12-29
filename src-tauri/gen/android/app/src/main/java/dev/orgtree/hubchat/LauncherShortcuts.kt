@@ -9,7 +9,10 @@ import android.os.Build
 import org.json.JSONArray
 
 object LauncherShortcuts {
-  fun update(context: Context, owner: String, json: String): String {
+  // one at a time with a notification, which may add its chat's shortcut (NoticeConversation)
+  fun update(context: Context, owner: String, json: String): String = synchronized(NotificationReplies) { publish(context, owner, json) }
+
+  private fun publish(context: Context, owner: String, json: String): String {
     if (Build.VERSION.SDK_INT < 25) return ""
     val manager = context.getSystemService(ShortcutManager::class.java) ?: return "Launcher unavailable"
     return try {
@@ -28,9 +31,8 @@ object LauncherShortcuts {
         val feedLink = links[row.peer]
         val uri = if (feedLink != null) Uri.parse(feedLink) else Uri.Builder().scheme("hubchat").authority("chat")
           .appendQueryParameter("to", row.peer).appendQueryParameter("owner", owner).build()
-        ShortcutInfo.Builder(context, if (feedLink != null) "feed:$owner:${row.peer}" else "dm:$owner:${row.peer}")
-          .setShortLabel(row.name)
-          .setLongLabel(row.name)
+        NoticeConversation.longLived(ShortcutInfo.Builder(context, NoticeConversation.shortcutId(owner, row.peer)), row.name,
+          NoticeConversation.look(context, row.name, row))
           .setRank(rank)
           .setIcon(LauncherAvatar.icon(context, row))
           .setIntent(Intent(context, MainActivity::class.java).setAction(Intent.ACTION_VIEW)

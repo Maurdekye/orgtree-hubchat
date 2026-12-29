@@ -24,16 +24,16 @@ export type ShortcutAvatar = { peer: string; name: string; kind: string; backgro
 /** Draws and hands over the avatars the taskbar list doesn't have yet. The rows are read again at nearly every message
  *  while their avatars hardly ever change, and drawing one, sending it and storing it costs far more than comparing what
  *  it is drawn from (docs/desktop-shortcuts.md, "The taskbar list"). */
-export function avatarSender(draw: (a: ShortcutAvatar) => string, send: (owner: string, a: ShortcutAvatar, png: string) => Promise<unknown>) {
+export function avatarSender<A extends { peer: string } = ShortcutAvatar>(draw: (a: A) => string | Promise<string>, send: (owner: string, a: A, png: string) => Promise<unknown>) {
   let has = new Map<string, string>(), of = "";
-  let want: { owner: string; look: string; rows: ShortcutAvatar[] } | null = null, running = false;
+  let want: { owner: string; look: string; rows: A[] } | null = null, running = false;
   /** `look`: what else the drawing depends on, the theme. A newer call takes over from one still running. */
-  return async (owner: string, look: string, rows: ShortcutAvatar[]): Promise<void> => {
+  return async (owner: string, look: string, rows: A[]): Promise<void> => {
     want = { owner, look, rows };
     if (running) return;
     running = true;
     while (want) {
-      const now: { owner: string; look: string; rows: ShortcutAvatar[] } = want;
+      const now: { owner: string; look: string; rows: A[] } = want;
       want = null;
       if (of !== now.owner) { of = now.owner; has = new Map(); }
       // the native side drops a closed chat's avatar: it gets one again when it is back
@@ -41,10 +41,10 @@ export function avatarSender(draw: (a: ShortcutAvatar) => string, send: (owner: 
       for (const peer of has.keys()) if (!listed.has(peer)) has.delete(peer);
       for (const a of now.rows) {
         if (want) break;
-        const from = JSON.stringify([a.name, a.kind, a.background, now.look]);
+        const from = JSON.stringify([a, now.look]);
         if (has.get(a.peer) === from) continue;
         try {
-          await send(now.owner, a, draw(a));
+          await send(now.owner, a, await draw(a));
           has.set(a.peer, from);
         } catch { /* A closed DM or changed identity is no longer eligible: tried again with the next change. */ }
       }

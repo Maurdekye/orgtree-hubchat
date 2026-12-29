@@ -959,6 +959,19 @@ pub fn hc_shortcut_avatar(app: tauri::AppHandle, owner: String, peer: String, na
     { let _ = (app, owner, peer, name, kind, png, background); Ok(()) }
 }
 
+/// A chat's avatar as the window draws it, for this computer's notifications.
+#[tauri::command]
+pub async fn hc_notice_avatar(owner: String, peer: String, png: String) -> R<()> {
+    #[cfg(any(windows, target_os = "linux"))]
+    {
+        let c = core::get()?;
+        if c.store.meta("identity.address").map_err(s)?.as_deref() != Some(owner.as_str()) { return Err("Identity changed".into()); }
+        tauri::async_runtime::spawn_blocking(move || crate::notice_avatar::drawn::keep(&c.dir, &owner, &peer, &png)).await.map_err(s)?.ok_or("Invalid notification picture".into())
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    { let _ = (owner, peer, png); Ok(()) }
+}
+
 #[tauri::command]
 pub fn hc_shortcut_task_icon(app: tauri::AppHandle, view: String, png: String) -> R<()> {
     #[cfg(windows)]

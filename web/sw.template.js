@@ -79,7 +79,6 @@ function parsePush(data) {
     // a silent replacement after cancel swaps quietly with silent: true, renotify: false
     renotify: !silent,
     ...(silent ? { silent: true } : {}),
-    icon: at("icons/icon-192.png"),
     data: { navigate: to },
   };
   return {
@@ -88,6 +87,22 @@ function parsePush(data) {
     options,
     badge: typeof badge === "number" ? badge : null,
   };
+}
+
+/** The chat's avatar as the page drew it (src/web/noticeAvatars.ts), or the app's icon. A thread without its own shows
+ *  its contact's. The page an address opens says which chat it is. */
+async function picture(navigate) {
+  try {
+    const [, kind, ...rest] = new URL(navigate).hash.replace(/^#/, "").split("/").map(decodeURIComponent);
+    const keys = kind === "feed" ? ["#" + rest.join("/")] : kind === "chat" ? [rest.join("/"), rest[0]] : [];
+    const c = await caches.open("hubchat-notice-avatars");
+    for (const k of keys) {
+      const kept = await c.match(at("notice-avatar/" + encodeURIComponent(k)));
+      const png = kept && await kept.text();
+      if (png && png.startsWith("data:image/png;base64,")) return png;
+    }
+  } catch { /* no picture is no reason to show no notification */ }
+  return at("icons/icon-192.png");
 }
 
 async function applyBadge(badge) {
@@ -110,7 +125,7 @@ self.addEventListener("push", (e) => {
       await applyBadge(p.badge);
       return;
     }
-    await self.registration.showNotification(p.title, p.options);
+    await self.registration.showNotification(p.title, { ...p.options, icon: await picture(p.options.data.navigate) });
     await applyBadge(p.badge);
   })());
 });

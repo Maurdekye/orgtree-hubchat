@@ -27,6 +27,7 @@ mod linux_scheme;
 #[cfg(any(windows, target_os = "linux"))]
 mod local_orgtree;
 mod media;
+mod notice_avatar;
 mod secrets;
 mod trace;
 #[cfg(desktop)]
@@ -64,15 +65,11 @@ mod desktop {
         pub downloads: PathBuf,
     }
 
-    impl crate::core::Platform for DesktopPlatform {
-        fn shortcuts_changed(&self) {
-            #[cfg(windows)]
-            crate::jumplist::changed(&self.app);
-        }
-        fn notify(&self, title: &str, body: &str, peer: &str, sound: bool) {
+    impl DesktopPlatform {
+        fn show(&self, title: &str, body: &str, peer: &str, sound: bool, picture: Option<PathBuf>) {
             // Windows: our own toast, so clicking it opens the chat
             #[cfg(windows)]
-            let shown = toast::show(&self.app, title, body, peer, sound).is_ok();
+            let shown = toast::show(&self.app, title, body, peer, sound, picture.as_deref()).is_ok();
             #[cfg(not(windows))]
             let shown = false;
             if !shown {
@@ -81,10 +78,31 @@ mod desktop {
                     // Windows: the toast's own "IM" sound; without one it is silent
                     n = n.sound("IM");
                 }
+                if let Some(p) = picture.as_deref().and_then(|p| p.to_str()) {
+                    // Linux: the notification's icon; macOS always shows the app's
+                    n = n.icon(p);
+                }
                 let _ = n.show();
             }
             // Remember who notified last so clicking the tray opens that chat.
             let _ = self.app.emit("hc-notified", peer);
+        }
+    }
+
+    impl crate::core::Platform for DesktopPlatform {
+        fn shortcuts_changed(&self) {
+            #[cfg(windows)]
+            crate::jumplist::changed(&self.app);
+        }
+        fn notify(&self, title: &str, body: &str, peer: &str, sound: bool) {
+            self.show(title, body, peer, sound, None);
+        }
+        fn notify_incoming(&self, _owner: &str, title: &str, body: &str, peer: &str, _of: &str, sound: bool, avatar: Option<&crate::notice_avatar::NoticeAvatar>) {
+            #[cfg(any(windows, target_os = "linux"))]
+            let picture = avatar.zip(crate::core::get().ok()).and_then(|(a, c)| crate::notice_avatar::drawn::of(&c.dir, a));
+            #[cfg(not(any(windows, target_os = "linux")))]
+            let picture = { let _ = avatar; None };
+            self.show(title, body, peer, sound, picture);
         }
         fn notify_transfer(&self, notice:&hubchat_core::store::TransferFailure, title:&str, body:&str, sound:bool) -> std::io::Result<()> {
             #[cfg(windows)]
@@ -176,8 +194,9 @@ mod desktop {
             u.into()
         }
 
-        /// The toast: the sender, the message, and `link` opened by a click.
-        pub fn xml(title: &str, body: &str, link: Option<&str>, sound: bool) -> Result<XmlDocument> {
+        /// The toast: the sender, the message, `link` opened by a click, and the chat's `picture` in place of the app's
+        /// logo (it brings its own shape, so it isn't cropped).
+        pub fn xml(title: &str, body: &str, link: Option<&str>, sound: bool, picture: Option<&std::path::Path>) -> Result<XmlDocument> {
             let doc = XmlDocument::new()?;
             let toast = doc.CreateElement(h!("toast"))?;
             if let Some(link) = link {
@@ -192,6 +211,12 @@ mod desktop {
                 text.SetInnerText(&HSTRING::from(line))?;
                 binding.AppendChild(&text)?;
             }
+            if let Some(src) = picture.and_then(|p| url::Url::from_file_path(p).ok()) {
+                let image = doc.CreateElement(h!("image"))?;
+                image.SetAttribute(h!("placement"), h!("appLogoOverride"))?;
+                image.SetAttribute(h!("src"), &HSTRING::from(src.as_str()))?;
+                binding.AppendChild(&image)?;
+            }
             visual.AppendChild(&binding)?;
             toast.AppendChild(&visual)?;
             let audio = doc.CreateElement(h!("audio"))?;
@@ -205,11 +230,11 @@ mod desktop {
             Ok(doc)
         }
 
-        pub fn show(app: &AppHandle, title: &str, body: &str, peer: &str, sound: bool) -> Result<()> {
+        pub fn show(app: &AppHandle, title: &str, body: &str, peer: &str, sound: bool, picture: Option<&std::path::Path>) -> Result<()> {
             // a test build has no hubchat:// of its own: a click would reach
             // the installed Hubchat, so its toasts have no click action
             let link = (!app.config().identifier.ends_with(".test")).then(|| chat_link(peer));
-            let n = ToastNotification::CreateToastNotification(&xml(title, body, link.as_deref(), sound)?)?;
+            let n = ToastNotification::CreateToastNotification(&xml(title, body, link.as_deref(), sound, picture)?)?;
             n.SetTag(&tag(peer))?;
             n.SetGroup(h!("messages"))?;
             ToastNotificationManager::CreateToastNotifierWithId(&app_id(app))?.Show(&n)
@@ -219,7 +244,7 @@ mod desktop {
         /// if the core restarts after Show but before saving its acknowledgement.
         pub fn show_transfer(app:&AppHandle,title:&str,body:&str,peer:&str,key:&str,sound:bool,replay:bool)->Result<()> {
             let link=(!app.config().identifier.ends_with(".test")).then(||chat_link(peer));
-            let n=ToastNotification::CreateToastNotification(&xml(title,body,link.as_deref(),sound)?)?;
+            let n=ToastNotification::CreateToastNotification(&xml(title,body,link.as_deref(),sound,None)?)?;
             n.SetTag(&tag(key))?;
             n.SetGroup(h!("transfers"))?;
             n.SetSuppressPopup(replay)?;
@@ -240,7 +265,7 @@ mod desktop {
             fn a_feed_toast_opens_the_feed_when_clicked() {
                 // B3 m218e04bf84a2: the window's feed link, never chat?to=#...
                 assert_eq!(super::chat_link("#h1/shop-app"), "hubchat://feed?hub=h1&feed=shop-app");
-                let x = super::xml("#shop-app", "12 new posts", Some(&super::chat_link("#h1/shop-app")), false).unwrap().GetXml().unwrap().to_string();
+                let x = super::xml("#shop-app", "12 new posts", Some(&super::chat_link("#h1/shop-app")), false, None).unwrap().GetXml().unwrap().to_string();
                 assert!(x.starts_with(r#"<toast activationType="protocol" launch="hubchat://feed?hub=h1&amp;feed=shop-app">"#), "{x}");
             }
 
@@ -248,12 +273,14 @@ mod desktop {
             fn a_toast_opens_its_chat_when_clicked() {
                 let link = super::chat_link("pat.99e835");
                 assert_eq!(link, "hubchat://chat?to=pat.99e835");
-                let x = super::xml("Pat Peer", "a <b> & \"c\"", Some(&link), false).unwrap().GetXml().unwrap().to_string();
+                let x = super::xml("Pat Peer", "a <b> & \"c\"", Some(&link), false, None).unwrap().GetXml().unwrap().to_string();
                 println!("{x}");
                 assert!(x.starts_with(r#"<toast activationType="protocol" launch="hubchat://chat?to=pat.99e835">"#), "{x}");
                 assert!(x.contains(r#"<binding template="ToastGeneric"><text>Pat Peer</text><text>a &lt;b&gt; &amp; "c"</text></binding>"#), "{x}");
                 assert!(x.contains(r#"<audio silent="true"/>"#), "{x}");
-                let quiet = super::xml("Pat Peer", "hi", None, true).unwrap().GetXml().unwrap().to_string();
+                let quiet = super::xml("Pat Peer", "hi", None, true, None).unwrap().GetXml().unwrap().to_string();
+                let pictured = super::xml("Pat Peer", "hi", None, true, Some(std::path::Path::new(r"C:\Users\A b\pat.png"))).unwrap().GetXml().unwrap().to_string();
+                assert!(pictured.contains(r#"<text>hi</text><image placement="appLogoOverride" src="file:///C:/Users/A%20b/pat.png"/></binding>"#), "{pictured}");
                 assert!(!quiet.contains("launch") && quiet.contains("ms-winsoundevent:Notification.IM"), "{quiet}");
                 assert_eq!(super::tag("pat.99e835"), super::tag("pat.99e835"));
                 assert_ne!(super::tag("pat.99e835"), super::tag("pat.99e836"));
@@ -731,6 +758,7 @@ pub fn run() {
             commands::hc_resolve,
             commands::hc_chats,
             commands::hc_shortcut_avatar,
+            commands::hc_notice_avatar,
             commands::hc_shortcut_theme,
             commands::hc_shortcut_task_icon,
             commands::hc_chat,

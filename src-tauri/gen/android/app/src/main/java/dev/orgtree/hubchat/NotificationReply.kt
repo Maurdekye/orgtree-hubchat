@@ -162,6 +162,7 @@ internal object NotificationReplies {
     } ?: return
     val updated = NotificationCompat.Builder(context, current.notification)
       .setSubText(text).setOnlyAlertOnce(true).setSilent(true)
+    NoticeConversation.status(updated, current.notification, history, text)
     // Even a failed send must release RemoteInput's sending spinner. Retain the
     // latest incoming content, version, and error; never mark another chat read.
     if (history != null) updated.setRemoteInputHistory(arrayOf<CharSequence>(history))

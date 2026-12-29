@@ -107,6 +107,11 @@ pub fn validate_png(bytes: &[u8], size: u32) -> Result<()> {
     Ok(())
 }
 
+/// A file name for what is kept per identity and chat: neither is readable from it.
+pub fn file_key(owner: &str, peer: &str) -> String {
+    hex::encode(&Sha256::digest(format!("{owner}\n{peer}"))[..16])
+}
+
 pub fn from_png(revision: String, bytes: Vec<u8>, size: u32) -> Result<PictureRecord> {
     validate_png(&bytes,size)?;
     Ok(PictureRecord{meta:PictureMeta{picture_owner:None,revision,sha256:Some(hex::encode(Sha256::digest(&bytes))),width:size,height:size,bytes:bytes.len() as u32},data:Some(B64.encode(bytes))})

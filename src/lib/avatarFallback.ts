@@ -4,7 +4,8 @@
 // `feed` flag, never by a kind string, because "feed" can be any client's
 // custom kind.
 import { initials } from "./format";
-import { kindInfo, type Kind } from "./peers";
+import { iconPath } from "./icons";
+import { kindBase, kindInfo, type Kind } from "./peers";
 import { traceHex } from "./hexagon";
 
 export function avatarFallback(kind: Kind | "me", name: string, feed = false) {
@@ -14,8 +15,18 @@ export function avatarFallback(kind: Kind | "me", name: string, feed = false) {
 /** `kind` is a client's BASE kind (shortcutAvatars.ts), or "feed" for a feed's row: no client has the base kind
  *  "feed" (lib/kinds.ts files every other string under "custom"). */
 export function avatarPng(kind: Kind, name: string, backgroundOnly = false): string {
-  const feed = kind === "feed";
-  const fallback = avatarFallback(kind, name, feed);
+  return drawAvatar(kind, name, backgroundOnly ? "background" : null);
+}
+
+/** The same with its picture on it, for a notification (noticeAvatars.ts). `kind` "thread": a thread's own picture, a
+ *  rounded square as in its row. */
+export function pictureAvatarPng(kind: Kind | "thread", name: string, picture: CanvasImageSource): string {
+  return drawAvatar(kind, name, picture);
+}
+
+function drawAvatar(kind: Kind | "thread", name: string, on: "background" | CanvasImageSource | null): string {
+  const feed = kind === "feed", thread = kind === "thread";
+  const fallback = avatarFallback(thread ? "person" : kind, name, feed);
   const probe = document.createElement("span");
   probe.className = "av s44 " + fallback.cls;
   probe.style.cssText = "position:fixed;left:-1000px;top:0";
@@ -38,18 +49,31 @@ export function avatarPng(kind: Kind, name: string, backgroundOnly = false): str
       ctx.fill(); ctx.stroke();
       ctx.fillStyle = root.getPropertyValue("--k-feed");
     } else {
-      const radius = style.borderTopLeftRadius.endsWith("%")
+      const radius = thread ? 11 : style.borderTopLeftRadius.endsWith("%")
         ? parseFloat(style.borderTopLeftRadius) * 44 / 100 : parseFloat(style.borderTopLeftRadius);
       ctx.beginPath(); ctx.roundRect(0, 0, 44, 44, radius);
       // Profiles and initials share the avatar tint over the contact-list surface;
       // a translucent initials tint must not blend with the shell's bright panel.
       ctx.fillStyle = root.getPropertyValue("--side"); ctx.fill();
-      ctx.fillStyle = style.backgroundColor; ctx.fill();
+      if (!thread) { ctx.fillStyle = style.backgroundColor; ctx.fill(); }
       ctx.fillStyle = style.color;
+    }
+    if (on === "background") return canvas.toDataURL("image/png");
+    if (on) {
+      // only where the shape is
+      ctx.globalCompositeOperation = "source-atop";
+      ctx.drawImage(on, 0, 0, 44, 44);
+      return canvas.toDataURL("image/png");
+    }
+    if (kindBase(kind) === "agent") {
+      // the list's terminal, 55% of the avatar (`.av .ic`)
+      ctx.translate(22 - 12.1, 22 - 12.1); ctx.scale(24.2 / 24, 24.2 / 24);
+      ctx.fill(new Path2D(iconPath("terminal")));
+      return canvas.toDataURL("image/png");
     }
     ctx.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
     ctx.textAlign = "center"; ctx.textBaseline = "middle";
-    if (!backgroundOnly) ctx.fillText(fallback.text, 22, 22, 40);
+    ctx.fillText(fallback.text, 22, 22, 40);
     return canvas.toDataURL("image/png");
   } finally { probe.remove(); }
 }

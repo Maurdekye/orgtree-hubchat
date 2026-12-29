@@ -120,6 +120,8 @@ const P = {
 };
 
 export type IconName = keyof typeof P;
+/** An icon's outline in its 24 px box, for a canvas. */
+export const iconPath = (name: IconName): string => P[name];
 
 export const TASK_ICONS = { settings: "settings", directory: "contacts", newchat: "new_chat" } as const;
 

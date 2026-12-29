@@ -160,7 +160,7 @@ class ConnectionService : Service() {
 
     /** Called from Rust (any thread) when a message arrives. */
     @JvmStatic
-    fun notifyMessage(title: String, body: String, peer: String, owner: String, of: String) = synchronized(NotificationReplies) {
+    fun notifyMessage(title: String, body: String, peer: String, owner: String, of: String, avatar: String) = synchronized(NotificationReplies) {
       val ctx = appContext ?: return
       // One notification per chat (replaced as new messages arrive); tapping
       // it opens that chat.
@@ -189,6 +189,7 @@ class ConnectionService : Service() {
         .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
         .setAutoCancel(true)
         .setContentIntent(open)
+      NoticeConversation.apply(ctx, builder, title, body, intent, avatar)
       if (owner.isNotEmpty()) {
         builder.addExtras(android.os.Bundle().apply {
           putString(NotificationReplies.TOKEN, token)

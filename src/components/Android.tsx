@@ -13,6 +13,7 @@ import { contactOf, isLeftover, threadOf } from "../lib/chatkey";
 import { threadMention } from "../lib/orgtreeRefs";
 import { findThread, leaveClosedThread, THREAD_NOT_HERE } from "../lib/threads";
 import { chatLinkHere, closeThreadPictureModal, hasChat, newThreadEntry, setThreadOpen, threadPictureEntries, useDraftStart, useThreadDraft } from "../lib/threadui";
+import { useNoticeAvatars } from "../lib/noticeAvatars";
 import { useLauncherTheme } from "../lib/shortcutAvatars";
 import { installKeyboardImages } from "../lib/keyboardImages";
 import { startTake, useActive, useForeground, useLastChat, useMessage, usePendingLink, useReadTracking } from "../lib/visibility";
@@ -231,6 +232,7 @@ export function ConvMenu({ peer, onContact, onClose, onCloseDm }: { peer: string
 
 export function Android() {
   useLauncherTheme();
+  useNoticeAvatars();
   const intent = useNavigationIntent();
   const [stack, setStack] = useState<Scr[]>([{ s: "chats" }]);
   // the message a chat shows: `open` when it is where the chat opens (a waiting question, a forward), not a jump

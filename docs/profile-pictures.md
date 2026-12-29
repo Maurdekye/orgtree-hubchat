@@ -1,5 +1,7 @@
 # Identity profile pictures
 
+In notifications: [notification-pictures.md](notification-pictures.md).
+
 User-approved 2026-10-12: person and org identities have pictures; direct AI
 sessions (`kind=chat`) cannot own one. Eligible pictures still appear in chat
 surfaces. Own Profile is the desktop/Android editor. There is no per-chat image.

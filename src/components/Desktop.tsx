@@ -11,6 +11,7 @@ import { hubSummary } from "../lib/peers";
 import { useSnap } from "../lib/store";
 import { closeDm, openDm } from "../lib/dm";
 import { desktopShortcut } from "../lib/desktopShortcuts";
+import { useNoticeAvatars } from "../lib/noticeAvatars";
 import { useShortcutAvatars } from "../lib/shortcutAvatars";
 import { refreshKey, refreshView, useRestoredRefreshState, useRefreshState } from "../lib/refresh";
 import { useNavigationIntent } from "../lib/navigationIntent";
@@ -89,6 +90,7 @@ const RAIL_KEY = "hubchat.chatlist.rail";
 
 export function Desktop() {
   useShortcutAvatars();
+  useNoticeAvatars();
   const intent = useNavigationIntent();
   const snap = useSnap();
   const me = snap.state!.me!;
