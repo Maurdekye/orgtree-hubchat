@@ -1554,6 +1554,27 @@ pub fn hc_open_orgtree_org(app: tauri::AppHandle, slug: String) -> R<()> {
     }
 }
 
+/// Which invite files this computer's Orgtree opens (orgtree_invites.rs). Nothing on a phone.
+#[tauri::command]
+pub fn hc_orgtree_opens_invites() -> R<serde_json::Value> {
+    #[cfg(desktop)]
+    return serde_json::to_value(crate::orgtree_invites::here()).map_err(s);
+    #[cfg(not(desktop))]
+    Ok(serde_json::json!({ "installed": false, "hub": false, "orgtree": false }))
+}
+
+/// Hand an invite file to this computer's Orgtree, whose window explains it and asks. `raw` holds a secret: never logged.
+#[tauri::command]
+pub fn hc_open_invite_in_orgtree(name: String, raw: String) -> R<()> {
+    #[cfg(desktop)]
+    return crate::orgtree_invites::open(&core::get()?.dir, &name, &raw);
+    #[cfg(not(desktop))]
+    {
+        let _ = (name, raw);
+        Err("Orgtree isn't on this device".into())
+    }
+}
+
 /// This PC's Orgtree opens orgtree:// links (4.5.9 or later, scheme
 /// registered): Orgtree mention chips may open (Orgtree's
 /// docs/rust-engine/orgtree-links.md). Never on a phone.

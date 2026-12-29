@@ -15,6 +15,7 @@ import { foldAt, replyIds } from "../lib/replies";
 import { cardOf, type AnswerNote, type CardState } from "../lib/questions";
 import { previewable } from "../lib/images";
 import { isInvite } from "../lib/inviteCard";
+import { isOrgtreeInvite } from "../lib/orgtreeInviteCard";
 import { playable } from "../lib/media";
 import { menuIsOpen, openMenu, selectionIn, type MenuEntry, type MenuReactions } from "../lib/ctxmenu";
 import { QUICK_EMOJIS, aggregateReactions, canReactOn, reactionTooltip, type ReactGateResult } from "../lib/reactions";
@@ -32,6 +33,7 @@ import { languageInEnglish, toggleOriginal, translatedText, untranslatedReason, 
 import { AttImage } from "./AttImage";
 import { AttMedia } from "./AttMedia";
 import { InviteCard } from "./InviteCard";
+import { OrgtreeInviteCard } from "./OrgtreeInviteCard";
 import { useMentionMarks, useThreadRefMarks } from "./MentionMark";
 import { feedChipMenu, openFeedChip, useFeedMentionMarks } from "./FeedMention";
 import { PeerAvatar, pressKeys, useIsWindowsDesktop, usePlatform } from "./ui";
@@ -50,7 +52,9 @@ function metaHTML(m: Message): string {
  *  video or audio file with its player above its card (lib/media.ts), a mail
  *  hub invite as the hub's card, anything else as a file card. */
 export function AttCard({ a, m }: { a: Attachment; m: Message }) {
-  if (isInvite(a)) return <InviteCard a={a} m={m} fallback={(note) => <FileCard a={a} m={m} note={note} />} />;
+  const file = (note?: string) => <FileCard a={a} m={m} note={note} />;
+  if (isInvite(a)) return <InviteCard a={a} m={m} fallback={file} />;
+  if (isOrgtreeInvite(a)) return <OrgtreeInviteCard a={a} m={m} fallback={file} />;
   const card = <FileCard a={a} m={m} />;
   return playable(a) ? <AttMedia a={a} m={m} fallback={card} /> : previewable(a) ? <AttImage a={a} m={m} fallback={card} /> : card;
 }

@@ -28,6 +28,8 @@ mod linux_scheme;
 mod local_orgtree;
 mod media;
 mod notice_avatar;
+#[cfg(desktop)]
+mod orgtree_invites;
 mod secrets;
 mod trace;
 #[cfg(desktop)]
@@ -836,6 +838,8 @@ pub fn run() {
             commands::hc_open_app,
             commands::hc_local_orgtree_orgs,
             commands::hc_open_orgtree_org,
+            commands::hc_orgtree_opens_invites,
+            commands::hc_open_invite_in_orgtree,
             commands::hc_orgtree_links,
             commands::hc_open_orgtree_link,
             commands::hc_vpn_active,
@@ -943,6 +947,9 @@ pub fn run() {
                 }
                 if hidden {
                     desktop::hide(app.handle());
+                }
+                if let Ok(c) = core::get() {
+                    orgtree_invites::sweep(&c.dir);
                 }
             }
             // Android: the service may still be creating the core.

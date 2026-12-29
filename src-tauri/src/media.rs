@@ -31,12 +31,12 @@ pub fn is_image(name: &str) -> bool {
         .is_some_and(|(_, ext)| IMAGE_EXTS.contains(&ext.to_ascii_lowercase().as_str()))
 }
 
-/// The most bytes of a file with this name that the chat reads to show it: a picture, or an invite file for its card.
+/// The most bytes of a file with this name that the chat reads to show it: a picture, or an invite file (three kinds) for its card.
 /// None: such a file shows nothing of its content.
 fn shown_max(name: &str) -> Option<u64> {
     if is_image(name) {
         Some(MAX_PREVIEW_BYTES)
-    } else if hubchat_core::invite_file::is_invite_name(name) {
+    } else if hubchat_core::invite_file::InviteKind::of(name).is_some() {
         Some(hubchat_core::invite_file::MAX_INVITE_FILE_BYTES as u64)
     } else {
         None
@@ -406,6 +406,8 @@ mod tests {
     fn a_picture_and_an_invite_show_their_content_and_nothing_else_does() {
         assert_eq!(shown_max("a.PNG"), Some(MAX_PREVIEW_BYTES));
         assert_eq!(shown_max("Office.MailHub-Invite"), Some(16 * 1024));
+        assert_eq!(shown_max("pc1.org-invite"), Some(16 * 1024));
+        assert_eq!(shown_max("PC1.Orgtree-Invite"), Some(16 * 1024));
         assert_eq!(shown_max("office.json"), None);
         assert_eq!(shown_max("office.mailhub-invite.exe"), None);
     }

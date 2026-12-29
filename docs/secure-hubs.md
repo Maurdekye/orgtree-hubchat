@@ -46,9 +46,9 @@ A file named `*.mailhub-invite` (any letter case, at most 16 KiB) shows in a cha
 - **Reading:** through the picture preview commands (`hc_attachment_preview`, `hc_feed_file_preview`; `shown_max` in `src-tauri/src/media.rs` and `crates/hubchat-web/src/files.rs`), so from this device or the hub that holds the message, never into Downloads. Showing the card never contacts a hub named in the file.
 - **Shown:** the hub's name (your own for a hub you have), its addresses and whether each is `https`, the expiry, your state with the hub, and the last try's error. Never the invite code.
 - **A hub you have** is found by address only (`hubOfInvite`): the `hub_id` in a file is a claim of whoever wrote it. A file without an address shows no state until you join with it; the card then knows the hub until Hubchat restarts. The state is the one under **Settings > Hubs** (`hubStatusText`).
-- **A click** opens `InviteFileModal`, for a hub you have too; only **Join** there redeems. The menu has **Join hub…** or **Open invite…** above the file's own entries (**Download**). Contact info's file list opens the same screen.
+- **A click** opens `InviteFileModal`, for a hub you have too; only **Join** there redeems. The menu has **Join hub…** or **Open invite…**, and **Open in Orgtree** where this computer's Orgtree takes it ([orgtree-invites.md](orgtree-invites.md)), above the file's own entries (**Download**). Contact info's file list opens the same screen.
 - **The normal file card stays** for a damaged file or a newer format (with a note), and while the file is being sent.
-- **Hubchat Web** joins the same way, over HTTPS only; for a hub with only `http` addresses the card says so. **Download** saves the file in one step (`saveInvite`), where other files are fetched first and saved by **Open**. If the browser no longer counts the click, or the file can't be fetched at once, it takes those two steps too, and the card says **Saved · Open**.
+- **Hubchat Web** joins the same way, over HTTPS only; for a hub with only `http` addresses the card says so. **Download** saves the file in one step (`src/lib/inviteRead.ts`), where other files are fetched first and saved by **Open**. If the browser no longer counts the click, or the file can't be fetched at once, it takes those two steps too, and the card says **Saved · Open**.
 
 ## Settings UI
 

@@ -1039,6 +1039,7 @@ impl Shell {
             "hc_tray_updates" => Ok(Value::Null),
             "hc_exit_on_close" | "hc_set_exit_on_close" | "hc_set_autostart" | "hc_orgtree_links" | "hc_open_app" | "hc_is_local_network_target" => Ok(json!(false)),
             "hc_local_orgtree_orgs" => Ok(json!([])),
+            "hc_orgtree_opens_invites" => Ok(json!({ "installed": false, "hub": false, "orgtree": false })),
             "hc_app_update_state" => Ok(json!("")),
             "hc_log_info" | "hc_set_verbose_logging" => Ok(json!({
                 "active": false, "verbose": false, "default_verbose": false, "pinned": false, "dir": "", "fallback": false,

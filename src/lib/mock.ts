@@ -1347,6 +1347,11 @@ export const mockApi: Api = {
   localOrgtreeOrgs: async () => (st.platform === "android" || params.get("orgtree") === "none" ? []
     : [{ slug: "orgtree", name: "Orgtree", address: "orgtree.alex.7c41d2" }]),
   openOrgtreeOrg: async (slug) => { toast("[Opens " + slug + " in Orgtree]"); },
+  orgtreeOpensInvites: async () => {
+    const here = st.platform !== "android" && params.get("orgtree") !== "none";
+    return { installed: here, hub: here, orgtree: here && params.get("orgtree") !== "old" };
+  },
+  openInviteInOrgtree: async (name) => { toast("[Opens " + name + " in Orgtree]"); },
   orgtreeLinks: async () => st.platform !== "android" && params.get("orgtree") !== "none",
   openOrgtreeLink: async (org, token) => { toast("[Opens " + (token ?? org) + " in Orgtree]"); },
   microphoneAllowed: async () => null,

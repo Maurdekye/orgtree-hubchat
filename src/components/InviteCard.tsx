@@ -3,9 +3,10 @@
 // being sent, keeps the file card.
 import type { ReactNode } from "react";
 import type { Attachment, Message } from "../api";
-import { Icon } from "../lib/icons";
+import { Icon, type IconName } from "../lib/icons";
 import { attOpen } from "../lib/attops";
-import { inviteView, openInvite, useInvite } from "../lib/inviteCard";
+import { inviteCard, inviteView, openInvite, useInviteTry } from "../lib/inviteCard";
+import { useLocalOrgtree } from "../lib/localOrgtree";
 import { errText } from "../lib/native";
 import { attView } from "../lib/peers";
 import { useHubs, useTransfer } from "../lib/store";
@@ -14,29 +15,41 @@ import { pressKeys, useNow, usePlatform, useWeb } from "./ui";
 
 const encryption = (x: { encrypted: boolean }) => (x.encrypted ? "Encrypted" : "Not encrypted");
 
-/** `fallback`: the file card, with a note on why it isn't an invite's. */
-export function InviteCard({ a, m, fallback }: { a: Attachment; m: Message; fallback: (note?: string) => ReactNode }) {
-  const web = useWeb(), click = usePlatform() === "android" ? "Tap" : "Click";
-  const hubs = useHubs(), prog = useTransfer(a.local_id);
-  const { read, tried } = useInvite(m, a, hubs);
-  // a hub's "retrying in 8 s" counts down; otherwise only the expiry can pass
-  const now = useNow(read.st === "ok", hubs.some((h) => h.state === "disconnected" && h.retry_at_ms) ? 1000 : 30_000);
+/** The file's own state on its card. `sending`: it is still going out, and keeps the file card with its Cancel. */
+export function useInviteFile(a: Attachment, m: Message) {
+  const prog = useTransfer(a.local_id);
   const v = attView(a, m, prog && (a.state === "uploading" || a.state === "downloading") ? prog : undefined);
   const moving = v.st === "busy" || v.st === "bad";
-  if (moving && m.outgoing && a.source && !a.download) return <>{fallback()}</>;
-  if (read.st === "bad") return <>{fallback(read.why)}</>;
-  const open = () => void openInvite(m, a);
-  const frame = (label: string, body: ReactNode) => (
-    <div className="att-file att-invite" data-att={a.local_id} title={a.name} role="button" tabIndex={0} aria-label={label} onClick={open} onKeyDown={pressKeys(open)}>
-      <span className="att-ic"><Icon name="dns" /></span>
+  return { v, moving, sending: moving && m.outgoing && !!a.source && !a.download };
+}
+
+/** The frame of every invite's card. Without `open`, a click does nothing. */
+export function InviteFrame({ a, m, file: { v, moving }, kind, icon, cls, label, open, children }: { a: Attachment; m: Message; file: ReturnType<typeof useInviteFile>; kind: string; icon: IconName; cls?: string; label: string; open?: () => void; children: ReactNode }) {
+  const web = useWeb();
+  return (
+    <div className={"att-file att-invite" + (cls ? " " + cls : "") + (open ? "" : " still")} data-att={a.local_id} title={a.name} aria-label={label} {...(open ? { role: "button", tabIndex: 0, onClick: open, onKeyDown: pressKeys(open) } : { role: "group" })}>
+      <span className="att-ic"><Icon name={icon} /></span>
       <span className="att-t">
-        <span className="inv-kind">Mail hub invite</span>
-        {body}
+        <span className="inv-kind">{kind}</span>
+        {children}
         {moving ? <span className="att-s">{v.sub}</span> : null}
         {web && v.open && a.local_path ? <span className="att-s">Saved · <button className="link" onClick={(e) => { e.stopPropagation(); attOpen(m, a, false).catch((err) => toast(errText(err))); }}>Open</button></span> : null}
       </span>
     </div>
   );
+}
+
+/** `fallback`: the file card, with a note on why it isn't an invite's. */
+export function InviteCard({ a, m, fallback }: { a: Attachment; m: Message; fallback: (note?: string) => ReactNode }) {
+  const web = useWeb(), android = usePlatform() === "android", click = android ? "Tap" : "Click";
+  const hubs = useHubs(), read = inviteCard.use(m, a, hubs), tried = useInviteTry(m, a);
+  useLocalOrgtree(!web && !android); // the menu's "Open in Orgtree" needs it
+  // a hub's "retrying in 8 s" counts down; otherwise only the expiry can pass
+  const now = useNow(read.st === "ok", hubs.some((h) => h.state === "disconnected" && h.retry_at_ms) ? 1000 : 30_000);
+  const file = useInviteFile(a, m);
+  if (file.sending) return <>{fallback()}</>;
+  if (read.st === "bad") return <>{fallback(read.why)}</>;
+  const frame = (label: string, body: ReactNode) => <InviteFrame a={a} m={m} file={file} kind="Mail hub invite" icon="dns" label={label} open={() => void openInvite(m, a)}>{body}</InviteFrame>;
   if (read.st !== "ok") {
     const says = read.st === "loading" ? "Loading…" : `Couldn't load this invite. ${click} to try again`;
     return frame(`Mail hub invite ${a.name}. ${says}`, <><span className="att-n">{a.name}</span><span className="att-s">{says}</span></>);

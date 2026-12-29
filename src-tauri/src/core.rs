@@ -1103,6 +1103,8 @@ impl Core {
     fn wipe_local(&self) -> hubchat_core::Result<()> {
         #[cfg(any(windows, target_os = "linux"))]
         crate::notice_avatar::drawn::forget(&self.dir);
+        #[cfg(desktop)]
+        crate::orgtree_invites::forget(&self.dir);
         self.store.wipe()
     }
 

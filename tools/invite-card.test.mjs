@@ -19,6 +19,7 @@ const invite = (more = {}) => JSON.stringify({ format: "orgtree-mailhub-invite",
 let hubs = [], files = {}, asked = [], joins = [], join, n = 0;
 Object.assign(api, mockApi, {
   state: async () => ({ me: { id: "me", address: ME, name: "Alex", about: "" }, hubs, platform: "desktop", recovery_saved: true }),
+  orgtreeOpensInvites: async () => ({ installed: false, hub: false, orgtree: false }),
   chats: async () => [], threads: async () => [], feeds: async () => [], directory: async () => [], setupStatus: async () => null, onEvent: async () => () => {},
   attachmentPreview: async (_m, id) => { asked.push(id); const f = files[id]; if (f instanceof Error) throw f; return new TextEncoder().encode(f).buffer; },
   probeHubInviteFile: async () => { throw new Error("a card must not ask a hub"); },

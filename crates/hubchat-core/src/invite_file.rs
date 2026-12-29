@@ -23,7 +23,32 @@ pub const MAX_INVITE_HUBS: usize = 8;
 
 /// Whether a file's name says it is an invite file, in any letter case (`isInviteFileName` in src/lib/inviteFile.ts).
 pub fn is_invite_name(name: &str) -> bool {
-    name.trim().to_ascii_lowercase().ends_with(".mailhub-invite")
+    InviteKind::of(name) == Some(InviteKind::Hub)
+}
+
+/// The invite files a chat shows as cards, by their names: to a mail hub, and Orgtree's own two, to single organizations
+/// and to all of another computer's Orgtree (docs/orgtree-invites.md; `isOrgtreeInviteName` in src/lib/orgtreeInvite.ts).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InviteKind {
+    Hub,
+    Org,
+    Full,
+}
+
+impl InviteKind {
+    pub fn ext(self) -> &'static str {
+        match self {
+            InviteKind::Hub => ".mailhub-invite",
+            InviteKind::Org => ".org-invite",
+            InviteKind::Full => ".orgtree-invite",
+        }
+    }
+
+    /// In any letter case.
+    pub fn of(name: &str) -> Option<InviteKind> {
+        let name = name.trim().to_ascii_lowercase();
+        [InviteKind::Hub, InviteKind::Org, InviteKind::Full].into_iter().find(|k| name.ends_with(k.ext()))
+    }
 }
 
 /// Parsed `.mailhub-invite` file. `Debug` always redacts `invite`.

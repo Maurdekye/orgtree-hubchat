@@ -136,11 +136,15 @@ pub fn launch_args(slug: &str) -> Option<Vec<String>> {
 /// when it is already running.
 #[cfg(windows)]
 pub fn launch(exe: &Path, slug: &str) -> Result<(), String> {
+    start(exe, launch_args(slug).ok_or_else(|| "not an Orgtree org".to_string())?)
+}
+
+#[cfg(windows)]
+fn start<A: AsRef<std::ffi::OsStr>>(exe: &Path, args: impl IntoIterator<Item = A>) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
     const DETACHED_PROCESS: u32 = 0x0000_0008;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-    let args = launch_args(slug).ok_or_else(|| "not an Orgtree org".to_string())?;
     let mut command = Command::new(exe);
     command
         .args(args)
@@ -152,6 +156,77 @@ pub fn launch(exe: &Path, slug: &str) -> Result<(), String> {
         command.current_dir(dir);
     }
     command.spawn().map(drop).map_err(|_| "Orgtree could not be started".to_string())
+}
+
+/// This device's Orgtree, to be started with a file (orgtree_invites.rs).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct App {
+    /// The program; on macOS the app's folder.
+    pub program: PathBuf,
+    /// What its entry sets before it starts (Linux).
+    pub env: Vec<(String, String)>,
+    pub version: Option<String>,
+}
+
+#[cfg(windows)]
+pub fn app() -> Option<App> {
+    let entries = uninstall_entries();
+    Some(App { program: orgtree_exe(&entries, Path::is_file)?, env: Vec::new(), version: orgtree_version(&entries, Path::is_file) })
+}
+
+#[cfg(target_os = "linux")]
+pub fn app() -> Option<App> {
+    linux::here().map(|h| App { program: h.program, env: h.env, version: h.version })
+}
+
+/// macOS: where Orgtree's disk image is dragged to.
+#[cfg(target_os = "macos")]
+pub fn app() -> Option<App> {
+    let home = std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Applications"));
+    let program = std::iter::once(PathBuf::from("/Applications")).chain(home).map(|d| d.join("Orgtree.app")).find(|p| p.is_dir())?;
+    let version = std::fs::read_to_string(program.join("Contents").join("Info.plist")).ok().and_then(|t| plist_version(&t));
+    Some(App { program, env: Vec::new(), version })
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+pub fn app() -> Option<App> {
+    None
+}
+
+/// `CFBundleShortVersionString` of an XML Info.plist.
+pub fn plist_version(text: &str) -> Option<String> {
+    let after = text.split_once("<key>CFBundleShortVersionString</key>")?.1.trim_start();
+    let value = after.strip_prefix("<string>")?.split_once("</string>")?.0.trim();
+    (!value.is_empty()).then(|| value.to_string())
+}
+
+impl App {
+    /// Start it with this file as its one argument; an Orgtree that runs takes the file over.
+    pub fn open_file(&self, file: &Path) -> Result<(), String> {
+        #[cfg(windows)]
+        return start(&self.program, [file]);
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::process::CommandExt;
+            use std::process::Stdio;
+            let mut command = std::process::Command::new(&self.program);
+            crate::linux_gamescope::restore_external_env(&mut command);
+            command.envs(self.env.iter().map(|(k, v)| (k, v))).arg(file).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0);
+            let mut child = command.spawn().map_err(|_| "Orgtree could not be started".to_string())?;
+            let _ = std::thread::Builder::new().name("hc-open-reap".into()).spawn(move || child.wait());
+            return Ok(());
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let opened = std::process::Command::new("/usr/bin/open").arg("-a").arg(&self.program).arg(file).status();
+            return opened.is_ok_and(|s| s.success()).then_some(()).ok_or_else(|| "Orgtree could not be started".to_string());
+        }
+        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+        {
+            let _ = file;
+            Err("Orgtree isn't on this device".into())
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -266,9 +341,14 @@ pub fn orgtree_version(entries: &[Uninstall], exists: impl Fn(&Path) -> bool) ->
 /// Orgtree 4.5.9 is the first that takes orgtree:// links; its prereleases
 /// (4.5.9-alpha.N) do too.
 pub fn takes_links(version: &str) -> bool {
+    at_least(version, (4, 5, 9))
+}
+
+/// The version is `first` or later; a prerelease counts as the version it leads to.
+pub fn at_least(version: &str, first: (u64, u64, u64)) -> bool {
     let core = version.split(['-', '+']).next().unwrap_or("");
     let Ok(parts) = core.split('.').map(str::parse::<u64>).collect::<Result<Vec<_>, _>>() else { return false };
-    parts.len() == 3 && (parts[0], parts[1], parts[2]) >= (4, 5, 9)
+    parts.len() == 3 && (parts[0], parts[1], parts[2]) >= first
 }
 
 fn seg(s: &str) -> bool {
@@ -437,6 +517,11 @@ pub mod linux {
     /// with its assignments. Quoting and escapes as the Desktop Entry
     /// specification gives them; None for anything unterminated or empty.
     pub fn exec_program(exec: &str) -> Option<PathBuf> {
+        exec_command(exec).map(|(_, program)| program)
+    }
+
+    /// The same, with the assignments of its `env`: Orgtree's entry has some it can't start without (SteamOS).
+    pub fn exec_command(exec: &str) -> Option<(Vec<(String, String)>, PathBuf)> {
         // the string-value escapes first (\\ is one backslash), then the arguments
         let mut text = String::new();
         let mut chars = exec.chars();
@@ -477,21 +562,22 @@ pub mod linux {
             args.push(arg.replace("%%", "%"));
         }
         let mut args = args.into_iter().peekable();
+        let mut env = Vec::new();
         if args.peek().is_some_and(|a| a == "env" || a == "/usr/bin/env" || a == "/bin/env") {
             args.next();
             while args.peek().is_some_and(|a| !a.starts_with('/') && a.contains('=')) {
-                args.next();
+                env.extend(args.next().and_then(|a| a.split_once('=').map(|(k, v)| (k.to_string(), v.to_string()))));
             }
         }
-        args.next().filter(|p| !p.is_empty() && !p.starts_with('%')).map(PathBuf::from)
+        args.next().filter(|p| !p.is_empty() && !p.starts_with('%')).map(|p| (env, PathBuf::from(p)))
     }
 
     /// What opens orgtree:// links on this computer.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct Handler {
-        /// Checked to exist; the system opener starts it, never Hubchat.
-        #[allow(dead_code)]
+        /// Checked to exist. The system opener starts it for a link, Hubchat itself for an invite file.
         pub program: PathBuf,
+        pub env: Vec<(String, String)>,
         /// `X-Orgtree-Version`, when the entry is one Orgtree wrote.
         pub version: Option<String>,
     }
@@ -509,12 +595,12 @@ pub mod linux {
         if !value(&entry, ENTRY, "MimeType")?.split(';').any(|m| m.trim() == SCHEME_MIME) {
             return None;
         }
-        let program = exec_program(value(&entry, ENTRY, "Exec")?)?;
+        let (env, program) = exec_command(value(&entry, ENTRY, "Exec")?)?;
         if !program.is_absolute() || !exists(&program) {
             return None;
         }
         let version = value(&entry, ENTRY, "X-Orgtree-Version").filter(|v| !v.is_empty()).map(str::to_string);
-        Some(Handler { program, version })
+        Some(Handler { program, env, version })
     }
 
     /// The handler opens links: any version it names is 4.5.9 or later.
@@ -523,7 +609,7 @@ pub mod linux {
     }
 
     #[cfg(target_os = "linux")]
-    fn here() -> Option<Handler> {
+    pub fn here() -> Option<Handler> {
         let home = PathBuf::from(std::env::var_os("HOME")?);
         handler(&dirs(&home, |name| std::env::var(name).ok()), |p| p.exists())
     }
@@ -887,13 +973,24 @@ mod tests {
         }
     }
 
+    #[test]
+    fn macs_info_plist_tells_the_version() {
+        assert_eq!(plist_version("<dict>
+	<key>CFBundleShortVersionString</key>
+	<string>4.20.0</string>
+<key>x</key></dict>").as_deref(), Some("4.20.0"));
+        for none in ["", "bplist00", "<key>CFBundleShortVersionString</key><true/>", "<key>CFBundleShortVersionString</key><string></string>"] {
+            assert_eq!(plist_version(none), None, "{none}");
+        }
+    }
+
     /// The entry Orgtree 4.6.6 writes, as the default: links open.
     #[test]
     fn linux_orgtrees_own_entry_as_the_default_is_the_handler() {
         let ours = desktop_entry(r#"env APPIMAGE_EXTRACT_AND_RUN=1 "{program}" %u"#, Some("4.6.6"));
         let (home, dirs, program) = linux_home("ours", Some(OURS), &[(LINK, &ours)]);
         let handler = linux::handler(&dirs, |p| p.exists()).expect("the handler");
-        assert_eq!(handler, linux::Handler { program: PathBuf::from(&program), version: Some("4.6.6".into()) });
+        assert_eq!(handler, linux::Handler { program: PathBuf::from(&program), env: vec![("APPIMAGE_EXTRACT_AND_RUN".into(), "1".into())], version: Some("4.6.6".into()) });
         assert!(linux::takes(&handler));
         let _ = std::fs::remove_dir_all(&home);
     }
@@ -933,7 +1030,7 @@ mod tests {
     /// An entry that names an Orgtree older than 4.5.9 does not take links.
     #[test]
     fn linux_a_named_version_must_take_links() {
-        let h = |version: Option<&str>| linux::Handler { program: PathBuf::from("/x"), version: version.map(str::to_string) };
+        let h = |version: Option<&str>| linux::Handler { program: PathBuf::from("/x"), env: Vec::new(), version: version.map(str::to_string) };
         assert!(linux::takes(&h(Some("4.6.6"))) && linux::takes(&h(Some("4.6.6-frame.1"))) && linux::takes(&h(None)));
         assert!(!linux::takes(&h(Some("4.5.8"))) && !linux::takes(&h(Some("garbage"))));
     }

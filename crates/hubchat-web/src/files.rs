@@ -33,12 +33,12 @@ pub fn is_image(name: &str) -> bool {
     name.rsplit_once('.').is_some_and(|(_, ext)| IMAGE_EXTS.contains(&ext.to_ascii_lowercase().as_str()))
 }
 
-/// The most bytes of a file with this name that the chat reads to show it: a picture, or an invite file for its card.
+/// The most bytes of a file with this name that the chat reads to show it: a picture, or an invite file (three kinds) for its card.
 /// None: such a file shows nothing of its content.
 fn shown_max(name: &str) -> Option<u64> {
     if is_image(name) {
         Some(MAX_PREVIEW_BYTES)
-    } else if hubchat_core::invite_file::is_invite_name(name) {
+    } else if hubchat_core::invite_file::InviteKind::of(name).is_some() {
         Some(hubchat_core::invite_file::MAX_INVITE_FILE_BYTES as u64)
     } else {
         None

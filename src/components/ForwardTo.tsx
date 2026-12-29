@@ -18,10 +18,11 @@ import { refreshChats, useFeedTimeline, useSnap } from "../lib/store";
 import { toast } from "../lib/toast";
 import { ContactRow, isLinkWaiting, listed } from "./Directory";
 import { useResolve } from "./NewChat";
-import { FeedAvatar, Modal, ModalHead, ThreadMark, pressKeys, usePlatform } from "./ui";
+import { Confirm, FeedAvatar, Modal, ModalHead, ThreadMark, pressKeys, usePlatform } from "./ui";
 import { chatKey, contactOf, threadOf } from "../lib/chatkey";
 import { findThread, forwardThreads } from "../lib/threads";
 import { isFeedKey } from "../lib/feedkey";
+import { isFullAccessName } from "../lib/orgtreeInvite";
 import { feedTitle } from "../lib/feedview";
 import { useFeedPicture } from "../lib/pictures";
 
@@ -136,8 +137,13 @@ export function ForwardTo({ ids, from, onClose, onDone }: Props) {
   // one forward at a time: a second Send or Ctrl+Enter before the first has set `busy` is ignored
   const sending = useRef(false);
   const ofs = useRef(new Map<string, string | undefined>());
-  const send = async () => {
-    if (!can || !plan || sending.current) return;
+  // a full access invite goes out only after one question: whoever has the file gets the access (docs/orgtree-invites.md)
+  const full = !!checks?.some((c) => !c.refused && c.files.some((f) => f.state !== "gone" && isFullAccessName(f.name)));
+  const [asking, setAsking] = useState(false);
+  const send = async (sure = false) => {
+    if (!can || !plan || sending.current || (asking && !sure)) return;
+    if (full && !sure) { setAsking(true); return; }
+    setAsking(false);
     sending.current = true;
     setBusy("Forwarding…");
     try { await sendAll(plan); } finally { sending.current = false; }
@@ -243,6 +249,12 @@ export function ForwardTo({ ids, from, onClose, onDone }: Props) {
     </div>
   );
 
+  const ask = asking ? (
+    <Confirm title="Forward a full access invite?" okLabel="Forward" danger onOk={() => void send(true)} onCancel={() => setAsking(false)}>
+      <p>Whoever has this file can get full access to another computer's Orgtree: all its organizations and its app settings. Forward it only to someone who should have that.</p>
+    </Confirm>
+  ) : null;
+
   if (platform === "android") {
     return (
       <>
@@ -250,15 +262,16 @@ export function ForwardTo({ ids, from, onClose, onDone }: Props) {
         <label className="to-field"><span className="pre"><Icon name="search" /></span>{search}</label>
         <div className="scr-body fwd-list">{list}</div>
         {foot}
+        {ask}
       </>
     );
   }
   return (
-    <Modal onClose={() => { if (!busy) onClose(); }} className="fwd1">
+    <><Modal onClose={() => { if (!busy && !asking) onClose(); }} className="fwd1">
       <ModalHead title={<>Forward to{picked.length ? <span className="dim" style={{ fontSize: 13, fontWeight: 400 }}> · {picked.length} picked</span> : null}</>} onClose={busy ? undefined : onClose} />
       <div className="dir-tools"><label className="input"><Icon name="search" />{search}</label></div>
       <div className="fwd-list dir-list scroll">{list}</div>
       {foot}
-    </Modal>
+    </Modal>{ask}</>
   );
 }

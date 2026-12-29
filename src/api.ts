@@ -1046,6 +1046,8 @@ export type SetupError = { kind: "not_setup" } | { kind: "needs_newer"; v: strin
 export interface ParsedSetup { link: SetupLink | null; error: SetupError | null }
 export interface SetupReach { reachable: boolean; name: string | null; error: string | null }
 /** An org the Orgtree install on this PC hosts (Windows/Linux; src-tauri/src/local_orgtree.rs). */
+/** What this computer's Orgtree opens: `hub` mail hub invites, `orgtree` its own (docs/orgtree-invites.md). */
+export interface OrgtreeOpens { installed: boolean; hub: boolean; orgtree: boolean }
 export interface LocalOrgtreeOrg { slug: string; name: string; address: string; remote_slug?: string }
 /** Where a setup with one org stands: outcome null while waiting for its answer. */
 export interface SetupState {
@@ -1370,6 +1372,10 @@ export const makeApi = ({ invoke, listen, mediaUrl }: Transport) => ({
   localOrgtreeOrgs: () => invoke<LocalOrgtreeOrg[]>("hc_local_orgtree_orgs"),
   /** Start (or bring forward) the registered Orgtree on one of them; rejects when it can't. */
   openOrgtreeOrg: (slug: string) => invoke<void>("hc_open_orgtree_org", { slug }),
+  /** Which invite files this computer's Orgtree opens (src-tauri/src/orgtree_invites.rs). */
+  orgtreeOpensInvites: () => invoke<OrgtreeOpens>("hc_orgtree_opens_invites"),
+  /** Hand an invite file to it; its window explains the invite and asks. Rejects when it can't. */
+  openInviteInOrgtree: (name: string, raw: string) => invoke<void>("hc_open_invite_in_orgtree", { name, raw }),
   /** Windows: this PC's Orgtree opens orgtree:// links (4.5.9 or later): Orgtree mention chips may open. */
   orgtreeLinks: () => invoke<boolean>("hc_orgtree_links"),
   /** Open an Orgtree mention's target (`token`), or just its org (`token` null), in this PC's Orgtree
