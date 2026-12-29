@@ -225,10 +225,10 @@ pub(crate) fn feeds_news_rebuild_key(url: &str) -> String {
     format!("feeds.news_rebuild.{url}")
 }
 
-/// Every hub a saved URL has reported, with its names (the K18 writer's hubs).
+/// Every saved URL's hub id (empty: never told) and names (the K18 writer's hubs).
 fn known_hubs(c: &Connection) -> rusqlite::Result<Vec<(String, HubNames)>> {
     let mut q = c.prepare(
-        "SELECT m.value, n.value FROM hubs h JOIN meta m ON m.key = 'hub.hub_id.' || h.url
+        "SELECT COALESCE(m.value, ''), n.value FROM hubs h LEFT JOIN meta m ON m.key = 'hub.hub_id.' || h.url
            LEFT JOIN meta n ON n.key = 'hub.names.' || h.url ORDER BY h.added_at, h.url",
     )?;
     let v = q.query_map([], |r| Ok((r.get(0)?, names_of(r.get::<_, Option<String>>(1)?.as_deref()))))?.collect();
@@ -236,7 +236,7 @@ fn known_hubs(c: &Connection) -> rusqlite::Result<Vec<(String, HubNames)>> {
 }
 
 fn names_of(kept: Option<&str>) -> HubNames {
-    kept.and_then(|j| serde_json::from_str(j).ok()).unwrap_or_default()
+    kept.and_then(|j| serde_json::from_str(j).ok()).unwrap_or_else(HubNames::unknown)
 }
 
 /// Each reply's quote, from the table (one lookup for the cached posts and
@@ -350,16 +350,14 @@ impl Store {
         Ok(self.meta(&hub_feed_references_key(url))?.is_some())
     }
 
-    /// The short names a saved URL's hub announced. Returns whether they changed.
+    /// The short names a saved URL's hub announced, kept while it can't be reached. Kept too when it announced
+    /// none, which isn't the same as never having told. Returns whether they changed.
     pub fn set_hub_names(&self, url: &str, names: &HubNames) -> Result<bool> {
         if self.hub_names(url)? == *names {
             return Ok(false);
         }
         let (key, kept) = (hub_names_key(url), serde_json::to_string(names).unwrap_or_default());
-        self.with(|c| match names.slug {
-            Some(_) => c.execute("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [key, kept]).map(|_| ()),
-            None => c.execute("DELETE FROM meta WHERE key=?", [key]).map(|_| ()),
-        })?;
+        self.with(|c| c.execute("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [key, kept]))?;
         Ok(true)
     }
 
@@ -2074,10 +2072,13 @@ mod tests {
         let fx: serde_json::Value = serde_json::from_str(include_str!("../../../tools/feed-mention-fixture.json")).unwrap();
         let id = |h: &str| fx["_hubs"][h].as_str().map(str::to_owned).unwrap_or_else(|| h.to_owned());
         let rows = fx["write"].as_array().unwrap();
-        assert!(rows.len() >= 24);
+        assert!(rows.len() >= 27);
         for row in rows {
             let hubs: Vec<(String, HubNames)> = row["hubs"].as_array().unwrap().iter().map(|h| h.as_str().unwrap())
-                .map(|h| (id(h), serde_json::from_value(fx["_names"][h].clone()).unwrap_or_default())).collect();
+                .map(|h| (id(h), match row["unknown"].as_array().is_some_and(|u| u.contains(&h.into())) {
+                    true => HubNames::unknown(),
+                    false => serde_json::from_value(fx["_names"][h].clone()).unwrap_or_default(),
+                })).collect();
             let got = feed_mention(&id(row["hub"].as_str().unwrap()), row["slug"].as_str().unwrap(), &hubs);
             assert_eq!(got, row["mention"].as_str().unwrap(), "{row}");
         }

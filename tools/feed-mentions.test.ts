@@ -65,12 +65,12 @@ test("hash trigger: `#` opens the feed list only at the start of a word, outside
   assert.ok(n >= 30, `hash rows: ${n}`);
 });
 
-type Named = { hub_id: string; slug?: string; former_slugs?: string[]; at: string };
+type Named = { hub_id: string; slug?: string; former_slugs?: string[]; unknown?: boolean; at: string };
 test("the hub a mention names, by its digits or its short name, follows every resolution row (K18)", () => {
-  const hub = (k: string, i: number): Named => ({ hub_id: fixture._hubs[k], slug: fixture._names[k]?.slug, former_slugs: fixture._names[k]?.former, at: k + i });
+  const hub = (row: { unknown?: string[] }) => (k: string, i: number): Named => (row.unknown?.includes(k) ? { hub_id: fixture._hubs[k], unknown: true, at: k + i } : { hub_id: fixture._hubs[k], slug: fixture._names[k]?.slug, former_slugs: fixture._names[k]?.former, at: k + i });
   let n = 0;
-  for (const row of fixture.resolve as { hubs: string[]; mention: string; via?: string; writer?: string[]; feeds?: Record<string, string[]>; result: { hub?: string; error?: string } }[]) {
-    const hubs = row.hubs.map(hub), t = parseFeedToken(row.mention)!;
+  for (const row of fixture.resolve as { hubs: string[]; mention: string; via?: string; writer?: string[]; unknown?: string[]; feeds?: Record<string, string[]>; result: { hub?: string; error?: string } }[]) {
+    const hubs = row.hubs.map(hub(row)), t = parseFeedToken(row.mention)!;
     let got = mentionHubs(t.hub, hubs, hubs.find((h) => h.at[0] === row.via) ?? null, row.writer ? (h) => row.writer!.includes(h.at[0]!) : null);
     // the bare form without a hub: whichever has the feed
     if (row.feeds && typeof got !== "string") got = got.filter((h) => row.feeds![h.at[0]!]?.includes(t.slug));
@@ -78,8 +78,8 @@ test("the hub a mention names, by its digits or its short name, follows every re
     assert.equal(said, row.result.hub ?? row.result.error, JSON.stringify(row));
     n++;
   }
-  assert.ok(n >= 40, `resolve rows: ${n}`);
-  for (const r of ["no_hub", "ambiguous", "missing", "unproven"] as const) assert.equal(FEED_REASONS[r], fixture._reasons[r], r);
+  assert.ok(n >= 51, `resolve rows: ${n}`);
+  for (const r of ["no_hub", "ambiguous", "missing", "unproven", "unsure"] as const) assert.equal(FEED_REASONS[r], fixture._reasons[r], r);
 });
 
 test("each mention is asked for with its writer: a short name counts only where they are", () => {

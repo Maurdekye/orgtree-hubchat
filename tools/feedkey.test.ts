@@ -50,10 +50,10 @@ test("the link names the hub by its full id", () => {
 test("K18: every write row of the team's shared mention fixture (tools/feed-mention-fixture.json)", async () => {
   const { readFileSync } = await import("node:fs");
   const fx = JSON.parse(readFileSync(new URL("./feed-mention-fixture.json", import.meta.url), "utf8")) as {
-    _hubs: Record<string, string>; _names: Record<string, { slug: string; former: string[] }>; write: { hubs: string[]; hub: string; slug: string; mention: string }[];
+    _hubs: Record<string, string>; _names: Record<string, { slug: string; former: string[] }>; write: { hubs: string[]; hub: string; slug: string; mention: string; unknown?: string[] }[];
   };
   const id = (h: string) => fx._hubs[h] ?? h;
-  assert.ok(fx.write.length >= 24);
-  const hub = (h: string) => ({ hub_id: id(h), slug: fx._names[h]?.slug, former_slugs: fx._names[h]?.former });
-  for (const row of fx.write) assert.equal(feedMention(id(row.hub), row.slug, row.hubs.map(hub)), row.mention, JSON.stringify(row));
+  assert.ok(fx.write.length >= 27);
+  const hub = (row: { unknown?: string[] }) => (h: string) => (row.unknown?.includes(h) ? { hub_id: id(h), unknown: true } : { hub_id: id(h), slug: fx._names[h]?.slug, former_slugs: fx._names[h]?.former });
+  for (const row of fx.write) assert.equal(feedMention(id(row.hub), row.slug, row.hubs.map(hub(row))), row.mention, JSON.stringify(row));
 });

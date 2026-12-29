@@ -456,7 +456,7 @@ export function mockFeeds(ctx: MockFeedsContext) {
       const none = (status: FeedRef["status"], reason: string): FeedRef => ({ mention, status, key: null, hub: null, name: null, picture: null, picture_at: null, reason });
       if (!t) return none("missing", "That isn't a feed mention.");
       const slug = t.slug, hubs = mentionHubs(t.hub, ctx.hubs(), ctx.hubs().find((h) => h.url === via) ?? null, () => true);
-      if (hubs === "no_hub" || hubs === "unproven") return none("unreachable", "That feed's hub isn't one of yours.");
+      if (hubs === "no_hub" || hubs === "unproven" || hubs === "unsure") return none("unreachable", "That feed's hub isn't one of yours.");
       if (hubs === "ambiguous" || hubs.length > 1) return none("ambiguous", "More than one of your hubs could be meant.");
       const own_mention = feedMention(MOCK_FEEDS_HUB_ID, slug, ctx.hubs());
       const why = usable(hubs[0].url);

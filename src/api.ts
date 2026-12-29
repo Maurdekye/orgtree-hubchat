@@ -876,8 +876,8 @@ export interface FeedRefAsk { mention: string; via?: string | null; writer?: str
 export interface FeedRef {
   /** The mention as asked. */
   mention: string;
-  /** unproven: a hub of yours has this short name, but the writer isn't on it. */
-  status: "found" | "missing" | "gone" | "unreachable" | "ambiguous" | "unproven";
+  /** unproven: a hub of yours has this short name, but the writer isn't on it. unsure: a hub of yours never told its short name. */
+  status: "found" | "missing" | "gone" | "unreachable" | "ambiguous" | "unproven" | "unsure";
   /** Set when found or gone. */
   key: string | null;
   hub: string | null;

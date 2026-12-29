@@ -35,21 +35,24 @@ export function isFeedKey(key: string): boolean {
 
 const hex = (id: string) => id.toLowerCase().replace(/-/g, "");
 
-/** A hub as mentions need it. `former_slugs`: its earlier short names. */
-export interface MentionHub { hub_id?: string | null; slug?: string | null; former_slugs?: readonly string[] }
+/** A hub as mentions need it. `former_slugs`: its earlier short names. `unknown`: it never told its names, so it may
+ *  have any. */
+export interface MentionHub { hub_id?: string | null; slug?: string | null; former_slugs?: readonly string[]; unknown?: boolean }
 const named = (h: MentionHub, name: string) => h.slug === name || !!h.former_slugs?.includes(name);
+/** One hub saved under two addresses and known through one is known. */
+const untold = (h: MentionHub, hubs: readonly MentionHub[]) => !!h.unknown && !(h.hub_id && hubs.some((o) => !o.unknown && o.hub_id && hex(o.hub_id) === hex(h.hub_id!)));
 
 /** The hub part of a mention of a feed on `hubId`, written against the writer's own hubs (K18). */
 export function feedMentionHub(hubId: string, mine: readonly MentionHub[]): string {
-  const own = hex(hubId), others = mine.filter((h) => h.hub_id && hex(h.hub_id) !== own);
+  const own = hex(hubId), others = mine.filter((h) => !h.hub_id || hex(h.hub_id) !== own);
   const digits = (from: number, among: readonly MentionHub[]) => {
     let n = from;
-    while (n < 32 && among.some((h) => hex(h.hub_id!).startsWith(own.slice(0, n)))) n += 4;
+    while (n < 32 && among.some((h) => hex(h.hub_id || "").startsWith(own.slice(0, n)))) n += 4;
     return own.slice(0, Math.min(n, 32));
   };
   const name = mine.find((h) => h.hub_id && h.slug && hex(h.hub_id) === own)?.slug;
   if (!name) return digits(8, others);
-  const same = others.filter((h) => named(h, name));
+  const same = others.filter((h) => named(h, name) || untold(h, mine));
   return same.length ? name + "_" + digits(6, same) : name;
 }
 
@@ -60,15 +63,19 @@ export function feedMention(hubId: string, slug: string, mine: readonly MentionH
 /** The reader's hubs a mention's hub part (null: the bare form) can mean (K18), each hub once: more than one only for the
  *  bare form without `via`, the hub that carried the text. `writerOn`: whether the writer is on a hub; null: the reader
  *  wrote it. A short name in someone else's text counts only where its writer is: another hub may have the same name. */
-export function mentionHubs<H extends MentionHub>(part: string | null, hubs: readonly H[], via: H | null, writerOn: ((h: H) => boolean) | null): H[] | "no_hub" | "ambiguous" | "unproven" {
+export function mentionHubs<H extends MentionHub>(part: string | null, hubs: readonly H[], via: H | null, writerOn: ((h: H) => boolean) | null): H[] | "no_hub" | "ambiguous" | "unproven" | "unsure" {
   const once = (fits: (h: H) => boolean) => hubs.filter((h, i) => h.hub_id && fits(h) && !hubs.slice(0, i).some((o) => o.hub_id && fits(o) && hex(o.hub_id) === hex(h.hub_id!)));
   if (part === null) { const all = once((h) => !via || h === via); return all.length ? all : "no_hub"; }
   const id = /^(?:.*_)?([0-9a-f]{6,32})$/.exec(part);
   const byId = !!id && (part.includes("_") || part.length >= 8);
   let hits = once((h) => (byId ? hex(h.hub_id!).startsWith(id![1]!) : named(h, part)));
-  if (!hits.length) return "no_hub";
-  if (!byId && writerOn) hits = hits.filter((h) => hubs.some((o) => o.hub_id && hex(o.hub_id) === hex(h.hub_id!) && (o === via || writerOn(o))));
-  return hits.length === 1 ? hits : hits.length ? "ambiguous" : "unproven";
+  if (!byId && writerOn) {
+    const on = (h: H) => h === via || writerOn(h);
+    const there = hits.filter((h) => hubs.some((o) => o.hub_id && hex(o.hub_id) === hex(h.hub_id!) && on(o)));
+    if (!there.length) return hubs.some((h) => untold(h, hubs) && on(h)) ? "unsure" : hits.length ? "unproven" : "no_hub";
+    hits = there;
+  } else if (!byId && hits.length < 2 && hubs.some((h) => untold(h, hubs))) return "unsure";
+  return hits.length === 1 ? hits : hits.length ? "ambiguous" : "no_hub";
 }
 
 export function feedLink(hubId: string, slug: string): string {

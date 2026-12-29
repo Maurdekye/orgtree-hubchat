@@ -300,6 +300,9 @@ from its "Rules for changes" line. New feed entries go here, in the same form, n
     `unproven`, opens nothing and says why. `feedRefAsks` sends the writer with each mention: a post's author, a
     chat's contact, for a forward the original author (none known: on no hub; the hub that carried the forward
     doesn't count). Your own text needs no proof.
+  - **A hub that never told its names may have any** (`HubNames.unknown`; a hub that answered without `slug` is an older
+    one and has none). Names are kept while a hub is away. While one is unknown, you write digits, and a name alone in
+    your own text is `unsure`; in someone else's text only if they are on that hub and on none known to have the name.
   - The core keeps an answer with the hubs it was decided for (`RefHubs`), per mention, hub and writer.
     `recheck_feed_refs` drops those that would be decided differently when a hub, its names or its list of people
     changes. A hub turned off on this device still holds its name, so no other hub is taken for it.

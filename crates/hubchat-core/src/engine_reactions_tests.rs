@@ -702,6 +702,7 @@ mod upgrade_reprobe_tests {
         let (e, s, cap, me) = setup();
         seed(&s, &[&hub.url], "m-1", "bob.222222", &me, "hello");
         assert_eq!(s.hub_feeds(&hub.url).unwrap(), (None, false, None), "a hub saved before 1.9.0 has no record");
+        assert!(s.hub_names(&hub.url).unwrap().unknown, "nor told its names");
         e.start().unwrap();
         wait_for("connected to the 2.11.0 hub", 5_000, || {
             e.hub_statuses().iter().any(|h| h.url == hub.url && h.state == HubState::Connected)
@@ -709,7 +710,7 @@ mod upgrade_reprobe_tests {
         })
         .await;
         assert_eq!(s.hub_feeds(&hub.url).unwrap(), (Some(H1.to_string()), true, Some(256)), "the record from /healthz");
-        assert_eq!(s.hub_names(&hub.url).unwrap(), crate::hub_names::HubNames { slug: Some("star-hub".into()), former: vec!["old-name".into()] });
+        assert_eq!(s.hub_names(&hub.url).unwrap(), crate::hub_names::HubNames { slug: Some("star-hub".into()), former: vec!["old-name".into()], unknown: false });
         assert!(e.hub_statuses().iter().any(|h| h.slug.as_deref() == Some("star-hub")), "the window hears the short name");
         let before = hub.state.lock().unwrap().feed_requests;
         match e.resolve_feed(&hub.url, "build").await {

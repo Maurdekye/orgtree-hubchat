@@ -34,15 +34,22 @@ pub struct HubNames {
     /// Its earlier ones, the latest first; mentions written with them keep working.
     #[serde(default)]
     pub former: Vec<String>,
+    /// The hub never told this device: it may have any name. (One that told none is an older hub.)
+    #[serde(skip)]
+    pub unknown: bool,
 }
 
 impl HubNames {
+    pub fn unknown() -> Self {
+        Self { unknown: true, ..Self::default() }
+    }
     /// What a hub said, without anything that isn't a short name.
     pub fn heard(slug: Option<&str>, former: &[String]) -> Self {
         let Some(slug) = slug.filter(|s| valid_hub_slug(s)) else { return Self::default() };
         Self {
             slug: Some(slug.to_owned()),
             former: former.iter().filter(|s| valid_hub_slug(s)).take(FORMER_MAX).cloned().collect(),
+            unknown: false,
         }
     }
     pub(crate) fn has(&self, name: &str) -> bool {
@@ -72,9 +79,11 @@ impl HubPart {
 }
 
 /// The hub part a writer puts in a mention of a feed on `hub_id`. `mine`: the writer's hubs, one
-/// entry per saved address.
+/// entry per saved address (the id is empty while it isn't known).
 pub fn mention_hub(hub_id: &str, mine: &[(String, HubNames)]) -> String {
     let own = id_digits(hub_id);
+    // one hub saved under two addresses and known through one is known
+    let unknown = |id: &str| !mine.iter().any(|(i, n)| !id.is_empty() && id_digits(i) == id_digits(id) && !n.unknown);
     let digits = |from: usize, others: &[String]| {
         let mut n = from;
         while n < 32 && n < own.len() && others.iter().any(|o| o.get(..n) == own.get(..n)) {
@@ -83,12 +92,12 @@ pub fn mention_hub(hub_id: &str, mine: &[(String, HubNames)]) -> String {
         own.chars().take(n.min(32)).collect::<String>()
     };
     let is_own = |id: &str| id_digits(id) == own;
-    let others = |fits: &dyn Fn(&HubNames) -> bool| -> Vec<String> {
-        mine.iter().filter(|(id, n)| !is_own(id) && fits(n)).map(|(id, _)| id_digits(id)).collect()
+    let others = |fits: &dyn Fn(&str, &HubNames) -> bool| -> Vec<String> {
+        mine.iter().filter(|(id, n)| !is_own(id) && fits(id, n)).map(|(id, _)| id_digits(id)).collect()
     };
     match mine.iter().filter(|(id, _)| is_own(id)).find_map(|(_, n)| n.slug.as_deref()) {
-        None => digits(8, &others(&|_| true)),
-        Some(name) => match others(&|n| n.has(name)) {
+        None => digits(8, &others(&|_, _| true)),
+        Some(name) => match others(&|id, n| n.has(name) || unknown(id)) {
             same if same.is_empty() => name.to_owned(),
             same => format!("{name}_{}", digits(6, &same)),
         },
