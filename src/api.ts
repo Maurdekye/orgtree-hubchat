@@ -115,6 +115,8 @@ export interface HubStatus {
   /** The hub's own stable id from /healthz (feeds: Mail hub 2.11.0). Kept per URL once the hub has answered; absent:
    *  never answered, or a hub before it. Feeds and feed mentions name the hub by it (src/lib/feedkey.ts). */
   hub_id?: string | null;
+  /** The hub's short name, by which feed mentions name it (Mail hub 2.14.0; feedkey.ts); null: it announces none. */
+  slug?: string | null;
   /** The largest page of posts the hub accepts (Mail hub 2.11.0 `max_feed_history`); null: unknown. Feeds need "feeds"
    *  in `features`. */
   max_feed_history?: number | null;
@@ -384,6 +386,8 @@ export interface Message {
   /** A forwarded message's mark (docs/question-cards.md): when the original was written and, only when this
    *  device's address book holds them, who wrote it. Absent on a message that is no forward. */
   forward?: ForwardMark | null;
+  /** A feed post's author (lib/feedpost.ts); absent in a chat, where `peer` says it. */
+  from?: string;
   /** Active emoji reactions on this message (Mail hub 2.9.0, feature `reactions`). */
   reactions?: Reaction[];
   /** Locally queued reactions waiting to send on this message. */
@@ -865,11 +869,15 @@ export type FeedOpened =
   | { result: "gone" }
   | { result: "unavailable"; reason: string };
 
+/** A mention to resolve. `via`: the hub URL that carried the text. `writer`: the address of who wrote it; null: you. */
+export interface FeedRefAsk { mention: string; via?: string | null; writer?: string | null }
+
 /** A mention resolved for a chip (`feedRefs`). */
 export interface FeedRef {
   /** The mention as asked. */
   mention: string;
-  status: "found" | "missing" | "gone" | "unreachable" | "ambiguous";
+  /** unproven: a hub of yours has this short name, but the writer isn't on it. */
+  status: "found" | "missing" | "gone" | "unreachable" | "ambiguous" | "unproven";
   /** Set when found or gone. */
   key: string | null;
   hub: string | null;
@@ -879,6 +887,8 @@ export interface FeedRef {
   picture_at: string | null;
   /** For every status but found: the hover's reason. */
   reason: string | null;
+  /** The same feed as you would write it (found or gone): what Copy mention copies. */
+  own_mention?: string | null;
 }
 
 export interface FeedSubscriber { address: string; author_ref: string }
@@ -1158,7 +1168,7 @@ export const makeApi = ({ invoke, listen, mediaUrl }: Transport) => ({
     invoke<FeedOpened>("hc_open_feed", { hub, slug, create, name }),
   /** Resolve mention chips in one batch (`via`: the hub URL that carried the message, for the bare `@feed:<slug>`). Cached
    *  by the core for the window's life; a changed answer emits `feed_refs`. Never creates a feed or connects to a hub. */
-  feedRefs: (refs: { mention: string; via?: string | null }[]) => invoke<FeedRef[]>("hc_feed_refs", { refs }),
+  feedRefs: (refs: FeedRefAsk[]) => invoke<FeedRef[]>("hc_feed_refs", { refs }),
   /** What the feed's window shows, from the store, without asking the hub. */
   feedTimeline: (key: string) => invoke<FeedTimeline>("hc_feed_timeline", { key }),
   /** The window opened or came back: answers at once, reads the newest page through `read` when it isn't current (that

@@ -7,7 +7,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { parseOref, scanOrefs } from "../src/lib/orgtreeRefs.ts";
-import { FEED_HUB_MIN, hashTrigger, parseFeedToken, scanFeedRefs } from "../src/lib/feedRefs.ts";
+import { FEED_REASONS, feedRefAsks, hashTrigger, parseFeedToken, scanFeedRefs } from "../src/lib/feedRefs.ts";
+import { mentionHubs } from "../src/lib/feedkey.ts";
 
 const fixture = JSON.parse(fs.readFileSync(new URL("./feed-mention-fixture.json", import.meta.url), "utf8"));
 
@@ -29,8 +30,7 @@ test("parse: a whole string is exactly one feed token, split into its hub part a
     }
     n++;
   }
-  assert.ok(n >= 35, `parse rows: ${n}`);
-  assert.equal(FEED_HUB_MIN, 8);
+  assert.ok(n >= 60, `parse rows: ${n}`);
 });
 
 test("prose: every token in a text, feeds among Orgtree's own kinds, with one boundary rule for all", () => {
@@ -44,7 +44,7 @@ test("prose: every token in a text, feeds among Orgtree's own kinds, with one bo
     for (const f of feeds) assert.equal(text.slice(f.index, f.index + f.token.length), f.token);
     n++;
   }
-  assert.ok(n >= 25, `prose rows: ${n}`);
+  assert.ok(n >= 37, `prose rows: ${n}`);
 });
 
 test("hash trigger: `#` opens the feed list only at the start of a word, outside code, and closes on a space or a second `#`", () => {
@@ -65,43 +65,33 @@ test("hash trigger: `#` opens the feed list only at the start of a word, outside
   assert.ok(n >= 30, `hash rows: ${n}`);
 });
 
-// The writer and the resolution are @feeds-hc-core-opus's (feedkey.ts and the core's feedRefs). This keeps the shared
-// file honest: a plain reading of K18 must reproduce every row, so a wrong expectation can't ship to five teams.
-const hex = (id: string) => id.replace(/-/g, "").toLowerCase();
-function k18Write(hubs: string[], hub: string, slug: string): string {
-  const mine = hex(hub), others = [...new Set(hubs.map(hex))].filter((h) => h !== mine);
-  let len = 8;
-  while (len < 32 && others.some((o) => o.slice(0, len) === mine.slice(0, len))) len += 4;
-  return "@feed:" + mine.slice(0, len) + "/" + slug;
-}
-function k18Resolve(hubs: string[], mention: string, via?: string, feeds?: Record<string, string[]>): { hub: string } | { error: string } {
-  const t = parseFeedToken(mention)!;
-  const ids = [...new Set(hubs)];
-  if (t.hub !== null) {
-    const hits = [...new Set(ids.filter((h) => hex(h).startsWith(t.hub!)).map(hex))];
-    if (!hits.length) return { error: "no_hub" };
-    if (hits.length > 1) return { error: "ambiguous" };
-    return { hub: ids.find((h) => hex(h) === hits[0])! };
+type Named = { hub_id: string; slug?: string; former_slugs?: string[]; at: string };
+test("the hub a mention names, by its digits or its short name, follows every resolution row (K18)", () => {
+  const hub = (k: string, i: number): Named => ({ hub_id: fixture._hubs[k], slug: fixture._names[k]?.slug, former_slugs: fixture._names[k]?.former, at: k + i });
+  let n = 0;
+  for (const row of fixture.resolve as { hubs: string[]; mention: string; via?: string; writer?: string[]; feeds?: Record<string, string[]>; result: { hub?: string; error?: string } }[]) {
+    const hubs = row.hubs.map(hub), t = parseFeedToken(row.mention)!;
+    let got = mentionHubs(t.hub, hubs, hubs.find((h) => h.at[0] === row.via) ?? null, row.writer ? (h) => row.writer!.includes(h.at[0]!) : null);
+    // the bare form without a hub: whichever has the feed
+    if (row.feeds && typeof got !== "string") got = got.filter((h) => row.feeds![h.at[0]!]?.includes(t.slug));
+    const said = typeof got === "string" ? got : got.length === 1 ? got[0]!.at[0] : got.length ? "ambiguous" : "missing";
+    assert.equal(said, row.result.hub ?? row.result.error, JSON.stringify(row));
+    n++;
   }
-  if (via) return { hub: via };
-  const has = ids.filter((h) => feeds?.[h]?.includes(t.slug));
-  return has.length === 1 ? { hub: has[0]! } : { error: has.length ? "ambiguous" : "missing" };
-}
+  assert.ok(n >= 40, `resolve rows: ${n}`);
+  for (const r of ["no_hub", "ambiguous", "missing", "unproven"] as const) assert.equal(FEED_REASONS[r], fixture._reasons[r], r);
+});
 
-test("the fixture's writer and resolution rows follow K18", () => {
-  const H = fixture._hubs as Record<string, string>;
-  const id = (k: string) => H[k] ?? k;
-  for (const row of fixture.write as { hubs: string[]; hub: string; slug: string; mention: string }[]) {
-    assert.equal(k18Write(row.hubs.map(id), id(row.hub), row.slug), row.mention, JSON.stringify(row));
-    assert.ok(parseFeedToken(row.mention), "a written mention parses: " + row.mention);
-  }
-  for (const row of fixture.resolve as { hubs: string[]; mention: string; via?: string; feeds?: Record<string, string[]>; result: { hub?: string; error?: string } }[]) {
-    const feeds = row.feeds ? Object.fromEntries(Object.entries(row.feeds).map(([k, v]) => [id(k), v])) : undefined;
-    const got = k18Resolve(row.hubs.map(id), row.mention, row.via ? id(row.via) : undefined, feeds);
-    const want = row.result.hub ? { hub: id(row.result.hub) } : { error: row.result.error! };
-    assert.deepEqual(got, want, JSON.stringify(row));
-  }
-  for (const r of ["no_hub", "ambiguous", "missing"]) assert.ok(fixture._reasons[r], r);
-  assert.equal(fixture._reasons.no_hub, "not on a hub you're connected to");
-  assert.equal(fixture._reasons.ambiguous, "matches more than one of your hubs");
+test("each mention is asked for with its writer: a short name counts only where they are", () => {
+  const NAME = "@feed:star-hub/build", BARE = "@feed:build", hub = "https://a.invalid";
+  const ask = (m: object) => feedRefAsks([NAME, BARE], { hub, outgoing: false, peer: "pat.4d5e6f", ...m }).map((a) => [a.via, a.writer]);
+  assert.deepEqual(ask({}), [[hub, "pat.4d5e6f"], [hub, "pat.4d5e6f"]]);
+  assert.deepEqual(ask({ peer: "pat.4d5e6f/release" }), [[hub, "pat.4d5e6f"], [hub, "pat.4d5e6f"]], "in a thread: the contact");
+  assert.deepEqual(ask({ peer: "#id/build", from: "sam.123abc" }), [[hub, "sam.123abc"], [hub, "sam.123abc"]], "a post: its author");
+  assert.deepEqual(ask({ outgoing: true }), [[hub, null], [hub, null]], "mine");
+  // a forward: the text is the original author's; the hub that carried the forward doesn't say which hub they meant
+  assert.deepEqual(ask({ forward: { from: "sam.123abc" } }), [[null, "sam.123abc"], [hub, "sam.123abc"]]);
+  assert.deepEqual(ask({ forward: {} }), [[null, ""], [hub, ""]], "an author this device doesn't know is on no hub");
+  assert.deepEqual(ask({ outgoing: true, forward: { from: "sam.123abc" } }), [[null, "sam.123abc"], [hub, "sam.123abc"]]);
+  assert.deepEqual(ask({ forward: { from: "pat.4d5e6f" } }), [[hub, "pat.4d5e6f"], [hub, "pat.4d5e6f"]], "forwarded by its own author");
 });

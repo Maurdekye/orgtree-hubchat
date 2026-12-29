@@ -22,7 +22,7 @@ function reactions(p: FeedPost): Reaction[] {
 export function postMessage(p: FeedPost, hub: string): Message {
   const gone = p.removed;
   return {
-    id: p.id, peer: p.key, outgoing: p.outgoing, hub, hubs: p.state ? undefined : [hub],
+    id: p.id, peer: p.key, from: p.from, outgoing: p.outgoing, hub, hubs: p.state ? undefined : [hub],
     body: gone ? "" : p.body, kind: null, reply_to: p.reply_to,
     sent_at: p.at, received_at: p.outgoing ? null : p.at, created_at: p.at,
     state: p.state ?? (p.outgoing ? "sent" : "received"),

@@ -137,6 +137,9 @@ test("where no chip can be shown (a list preview), a mention reads as the feed's
   assert.equal(feedsAsText("See @feed:96f6f426/shop-app and @feed:96f6f426/release-notes.", feeds), "See Shop app and #release-notes.");
   assert.equal(feedsAsText("Also @feed:3e7a9b10/build and @feed:design", feeds), "Also #build and #design", "a feed this device doesn't have: #slug");
   assert.equal(feedsAsText("a 12-digit @feed:96f6f4261c2b/shop-app", feeds), "a 12-digit Shop app");
+  const own = [{ ...feeds[0]!, mention: "@feed:star-hub/shop-app" }];
+  assert.equal(feedsAsText("@feed:star-hub/shop-app, @feed:any_96f6f4/shop-app, @feed:96f6f426/shop-app", own), "Shop app, Shop app, Shop app");
+  assert.equal(feedsAsText("@feed:other-hub/shop-app", own), "#shop-app", "another hub's name");
   assert.equal(feedsAsText("x@feed:96f6f426/shop-app stays", feeds), "x@feed:96f6f426/shop-app stays", "not a token: as written");
   assert.equal(feedsAsText("no mentions here", feeds), "no mentions here");
 });

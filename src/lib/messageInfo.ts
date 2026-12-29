@@ -32,7 +32,12 @@ export interface ResolvedDeliveryRoute {
   key: string;
   hubId: string | null;
   name: string;
+  /** The hub's short name, for a hub you're on, unless it only repeats the name. */
+  shortName: string | null;
+  /** Digits of its id, only when it would look like another hub without them. */
   shortId: string | null;
+  /** What tells it apart from another hub with the same name, in one line of text. */
+  tag: string | null;
   acceptedAt: string | null;
   verification: DeliveryVerification;
   direct: boolean;
@@ -151,7 +156,7 @@ function earliestTimestamp(routes: readonly { acceptedAt: string | null }[]): st
 
 /** Resolve deduplicated accepted hubs, names, disambiguators, verification, and completeness. */
 export function resolveMessageDelivery(m: Message, hubs: readonly HubStatus[]): ResolvedMessageDelivery {
-  let rawRoutes: Omit<ResolvedDeliveryRoute, "shortId">[];
+  let rawRoutes: (Omit<ResolvedDeliveryRoute, "shortName" | "shortId" | "tag"> & { slug: string | null })[];
   let complete: boolean;
   let legacy: boolean;
   let partialUnsend: boolean;
@@ -173,6 +178,7 @@ export function resolveMessageDelivery(m: Message, hubs: readonly HubStatus[]): 
       direct: r.direct,
       historical: r.historical,
       outcome: r.outcome ?? null,
+      slug: (r.hub_id && (r.direct || r.key === r.hub_id) && hubs.find((h) => h.hub_id === r.hub_id)?.slug) || null,
     }));
   } else {
     fromCore = false;
@@ -189,7 +195,7 @@ export function resolveMessageDelivery(m: Message, hubs: readonly HubStatus[]): 
     // Without core endpoint-continuity proof, never merge distinct URLs by
     // self-asserted `HubStatus.hub_id`; deduplicate only exact URL strings.
     const seen = new Set<string>();
-    const entries: { key: string; url: string; name: string; historical: boolean }[] = [];
+    const entries: { key: string; url: string; name: string; historical: boolean; slug: string | null }[] = [];
     for (const url of urls) {
       if (!url || seen.has(url)) continue;
       seen.add(url);
@@ -199,6 +205,7 @@ export function resolveMessageDelivery(m: Message, hubs: readonly HubStatus[]): 
         url,
         name: cfg?.name?.trim() ? sanitizeRouteName(cfg.name) : legacyFallbackName(url),
         historical: !cfg && !hasHolders,
+        slug: cfg?.slug || null,
       });
     }
     const single = entries.length === 1;
@@ -213,6 +220,7 @@ export function resolveMessageDelivery(m: Message, hubs: readonly HubStatus[]): 
       direct: true,
       historical: g.historical,
       outcome: null,
+      slug: g.slug,
     }));
   }
 
@@ -237,7 +245,7 @@ export function resolveMessageDelivery(m: Message, hubs: readonly HubStatus[]): 
     allKeys.push(opaqueLocalKey(h.url));
   }
 
-  const routes: ResolvedDeliveryRoute[] = rawRoutes.map((r) => {
+  const routes: ResolvedDeliveryRoute[] = rawRoutes.map(({ slug, ...r }) => {
     const n = normName(r.name);
     const routeCount = routeCountByName.get(n) ?? 0;
     const matchingHubs = hubsByName.get(n) ?? [];
@@ -248,10 +256,13 @@ export function resolveMessageDelivery(m: Message, hubs: readonly HubStatus[]): 
         ? matchingHubs.some((h) => h.hub_id !== r.hubId)
         : matchingHubs.length > 1 ||
           (matchingHubs.length === 1 && (!r.direct || r.historical)));
-    return {
-      ...r,
-      shortId: collide ? shortHubId(r.key, allKeys) : null,
-    };
+    const shortName = slug && normName(slug) !== n ? slug : null;
+    // the short name tells it apart, unless another hub has both names
+    const same = collide && !(slug
+      && rawRoutes.every((o) => o.key === r.key || normName(o.name) !== n || o.slug !== slug)
+      && matchingHubs.every((h) => h.hub_id === r.hubId || h.slug !== slug));
+    const shortId = same ? shortHubId(r.key, allKeys) : null;
+    return { ...r, shortName, shortId, tag: shortId ?? (collide ? shortName : null) };
   });
 
   return {
@@ -268,8 +279,8 @@ export function resolveMessageDelivery(m: Message, hubs: readonly HubStatus[]): 
   };
 }
 
-export function formatRouteTitle(r: Pick<ResolvedDeliveryRoute, "name" | "shortId">): string {
-  return r.shortId ? `${r.name} (${r.shortId})` : r.name;
+export function formatRouteTitle(r: Pick<ResolvedDeliveryRoute, "name" | "tag">): string {
+  return r.tag ? `${r.name} (${r.tag})` : r.name;
 }
 
 /** Empty-state and incompleteness copy for the shared "Sent through" section.

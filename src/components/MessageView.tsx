@@ -358,8 +358,8 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
   const long = !!text && isLong(text);
   const bubble = useRef<HTMLDivElement>(null);
   const marks = useMentionMarks(bubble);
-  // feed mention chips (FeedMention.tsx): a bare `@feed:<slug>` names the feed on the hub that carried this message
-  const feedMarks = useFeedMentionMarks(bubble, m.hub);
+  // feed mention chips (FeedMention.tsx)
+  const feedMarks = useFeedMentionMarks(bubble, m);
   // Orgtree mention chips (lib/orgtreeRefs.ts): this message's org, and whether
   // this PC's Orgtree can open what they name (user 2026-11-08)
   const desktop = platform === "desktop";

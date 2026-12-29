@@ -385,6 +385,20 @@ test("equal hub names disambiguate with shortest unique hex prefix and avoid fal
   assert.equal(dObs.routes[1]!.shortId, "aabbccdd");
 });
 
+test("a hub you're on shows its short name; digits only when two hubs would look the same", () => {
+  const on = (url: string, name: string, id: string, slug: string | null) => ({ ...hub(url, name, id), slug });
+  const via = (...routes: ReturnType<typeof route>[]) => msg({ state: "sent", delivery: { routes, complete: true, legacy: false, partial_unsend: false } });
+  const shown = (m: Message, hubs: HubStatus[]) => resolveMessageDelivery(m, hubs).routes.map((r) => [r.name, r.shortName, r.shortId, formatRouteTitle(r)]);
+  const both = via(route({ key: HA, hub_id: HA, name: "Office" }), route({ key: HC, hub_id: HC, name: "Public" }));
+  assert.deepEqual(shown(both, [on("https://a.invalid", "Office", HA, "star-hub")]), [["Office", "star-hub", null, "Office"], ["Public", null, null, "Public"]], "not mine: only its name");
+  assert.deepEqual(shown(both, [on("https://a.invalid", "Office", HA, "office")])[0], ["Office", null, null, "Office"], "it only repeats the name");
+  const twins = via(route({ key: HA, hub_id: HA, name: "Office" }), route({ key: HC, hub_id: HC, name: "Office" }));
+  assert.deepEqual(shown(twins, [on("https://a.invalid", "Office", HA, "star-hub"), on("https://c.invalid", "Office", HC, "hq")]),
+    [["Office", "star-hub", null, "Office (star-hub)"], ["Office", "hq", null, "Office (hq)"]], "the short names tell them apart");
+  assert.deepEqual(shown(twins, [on("https://a.invalid", "Office", HA, "star-hub"), on("https://c.invalid", "Office", HC, "star-hub")]).map((r) => r[2]), ["95ab826a", "3e7a9b10"], "both names the same");
+  assert.deepEqual(shown(twins, [on("https://a.invalid", "Office", HA, "star-hub")]).map((r) => [r[1], r[2]]), [["star-hub", null], [null, "3e7a9b10"]], "a stranger's hub named like mine");
+});
+
 test("partial unsend labels match approved §7.4 copy", () => {
   assert.deepEqual(outcomeLabel("cancelled"), { text: "Unsent here", detail: null, tone: "dim" });
   assert.deepEqual(outcomeLabel("present"), { text: "Still present", detail: null, tone: "ok" });

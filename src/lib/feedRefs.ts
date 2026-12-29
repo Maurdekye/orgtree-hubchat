@@ -1,8 +1,7 @@
 // Feed mentions in text (Hubchat 1.9.0, Mail hub feeds; design rev 14 section 5.5, contract-clarifications K18).
 //
-// A feed is mentioned as `@feed:<hub>/<slug>`: `<hub>` is 8 to 32 lowercase hex digits, a prefix of the hub's id with
-// its hyphens removed (the writer emits 8, 12, ..., 32: feedkey.ts `feedMention`), and `@feed:<slug>` alone is
-// accepted when typed by hand. The token is one more kind of Orgtree's reference grammar (orgtreeRefs.ts), so one
+// A feed is mentioned as `@feed:<hub>/<slug>`: `<hub>` is the hub's short name, or digits of its id (feedkey.ts
+// `feedMention` writes them), and `@feed:<slug>` alone is accepted when typed by hand. The token is one more kind of Orgtree's reference grammar (orgtreeRefs.ts), so one
 // scanner and one boundary rule serve every kind, and a feed token written right after an `@thread:` or `@ticket:`
 // token is still found. Which hub a mention names, whether the feed exists and what it is called are the core's
 // (`api.feedRefs`); this file only finds tokens in text and splits them. The `#` trigger is the composer's other
@@ -10,13 +9,11 @@
 //
 // The cases are the feeds team's shared fixture (tools/feed-mention-fixture.json; tools/feed-mentions.test.ts).
 //
-// ⚠ PURE: no imports but orgtreeRefs.ts, named with its extension: Node's own test runner loads this file directly.
+// ⚠ PURE: no imports but orgtreeRefs.ts and chatkey.ts, named with their extension: Node's own test runner loads this file directly.
+import { contactOf } from "./chatkey.ts";
 import { parseOref, scanOrefs } from "./orgtreeRefs.ts";
 
-/** The shortest hub part a mention may carry (K18). */
-export const FEED_HUB_MIN = 8;
-
-/** A feed token, split. `hub`: the hub part as written (8 to 32 hex digits), null for the bare `@feed:<slug>`. */
+/** A feed token, split. `hub`: the hub part as written, null for the bare `@feed:<slug>`. */
 export interface FeedToken { hub: string | null; slug: string; token: string }
 
 /** A whole string that is exactly one feed token, or null. */
@@ -29,6 +26,17 @@ export function parseFeedToken(token: string): FeedToken | null {
 /** Every feed token in `text`, in order, at the offset it starts (the same scan as every other reference kind). */
 export function scanFeedRefs(text: string): (FeedToken & { index: number })[] {
   return scanOrefs(text).filter(({ ref }) => ref.kind === "feed").map(({ index, ref }) => ({ index, hub: ref.org || null, slug: ref.rest, token: ref.token }));
+}
+
+/** What to ask the core about a message's mentions (`api.feedRefs`): each with the hub that carried the text and its
+ *  writer, since a hub's short name in someone else's text counts only where they are (K18). A forward's text is its
+ *  original author's, as far as this device knows them, and the hub that carried the forward says nothing about the
+ *  hub the author meant. */
+export function feedRefAsks(tokens: readonly string[], m: { hub: string | null; outgoing: boolean; peer: string; from?: string; forward?: { from?: string } | null }):
+  { mention: string; via: string | null; writer: string | null }[] {
+  const sender = m.outgoing ? null : m.from ?? contactOf(m.peer);
+  const writer = m.forward ? m.forward.from ?? "" : sender;
+  return tokens.map((mention) => ({ mention, via: writer !== sender && parseFeedToken(mention)?.hub ? null : m.hub, writer }));
 }
 
 /** Where `#` may open the feed list: the start of the text or of a line, after a space, or after an opening bracket
@@ -80,6 +88,7 @@ export const FEED_REASONS = {
   no_hub: "not on a hub you're connected to",
   ambiguous: "matches more than one of your hubs",
   missing: "no feed with that name on your hubs",
+  unproven: "you're on a hub with this name, but the writer isn't, so this may be a different one",
   /** The core's words for a feed its hub's operator removed (B1's gone `FeedRef` and feed). */
   gone: "This feed was removed by the hub's operator.",
 } as const;
@@ -99,7 +108,7 @@ export function feedOpenFailText(res: { result: "missing" } | { result: "gone" }
 
 /** What the core says about a mention (B1's `FeedRef` in api.ts, the fields a chip reads). */
 export interface FeedRefView {
-  status: "found" | "missing" | "gone" | "unreachable" | "ambiguous";
+  status: "found" | "missing" | "gone" | "unreachable" | "ambiguous" | "unproven";
   key: string | null;
   hub: string | null;
   name: string | null;
@@ -133,7 +142,7 @@ export function feedChipView(t: FeedToken, ref: FeedRefView | undefined, hubName
   if (!ref) return null;
   const open = ref.status === "found" && !!ref.key && !!ref.hub;
   const text = ref.name || "#" + t.slug;
-  const why = ref.status === "ambiguous" ? FEED_REASONS.ambiguous : ref.status === "unreachable" ? FEED_REASONS.no_hub : ref.status === "gone" ? FEED_REASONS.gone : FEED_REASONS.missing;
+  const why = ref.status === "ambiguous" ? FEED_REASONS.ambiguous : ref.status === "unreachable" ? FEED_REASONS.no_hub : ref.status === "gone" ? FEED_REASONS.gone : ref.status === "unproven" ? FEED_REASONS.unproven : FEED_REASONS.missing;
   return {
     open, text, initialsOf: ref.name || t.slug, key: ref.key, hub: ref.hub, slug: t.slug,
     title: open ? ["#" + t.slug, "via " + hubName(ref.hub), "Open feed"].join(" · ") : ref.reason || why,
@@ -195,14 +204,16 @@ export function completeFeedMention(text: string, token: { start: number; end: n
 // ---------------------------------------------------------------- the plain-text fallback (design 5.5)
 
 /** A text with its feed mentions as a reader sees them where no chip can be shown (a chat list preview): the display
- *  name of a feed this device has (`feeds`: B1's `Snap.feeds`; its hub found by the K18 prefix), else `#slug`. A copy
+ *  name of a feed this device has (`feeds`: B1's `Snap.feeds`; its hub found by the id's digits, or by the short name in
+ *  its own mention), else `#slug`. A copy
  *  keeps the mention as written; this is only for showing. */
-export function feedsAsText(text: string, feeds: readonly { hub_id: string; slug: string; name: string | null }[]): string {
+export function feedsAsText(text: string, feeds: readonly { hub_id: string; slug: string; name: string | null; mention?: string }[]): string {
   const refs = scanFeedRefs(text);
   if (!refs.length) return text;
   let out = "", at = 0;
   for (const r of refs) {
-    const same = feeds.filter((f) => f.slug === r.slug && (r.hub === null || f.hub_id.replace(/-/g, "").toLowerCase().startsWith(r.hub)));
+    const digits = r.hub === null ? "" : /(?:^(?=.{8})|_)([0-9a-f]{6,32})$/.exec(r.hub)?.[1];
+    const same = feeds.filter((f) => f.slug === r.slug && (f.mention === r.token || (digits !== undefined && f.hub_id.replace(/-/g, "").toLowerCase().startsWith(digits))));
     out += text.slice(at, r.index) + ((same.length === 1 && same[0]!.name) || "#" + r.slug);
     at = r.index + r.token.length;
   }

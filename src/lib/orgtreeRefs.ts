@@ -31,10 +31,11 @@ const NODE = "[a-z0-9-]+(?:@[0-9]+)?";
 const ADDRESS = "[a-z0-9][a-z0-9._-]{0,127}";
 const THREAD = "(?![a-z0-9-]{65})[a-z0-9]+(?:-[a-z0-9]+)*";
 /** A feed reference's parts (Mail hub feeds, design rev 14 section 5.5, contract-clarifications K18; pinned by
- *  tools/feed-mention-fixture.json, the feeds team's shared fixture): an optional hub part, 8 to 32 lowercase hex
- *  digits of the hub's id, and the feed's slug, the thread name rule. `@feed:` is no Orgtree org reference (it names
+ *  tools/feed-mention-fixture.json, the feeds team's shared fixture): an optional hub part and the
+ *  feed's slug, the thread name rule. The hub part is the hub's short name (1 to 32 characters, never 8 or more that
+ *  are all hex digits), that name with `_` and 6 to 32 hex digits of the hub's id, or 8 to 32 digits alone. `@feed:` is no Orgtree org reference (it names
  *  a hub, not an org): it shares this grammar for one scanner and one boundary rule; lib/feedRefs.ts splits it. */
-const FEED_HUB = "[0-9a-f]{8,32}";
+const FEED_HUB = "(?:[0-9a-f]{8,32}|(?=[a-z0-9-]{1,32}[_/])(?![0-9a-f]{8,}[_/])[a-z0-9]+(?:-[a-z0-9]+)*(?:_[0-9a-f]{6,32})?)";
 const END = "(?![A-Za-z0-9_/-])(?!@(?!(?:item|ticket|doc|agent|project|mail|app|panel|thread|feed):))";
 const TOKEN = "@(?:(item|ticket|doc|app|panel):(" + SEG + "/" + SEG + ")"
   + "|(agent|project):(" + SEG + "/" + NODE + ")"

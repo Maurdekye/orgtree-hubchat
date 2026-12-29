@@ -13,8 +13,8 @@
 // on Android a tap says it.
 import { useEffect, useLayoutEffect, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { api, type FeedRef } from "../api";
-import { feedChipView, feedOpenFailText, feedToastText, heldFeedRef, parseFeedToken } from "../lib/feedRefs";
+import { api, type FeedRef, type Message } from "../api";
+import { feedChipView, feedOpenFailText, feedRefAsks, feedToastText, heldFeedRef, parseFeedToken } from "../lib/feedRefs";
 import { initials } from "../lib/format";
 import type { MenuEntry } from "../lib/ctxmenu";
 import { useFeedPicture, useOnScreen } from "../lib/pictures";
@@ -68,9 +68,11 @@ function FeedChip({ anchor, token, answer: core }: { anchor: HTMLElement; token:
       delete anchor.dataset.fkey; delete anchor.dataset.fhub; delete anchor.dataset.fslug;
       anchor.removeAttribute("tabindex"); anchor.removeAttribute("role");
     }
+    // Copy mention: as you'd write it, since a short name is only as clear as its writer's hubs make it
+    if (answer?.own_mention) anchor.dataset.fown = answer.own_mention; else delete anchor.dataset.fown;
     if (view) anchor.setAttribute("aria-label", view.text + ", " + token); else anchor.removeAttribute("aria-label");
     if (view && !view.open) anchor.setAttribute("aria-disabled", "true"); else anchor.removeAttribute("aria-disabled");
-  }, [anchor, token, view?.open, view?.title, view?.text, view?.key, view?.hub, view?.slug]);
+  }, [anchor, token, view?.open, view?.title, view?.text, view?.key, view?.hub, view?.slug, answer?.own_mention]);
   if (!view) return null;
   const shown = src && src !== failed ? src : null;
   return (
@@ -85,9 +87,9 @@ function FeedChip({ anchor, token, answer: core }: { anchor: HTMLElement; token:
 
 interface Host { host: HTMLElement; anchor: HTMLElement; token: string }
 
-/** Chips for every feed mention inside `root`. `via`: the hub URL that carried the message (a bare `@feed:<slug>`
- *  means the feed on that hub). Render the result inside the element whose handlers should see clicks on a chip. */
-export function useFeedMentionMarks(root: RefObject<HTMLElement | null>, via: string | null): ReactNode[] {
+/** Chips for every feed mention inside `root`, in the message `m` (its hub and its writer say which hub a mention means:
+ *  feedRefs.ts `feedRefAsks`). Render the result inside the element whose handlers should see clicks on a chip. */
+export function useFeedMentionMarks(root: RefObject<HTMLElement | null>, m: Message): ReactNode[] {
   const [hosts, setHosts] = useState<Host[]>([]);
   useLayoutEffect(() => {
     const links = root.current ? [...root.current.querySelectorAll<HTMLElement>("a.oref.fref[data-oref]")] : [];
@@ -119,15 +121,15 @@ export function useFeedMentionMarks(root: RefObject<HTMLElement | null>, via: st
     setTick(refsTick);
     return onRefsChanged(() => setTick(refsTick));
   }, [listens]);
-  const ask = tokens.join(" ") + "\n" + (via ?? "");
+  const asks = tokens.length ? feedRefAsks(tokens, m) : [], ask = JSON.stringify(asks);
   useEffect(() => {
-    if (!tokens.length) return;
+    if (!asks.length) return;
     let live = true;
-    api.feedRefs(tokens.map((mention) => ({ mention, via }))).then((list) => {
+    api.feedRefs(asks).then((list) => {
       if (live) setAnswers({ ask, refs: new Map(list.map((r) => [r.mention, r])) });
     }, (e) => console.warn("hc_feed_refs", e));
     return () => { live = false; };
-    // `tokens` is `ask`'s content
+    // `asks` is `ask`'s content
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ask, tick]);
   const refs = answers?.ask === ask ? answers.refs : null;
@@ -146,9 +148,9 @@ export function openFeedChip(chip: HTMLElement, onOpenFeed: ((key: string) => vo
 }
 
 /** A feed chip's menu (desktop right-click, Android long-press): Open feed where a click would open it, and Copy
- *  mention, which copies the mention as written. */
+ *  mention: the feed's mention as you would write it, or the text as written while it isn't known. */
 export function feedChipMenu(chip: HTMLElement, onOpenFeed: ((key: string) => void) | undefined, android: boolean, toast: (text: string) => void, open = true): MenuEntry[] {
-  const copy = copyMentionEntry(chip.dataset.oref || "");
+  const copy = copyMentionEntry(chip.dataset.fown || chip.dataset.oref || "");
   if (!open) return [copy];
   const can = !!chip.dataset.fhub;
   return [{ label: "Open feed", icon: "forum", disabled: !can, title: can ? undefined : chip.title || undefined, run: () => openFeedChip(chip, onOpenFeed, android, toast) }, copy];

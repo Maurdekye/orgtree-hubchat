@@ -36,7 +36,7 @@ export function HubVerification({ hub }: { hub: HubStatus }) {
     <br />{labels[state.status]}
     {state.confirmed_ms != null && <> Last confirmed here on {new Date(state.confirmed_ms).toLocaleString()}.</>}
     {canCheck && <> <button type="button" className="btn ghost" onClick={() => setOpen(true)}>Compare signing key</button></>}
-    {open && createPortal(<CompareKey url={hub.url} onClose={() => setOpen(false)} />, document.body)}
+    {open && createPortal(<CompareKey url={hub.url} slug={hub.slug ?? null} onClose={() => setOpen(false)} />, document.body)}
   </>;
 }
 
@@ -44,7 +44,7 @@ function cancel(id: string) {
   void api.cancelComparison(id).catch(() => { /* The original engine may already have stopped. */ });
 }
 
-function CompareKey({ url, onClose }: { url: string; onClose: () => void }) {
+function CompareKey({ url, slug, onClose }: { url: string; slug: string | null; onClose: () => void }) {
   const platform = usePlatform();
   const [choices, setChoices] = useState<RouteComparison[]>([]);
   const [choice, select] = useState<RouteComparison | null>(null);
@@ -159,6 +159,7 @@ function CompareKey({ url, onClose }: { url: string; onClose: () => void }) {
   const body = <div style={{ overflowWrap: "anywhere" }}>
     <p>Check the saved address with the operator through a trusted channel. Compare every field with the local key list provided by the operator. Leave the key unverified if you cannot check it independently.</p>
     <b>Saved address</b><div className="mono" dir="ltr">{url}</div>
+    {slug ? <><b>Short name</b><div className="mono" dir="ltr">{slug}</div></> : null}
     {failure ? <p role="alert">{failure}</p>
       : saving ? <p role="status">Checking the key and your connection...</p>
       : !choice ? <p role="status">Checking the saved hub...</p>

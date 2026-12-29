@@ -3,9 +3,10 @@
 // - Its KEY is `#<hub_id>/<slug>`: the hub's own full id from /healthz and the feed's slug. A client address never
 //   holds a `#`, so a feed key is never a chat key (`<address>` or `<address>/<thread>`, ./chatkey). A feed key does
 //   hold a `/`: ask `isFeedKey` before the chat helpers. The same slug on two hubs is two keys.
-// - Its MENTION is `@feed:<h>/<slug>` (clarification K18): `<h>` is the first 8 lowercase hex digits of the hub id
-//   without hyphens; when two of the writer's hubs share them, both are written longer, 4 digits at a time, up to all
-//   32. Reading a mention in text is ./feedRefs (B2); resolving it against our hubs is the core's (`api.feedRefs`).
+// - Its MENTION is `@feed:<hub>/<slug>` (clarification K18): `<hub>` is the hub's short name (`star-hub`), with digits
+//   of its id when two of the writer's hubs share the name (`star-hub_c4d1e2`); for a hub that announces none, the
+//   first 8 digits of its id, longer while two of the writer's hubs share them. Finding a mention in text is
+//   ./feedRefs (B2); resolving it against our hubs is the core's (`api.feedRefs`, hub_names.rs; these are its twins).
 // - Its LINK is `hubchat://feed?hub=<hub_id>&feed=<slug>` (lead 2026-12-17, question 2 = A); Hubchat Web uses
 //   `#/feed/<hub_id>/<slug>`.
 import { validThread } from "./chatkey.ts";
@@ -34,19 +35,40 @@ export function isFeedKey(key: string): boolean {
 
 const hex = (id: string) => id.toLowerCase().replace(/-/g, "");
 
+/** A hub as mentions need it. `former_slugs`: its earlier short names. */
+export interface MentionHub { hub_id?: string | null; slug?: string | null; former_slugs?: readonly string[] }
+const named = (h: MentionHub, name: string) => h.slug === name || !!h.former_slugs?.includes(name);
+
 /** The hub part of a mention of a feed on `hubId`, written against the writer's own hubs (K18). */
-export function feedMentionHub(hubId: string, myHubIds: readonly string[]): string {
-  const own = hex(hubId);
-  const others = [...new Set(myHubIds.map(hex))].filter((h) => h !== own);
-  for (let n = 8; n < 32; n += 4) {
-    const p = own.slice(0, n);
-    if (!others.some((o) => o.startsWith(p))) return p;
-  }
-  return own.slice(0, 32);
+export function feedMentionHub(hubId: string, mine: readonly MentionHub[]): string {
+  const own = hex(hubId), others = mine.filter((h) => h.hub_id && hex(h.hub_id) !== own);
+  const digits = (from: number, among: readonly MentionHub[]) => {
+    let n = from;
+    while (n < 32 && among.some((h) => hex(h.hub_id!).startsWith(own.slice(0, n)))) n += 4;
+    return own.slice(0, Math.min(n, 32));
+  };
+  const name = mine.find((h) => h.hub_id && h.slug && hex(h.hub_id) === own)?.slug;
+  if (!name) return digits(8, others);
+  const same = others.filter((h) => named(h, name));
+  return same.length ? name + "_" + digits(6, same) : name;
 }
 
-export function feedMention(hubId: string, slug: string, myHubIds: readonly string[]): string {
-  return "@feed:" + feedMentionHub(hubId, myHubIds) + "/" + slug;
+export function feedMention(hubId: string, slug: string, mine: readonly MentionHub[]): string {
+  return "@feed:" + feedMentionHub(hubId, mine) + "/" + slug;
+}
+
+/** The reader's hubs a mention's hub part (null: the bare form) can mean (K18), each hub once: more than one only for the
+ *  bare form without `via`, the hub that carried the text. `writerOn`: whether the writer is on a hub; null: the reader
+ *  wrote it. A short name in someone else's text counts only where its writer is: another hub may have the same name. */
+export function mentionHubs<H extends MentionHub>(part: string | null, hubs: readonly H[], via: H | null, writerOn: ((h: H) => boolean) | null): H[] | "no_hub" | "ambiguous" | "unproven" {
+  const once = (fits: (h: H) => boolean) => hubs.filter((h, i) => h.hub_id && fits(h) && !hubs.slice(0, i).some((o) => o.hub_id && fits(o) && hex(o.hub_id) === hex(h.hub_id!)));
+  if (part === null) { const all = once((h) => !via || h === via); return all.length ? all : "no_hub"; }
+  const id = /^(?:.*_)?([0-9a-f]{6,32})$/.exec(part);
+  const byId = !!id && (part.includes("_") || part.length >= 8);
+  let hits = once((h) => (byId ? hex(h.hub_id!).startsWith(id![1]!) : named(h, part)));
+  if (!hits.length) return "no_hub";
+  if (!byId && writerOn) hits = hits.filter((h) => hubs.some((o) => o.hub_id && hex(o.hub_id) === hex(h.hub_id!) && (o === via || writerOn(o))));
+  return hits.length === 1 ? hits : hits.length ? "ambiguous" : "unproven";
 }
 
 export function feedLink(hubId: string, slug: string): string {

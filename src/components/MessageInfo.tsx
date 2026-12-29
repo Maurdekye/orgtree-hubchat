@@ -180,6 +180,7 @@ function SentThrough({
                 <div className="route-info-main">
                   <div className="route-info-head">
                     <span className="route-info-name">{r.name}</span>
+                    {r.shortName ? <span className="route-info-id mono">{r.shortName}</span> : null}
                     {r.shortId ? <span className="route-info-id mono">{r.shortId}</span> : null}
                   </div>
                   {ver || out || showHistorical ? (

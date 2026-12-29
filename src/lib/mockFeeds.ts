@@ -17,7 +17,8 @@
 // pending, then as the hub's word. A text over 64 KiB comes back as its first 20,000 characters with `body_bytes`.
 import type { Api, DownloadStatus, Feed, FeedFile, FeedLoaded, FeedOpened, FeedPost, FeedRef, FeedTimeline, HcEvent, HubStatus, NewFeedPost, PictureRecord } from "../api";
 import { isVoiceNote } from "./media.ts";
-import { feedKey, feedLink, feedMention, feedOf, validFeedSlug } from "./feedkey.ts";
+import { feedKey, feedLink, feedMention, feedOf, mentionHubs, validFeedSlug } from "./feedkey.ts";
+import { parseFeedToken } from "./feedRefs.ts";
 
 export const MOCK_FEEDS_HUB_ID = "96f6f426-1c2b-4d5e-9f00-7a1b2c3d4e5f";
 const PAGE = 32, MAX = 256;
@@ -169,7 +170,6 @@ export function mockFeeds(ctx: MockFeedsContext) {
     if (h.state !== "connected") return `${h.name} isn't connected.`;
     return null;
   };
-  const myHubIds = () => ctx.hubs().map((h) => h.hub_id).filter((x): x is string => !!x);
   const keyOf = (slug: string) => feedKey(MOCK_FEEDS_HUB_ID, slug);
   const slugOf = (key: string) => { const f = feedOf(key); return f && f.hubId === MOCK_FEEDS_HUB_ID ? f.slug : null; };
   const isMine = (from: string) => from === (me() ?? ME);
@@ -203,7 +203,7 @@ export function mockFeeds(ctx: MockFeedsContext) {
       sort_at: last ? iso(last.at) : (f.inspectedAt ? iso(f.inspectedAt) : null),
       last: last ? { post_id: last.id, from: last.from, preview: preview(last), files: last.files.length, at: iso(last.at), removed: last.removed, outgoing: isMine(last.from) } : null,
       empty: f.posts.length === 0,
-      mention: feedMention(MOCK_FEEDS_HUB_ID, f.slug, myHubIds()), link: feedLink(MOCK_FEEDS_HUB_ID, f.slug),
+      mention: feedMention(MOCK_FEEDS_HUB_ID, f.slug, ctx.hubs()), link: feedLink(MOCK_FEEDS_HUB_ID, f.slug),
       pending_create: false, gone: f.gone, unavailable: f.gone ? null : usable(office),
       references_only: f.subscribed && !!f.refsOnly,
       unread_references: f.subscribed ? visible.filter((p) => unreadOf(f, p) && !!f.refs?.has(p.seq)).length : 0,
@@ -216,7 +216,7 @@ export function mockFeeds(ctx: MockFeedsContext) {
     const waiting = outbox.filter((o) => o.key === key).map((o) => o.at);
     return { key, hub, hub_id: MOCK_FEEDS_HUB_ID, slug, name: pendingName.get(key) ?? null, name_by: null, name_at: null, picture: null, picture_by: null, picture_at: null,
       state: "inspecting", listed: false, unread: 0, sort_at: waiting.length ? iso(Math.max(...waiting)) : null, last: null, empty: true,
-      mention: feedMention(MOCK_FEEDS_HUB_ID, slug, myHubIds()),
+      mention: feedMention(MOCK_FEEDS_HUB_ID, slug, ctx.hubs()),
       link: feedLink(MOCK_FEEDS_HUB_ID, slug), pending_create: true, gone: false, unavailable: usable(hub),
       references_only: false, unread_references: 0, references_unavailable: refsWhy(hub, usable(hub)) };
   };
@@ -450,21 +450,21 @@ export function mockFeeds(ctx: MockFeedsContext) {
       else if (name !== null) pendingName.delete(key);
       return { result: "opened", feed: pendingRow(key, hub) };
     },
+    // (the mock's people are on every hub: a short name is always proven)
     feedRefs: async (refs) => refs.map(({ mention, via }): FeedRef => {
-      const m = /^@feed:(?:([0-9a-f]{8,32})\/)?([a-z0-9]+(?:-[a-z0-9]+)*)$/.exec(mention);
+      const t = parseFeedToken(mention);
       const none = (status: FeedRef["status"], reason: string): FeedRef => ({ mention, status, key: null, hub: null, name: null, picture: null, picture_at: null, reason });
-      if (!m) return none("missing", "That isn't a feed mention.");
-      const [, hubPart, slug] = m;
-      const hubs = ctx.hubs().filter((h) => h.hub_id && (hubPart ? h.hub_id.replace(/-/g, "").startsWith(hubPart) : (via ? h.url === via : true)));
-      if (hubs.length !== 1 && !(hubs.length > 1 && new Set(hubs.map((h) => h.hub_id)).size === 1)) {
-        return hubs.length ? none("ambiguous", "More than one of your hubs could be meant.") : none("unreachable", "That feed's hub isn't one of yours.");
-      }
+      if (!t) return none("missing", "That isn't a feed mention.");
+      const slug = t.slug, hubs = mentionHubs(t.hub, ctx.hubs(), ctx.hubs().find((h) => h.url === via) ?? null, () => true);
+      if (hubs === "no_hub" || hubs === "unproven") return none("unreachable", "That feed's hub isn't one of yours.");
+      if (hubs === "ambiguous" || hubs.length > 1) return none("ambiguous", "More than one of your hubs could be meant.");
+      const own_mention = feedMention(MOCK_FEEDS_HUB_ID, slug, ctx.hubs());
       const why = usable(hubs[0].url);
       if (why || !on) return none("unreachable", why ?? "This hub has no feeds.");
       const f = feeds.get(slug);
       if (!f) return none("missing", `There is no #${slug} on ${hubs[0].name}.`);
-      if (f.gone) return { mention, status: "gone", key: keyOf(slug), hub: office, name: f.name, picture: null, picture_at: null, reason: "This feed was removed by the hub's operator." };
-      return { mention, status: "found", key: keyOf(slug), hub: office, name: f.name, picture: f.listed ? pictureMeta(f) : null, picture_at: pictureAtOf(f), reason: null };
+      if (f.gone) return { mention, status: "gone", key: keyOf(slug), hub: office, name: f.name, picture: null, picture_at: null, reason: "This feed was removed by the hub's operator.", own_mention };
+      return { mention, status: "found", key: keyOf(slug), hub: office, name: f.name, picture: f.listed ? pictureMeta(f) : null, picture_at: pictureAtOf(f), reason: null, own_mention };
     }),
     feedTimeline: async (key) => timeline(key),
     feedOpen: async (key) => {

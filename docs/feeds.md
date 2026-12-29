@@ -271,8 +271,8 @@ from its "Rules for changes" line. New feed entries go here, in the same form, n
   `avatarPng` (`traceHex`; the Jump List keeps its alpha) and the Android launcher (recipe generated from
   hexagon.ts). A feed is asked for by an explicit flag (`avatarFallback(.., feed)`, `FeedAvatar`), never by
   a client kind string ("feed" can be a custom kind). Badge: crossed bell `bell_off` in a hollow ring while
-  inspecting, bell on an `--ink` disc once subscribed; neutral greys only. Mentions: `@feed:<8-32
-  hex>/<slug>` or bare `@feed:<slug>` is one more kind of orgtreeRefs' grammar (one scanner, one boundary
+  inspecting, bell on an `--ink` disc once subscribed; neutral greys only. Mentions: `@feed:<hub>/<slug>`
+  (Hub names in mentions, below) or bare `@feed:<slug>` is one more kind of orgtreeRefs' grammar (one scanner, one boundary
   rule); `lib/feedRefs.ts` splits it, finds the `#` trigger, ranks the composer's feed list (a plain `@` lists only the feeds of your list and asks no hub, K36; `@feed:` and `#` search the hubs too) and writes the
   plain-text fallback, which every plain-text view of a message uses through `peers.ts` `preview(m, feeds)` /
   `plainText` (quotes, reply banner, forward summary, message info, list rows). md() writes a feed token as `a.oref.fref` (the sanitizer is unchanged);
@@ -288,6 +288,27 @@ from its "Rules for changes" line. New feed entries go here, in the same form, n
   clarifications K18, K23, K24, K34, K36; verified: tools/feed-shape.test.ts, feed-mentions.test.ts,
   feed-chip.test.ts, feeds-list.test.ts, feeds-newchat.test.ts, feeds-composer.test.ts,
   tools/proof-feeds-b2.mjs]
+- 2026-12-29: **Hub names in mentions** (user m401ae3d69933; clarification K18 as replaced that day). `<hub>` is the
+  hub's short name (`@feed:star-hub/shop-app`); with `_` and 6 or more digits of its id when another of your hubs has
+  or once had the name; digits alone (8 to 32) for a hub that announces none, and in every mention written before.
+  All forms are read. The hub announces `slug` and `former_slugs` in `/healthz`; each session keeps them per URL
+  (`hub.names.<url>`, `HubNames`), and `HubStatus.slug` tells the window. The app never makes a name up.
+  Rules: `hub_names.rs` (writing) and `engine_feeds.rs` `mention_hubs` (reading), the window's twins in
+  `lib/feedkey.ts`; both run every row of the shared fixture.
+  - With digits, the id decides. **A name alone in someone else's text counts only on a hub its writer is on** (that
+    hub's list of people), and on the hub that carried it: another hub may have the same name. Else the chip is
+    `unproven`, opens nothing and says why. `feedRefAsks` sends the writer with each mention: a post's author, a
+    chat's contact, for a forward the original author (none known: on no hub; the hub that carried the forward
+    doesn't count). Your own text needs no proof.
+  - The core keeps an answer with the hubs it was decided for (`RefHubs`), per mention, hub and writer.
+    `recheck_feed_refs` drops those that would be decided differently when a hub, its names or its list of people
+    changes. A hub turned off on this device still holds its name, so no other hub is taken for it.
+  - **Copy mention** on a chip copies the feed's mention as YOU write it (`own_mention`), not the text: the name alone
+    can be clear from its writer and unclear from you.
+  - A feed's key, links and drafts keep the full id. Message info shows a hub's short name beside its name if you're
+    on it, and digits only when two hubs would look the same; Compare signing key shows it above the full id.
+  [verified: tools/feed-mentions.test.ts, feedkey.test.ts, message-info-routes.test.ts, the core's `hub_names`,
+  `store_feeds` and `engine_feeds` tests]
 - 2026-12-17: Feeds core (Hubchat 1.9.0, Mail hub feeds; B1). One migration (`feeds.sql`, migration 33),
   `store_feeds.rs`, Hubchat's own hub client `hub_feeds.rs`, `engine_feeds.rs` (window calls) and
   `engine_feeds_drain.rs` (delivery, news, catch-up). Every hub retry key (`op`, the Idempotency-Key of
