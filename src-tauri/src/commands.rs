@@ -959,17 +959,29 @@ pub fn hc_shortcut_avatar(app: tauri::AppHandle, owner: String, peer: String, na
     { let _ = (app, owner, peer, name, kind, png, background); Ok(()) }
 }
 
+/// The chats whose avatar is kept for this computer's notifications, and what each was drawn from.
+#[tauri::command]
+pub async fn hc_notice_avatars(owner: String) -> R<std::collections::BTreeMap<String, String>> {
+    #[cfg(any(windows, target_os = "linux"))]
+    {
+        let c = core::get()?;
+        tauri::async_runtime::spawn_blocking(move || crate::notice_avatar::drawn::kept(&c.dir, &owner)).await.map_err(s)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    { let _ = owner; Ok(Default::default()) }
+}
+
 /// A chat's avatar as the window draws it, for this computer's notifications.
 #[tauri::command]
-pub async fn hc_notice_avatar(owner: String, peer: String, png: String) -> R<()> {
+pub async fn hc_notice_avatar(owner: String, peer: String, png: String, from: String) -> R<()> {
     #[cfg(any(windows, target_os = "linux"))]
     {
         let c = core::get()?;
         if c.store.meta("identity.address").map_err(s)?.as_deref() != Some(owner.as_str()) { return Err("Identity changed".into()); }
-        tauri::async_runtime::spawn_blocking(move || crate::notice_avatar::drawn::keep(&c.dir, &owner, &peer, &png)).await.map_err(s)?.ok_or("Invalid notification picture".into())
+        tauri::async_runtime::spawn_blocking(move || crate::notice_avatar::drawn::keep(&c.dir, &owner, &peer, &png, &from)).await.map_err(s)?.ok_or("Invalid notification picture".into())
     }
     #[cfg(not(any(windows, target_os = "linux")))]
-    { let _ = (owner, peer, png); Ok(()) }
+    { let _ = (owner, peer, png, from); Ok(()) }
 }
 
 #[tauri::command]

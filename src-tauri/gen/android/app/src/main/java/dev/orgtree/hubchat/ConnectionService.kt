@@ -160,7 +160,7 @@ class ConnectionService : Service() {
 
     /** Called from Rust (any thread) when a message arrives. */
     @JvmStatic
-    fun notifyMessage(title: String, body: String, peer: String, owner: String, of: String, avatar: String) = synchronized(NotificationReplies) {
+    fun notifyMessage(title: String, body: String, peer: String, owner: String, of: String, avatar: String): Unit = synchronized(NotificationReplies) {
       val ctx = appContext ?: return
       // One notification per chat (replaced as new messages arrive); tapping
       // it opens that chat.
@@ -204,6 +204,7 @@ class ConnectionService : Service() {
       val n = builder.build()
       nm.notify(peer, MESSAGE_ID, n)
       summary(ctx, nm)
+      android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ LauncherShortcuts.tidy(ctx) }, 5000)
     }
 
     /** Stable per-message/episode tag; never cleared by read receipts. */

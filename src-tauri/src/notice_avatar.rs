@@ -88,22 +88,49 @@ pub mod drawn {
         data.join(DIR).join(format!("{}.png", hubchat_core::pictures::file_key(me, peer)))
     }
 
-    /// Keep the drawing (a 128 px PNG as a data URL).
-    pub fn keep(data: &Path, me: &str, peer: &str, png_url: &str) -> Option<()> {
+    /// Beside each drawing: whose it is and what it was drawn from, so that a start draws only what is new.
+    #[derive(serde::Serialize, serde::Deserialize)]
+    struct Note {
+        me: String,
+        peer: String,
+        from: String,
+    }
+
+    /// The chats of `me` that have a drawing, and what each was drawn from.
+    pub fn kept(data: &Path, me: &str) -> std::collections::BTreeMap<String, String> {
+        std::fs::read_dir(data.join(DIR)).into_iter().flatten().flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "json") && p.with_extension("png").is_file())
+            .filter_map(|p| serde_json::from_slice::<Note>(&std::fs::read(p).ok()?).ok())
+            .filter(|n| n.me == me)
+            .map(|n| (n.peer, n.from))
+            .collect()
+    }
+
+    /// Keep the drawing (a 128 px PNG as a data URL). `from`: what it was drawn from; empty for one to draw again.
+    pub fn keep(data: &Path, me: &str, peer: &str, png_url: &str, from: &str) -> Option<()> {
         use base64::Engine as _;
         let bytes = base64::engine::general_purpose::STANDARD.decode(png_url.strip_prefix("data:image/png;base64,")?).ok()?;
         hubchat_core::pictures::from_png(hubchat_core::pictures::next_revision(None).ok()?, bytes.clone(), 128).ok()?;
         let at = file(data, me, peer);
         std::fs::create_dir_all(at.parent()?).ok()?;
-        let part = at.with_extension("part");
+        let (part, note) = (at.with_extension("part"), at.with_extension("json"));
+        // the note goes first and comes last: it never stands beside another drawing
+        let _ = std::fs::remove_file(&note);
         std::fs::write(&part, bytes).ok()?;
-        std::fs::rename(&part, &at).ok()
+        std::fs::rename(&part, &at).ok()?;
+        if !from.is_empty() {
+            std::fs::write(&note, serde_json::to_vec(&Note { me: me.into(), peer: peer.into(), from: from.into() }).ok()?).ok()?;
+        }
+        Some(())
     }
 
-    /// The drawing for a notification: a thread without its own picture has its contact's.
+    /// The drawing for a notification: a thread has its contact's while its own isn't drawn, or when it has none.
     pub fn of(data: &Path, a: &super::NoticeAvatar) -> Option<PathBuf> {
-        let peer = if a.avatar.kind == "thread" || a.avatar.kind == "feed" { a.avatar.peer.as_str() } else { hubchat_core::chat::split(&a.avatar.peer).0 };
-        Some(file(data, &a.me, peer)).filter(|p| p.is_file())
+        let (peer, kind) = (a.avatar.peer.as_str(), a.avatar.kind.as_str());
+        let own = (kind == "thread" || kind == "feed").then_some(peer);
+        let contact = (kind != "feed").then(|| hubchat_core::chat::split(peer).0);
+        own.into_iter().chain(contact).map(|p| file(data, &a.me, p)).find(|p| p.is_file())
     }
 
     /// Signed out or started over.
@@ -164,12 +191,17 @@ mod tests {
         let url = |b: &[u8]| format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(b));
         let notice = |me: &str, peer: &str, kind: &str| NoticeAvatar { me: me.into(), label: String::new(), sender: None,
             avatar: Avatar { peer: peer.into(), name: String::new(), kind: kind.into(), png: None } };
-        assert_eq!(drawn::keep(&dir, ME, "acme.111111", &url(&png)), Some(()));
-        assert_eq!(drawn::keep(&dir, ME, "acme.111111", &url(b"not a picture")), None);
+        assert_eq!(drawn::keep(&dir, ME, "acme.111111", &url(&png), "a"), Some(()));
+        assert_eq!(drawn::keep(&dir, ME, "acme.111111", &url(b"not a picture"), "b"), None);
+        assert_eq!(drawn::kept(&dir, ME).into_iter().collect::<Vec<_>>(), [("acme.111111".to_owned(), "a".to_owned())]);
+        assert!(drawn::kept(&dir, "other.222222").is_empty());
         let kept = drawn::of(&dir, &notice(ME, "acme.111111", "org")).unwrap();
         assert_eq!(std::fs::read(&kept).unwrap(), png);
-        assert_eq!(drawn::of(&dir, &notice(ME, "acme.111111/release", "org")), Some(kept), "a thread has its contact's");
-        assert_eq!(drawn::of(&dir, &notice(ME, "acme.111111/release", "thread")), None, "its own isn't drawn yet");
+        assert_eq!(drawn::of(&dir, &notice(ME, "acme.111111/release", "org")), Some(kept.clone()), "a thread has its contact's");
+        assert_eq!(drawn::of(&dir, &notice(ME, "acme.111111/release", "thread")), Some(kept.clone()), "also while its own isn't drawn");
+        assert_eq!(drawn::keep(&dir, ME, "acme.111111/release", &url(&png), ""), Some(()));
+        assert_ne!(drawn::of(&dir, &notice(ME, "acme.111111/release", "thread")).unwrap(), kept);
+        assert_eq!(drawn::kept(&dir, ME).len(), 1, "one to draw again isn't counted");
         assert_eq!(drawn::of(&dir, &notice("other.222222", "acme.111111", "org")), None);
         drawn::forget(&dir);
         assert_eq!(drawn::of(&dir, &notice(ME, "acme.111111", "org")), None);

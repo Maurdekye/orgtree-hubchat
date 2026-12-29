@@ -759,6 +759,7 @@ pub fn run() {
             commands::hc_chats,
             commands::hc_shortcut_avatar,
             commands::hc_notice_avatar,
+            commands::hc_notice_avatars,
             commands::hc_shortcut_theme,
             commands::hc_shortcut_task_icon,
             commands::hc_chat,

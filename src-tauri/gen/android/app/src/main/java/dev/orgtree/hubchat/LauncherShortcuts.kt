@@ -12,6 +12,25 @@ object LauncherShortcuts {
   // one at a time with a notification, which may add its chat's shortcut (NoticeConversation)
   fun update(context: Context, owner: String, json: String): String = synchronized(NotificationReplies) { publish(context, owner, json) }
 
+  /** What the launcher lists, once it was told. Null: not since the app started. */
+  private var listed: Set<String>? = null
+
+  private fun isChat(id: String) = id.startsWith("dm:") || id.startsWith("feed:")
+
+  /** A notification's shortcut (NoticeConversation) shows in the launcher's list until this. The system keeps its own
+   *  copy of one a notification has used; only from then on may it go from the list. */
+  fun tidy(context: Context) = synchronized(NotificationReplies) {
+    val rows = listed
+    if (Build.VERSION.SDK_INT < 30 || rows == null) return
+    try {
+      val manager = context.getSystemService(ShortcutManager::class.java) ?: return
+      val cached = manager.getShortcuts(ShortcutManager.FLAG_MATCH_CACHED).map { it.id }.toSet()
+      val extra = manager.dynamicShortcuts.map { it.id }.filter { isChat(it) && it !in rows && it in cached }
+      if (extra.isNotEmpty()) manager.removeDynamicShortcuts(extra)
+    } catch (_: Exception) {
+    }
+  }
+
   private fun publish(context: Context, owner: String, json: String): String {
     if (Build.VERSION.SDK_INT < 25) return ""
     val manager = context.getSystemService(ShortcutManager::class.java) ?: return "Launcher unavailable"
@@ -45,11 +64,17 @@ object LauncherShortcuts {
       val prefix = "dm:$owner:"
       val feedPrefix = "feed:$owner:"
       val ours = { id: String -> id.startsWith(prefix) || id.startsWith(feedPrefix) }
-      val stale = manager.pinnedShortcuts.filter { (it.id.startsWith("dm:") || it.id.startsWith("feed:")) && (owner.isEmpty() || !ours(it.id)) }.map { it.id }
+      val stale = manager.pinnedShortcuts.filter { isChat(it.id) && (owner.isEmpty() || !ours(it.id)) }.map { it.id }
       if (stale.isNotEmpty()) manager.disableShortcuts(stale)
       // Clearing another identity's names must not depend on the update quota.
       if (owner.isEmpty() || manager.dynamicShortcuts.any { !ours(it.id) }) manager.removeAllDynamicShortcuts()
+      // and the names and pictures the system keeps of chats that had a notification
+      if (Build.VERSION.SDK_INT >= 30) {
+        val kept = manager.getShortcuts(ShortcutManager.FLAG_MATCH_CACHED or ShortcutManager.FLAG_MATCH_PINNED).map { it.id }.filter { isChat(it) && (owner.isEmpty() || !ours(it)) }
+        if (kept.isNotEmpty()) manager.removeLongLivedShortcuts(kept)
+      }
       if (!manager.setDynamicShortcuts(shortcuts)) return "Launcher update deferred"
+      listed = ids
       if (ids.isNotEmpty()) manager.enableShortcuts(ids.toList())
       ""
     } catch (_: Exception) {

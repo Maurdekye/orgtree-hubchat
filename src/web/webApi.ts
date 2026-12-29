@@ -10,7 +10,7 @@ import type { InvokeArgs, InvokeOptions } from "@tauri-apps/api/core";
 import { makeApi, type Api, type Probe } from "../api";
 import { parseInviteFile, MAX_INVITE_FILE_BYTES } from "../lib/inviteFile";
 import { installWebNative } from "../lib/native";
-import { forgetNoticeAvatars, keepNoticeAvatar } from "./noticeAvatars";
+import { forgetNoticeAvatars, noticeAvatars } from "./noticeAvatars";
 import { deviceName, layout } from "./device";
 import { pickFile, pickFilesToSend, pickedText, stageWebPhoto, takePhotoFile } from "./files";
 import { saveBytes, saveFile, saveText } from "./save";
@@ -292,7 +292,7 @@ export async function openCore(takeOver = false): Promise<Core | null> {
     },
     saveKeyFileTo: () => Promise.resolve(KEY_FILE_DEST),
     saveBytes,
-    keepNoticeAvatar,
+    noticeAvatars,
     suggestedHubs: tellSuggested,
     serverName,
     newerBuild,
