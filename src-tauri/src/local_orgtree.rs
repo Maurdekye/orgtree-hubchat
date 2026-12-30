@@ -166,31 +166,35 @@ pub struct App {
     /// What its entry sets before it starts (Linux).
     pub env: Vec<(String, String)>,
     pub version: Option<String>,
+    /// The file types its entry says it opens (Linux). They count when the entry names no version.
+    pub types: Option<Vec<String>>,
 }
 
+/// What may be started with a file, the one to prefer first.
 #[cfg(windows)]
-pub fn app() -> Option<App> {
+pub fn apps() -> Vec<App> {
     let entries = uninstall_entries();
-    Some(App { program: orgtree_exe(&entries, Path::is_file)?, env: Vec::new(), version: orgtree_version(&entries, Path::is_file) })
+    let version = orgtree_version(&entries, Path::is_file);
+    orgtree_exe(&entries, Path::is_file).map(|program| App { program, version, ..App::default() }).into_iter().collect()
 }
 
 #[cfg(target_os = "linux")]
-pub fn app() -> Option<App> {
-    linux::here().map(|h| App { program: h.program, env: h.env, version: h.version })
+pub fn apps() -> Vec<App> {
+    linux::dirs_here().map(|d| linux::apps(&d, |p| p.exists())).unwrap_or_default()
 }
 
 /// macOS: where Orgtree's disk image is dragged to.
 #[cfg(target_os = "macos")]
-pub fn app() -> Option<App> {
+pub fn apps() -> Vec<App> {
     let home = std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Applications"));
-    let program = std::iter::once(PathBuf::from("/Applications")).chain(home).map(|d| d.join("Orgtree.app")).find(|p| p.is_dir())?;
+    let Some(program) = std::iter::once(PathBuf::from("/Applications")).chain(home).map(|d| d.join("Orgtree.app")).find(|p| p.is_dir()) else { return Vec::new() };
     let version = std::fs::read_to_string(program.join("Contents").join("Info.plist")).ok().and_then(|t| plist_version(&t));
-    Some(App { program, env: Vec::new(), version })
+    vec![App { program, version, ..App::default() }]
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-pub fn app() -> Option<App> {
-    None
+pub fn apps() -> Vec<App> {
+    Vec::new()
 }
 
 /// `CFBundleShortVersionString` of an XML Info.plist.
@@ -608,10 +612,20 @@ pub mod linux {
         handler.version.as_deref().is_none_or(super::takes_links)
     }
 
+    /// What may be started with an invite file, the one to prefer first.
+    pub fn apps(dirs: &Dirs, exists: impl Fn(&Path) -> bool) -> Vec<super::App> {
+        handler(dirs, &exists).map(|h| super::App { program: h.program, env: h.env, version: h.version, types: None }).into_iter().collect()
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn dirs_here() -> Option<Dirs> {
+        let home = PathBuf::from(std::env::var_os("HOME")?);
+        Some(dirs(&home, |name| std::env::var(name).ok()))
+    }
+
     #[cfg(target_os = "linux")]
     pub fn here() -> Option<Handler> {
-        let home = PathBuf::from(std::env::var_os("HOME")?);
-        handler(&dirs(&home, |name| std::env::var(name).ok()), |p| p.exists())
+        handler(&dirs_here()?, |p| p.exists())
     }
 
     #[cfg(target_os = "linux")]
@@ -915,7 +929,10 @@ mod tests {
         for (id, text) in entries {
             std::fs::write(apps.join(id), text.replace("{program}", &program)).unwrap();
         }
-        let dirs = linux::dirs(&home, |_| None);
+        let mut dirs = linux::dirs(&home, |_| None);
+        // only the folders made here: this machine may have an Orgtree of its own
+        dirs.data.truncate(1);
+        dirs.data.push(home.join("usr").join("share"));
         (home, dirs, program)
     }
 
@@ -1041,6 +1058,100 @@ mod tests {
         let good = desktop_entry(r#""{program}" %u"#, None);
         let (home, dirs, _) = linux_home("old", None, &[(LINK, &good), ("mimeapps.list", OURS)]);
         assert!(linux::handler(&dirs, |p| p.exists()).is_some());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// The entry Orgtree's own package installs; it names no version. `types`: its MimeType.
+    fn packaged(types: &str) -> String {
+        let types = if types.is_empty() { String::new() } else { format!("MimeType={types}\n") };
+        format!("[Desktop Entry]\nName=Orgtree\nExec={{program}} %U\nTerminal=false\nType=Application\nIcon=orgtree\n{types}Categories=Development;\n")
+    }
+    const HUB_TYPE: &str = "application/vnd.orgtree.mailhub-invite+json;";
+    const ALL_TYPES: &str = "application/vnd.orgtree.mailhub-invite+json;application/vnd.orgtree.org-invite+json;application/vnd.orgtree.orgtree-invite+json;";
+
+    /// What the invite cards say on a computer with these entries: found, opens mail hub invites, opens Orgtree's own.
+    fn says(name: &str, mimeapps: Option<&str>, entries: &[(&str, &str)]) -> (bool, bool, bool) {
+        let (home, dirs, program) = linux_home(name, mimeapps, entries);
+        // the package's program has another place than the AppImage's
+        let package = home.join("opt").join("Orgtree").join("orgtree");
+        std::fs::create_dir_all(package.parent().unwrap()).unwrap();
+        std::fs::write(&package, b"x").unwrap();
+        let package = package.display().to_string().replace('\\', "/");
+        let apps = dirs.data[0].join("applications");
+        if let Some((id, text)) = entries.iter().find(|(id, _)| *id == "orgtree.desktop") {
+            std::fs::write(apps.join(id), text.replace("{program}", &package).replace("{appimage}", &program)).unwrap();
+        }
+        let o = crate::orgtree_invites::opens(&linux::apps(&dirs, |p| p.exists()));
+        let _ = std::fs::remove_dir_all(&home);
+        (o.installed, o.hub, o.orgtree)
+    }
+
+    /// Installed from its package and never opened: nothing opens orgtree:// links yet.
+    #[test]
+    fn linux_an_orgtree_that_was_never_opened_is_found() {
+        assert_eq!(says("fresh", None, &[("orgtree.desktop", &packaged(ALL_TYPES))]), (true, true, true));
+        assert_eq!(says("fresh2", Some("[Default Applications]\ntext/html=firefox.desktop\n"), &[("orgtree.desktop", &packaged(ALL_TYPES))]), (true, true, true));
+    }
+
+    /// The package's entry names no version, but the invites it opens: mail hub ones from 4.13.0, its own from 4.20.0.
+    #[test]
+    fn linux_an_older_package_is_told_by_the_types_it_opens() {
+        assert_eq!(says("p419", None, &[("orgtree.desktop", &packaged(HUB_TYPE))]), (true, true, false));
+        assert_eq!(says("p412", None, &[("orgtree.desktop", &packaged(""))]), (true, false, false));
+    }
+
+    /// Updated from its package and not opened since: the entry for links still names the old version.
+    #[test]
+    fn linux_an_update_counts_before_it_was_opened() {
+        let old = desktop_entry(r#""{program}" %u"#, Some("4.19.0"));
+        assert_eq!(says("updated", Some(OURS), &[(LINK, &old), ("orgtree.desktop", &packaged(ALL_TYPES))]), (true, true, true));
+        assert_eq!(says("still-old", Some(OURS), &[(LINK, &old), ("orgtree.desktop", &packaged(HUB_TYPE))]), (true, true, false));
+    }
+
+    /// A launcher the user wrote for an AppImage names neither: it is let try. Orgtree's own for one names its version.
+    #[test]
+    fn linux_a_launcher_of_an_appimage_is_found() {
+        let own = "[Desktop Entry]\nName=Orgtree\nExec={appimage} %U\nType=Application\n";
+        assert_eq!(says("hand", None, &[("orgtree.desktop", own)]), (true, true, true));
+        assert_eq!(says("extract", None, &[("orgtree.desktop", &format!("{own}X-Orgtree-Version=4.19.0\n"))]), (true, true, false));
+    }
+
+    #[test]
+    fn linux_an_entry_without_its_program_is_no_orgtree() {
+        let gone = "[Desktop Entry]\nName=Orgtree\nExec={appimage}.gone %U\nType=Application\n";
+        let relative = "[Desktop Entry]\nName=Orgtree\nExec=orgtree %U\nType=Application\n";
+        for (name, entry) in [("gone", gone), ("relative", relative), ("no-exec", "[Desktop Entry]\nName=Orgtree\n")] {
+            assert_eq!(says(name, None, &[("orgtree.desktop", entry)]), (false, false, false), "{name}");
+        }
+        assert_eq!(says("nothing", None, &[]), (false, false, false));
+    }
+
+    /// The package's entry is in the system's folder. A dead one among the user's own doesn't hide it.
+    #[test]
+    fn linux_the_systems_applications_folder_counts() {
+        let gone = "[Desktop Entry]
+Name=Orgtree
+Exec={program}.gone %U
+Type=Application
+";
+        let (home, dirs, program) = linux_home("system", None, &[("orgtree.desktop", gone)]);
+        let apps = dirs.data[1].join("applications");
+        std::fs::create_dir_all(&apps).unwrap();
+        std::fs::write(apps.join("orgtree.desktop"), packaged(ALL_TYPES).replace("{program}", &program)).unwrap();
+        let found = linux::apps(&dirs, |p| p.exists());
+        assert_eq!(found.iter().map(|a| a.program.clone()).collect::<Vec<_>>(), [PathBuf::from(&program)]);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// The link handler comes first, and orgtree:// links still need it.
+    #[test]
+    fn linux_the_link_handler_stays_first_and_links_need_it() {
+        let ours = desktop_entry(r#"env APPIMAGE_EXTRACT_AND_RUN=1 "{program}" %u"#, Some("4.20.0"));
+        let (home, dirs, program) = linux_home("first", Some(OURS), &[(LINK, &ours), ("orgtree.desktop", &packaged(ALL_TYPES))]);
+        assert_eq!(linux::apps(&dirs, |p| p.exists())[0], App { program: PathBuf::from(&program), env: vec![("APPIMAGE_EXTRACT_AND_RUN".into(), "1".into())], version: Some("4.20.0".into()), types: None });
+        let _ = std::fs::remove_dir_all(&home);
+        let (home, dirs, _) = linux_home("links", None, &[("orgtree.desktop", &packaged(ALL_TYPES))]);
+        assert_eq!(linux::handler(&dirs, |p| p.exists()), None);
         let _ = std::fs::remove_dir_all(&home);
     }
 

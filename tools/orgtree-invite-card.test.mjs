@@ -102,6 +102,12 @@ test("without Orgtree, or with an old one, the card says so and offers the downl
   await press(card());
   assert.deepEqual(opened, []);
   assert.deepEqual(labels(m, a), ["Download"]);
+  // Linux: an AppImage that was never opened can't be found, so the card doesn't claim there is none
+  opens = { installed: false, hub: false, orgtree: false, unseen: true };
+  await show(invite());
+  assert.match(text(), /Couldn't find Orgtree\. If you have it, open it once/);
+  assert.doesNotMatch(text(), /isn't installed/);
+  assert.ok(button("Get Orgtree") && button("Download"));
   opens = { installed: true, hub: true, orgtree: false };
   await show(invite());
   assert.match(text(), /Update Orgtree to open this invite/);

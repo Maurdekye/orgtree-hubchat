@@ -9,6 +9,8 @@ use std::time::Duration;
 use hubchat_core::invite_file::{InviteFile, InviteKind, MAX_INVITE_FILE_BYTES};
 use serde::Serialize;
 
+use crate::local_orgtree::App;
+
 /// What this device's Orgtree opens.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct Opens {
@@ -19,11 +21,16 @@ pub struct Opens {
     pub orgtree: bool,
 }
 
-/// `None`: no Orgtree. An Orgtree that doesn't tell its version (an entry the user wrote on Linux) is let try.
-pub fn opens(version: Option<Option<&str>>) -> Opens {
-    let Some(version) = version else { return Opens::default() };
-    let from = |first| version.is_none_or(|v| crate::local_orgtree::at_least(v, first));
-    Opens { installed: true, hub: from((4, 13, 0)), orgtree: from((4, 20, 0)) }
+/// Whether this Orgtree takes the file. One that doesn't tell its version (an entry the user wrote on Linux) is let try.
+fn takes(app: &App, kind: InviteKind) -> bool {
+    let first = if kind == InviteKind::Hub { (4, 13, 0) } else { (4, 20, 0) };
+    app.version.as_deref().is_none_or(|v| crate::local_orgtree::at_least(v, first))
+}
+
+/// What the Orgtrees found here open together.
+pub fn opens(apps: &[App]) -> Opens {
+    let any = |kind| apps.iter().any(|a| takes(a, kind));
+    Opens { installed: !apps.is_empty(), hub: any(InviteKind::Hub), orgtree: any(InviteKind::Org) }
 }
 
 const DIR: &str = "orgtree-invites";
@@ -89,18 +96,17 @@ pub fn forget(dir: &Path) {
 }
 
 pub fn here() -> Opens {
-    let app = crate::local_orgtree::app();
-    opens(app.as_ref().map(|a| a.version.as_deref()))
+    opens(&crate::local_orgtree::apps())
 }
 
 /// Hand the invite to this device's Orgtree.
 pub fn open(dir: &Path, name: &str, raw: &str) -> Result<(), String> {
     let kind = check(name, raw)?;
-    let app = crate::local_orgtree::app().ok_or("Orgtree isn't installed on this computer")?;
-    let can = opens(Some(app.version.as_deref()));
-    if !(if kind == InviteKind::Hub { can.hub } else { can.orgtree }) {
-        return Err("Update Orgtree to open this invite".into());
+    let apps = crate::local_orgtree::apps();
+    if apps.is_empty() {
+        return Err("Orgtree isn't installed on this computer".into());
     }
+    let app = apps.iter().find(|a| takes(a, kind)).ok_or("Update Orgtree to open this invite")?;
     sweep(dir);
     let file = copy(dir, name, kind, raw).map_err(|_| "Couldn't hand the invite to Orgtree".to_string())?;
     let started = app.open_file(&file);
@@ -130,6 +136,7 @@ mod tests {
     #[test]
     fn what_orgtree_opens_goes_by_its_version() {
         let o = |installed, hub, orgtree| Opens { installed, hub, orgtree };
+        let opens = |version: Option<Option<&str>>| opens(&version.map(|v| App { version: v.map(str::to_string), ..App::default() }).into_iter().collect::<Vec<_>>());
         assert_eq!(opens(None), o(false, false, false));
         assert_eq!(opens(Some(Some("4.12.9"))), o(true, false, false));
         assert_eq!(opens(Some(Some("4.19.0"))), o(true, true, false));
