@@ -102,8 +102,9 @@ Android runs only one VPN at a time. If your VPN is on, Tailscale isn't, and the
 A hub running Mail hub 2.10.0 or later with secure mode turned on requires an access token (`mht1_…`) or a short-lived invite (`mhi1_…`) to connect, register, and send mail. Mail hub 2.10.1 and Hubchat 1.8.1 support one-step `.mailhub-invite` files so you do not have to type hub addresses or copy codes by hand.
 
 - **Joining with a `.mailhub-invite` file (recommended):**
+  - On first setup (before creating an identity), choose **I have an invite file** on the first screen, drop the `.mailhub-invite` file onto it, or open the file directly with Hubchat to review the hub, create your identity, join the hub, and save your recovery words in one flow.
   - Sent to you in a chat, the file shows as a card with the hub's name, address and your connection to it. Click or tap it, then click **Join**. To save the file instead, right-click it (on Android, touch and hold) and choose **Download**. A file from anywhere else:
-  1. Open the `.mailhub-invite` file with Hubchat (right-click > **Open with**, or double-click it if Hubchat is your default app for `.mailhub-invite` files; on Android, **Open with** or **Share**), click **Import invite file** in **Settings › Hubs** (or onboarding **Add a hub**), or drop the file onto the Hubs card.
+  1. Open the `.mailhub-invite` file with Hubchat (right-click > **Open with**, or double-click it if Hubchat is your default app for `.mailhub-invite` files; on Android, **Open with** or **Share**), click **Import invite file** in **Settings › Hubs** (or onboarding **Add your hub**), or drop the file onto the Hubs card.
   2. If the file does not include a hub address (including legacy Mail hub 2.10.0 `invite create --json` output), Hubchat asks for the hub address first; you can type an address or pick an existing hub.
   3. Review the hub name, address, label, and expiry, then click **Join** (or **Redeem & update** if that hub is already added). Nothing is redeemed until you confirm; a wrong hub refuses an address-less invite without spending it.
 - **Adding a secure hub manually:**
