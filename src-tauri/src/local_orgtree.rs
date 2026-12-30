@@ -613,11 +613,11 @@ pub mod linux {
         handler.version.as_deref().is_none_or(super::takes_links)
     }
 
-    /// The entry of an installed Orgtree in the applications menu: the one its package brings, one Orgtree wrote for its
-    /// AppImage, or the user's own. It is there before Orgtree was ever opened. The first whose program exists counts.
-    fn installed(dirs: &Dirs, exists: impl Fn(&Path) -> bool) -> Option<super::App> {
+    /// The entries of installed Orgtrees in the applications menu: the one its package brings, one Orgtree wrote for its
+    /// AppImage, or the user's own. They are there before Orgtree was ever opened. Each whose program exists counts.
+    fn installed(dirs: &Dirs, exists: impl Fn(&Path) -> bool) -> Vec<super::App> {
         const ENTRY: &str = "[Desktop Entry]";
-        dirs.data.iter().find_map(|d| {
+        dirs.data.iter().filter_map(|d| {
             let entry = read_small(&d.join("applications").join("orgtree.desktop"))?;
             let (env, program) = exec_command(value(&entry, ENTRY, "Exec")?)?;
             if !program.is_absolute() || !exists(&program) {
@@ -628,7 +628,7 @@ pub mod linux {
             // the package's entry names no version but, from 4.13.0, the invites it opens; the user's own tells neither
             let tells = types.iter().any(|t| t.starts_with("application/vnd.orgtree.")) || program.ends_with("Orgtree/orgtree");
             Some(super::App { program, env, version, types: tells.then_some(types) })
-        })
+        }).collect()
     }
 
     /// What may be started with an invite file, the one to prefer first: what opens orgtree:// links, then what is
