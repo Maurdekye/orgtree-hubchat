@@ -32,6 +32,7 @@ export function syncSetupGate(mismatch: boolean, canOpen: boolean): void {
 export function useSetup(): SetupReq | null {
   return useSyncExternalStore((f) => { subs.add(f); return () => { subs.delete(f); }; }, () => gate.active());
 }
+export function hasActiveSetup(): boolean { return gate.active() !== null; }
 
 /** A hubchat://setup link (a deep link from the phone's camera, or a scan). */
 export const isSetupLink = (t: string) => /^hubchat:\/\/setup(?:[/?#]|$)/i.test(t.trim());

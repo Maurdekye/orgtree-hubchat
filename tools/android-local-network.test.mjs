@@ -631,6 +631,7 @@ function createEnv(options = {}) {
     "./HubHelp": {
       HubHelp: () => null,
       HubHelpLink: ({ label }) => React.createElement("button", { className: "link" }, label || "Help"),
+      useBackCloses: () => {},
     },
     "./ui": {
       Addr: ({ a }) => React.createElement("span", null, a),
@@ -654,6 +655,7 @@ function createEnv(options = {}) {
     },
     "../lib/setup": {
       endSetup: () => {},
+      hasActiveSetup: () => false,
       openAfterSetup: () => {},
       scanSetup: async () => {},
       updateHubchat: async () => {},
@@ -674,7 +676,7 @@ function createEnv(options = {}) {
       LinkDeviceModal: () => null,
       formatCode: (s) => s,
     },
-    "./Guide": { openGuide: () => {}, GuideBody: () => null },
+    "./Guide": { openGuide: () => {}, closeGuide: () => {}, GuideBody: () => null },
   };
 
   function load(relPath) {

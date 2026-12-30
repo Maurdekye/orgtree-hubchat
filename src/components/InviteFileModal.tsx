@@ -11,11 +11,15 @@ import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, 
 import { api, type AcceptInviteFileResult, type PendingInviteFile } from "../api";
 import { Icon } from "../lib/icons";
 import { formatInviteExpiry, hubOfInvite, isWebReachableHubUrl, parseInviteFile, safeInviteError, type ParsedInviteFile } from "../lib/inviteFile";
+import { acceptInviteWithLocalNetwork, allowLocalNetwork, isLocalNetworkBlockedState, openLocalNetworkSettings, useOnResume, type LocalNetworkBlockedState } from "../lib/localNetwork";
 import { errText } from "../lib/native";
 import { FINISH_IDENTITY_NOTICE, isMismatchState } from "../lib/mismatchFlow";
+import { hasActiveSetup } from "../lib/setup";
 import { getSnap, refreshDirectory, refreshState, useSnap } from "../lib/store";
 import { toast } from "../lib/toast";
+import { closeGuide } from "./Guide";
 import { useBackCloses } from "./HubHelp";
+import { LocalNetworkCard } from "./LocalNetworkCard";
 import { Modal, ModalHead, usePlatform, useWeb } from "./ui";
 
 export interface InviteFileDialogReq {
@@ -33,6 +37,7 @@ export type OnboardingInviteReq = Omit<InviteFileDialogReq, "n">;
 
 let activeReq: InviteFileDialogReq | null = null;
 let heldReq: OnboardingInviteReq | null = null;
+let setupHeldReq: OnboardingInviteReq | null = null;
 let pendingOnboardingReq: OnboardingInviteReq | null = null;
 let onboardingHandler: ((req: OnboardingInviteReq) => void) | null = null;
 let seq = 0;
@@ -40,11 +45,13 @@ const subs = new Set<() => void>();
 const notify = () => subs.forEach((f) => f());
 
 const LOST_KEY_INVITE_NOTICE = "Finish bringing your identity back to join this hub.";
+const SETUP_ACTIVE_INVITE_NOTICE = "Finish or close setup first — Hubchat kept your invite file.";
 
 export function openInviteFileDialog(req: OnboardingInviteReq): void {
   const st = getSnap().state;
   if (isMismatchState(st)) {
     heldReq = req;
+    setupHeldReq = null;
     pendingOnboardingReq = null;
     toast(FINISH_IDENTITY_NOTICE);
     notify();
@@ -52,8 +59,17 @@ export function openInviteFileDialog(req: OnboardingInviteReq): void {
   }
   if (st && !st.me && st.key_lost) {
     heldReq = req;
+    setupHeldReq = null;
     pendingOnboardingReq = null;
     toast(LOST_KEY_INVITE_NOTICE);
+    notify();
+    return;
+  }
+  if (hasActiveSetup()) {
+    setupHeldReq = req;
+    heldReq = null;
+    pendingOnboardingReq = null;
+    toast(SETUP_ACTIVE_INVITE_NOTICE);
     notify();
     return;
   }
@@ -61,7 +77,9 @@ export function openInviteFileDialog(req: OnboardingInviteReq): void {
     // Route directly into Onboarding's setup invite flow when no identity exists.
     // If Onboarding isn't mounted yet (early boot), park it cleanly without a toast.
     if (st && onboardingHandler) {
+      closeGuide();
       pendingOnboardingReq = null;
+      setupHeldReq = null;
       onboardingHandler(req);
     } else {
       pendingOnboardingReq = req;
@@ -69,7 +87,9 @@ export function openInviteFileDialog(req: OnboardingInviteReq): void {
     notify();
     return;
   }
+  closeGuide();
   heldReq = null;
+  setupHeldReq = null;
   pendingOnboardingReq = null;
   activeReq = { ...req, n: ++seq };
   notify();
@@ -78,6 +98,7 @@ export function openInviteFileDialog(req: OnboardingInviteReq): void {
 /** Hold an invite file until the user reaches "Add your hub" or finishes setup with an identity. */
 export function holdInviteFileForLater(req: OnboardingInviteReq): void {
   heldReq = req;
+  setupHeldReq = null;
   pendingOnboardingReq = null;
   notify();
 }
@@ -89,12 +110,13 @@ export function clearHeldInviteFile(): void {
   notify();
 }
 
-/** Open a held invite file immediately if an identity now exists and no mismatch/dialog is active. */
+/** Open a held invite file immediately if an identity now exists and no mismatch/setup/dialog is active. */
 export function releaseHeldInviteFile(): void {
   const st = getSnap().state;
-  if (!st?.me || isMismatchState(st) || activeReq || !heldReq) return;
+  if (!st?.me || isMismatchState(st) || hasActiveSetup() || activeReq || !heldReq) return;
   const next = heldReq;
   heldReq = null;
+  closeGuide();
   activeReq = { ...next, n: ++seq };
   notify();
 }
@@ -107,9 +129,10 @@ export function useOnboardingInvite(active: boolean, onInvite: (req: OnboardingI
     if (!active) return;
     const handler = (req: OnboardingInviteReq) => ref.current(req);
     onboardingHandler = handler;
-    if (pendingOnboardingReq) {
+    if (pendingOnboardingReq && !hasActiveSetup()) {
       const next = pendingOnboardingReq;
       pendingOnboardingReq = null;
+      closeGuide();
       handler(next);
     }
     return () => {
@@ -129,11 +152,18 @@ export function requestPendingInviteFile(file: PendingInviteFile): void {
 export function closeInviteFileDialog(): void {
   activeReq = null;
   heldReq = null;
+  setupHeldReq = null;
   pendingOnboardingReq = null;
   notify();
 }
 
-export function syncInviteFileGate(mismatch: boolean, canOpenHeld: boolean, hasMe = canOpenHeld, lostKey = false): void {
+export function syncInviteFileGate(
+  mismatch: boolean,
+  canOpenHeld: boolean,
+  hasMe = canOpenHeld,
+  lostKey = false,
+  setupActive = false,
+): void {
   if (mismatch) {
     if (activeReq) {
       heldReq = {
@@ -146,6 +176,11 @@ export function syncInviteFileGate(mismatch: boolean, canOpenHeld: boolean, hasM
       };
       activeReq = null;
       notify();
+    } else if (setupHeldReq) {
+      heldReq = setupHeldReq;
+      setupHeldReq = null;
+      toast(FINISH_IDENTITY_NOTICE);
+      notify();
     } else if (pendingOnboardingReq) {
       heldReq = pendingOnboardingReq;
       pendingOnboardingReq = null;
@@ -155,7 +190,12 @@ export function syncInviteFileGate(mismatch: boolean, canOpenHeld: boolean, hasM
     return;
   }
   if (lostKey) {
-    if (pendingOnboardingReq) {
+    if (setupHeldReq) {
+      heldReq = setupHeldReq;
+      setupHeldReq = null;
+      toast(LOST_KEY_INVITE_NOTICE);
+      notify();
+    } else if (pendingOnboardingReq) {
       heldReq = pendingOnboardingReq;
       pendingOnboardingReq = null;
       toast(LOST_KEY_INVITE_NOTICE);
@@ -163,9 +203,41 @@ export function syncInviteFileGate(mismatch: boolean, canOpenHeld: boolean, hasM
     }
     return;
   }
+  if (setupActive) {
+    if (pendingOnboardingReq) {
+      setupHeldReq = pendingOnboardingReq;
+      pendingOnboardingReq = null;
+      toast(SETUP_ACTIVE_INVITE_NOTICE);
+      notify();
+    }
+    return;
+  }
+  if (setupHeldReq) {
+    if (hasMe && !activeReq) {
+      const next = setupHeldReq;
+      setupHeldReq = null;
+      closeGuide();
+      activeReq = { ...next, n: ++seq };
+      notify();
+      return;
+    }
+    if (!hasMe) {
+      const next = setupHeldReq;
+      setupHeldReq = null;
+      if (onboardingHandler) {
+        closeGuide();
+        onboardingHandler(next);
+      } else {
+        pendingOnboardingReq = next;
+      }
+      notify();
+      return;
+    }
+  }
   if (hasMe && !activeReq && pendingOnboardingReq) {
     const next = pendingOnboardingReq;
     pendingOnboardingReq = null;
+    closeGuide();
     activeReq = { ...next, n: ++seq };
     notify();
     return;
@@ -173,6 +245,7 @@ export function syncInviteFileGate(mismatch: boolean, canOpenHeld: boolean, hasM
   if (canOpenHeld && !activeReq && heldReq) {
     const next = heldReq;
     heldReq = null;
+    closeGuide();
     activeReq = { ...next, n: ++seq };
     notify();
   }
@@ -251,23 +324,43 @@ function InviteFileModalInner({ req }: { req: InviteFileDialogReq }) {
   const [enteredHub, setEnteredHub] = useState(fixedHub ?? "");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [lnState, setLnState] = useState<LocalNetworkBlockedState | null>(null);
+  const busyRef = useRef(false);
+  const aliveRef = useRef(true);
+  const joinRef = useRef<(opts?: { promptIfCanAsk?: boolean; skipLocalCheck?: boolean }) => Promise<void>>(async () => {});
+
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => { aliveRef.current = false; };
+  }, []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !busy) {
+      if (e.key === "Escape" && !busyRef.current) {
         e.preventDefault();
         closeInviteFileDialog();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [busy]);
+  }, []);
 
   const close = () => {
-    if (!busy) closeInviteFileDialog();
+    if (!busyRef.current) closeInviteFileDialog();
   };
   // Android's Back closes this screen, and leaves the chat under it
-  useBackCloses(platform === "android", () => { close(); return !busy; });
+  useBackCloses(platform === "android", () => { close(); return !busyRef.current; });
+
+  useOnResume(
+    platform === "android" && !web && !parseErr && !!parsed && step === "confirm" && lnState !== null,
+    () => {
+      void api.localNetworkPermission().then((p) => {
+        if (aliveRef.current && !busyRef.current && !isLocalNetworkBlockedState(p)) {
+          void joinRef.current({ skipLocalCheck: true });
+        }
+      }, () => {});
+    },
+  );
 
   if (parseErr || !parsed) {
     const body = (
@@ -303,34 +396,68 @@ function InviteFileModalInner({ req }: { req: InviteFileDialogReq }) {
       return;
     }
     setErr(null);
+    setLnState(null);
     setStep("confirm");
   };
 
-  const join = async () => {
-    if (busy) return;
+  const join = async (opts?: { promptIfCanAsk?: boolean; skipLocalCheck?: boolean }) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setErr(null);
+    setLnState(null);
     req.onTry?.({ busy: true, error: null });
     try {
       const target = fixedHub || (needsAddress ? enteredHub.trim() : null);
-      const res = await api.acceptHubInviteFile(parsed!.raw, target);
-      await refreshState();
-      await refreshDirectory();
-      toast(
-        res.already_connected
-          ? (res.re_enabled ? `Re-enabled ${res.hub_name} with new token` : `Updated access token for ${res.hub_name}`)
-          : `Joined ${res.hub_name}`,
-      );
-      req.onTry?.({ busy: false, error: null, url: res.url });
-      req.onJoined?.(res);
-      closeInviteFileDialog();
-    } catch (e) {
-      // it can quote the hub's own words; scrub secrets and control/bidi characters
-      const why = safeInviteError(errText(e), "Joining failed.");
-      setErr(why);
-      req.onTry?.({ busy: false, error: why });
+      const outcome = await acceptInviteWithLocalNetwork({
+        raw: parsed!.raw,
+        targetHub: target,
+        candidates: displayHubs,
+        platform,
+        web,
+        promptIfCanAsk: opts?.promptIfCanAsk ?? true,
+        skipLocalCheck: opts?.skipLocalCheck ?? false,
+      });
+      if (!aliveRef.current) return;
+      if (outcome.ok) {
+        await refreshState();
+        await refreshDirectory();
+        toast(
+          outcome.res.already_connected
+            ? (outcome.res.re_enabled ? `Re-enabled ${outcome.res.hub_name} with new token` : `Updated access token for ${outcome.res.hub_name}`)
+            : `Joined ${outcome.res.hub_name}`,
+        );
+        req.onTry?.({ busy: false, error: null, url: outcome.res.url });
+        req.onJoined?.(outcome.res);
+        closeInviteFileDialog();
+        return;
+      }
+      if (outcome.kind === "local-network") {
+        setLnState(outcome.state);
+        req.onTry?.({ busy: false, error: null });
+        return;
+      }
+      setErr(outcome.error);
+      req.onTry?.({ busy: false, error: outcome.error });
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (aliveRef.current) setBusy(false);
+    }
+  };
+  joinRef.current = join;
+
+  const allowJoin = async () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
+    const next = await allowLocalNetwork();
+    busyRef.current = false;
+    if (!aliveRef.current) return;
+    setBusy(false);
+    if (!isLocalNetworkBlockedState(next)) {
+      await join({ skipLocalCheck: true });
+    } else {
+      setLnState(next);
     }
   };
 
@@ -418,6 +545,15 @@ function InviteFileModalInner({ req }: { req: InviteFileDialogReq }) {
             : "This hub is already in Hubchat. Joining will redeem the invite and update its saved access token.")
           : "Nothing is redeemed until you click Join. Hubchat will redeem this invite for this device's own access token and add the hub."}
       </div>
+      {lnState ? (
+        <LocalNetworkCard
+          state={lnState}
+          onAllow={() => void allowJoin()}
+          onOpenSettings={() => void openLocalNetworkSettings()}
+          onRetry={() => void join({ promptIfCanAsk: false })}
+          busy={busy}
+        />
+      ) : null}
       {err ? (
         <div className="probe-card bad" style={{ marginBottom: 8 }}>
           <Icon name="error" />
@@ -429,14 +565,16 @@ function InviteFileModalInner({ req }: { req: InviteFileDialogReq }) {
   const actions = (
     <>
       {needsAddress ? (
-        <button type="button" className="btn ghost" disabled={busy} onClick={() => { setErr(null); setStep("address"); }}>
+        <button type="button" className="btn ghost" disabled={busy} onClick={() => { setErr(null); setLnState(null); setStep("address"); }}>
           Back
         </button>
       ) : null}
       <button type="button" className="btn ghost" disabled={busy} onClick={close}>Cancel</button>
-      <button type="button" className="btn primary" disabled={busy} onClick={() => void join()}>
-        {busy ? "Joining…" : matchedExisting ? "Redeem & update" : "Join"}
-      </button>
+      {lnState ? null : (
+        <button type="button" className="btn primary" disabled={busy} onClick={() => void join()}>
+          {busy ? "Joining…" : matchedExisting ? "Redeem & update" : "Join"}
+        </button>
+      )}
     </>
   );
   return renderDialog(platform, title, body, actions, close);

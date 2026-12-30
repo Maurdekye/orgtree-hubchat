@@ -164,7 +164,9 @@ app.whenReady().then(async () => {
           );
         }
       } else if (c.scene === "preview") {
-        check("preview shows hub name, address, expiry, and privacy note",
+        check("preview shows plain user wording, hub name, address, expiry, and privacy note",
+          m.text.includes("Check who this invite is from. Hubchat joins this hub after you've chosen your name.") &&
+          !m.text.toLowerCase().includes("redeemed") &&
           m.text.includes("Team Mail Hub") &&
           m.text.includes("https://team.hub.example:7378") &&
           m.text.includes("2099") &&
@@ -172,8 +174,9 @@ app.whenReady().then(async () => {
           m.text,
         );
       } else if (c.scene === "hubdone") {
-        check("Add your hub shows address, Copy address, joined hub, and Add another hub",
-          m.text.includes("Add your hub") &&
+        check("joined hub step shows You've joined <hub>, lead, address, Copy address, joined hub, and Add another hub",
+          m.text.includes("You've joined Team Mail Hub") &&
+          m.text.includes("Add another hub if you use one, or continue to save your recovery words.") &&
           m.text.includes("@net:alex-rivera.a1b2c3") &&
           m.text.includes("Copy address") &&
           m.text.includes("Team Mail Hub") &&

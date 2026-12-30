@@ -19,7 +19,7 @@ import { getSnap, refreshAll, refreshDirectory, refreshState, setOnboarding, use
 import { splitAddr } from "../lib/peers";
 import { classifyCredentialInput, parseHubInviteLink } from "../lib/secureHubs";
 import { toast } from "../lib/toast";
-import { allowLocalNetwork, isLocalNetworkBlockedState, isVpnActive, openLocalNetworkSettings, refreshLocalNetworkPermission, resolveLocalNetworkPermission, useOnResume, type LocalNetworkBlockedState } from "../lib/localNetwork";
+import { acceptInviteWithLocalNetwork, allowLocalNetwork, isLocalNetworkBlockedState, isVpnActive, openLocalNetworkSettings, refreshLocalNetworkPermission, resolveLocalNetworkPermission, useOnResume, type LocalNetworkBlockedState } from "../lib/localNetwork";
 import { HubAdder, type Suggested } from "./HubAdder";
 import { HubReview, useHubReview } from "./HubReview";
 import { SHOW_HUB_VERIFICATION } from "./HubVerification";
@@ -27,12 +27,12 @@ import { clearHeldInviteFile, holdInviteFileForLater, InvitePreviewCard, openInv
 import { LocalNetworkCard } from "./LocalNetworkCard";
 import { chatLinkTarget } from "../lib/chatlink";
 import { usePendingLink } from "../lib/visibility";
-import { isSetupLink, scanSetup, startSetup, useLinkInstead } from "../lib/setup";
+import { hasActiveSetup, isSetupLink, scanSetup, startSetup, useLinkInstead } from "../lib/setup";
 import { FINISH_IDENTITY_NOTICE, isMismatchRefusal, isMismatchState } from "../lib/mismatchFlow";
 import { unsent } from "../lib/voice";
 import { stoppedText, unreachedText } from "../lib/signOut";
 import { formatCode } from "./LinkDevice";
-import { openGuide } from "./Guide";
+import { closeGuide, openGuide } from "./Guide";
 import { Confirm, NoteCard, QR, defaultDeviceName, useDeviceWord, useIsWindowsDesktop, useNow, useOs, usePlatform, useWeb } from "./ui";
 import footerCrop from "../assets/desktop-footer-qr.png";
 import footerQr from "../assets/desktop-footer-qr.json";
@@ -485,14 +485,28 @@ export function Onboarding({ start, home, onMismatchRefused }: { start?: "method
   const [added, setAdded] = useState<{ url: string; name: string }[]>([]);
   const [more, setMore] = useState(false);
   const [setupInvite, setSetupInvite] = useState<SetupInvite | null>(null);
+  const [failedInvite, setFailedInvite] = useState<SetupInvite | null>(null);
+  const [joinedInviteHub, setJoinedInviteHub] = useState<{ url: string; name: string } | null>(null);
   const [inviteHubInput, setInviteHubInput] = useState("");
   const [inviteOpenedMidStep, setInviteOpenedMidStep] = useState(false);
-  const [inviteJoinErr, setInviteJoinErr] = useState<{ hubName: string; reason: string } | null>(null);
+  const [inviteJoinState, setInviteJoinState] = useState<
+    | null
+    | { k: "retrying"; hubName: string }
+    | { k: "error"; hubName: string; reason: string }
+    | { k: "local-network"; hubName: string; state: LocalNetworkBlockedState }
+  >(null);
   const [welcomeErr, setWelcomeErr] = useState<string | null>(null);
   const [idInviteNotice, setIdInviteNotice] = useState<{ kind: "ok" | "bad"; text: string } | null>(null);
   const [stepInviteNotice, setStepInviteNotice] = useState<{ kind: "ok" | "bad"; text: string } | null>(null);
   const [webOver, setWebOver] = useState(false);
   const dropRef = useRef<HTMLDivElement>(null);
+  const creatingRef = useRef(false);
+  const inviteRetryRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
   /** The hubs suggested to someone who just made an identity (Hubchat Web, spec R6.2a): offered,
    *  never added unasked. Hubs the server lists show whatever their check finds; with none listed,
    *  only a hub that answers where the page is served from shows. */
@@ -592,6 +606,9 @@ export function Onboarding({ start, home, onMismatchRefused }: { start?: "method
     if (s === "welcome") {
       clearHeldInviteFile();
       setSetupInvite(null);
+      setFailedInvite(null);
+      setJoinedInviteHub(null);
+      setInviteJoinState(null);
       setInviteOpenedMidStep(false);
       setInviteHubInput("");
       setIdInviteNotice(null);
@@ -626,6 +643,10 @@ export function Onboarding({ start, home, onMismatchRefused }: { start?: "method
   }, [step, snap.state?.me, snap.state?.key_lost]);
 
   const receiveInviteFile = (req: OnboardingInviteReq) => {
+    if (hasActiveSetup()) {
+      openInviteFileDialog(req);
+      return;
+    }
     const st = getSnap().state;
     // Once an account already exists (e.g. "This is you", "Add your hub", "Save your recovery words"),
     // open the normal InviteFileModal directly without losing setup state.
@@ -634,6 +655,10 @@ export function Onboarding({ start, home, onMismatchRefused }: { start?: "method
       return;
     }
     const fail = (msg: string) => {
+      if (creatingRef.current || busy) {
+        toast(msg);
+        return;
+      }
       if (step === "welcome") {
         setWelcomeErr(msg);
       } else if (step === "invite" || step === "inviteaddr") {
@@ -658,6 +683,13 @@ export function Onboarding({ start, home, onMismatchRefused }: { start?: "method
     const cleanName = req.name ? stripControls(req.name, 80) : null;
     const hubLabel = parsed.hubName || fixedHub || parsed.hubs[0] || cleanName || "this invite";
 
+    // Never replace or corrupt an in-flight account creation / restore: keep the invite for next.
+    if (creatingRef.current || busy) {
+      holdInviteFileForLater({ raw: parsed.raw, name: cleanName, fixedHub });
+      toast(`Invite file for ${hubLabel} saved — Hubchat will offer it next.`);
+      return;
+    }
+
     // Never offer to make a new account while recovering a lost key or store mismatch.
     if (st?.key_lost) {
       holdInviteFileForLater({ raw: parsed.raw, name: cleanName, fixedHub });
@@ -665,11 +697,15 @@ export function Onboarding({ start, home, onMismatchRefused }: { start?: "method
       return;
     }
 
+    closeGuide();
+
     // First screen or already in the invite preview/address steps: enter/update the invite setup flow directly.
     if (step === "welcome" || step === "inviteaddr" || step === "invite") {
       clearHeldInviteFile();
       setWelcomeErr(null);
-      setInviteJoinErr(null);
+      setFailedInvite(null);
+      setJoinedInviteHub(null);
+      setInviteJoinState(null);
       setInviteOpenedMidStep(false);
       setSetupInvite({ parsed, expiry, name: cleanName, targetHub: fixedHub });
       setInviteHubInput(fixedHub ?? "");
@@ -683,7 +719,9 @@ export function Onboarding({ start, home, onMismatchRefused }: { start?: "method
     if (step === "id") {
       if (parsed.hubs.length > 0 || fixedHub) {
         clearHeldInviteFile();
-        setInviteJoinErr(null);
+        setFailedInvite(null);
+        setJoinedInviteHub(null);
+        setInviteJoinState(null);
         setIdInviteNotice(null);
         setSetupInvite({ parsed, expiry, name: cleanName, targetHub: fixedHub });
         setInviteOpenedMidStep(true);
@@ -706,6 +744,72 @@ export function Onboarding({ start, home, onMismatchRefused }: { start?: "method
       text: `Invite file for ${hubLabel} saved — Hubchat will offer to join on Add your hub or once your identity is ready.`,
     });
   };
+
+  const retryFailedInvite = async (opts?: { promptIfCanAsk?: boolean; skipLocalCheck?: boolean }) => {
+    const inv = failedInvite;
+    if (!inv || inviteRetryRef.current) return;
+    inviteRetryRef.current = true;
+    const hubs = inv.targetHub ? [inv.targetHub] : inv.parsed.hubs;
+    const hubName = inv.parsed.hubName || hubs[0] || "this mail hub";
+    setInviteJoinState({ k: "retrying", hubName });
+    try {
+      const outcome = await acceptInviteWithLocalNetwork({
+        raw: inv.parsed.raw,
+        targetHub: inv.targetHub,
+        candidates: hubs,
+        platform,
+        web,
+        promptIfCanAsk: opts?.promptIfCanAsk ?? true,
+        skipLocalCheck: opts?.skipLocalCheck ?? false,
+      });
+      if (!mountedRef.current) return;
+      if (outcome.ok) {
+        await refreshState();
+        await refreshDirectory().catch(() => {});
+        if (!mountedRef.current) return;
+        setAdded((l) => (l.some((x) => x.url === outcome.res.url) ? l : [...l, { url: outcome.res.url, name: outcome.res.hub_name }]));
+        setJoinedInviteHub({ url: outcome.res.url, name: outcome.res.hub_name });
+        setFailedInvite(null);
+        setInviteJoinState(null);
+        return;
+      }
+      if (outcome.kind === "local-network") {
+        setInviteJoinState({ k: "local-network", hubName, state: outcome.state });
+        return;
+      }
+      setInviteJoinState({ k: "error", hubName, reason: outcome.error });
+    } finally {
+      inviteRetryRef.current = false;
+    }
+  };
+
+  const allowRetryFailedInvite = async () => {
+    const inv = failedInvite;
+    if (!inv || inviteRetryRef.current) return;
+    inviteRetryRef.current = true;
+    const hubs = inv.targetHub ? [inv.targetHub] : inv.parsed.hubs;
+    const hubName = inv.parsed.hubName || hubs[0] || "this mail hub";
+    setInviteJoinState({ k: "retrying", hubName });
+    const next = await allowLocalNetwork();
+    inviteRetryRef.current = false;
+    if (!mountedRef.current) return;
+    if (!isLocalNetworkBlockedState(next)) {
+      await retryFailedInvite({ skipLocalCheck: true });
+    } else {
+      setInviteJoinState({ k: "local-network", hubName, state: next });
+    }
+  };
+
+  useOnResume(
+    platform === "android" && !web && step === "hub" && !hubItems.length && inviteJoinState?.k === "local-network" && failedInvite !== null,
+    () => {
+      void api.localNetworkPermission().then((p) => {
+        if (mountedRef.current && !inviteRetryRef.current && !isLocalNetworkBlockedState(p)) {
+          void retryFailedInvite({ skipLocalCheck: true });
+        }
+      }, () => {});
+    },
+  );
 
   const importInviteFromPath = async (source: string) => {
     try {
@@ -1010,7 +1114,7 @@ export function Onboarding({ start, home, onMismatchRefused }: { start?: "method
       <Frame step={step} flow={flow} back={backFromPreview} drop={dropProps}
         actions={[{ label: "Continue", primary: true, onClick: () => go("id") }]}>
         <h2>Join mail hub</h2>
-        <p className="lead">Review this invite before creating your identity. Nothing is redeemed until you finish choosing your name.</p>
+        <p className="lead">Check who this invite is from. Hubchat joins this hub after you've chosen your name.</p>
         <InvitePreviewCard
           hubName={hubTitle}
           hubs={displayHubs}
@@ -1049,39 +1153,60 @@ export function Onboarding({ start, home, onMismatchRefused }: { start?: "method
       setFlow("new");
     };
     const create = async () => {
+      if (creatingRef.current) return;
+      creatingRef.current = true;
       setBusy(true); setErr(null);
-      let a: string;
       try {
-        a = await api.createIdentity(id, name.trim());
-        setAddress(a);
+        let a: string;
+        try {
+          a = await api.createIdentity(id, name.trim());
+          setAddress(a);
+          await refreshState();
+        } catch (e) {
+          setErr(errText(e));
+          return;
+        }
+        if (!inv) {
+          go("addr");
+          return;
+        }
+        const outcome = await acceptInviteWithLocalNetwork({
+          raw: inv.parsed.raw,
+          targetHub: inv.targetHub,
+          candidates: invHubs,
+          platform,
+          web,
+          promptIfCanAsk: true,
+        });
+        if (!mountedRef.current) return;
+        if (outcome.ok) {
+          await refreshState();
+          await refreshDirectory().catch(() => {});
+          if (!mountedRef.current) return;
+          setAdded((l) => (l.some((x) => x.url === outcome.res.url) ? l : [...l, { url: outcome.res.url, name: outcome.res.hub_name }]));
+          setJoinedInviteHub({ url: outcome.res.url, name: outcome.res.hub_name });
+          setSetupInvite(null);
+          setFailedInvite(null);
+          setInviteJoinState(null);
+          setInviteOpenedMidStep(false);
+          go("hub");
+          return;
+        }
         await refreshState();
-      } catch (e) {
-        setErr(errText(e));
-        setBusy(false);
-        return;
-      }
-      if (!inv) {
-        setBusy(false);
-        go("addr");
-        return;
-      }
-      try {
-        const res = await api.acceptHubInviteFile(inv.parsed.raw, inv.targetHub);
-        await refreshState();
-        await refreshDirectory().catch(() => {});
-        setAdded((l) => (l.some((x) => x.url === res.url) ? l : [...l, { url: res.url, name: res.hub_name }]));
+        if (!mountedRef.current) return;
         setSetupInvite(null);
         setInviteOpenedMidStep(false);
-        setInviteJoinErr(null);
-        setBusy(false);
+        setFailedInvite(inv);
+        setJoinedInviteHub(null);
+        setInviteJoinState(
+          outcome.kind === "local-network"
+            ? { k: "local-network", hubName: invTitle, state: outcome.state }
+            : { k: "error", hubName: invTitle, reason: outcome.error },
+        );
         go("hub");
-      } catch (e) {
-        await refreshState();
-        setSetupInvite(null);
-        setInviteOpenedMidStep(false);
-        setInviteJoinErr({ hubName: invTitle, reason: safeInviteError(errText(e), "Joining failed.") });
-        setBusy(false);
-        go("hub");
+      } finally {
+        creatingRef.current = false;
+        if (mountedRef.current) setBusy(false);
       }
     };
     const backFromId = inv
@@ -1176,10 +1301,13 @@ export function Onboarding({ start, home, onMismatchRefused }: { start?: "method
     const next = () => (isNewAccount ? go("key") : void finish());
     const existing = stateHubs.map((h) => h.url);
     const myAddr = address || snap.state?.me?.address || "";
+    const joinedHubName = flow === "invite" && joinedInviteHub
+      ? (stateHubs.find((h) => h.url === joinedInviteHub.url)?.name || joinedInviteHub.name)
+      : null;
     return (
       <Frame step={step} flow={flow} drop={dropProps}
         actions={[{ label: "Continue", primary: true, disabled: !hubItems.length, onClick: next }, ...(hubItems.length ? [] : [{ label: "Skip for now", onClick: next }])]}>
-        <h2>{isNewAccount ? "Add your hub" : "Add your hubs"}</h2>
+        <h2>{joinedHubName ? <>You've joined <bdi>{joinedHubName}</bdi></> : isNewAccount ? "Add your hub" : "Add your hubs"}</h2>
         <p className="lead">
           {flow === "words"
             ? <>Your words brought back <ObAddr a={myAddr} />. Hubs don't travel in the words: add the ones you use, and Hubchat signs in to each with your key.</>
@@ -1188,8 +1316,10 @@ export function Onboarding({ start, home, onMismatchRefused }: { start?: "method
               ? <>{VIA[flow]} brought back <ObAddr a={myAddr} /> without a hub. Add the ones you use, and Hubchat signs in to each with your key.</>
               : flow === "invite"
                 ? (hubItems.length
-                  ? "Your new identity is ready and Hubchat has joined your mail hub. Add another hub if you use one, or continue to save your recovery words."
-                  : "Your new identity is ready, but Hubchat couldn't join the hub from your invite file. Try another invite file or hub address below, or skip for now.")
+                  ? "Add another hub if you use one, or continue to save your recovery words."
+                  : inviteJoinState?.k === "local-network"
+                    ? "Your new identity is ready, but Hubchat needs local network access to join this hub. Allow access below, add another hub, or skip for now."
+                    : "Your new identity is ready, but Hubchat couldn't join the hub from your invite file. Try again below, add another hub, or skip for now.")
                 : flow !== "new"
                   ? <>{VIA[flow]} brought back <ObAddr a={myAddr} />, but no hubs came with it. Add the ones you use, and Hubchat signs in to each with your key.</>
                   : "Hubchat talks through an Orgtree mail hub on your network. Ask whoever runs it for the address."}
@@ -1205,10 +1335,34 @@ export function Onboarding({ start, home, onMismatchRefused }: { start?: "method
             </button>
           </div>
         ) : null}
-        {inviteJoinErr && !hubItems.length ? (
+        {!hubItems.length && inviteJoinState?.k === "retrying" ? (
+          <div className="probe-card busy">
+            <span className="spin" />
+            <div>Joining <bdi>{inviteJoinState.hubName}</bdi>…</div>
+          </div>
+        ) : null}
+        {!hubItems.length && inviteJoinState?.k === "local-network" && failedInvite ? (
+          <LocalNetworkCard
+            state={inviteJoinState.state}
+            onAllow={() => void allowRetryFailedInvite()}
+            onOpenSettings={() => void openLocalNetworkSettings()}
+            onRetry={() => void retryFailedInvite({ promptIfCanAsk: false })}
+          />
+        ) : null}
+        {!hubItems.length && inviteJoinState?.k === "error" ? (
           <div className="probe-card bad" role="alert">
             <Icon name="error" />
-            <div><b>Couldn't join <bdi>{inviteJoinErr.hubName}</bdi></b><bdi>{inviteJoinErr.reason}</bdi></div>
+            <div>
+              <b>Couldn't join <bdi>{inviteJoinState.hubName}</bdi></b>
+              <bdi>{inviteJoinState.reason}</bdi>
+              {failedInvite ? (
+                <div className="acts">
+                  <button type="button" className="btn" onClick={() => void retryFailedInvite({ promptIfCanAsk: true })}>
+                    <Icon name="refresh" />Try again
+                  </button>
+                </div>
+              ) : null}
+            </div>
           </div>
         ) : null}
         {hubItems.length ? (
@@ -1223,7 +1377,7 @@ export function Onboarding({ start, home, onMismatchRefused }: { start?: "method
         {!hubItems.length || more
           ? <HubAdder existing={existing} autoFocus found={nearby} onRecheck={recheck}
               // other suggested hubs stay in view after one is added
-              onAdded={(url, n) => { setInviteJoinErr(null); setAdded((l) => (l.some((x) => x.url === url) ? l : [...l, { url, name: n }])); setMore(nearby.some((x) => x.p?.result !== "invalid" && x.p?.url !== url && !existing.includes(x.p?.url ?? ""))); }} onCancel={hubItems.length ? () => setMore(false) : undefined} />
+              onAdded={(url, n) => { setFailedInvite(null); setInviteJoinState(null); setAdded((l) => (l.some((x) => x.url === url) ? l : [...l, { url, name: n }])); setMore(nearby.some((x) => x.p?.result !== "invalid" && x.p?.url !== url && !existing.includes(x.p?.url ?? ""))); }} onCancel={hubItems.length ? () => setMore(false) : undefined} />
           : <>
               <div style={{ margin: "-4px 0 14px", ...pad(platform) }}><button className="link" onClick={() => setMore(true)}>+ Add another hub</button></div>
               <NoteCard icon="privacy"><b>The hub can read your messages.</b> The hub's operator can read messages that pass through it; everyone on a hub is listed in its directory.</NoteCard>

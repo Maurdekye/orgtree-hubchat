@@ -32,13 +32,13 @@ export default function App() {
   const mismatch = isMismatchState(snap.state);
   const lostKey = Boolean(snap.state && !snap.state.me && snap.state.key_lost);
   const canOpenSetup = Boolean(snap.ready && snap.state?.me && !snap.onboarding && !mismatch);
-  const canOpenHeldInvite = Boolean(snap.ready && snap.state?.me && !snap.onboarding && !mismatch);
+  const canOpenHeldInvite = Boolean(snap.ready && snap.state?.me && !snap.onboarding && !mismatch && !setup);
   useEffect(() => {
     if (snap.ready) {
       syncSetupGate(mismatch, canOpenSetup);
-      syncInviteFileGate(mismatch, canOpenHeldInvite, Boolean(snap.state?.me), lostKey);
+      syncInviteFileGate(mismatch, canOpenHeldInvite, Boolean(snap.state?.me), lostKey, Boolean(setup));
     }
-  }, [snap.ready, mismatch, lostKey, canOpenSetup, canOpenHeldInvite, snap.state?.me]);
+  }, [snap.ready, mismatch, lostKey, canOpenSetup, canOpenHeldInvite, snap.state?.me, setup]);
   usePendingInviteFile((file) => requestPendingInviteFile(file));
   const platform = snap.state?.platform ?? "desktop";
   // Hubchat Web: the state says so; before there is one, the page's own mark does

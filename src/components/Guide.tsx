@@ -106,6 +106,11 @@ export function openGuide(platform: Platform = getSnap().state?.platform ?? "des
   root.render(<PlatformCtx.Provider value={platform}><GuideDialog onClose={close} /></PlatformCtx.Provider>);
 }
 
+/** Close the setup guide if it is currently covering the screen. */
+export function closeGuide(): void {
+  shut?.();
+}
+
 /** A modal on desktop; a full screen on Android, which its back button closes. */
 function GuideDialog({ onClose }: { onClose: () => void }) {
   const android = usePlatform() === "android";

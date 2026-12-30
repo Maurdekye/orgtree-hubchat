@@ -5,7 +5,9 @@
 // exposes Allow / Open settings actions, and re-checks on app resume (both
 // visibilitychange and native MainActivity.onResume hc-resume).
 import { useEffect, useRef, useSyncExternalStore } from "react";
-import { api, type HubStatus, type LocalNetworkPermission } from "../api";
+import { api, type AcceptInviteFileResult, type HubStatus, type LocalNetworkPermission } from "../api";
+import { safeInviteError } from "./inviteFile";
+import { errText } from "./native";
 import { getSnap, subscribeSnap, useSnap } from "./store";
 import { toast } from "./toast";
 
@@ -190,6 +192,66 @@ export async function checkLocalNetworkFor(
   const local = await api.isLocalNetworkTarget(target).catch(() => false);
   if (!local) return "ok";
   return resolveLocalNetworkPermission(promptIfCanAsk);
+}
+
+const HUB_INVITE_REFUSAL_RE = /refused this invite|could not redeem this invite|different hub|does not support secure-hub invites|already used|expired|revoked|not a valid|has no hub address|only reach a hub over https/i;
+
+export type InviteJoinOutcome =
+  | { ok: true; res: AcceptInviteFileResult }
+  | { ok: false; kind: "local-network"; state: LocalNetworkBlockedState }
+  | { ok: false; kind: "error"; error: string };
+
+/**
+ * Shared Android 17 Local Network Protection guard for joining a hub via a
+ * `.mailhub-invite` file (used by both first-run Onboarding and InviteFileModal).
+ * Matches HubAdder / SetupFlow / JoinLink:
+ * - Non-LAN targets (Tailscale, public HTTPS, loopback) skip prompting.
+ * - LAN-only targets with no active VPN resolve permission before calling the hub.
+ * - Active VPN (Android 17 TRANSPORT_VPN exemption) or mixed non-LAN + LAN targets
+ *   attempt the join first; only on a reachability error (not a hub-level refusal)
+ *   do they check/request local network permission and retry once on grant.
+ */
+export async function acceptInviteWithLocalNetwork(opts: {
+  raw: string;
+  targetHub: string | null;
+  candidates: readonly string[];
+  platform: "desktop" | "android";
+  web: boolean;
+  promptIfCanAsk?: boolean;
+  skipLocalCheck?: boolean;
+}): Promise<InviteJoinOutcome> {
+  const runAccept = async (): Promise<
+    { ok: true; res: AcceptInviteFileResult } | { ok: false; kind: "error"; error: string }
+  > => {
+    try {
+      return { ok: true, res: await api.acceptHubInviteFile(opts.raw, opts.targetHub) };
+    } catch (e) {
+      return { ok: false, kind: "error", error: safeInviteError(errText(e), "Joining failed.") };
+    }
+  };
+  if (opts.platform !== "android" || opts.web || opts.skipLocalCheck || opts.candidates.length === 0) {
+    return runAccept();
+  }
+  const promptIfCanAsk = opts.promptIfCanAsk ?? true;
+  const flags = await Promise.all(opts.candidates.map((c) => api.isLocalNetworkTarget(c).catch(() => false)));
+  const anyLocal = flags.some(Boolean);
+  if (!anyLocal) return runAccept();
+  const allLocal = flags.every(Boolean);
+  const vpn = await isVpnActive();
+  if (allLocal && !vpn) {
+    const ln = await resolveLocalNetworkPermission(promptIfCanAsk);
+    if (ln !== "ok") return { ok: false, kind: "local-network", state: ln };
+    return runAccept();
+  }
+  const first = await runAccept();
+  if (first.ok || HUB_INVITE_REFUSAL_RE.test(first.error)) return first;
+  const before = await refreshLocalNetworkPermission();
+  if (isLocalNetworkBlockedState(before)) {
+    const after = await resolveLocalNetworkPermission(promptIfCanAsk);
+    if (after !== "ok") return { ok: false, kind: "local-network", state: after };
+    return runAccept();
+  }
+  return first;
 }
 
 /**

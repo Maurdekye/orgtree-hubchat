@@ -426,7 +426,7 @@ function loadAppStack(initialState) {
       useOnboardingInvite: () => {},
     },
     "./LinkDevice": { formatCode: (s) => s },
-    "./Guide": { openGuide: () => {} },
+    "./Guide": { openGuide: () => {}, closeGuide: () => {} },
     "./ui": {
       Confirm,
       NoteCard: () => null,
