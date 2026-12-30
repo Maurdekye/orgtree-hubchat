@@ -22,13 +22,20 @@ import { act, createRoot, document, done, h, src, window } from "./dom-harness.m
 const { api } = src("api.ts");
 const { mockApi } = src("lib/mock.ts");
 const store = src("lib/store.ts");
-const { closeInviteFileDialog } = src("components/InviteFileModal.tsx");
+const { closeInviteFileDialog, openInviteFileDialog } = src("components/InviteFileModal.tsx");
+const { endSetup, startSetup } = src("lib/setup.ts");
+const { openGuide } = src("components/Guide.tsx");
 const App = src("App.tsx").default;
 
 const SECRET = "mhi1_secretsetupcode987654";
 const TOKEN_SECRET = "mht1_secrettokenabcdef012345";
 const HUB_URL = "https://team.hub.invalid:7378";
 const HUB_NAME = "Team Hub";
+const HUB_B_URL = "https://second.hub.invalid:7378";
+const HUB_B_NAME = "Second Hub";
+const LAN_HUB_URL = "http://192.168.1.20:7378";
+const LAN_HUB_NAME = "LAN Hub";
+const TAILSCALE_HUB_URL = "http://100.64.1.2:7378";
 const VALID_INVITE = JSON.stringify({
   format: "orgtree-mailhub-invite",
   version: 1,
@@ -38,6 +45,33 @@ const VALID_INVITE = JSON.stringify({
   label: "New laptop",
   expires_at: "2099-06-15T12:00:00Z",
 });
+const VALID_INVITE_B = JSON.stringify({
+  format: "orgtree-mailhub-invite",
+  version: 1,
+  invite: "mhi1_secondinvitecode123456",
+  hubs: [HUB_B_URL],
+  hub_name: HUB_B_NAME,
+  label: "Extra hub",
+  expires_at: "2099-06-15T12:00:00Z",
+});
+const LAN_INVITE = JSON.stringify({
+  format: "orgtree-mailhub-invite",
+  version: 1,
+  invite: SECRET,
+  hubs: [LAN_HUB_URL],
+  hub_name: LAN_HUB_NAME,
+  expires_at: "2099-06-15T12:00:00Z",
+});
+const TAILSCALE_INVITE = JSON.stringify({
+  format: "orgtree-mailhub-invite",
+  version: 1,
+  invite: SECRET,
+  hubs: [TAILSCALE_HUB_URL],
+  hub_name: "Tailscale Hub",
+  expires_at: "2099-06-15T12:00:00Z",
+});
+const SETUP_QR = "hubchat://setup?v=1&hub=" + encodeURIComponent("https://pc.hub.invalid:7371")
+  + "&org=org.111111&orgname=Work%20Org&pc=work-pc&code=K7QD-4MXP&net=wifi&hubname=work-pc";
 const EXPIRED_INVITE = JSON.stringify({
   format: "orgtree-mailhub-invite",
   version: 1,
@@ -70,7 +104,13 @@ let readResult = VALID_INVITE;
 let acceptCalls = [];
 let acceptImpl = null;
 let createCalls = [];
+let createImpl = null;
 let copiedTexts = [];
+let openAppCalls = [];
+let localNetPerm = "not_needed";
+let requestLocalNetImpl = null;
+let requestLocalNetCalls = 0;
+let vpnActive = false;
 let mountKey = 0;
 
 function freshState(overrides = {}) {
@@ -147,8 +187,9 @@ Object.assign(api, mockApi, {
   acceptHubInviteFile: async (raw, hub) => {
     acceptCalls.push([raw, hub]);
     if (acceptImpl) return acceptImpl(raw, hub);
-    const url = hub || HUB_URL;
-    const hubName = hub ? "Typed Hub" : HUB_NAME;
+    const parsed = JSON.parse(raw);
+    const url = hub || (parsed.hubs && parsed.hubs[0]) || HUB_URL;
+    const hubName = hub ? "Typed Hub" : (parsed.hub_name || HUB_NAME);
     curState = {
       ...curState,
       hubs: [...curState.hubs.filter((h) => h.url !== url), makeHub(url, hubName)],
@@ -170,10 +211,48 @@ Object.assign(api, mockApi, {
   }),
   createIdentity: async (id, name) => {
     createCalls.push({ id, name });
+    if (createImpl) return createImpl(id, name);
     const addr = `${id}.a1b2c3`;
     curState = { ...curState, me: { id, address: addr, name, about: "" } };
     return addr;
   },
+  parseSetup: async (input) => {
+    const u = new URL(input);
+    return {
+      link: {
+        hub: u.searchParams.get("hub"),
+        org: u.searchParams.get("org") || "org.111111",
+        orgname: u.searchParams.get("orgname") || "Work Org",
+        pc: u.searchParams.get("pc") || "work-pc",
+        ts: u.searchParams.get("ts"),
+        code: u.searchParams.get("code") || "K7QD-4MXP",
+        net: u.searchParams.get("net") || "wifi",
+        hubname: u.searchParams.get("hubname") || "work-pc",
+      },
+      error: null,
+    };
+  },
+  setupCheck: async (_hub, hubname) => ({ reachable: true, name: hubname, error: null }),
+  setupStart: async () => "org.111111",
+  localNetworkPermission: async () => localNetPerm,
+  requestLocalNetworkPermission: async () => {
+    requestLocalNetCalls += 1;
+    if (requestLocalNetImpl) {
+      localNetPerm = await requestLocalNetImpl();
+    }
+    return localNetPerm;
+  },
+  isLocalNetworkTarget: async (input) => {
+    const s = String(input || "").toLowerCase();
+    if (s.includes("100.64.") || s.includes(".ts.net")) return false;
+    return s.includes("192.168.") || s.includes("10.") || s.includes("172.16.") || s.includes(".local");
+  },
+  vpnActive: async () => vpnActive,
+  openApp: async (what) => {
+    openAppCalls.push(what);
+    return true;
+  },
+  retryNow: async () => {},
   restoreWords: async () => {
     curState = { ...curState, me: { id: "alex", address: "alex.111111", name: "Alex", about: "" }, key_lost: null };
     return "alex.111111";
@@ -237,9 +316,17 @@ async function mountFresh(stateOverrides = {}, initialInvite = null) {
   acceptCalls = [];
   acceptImpl = null;
   createCalls = [];
+  createImpl = null;
   copiedTexts = [];
+  openAppCalls = [];
+  localNetPerm = "not_needed";
+  requestLocalNetImpl = null;
+  requestLocalNetCalls = 0;
+  vpnActive = false;
   await act(async () => {
+    endSetup();
     closeInviteFileDialog();
+    document.querySelectorAll(".guide-root").forEach((el) => el.remove());
     root.render(null);
   });
   await act(async () => {
@@ -293,6 +380,8 @@ test("OS-opened valid .mailhub-invite while no account exists enters preview imm
   assert.match(text, /https:\/\/team\.hub\.invalid:7378/, "must immediately show the invite's hub address");
   assert.match(text, /New laptop/, "must show the invite label");
   assert.match(text, /2099/, "must immediately show the invite's expiry");
+  assert.match(text, /Check who this invite is from\. Hubchat joins this hub after you've chosen your name\./, "preview must use plain user wording");
+  assert.doesNotMatch(text, /\bredeemed\b/i, "preview must not use internal word 'redeemed'");
   assert.match(text, /The hub can read your messages\./, "preview must show privacy note before account creation");
   assertNoSecrets();
   assert.equal(acceptCalls.length, 0, "must not redeem before creating an account / confirming");
@@ -327,7 +416,8 @@ test("full happy path via first-screen 'I have an invite file': preview -> name 
 
   const hubStepText = pageText();
   assert.doesNotMatch(hubStepText, /This is you/, "invite flow must omit standalone 'This is you' step");
-  assert.match(hubStepText, /Add your hub/);
+  assert.match(hubStepText, /You've joined Team Hub/, "joined hub step title must say You've joined <hub real name>");
+  assert.match(hubStepText, /Add another hub if you use one, or continue to save your recovery words\./, "joined hub step lead must match agreed copy");
   assert.match(hubStepText, /@net:alex-rivera\.a1b2c3/, "address must be clearly visible on Add your hub");
   assert.match(hubStepText, /Team Hub/, "joined hub must appear on Add your hub");
   assert.match(hubStepText, /Add another hub/, "Add another hub must still be offered");
@@ -367,8 +457,7 @@ test("address-less invite file asks for hub address first (enforcing HTTPS on Hu
   await wait(60);
   assert.equal(acceptCalls.length, 1);
   assert.equal(acceptCalls[0][1], "https://custom.hub.invalid:7378");
-  assert.match(pageText(), /Add your hub/);
-  assert.match(pageText(), /Typed Hub/);
+  assert.match(pageText(), /You've joined Typed Hub/);
   assertNoSecrets();
 });
 
@@ -459,8 +548,7 @@ test("opening an invite file while already typing a name preserves typed text an
   await wait(60);
   assert.deepEqual(createCalls, [{ id: "alex-custom", name: "Alex Rivera" }]);
   assert.equal(acceptCalls.length, 1);
-  assert.match(pageText(), /Add your hub/);
-  assert.match(pageText(), /Team Hub/);
+  assert.match(pageText(), /You've joined Team Hub/);
   assertNoSecrets();
 });
 
@@ -619,8 +707,7 @@ test("choosing a new invite or returning to welcome clears any earlier held invi
   await deliverPendingInvite({ text: VALID_INVITE, error: null, name: "team.mailhub-invite" });
   await click(findButton("Continue"));
   await wait(60);
-  assert.match(pageText(), /Add your hub/);
-  assert.match(pageText(), /Team Hub/);
+  assert.match(pageText(), /You've joined Team Hub/);
   assert.equal(document.querySelector('[role="dialog"]'), null, "earlier held address-less invite must not pop over Add your hub");
 });
 
@@ -640,4 +727,307 @@ test("inviteFile pure helpers scrub secrets, check Web HTTPS, and distinguish fi
     () => inviteFile.readDroppedInviteFile({ name: "big.mailhub-invite", size: 20 * 1024, text: async () => "" }),
     /too large/i,
   );
+});
+
+test("review must-fix 1a: invite opened while Scan setup code covers the first screen is kept with a notice and opens in the app once setup finishes", async () => {
+  await mountFresh({ platform: "android", shell: "android", os: "android" });
+  await act(async () => { startSetup(SETUP_QR); });
+  await wait(800); // SetupFlow checks then transitions to name step after 700ms
+  assert.match(pageText(), /Chat with Work Org/);
+
+  // Invite arrives while SetupFlow covers the first screen
+  await deliverPendingInvite({ text: VALID_INVITE, error: null, name: "team.mailhub-invite" });
+  assert.match(pageText(), /invite file/i, "must tell the user the invite file was kept");
+  // Underlying first screen must NOT have jumped to the invite preview behind SetupFlow
+  assert.ok(!document.querySelector(".invite-preview"), "invite must not open hidden behind SetupFlow");
+
+  // Finish SetupFlow -> creates identity, exits onboarding into app -> kept invite opens in InviteFileModal
+  await setInput("#setup-name", "Alex Rivera");
+  await click(findButton("Continue"));
+  await wait(100);
+  assert.equal(store.getSnap().onboarding, false, "SetupFlow must finish into the app");
+  const dlg = document.querySelector('[role="dialog"]');
+  assert.ok(dlg, "kept invite must open in InviteFileModal once SetupFlow finishes");
+  assert.match(dlg.textContent ?? "", /Join secure mail hub/);
+  assert.match(dlg.textContent ?? "", /Team Hub/);
+  assertNoSecrets();
+});
+
+test("review must-fix 1b: invite opened while Scan setup code covers the first screen opens on the first screen if setup is cancelled", async () => {
+  await mountFresh({ platform: "android", shell: "android", os: "android" });
+  await act(async () => { startSetup(SETUP_QR); });
+  await wait(80);
+
+  await deliverPendingInvite({ text: VALID_INVITE, error: null, name: "team.mailhub-invite" });
+  assert.ok(!document.querySelector(".invite-preview"), "invite must stay held while SetupFlow is open");
+
+  // Cancel SetupFlow via Back button
+  const backBtn = document.querySelector(".setup-over .obback");
+  await click(backBtn);
+  await wait(60);
+  assert.ok(!document.querySelector(".setup-over"), "SetupFlow must close on Back");
+  assert.ok(document.querySelector(".invite-preview"), "kept invite must open on the first screen after cancelling SetupFlow");
+  assert.match(pageText(), /Team Hub/);
+  assertNoSecrets();
+});
+
+test("review must-fix 1c: invite opened while the setup guide covers the first screen closes the guide and shows the invite", async () => {
+  await mountFresh({ platform: "android", shell: "android", os: "android" });
+  await act(async () => { openGuide("android"); });
+  await wait(40);
+  assert.ok(document.querySelector(".guide-root"), "setup guide must be open over the first screen");
+
+  await deliverPendingInvite({ text: VALID_INVITE, error: null, name: "team.mailhub-invite" });
+  await wait(40);
+  assert.ok(!document.querySelector(".guide-root"), "opening an invite must close the covering guide");
+  assert.ok(document.querySelector(".invite-preview"), "invite preview must be immediately visible");
+  assert.match(pageText(), /Team Hub/);
+  assertNoSecrets();
+});
+
+test("review must-fix 2a: Android 17 setup invite asks for local network permission (with VPN rule), shows LocalNetworkCard on refusal, and joins on Allow or resume", async () => {
+  // 1) can_ask refused -> no acceptHubInviteFile call, shows LocalNetworkCard on Add your hub, Allow joins
+  await mountFresh({ platform: "android", shell: "android", os: "android" }, { text: LAN_INVITE, error: null, name: "lan.mailhub-invite" });
+  localNetPerm = "can_ask";
+  requestLocalNetImpl = async () => "can_ask";
+  await click(findButton("Continue"));
+  await setInput("#ob-name", "Alex");
+  await click(findButton("Continue"));
+  await wait(60);
+
+  assert.equal(requestLocalNetCalls, 1, "must ask for local network permission before joining a LAN hub");
+  assert.equal(acceptCalls.length, 0, "must not call acceptHubInviteFile while local network permission is blocked");
+  assert.match(pageText(), /Add your hub/, "title stays Add your hub while blocked");
+  assert.ok(document.querySelector('[data-local-network="can_ask"]'), "must render LocalNetworkCard on refusal");
+
+  // Grant via Allow local network -> retries kept invite and succeeds
+  requestLocalNetImpl = async () => "granted";
+  await click(findButton("Allow local network"));
+  await wait(60);
+  assert.equal(acceptCalls.length, 1, "granting permission must join with the kept invite");
+  assert.match(pageText(), /You've joined LAN Hub/);
+
+  // 2) denied_permanently -> shows Open app settings card, auto-retries on resume after grant
+  await mountFresh({ platform: "android", shell: "android", os: "android" }, { text: LAN_INVITE, error: null, name: "lan.mailhub-invite" });
+  localNetPerm = "denied_permanently";
+  await click(findButton("Continue"));
+  await setInput("#ob-name", "Sam");
+  await click(findButton("Continue"));
+  await wait(60);
+  assert.equal(acceptCalls.length, 0);
+  assert.ok(document.querySelector('[data-local-network="denied_permanently"]'), "must show permanent-denial LocalNetworkCard");
+  await click(findButton("Open app settings"));
+  assert.deepEqual(openAppCalls, ["app_settings"]);
+
+  localNetPerm = "granted";
+  await act(async () => { window.dispatchEvent(new window.Event("hc-resume")); });
+  await wait(80);
+  assert.equal(acceptCalls.length, 1, "resuming after granting permission must auto-join kept invite");
+  assert.match(pageText(), /You've joined LAN Hub/);
+
+  // 3) Active VPN rule: denied_permanently + vpnActive=true still tries acceptHubInviteFile over VPN and succeeds
+  await mountFresh({ platform: "android", shell: "android", os: "android" }, { text: LAN_INVITE, error: null, name: "lan.mailhub-invite" });
+  localNetPerm = "denied_permanently";
+  vpnActive = true;
+  await click(findButton("Continue"));
+  await setInput("#ob-name", "Vpn User");
+  await click(findButton("Continue"));
+  await wait(60);
+  assert.equal(acceptCalls.length, 1, "VPN rule must allow LAN invite join without blocking when VPN reaches hub");
+  assert.ok(!document.querySelector('[data-local-network]'));
+  assert.match(pageText(), /You've joined LAN Hub/);
+
+  // 4) Active VPN rule when VPN does NOT reach LAN hub: falls back to LocalNetworkCard
+  await mountFresh({ platform: "android", shell: "android", os: "android" }, { text: LAN_INVITE, error: null, name: "lan.mailhub-invite" });
+  localNetPerm = "denied_permanently";
+  vpnActive = true;
+  acceptImpl = async () => { throw new Error(`Couldn't reach ${LAN_HUB_URL}: network unreachable`); };
+  await click(findButton("Continue"));
+  await setInput("#ob-name", "Vpn Fail");
+  await click(findButton("Continue"));
+  await wait(60);
+  assert.equal(acceptCalls.length, 1, "must probe over VPN first");
+  assert.ok(document.querySelector('[data-local-network="denied_permanently"]'), "unreachable over VPN with LNP denied must show LocalNetworkCard");
+
+  // 4b) Active VPN rule when hub answers over VPN and refuses invite (already used): must show error + Try again, NOT LocalNetworkCard
+  await mountFresh({ platform: "android", shell: "android", os: "android" }, { text: LAN_INVITE, error: null, name: "lan.mailhub-invite" });
+  localNetPerm = "denied_permanently";
+  vpnActive = true;
+  acceptImpl = async () => { throw new Error("LAN Hub could not redeem this invite: already used"); };
+  await click(findButton("Continue"));
+  await setInput("#ob-name", "Vpn Refused");
+  await click(findButton("Continue"));
+  await wait(60);
+  assert.equal(acceptCalls.length, 1);
+  assert.ok(!document.querySelector('[data-local-network]'), "hub refusal over VPN must not blame local network permission");
+  assert.match(pageText(), /already used/i);
+
+  // 5) Tailscale target: never prompts for local network permission
+  await mountFresh({ platform: "android", shell: "android", os: "android" }, { text: TAILSCALE_INVITE, error: null, name: "ts.mailhub-invite" });
+  localNetPerm = "can_ask";
+  await click(findButton("Continue"));
+  await setInput("#ob-name", "Ts User");
+  await click(findButton("Continue"));
+  await wait(60);
+  assert.equal(requestLocalNetCalls, 0, "Tailscale target must not trigger local network permission prompt");
+  assert.equal(acceptCalls.length, 1);
+  assert.match(pageText(), /You've joined Tailscale Hub/);
+});
+
+test("review must-fix 2b: InviteFileModal shares the Android 17 local network check (VPN rule, LocalNetworkCard, Allow & resume)", async () => {
+  const signedInAndroid = {
+    me: { id: "alex", address: "alex.111111", name: "Alex", about: "" },
+    recovery_saved: true,
+    platform: "android",
+    shell: "android",
+    os: "android",
+  };
+  await mountFresh(signedInAndroid);
+  localNetPerm = "can_ask";
+  requestLocalNetImpl = async () => "can_ask";
+
+  await act(async () => { openInviteFileDialog({ raw: LAN_INVITE, name: "lan.mailhub-invite" }); });
+  await wait(40);
+  const dlg = document.querySelector('[role="dialog"]');
+  assert.ok(dlg, "InviteFileModal must open for signed-in Android user");
+  await click(findButton("Join", dlg));
+  await wait(60);
+
+  assert.equal(requestLocalNetCalls, 1, "InviteFileModal must request local network permission before joining a LAN hub");
+  assert.equal(acceptCalls.length, 0, "InviteFileModal must not call acceptHubInviteFile while blocked");
+  assert.ok(dlg.querySelector('[data-local-network="can_ask"]'), "InviteFileModal must show LocalNetworkCard when refused");
+
+  requestLocalNetImpl = async () => "granted";
+  await click(findButton("Allow local network", dlg));
+  await wait(60);
+  assert.equal(acceptCalls.length, 1, "Allowing permission inside InviteFileModal must complete the join");
+  assert.ok(!document.querySelector('[role="dialog"]'), "InviteFileModal closes after joining");
+
+  // VPN rule inside InviteFileModal: denied_permanently + vpnActive=true succeeds without LocalNetworkCard
+  await mountFresh(signedInAndroid);
+  localNetPerm = "denied_permanently";
+  vpnActive = true;
+  await act(async () => { openInviteFileDialog({ raw: LAN_INVITE, name: "lan.mailhub-invite" }); });
+  await wait(40);
+  await click(findButton("Join", document.querySelector('[role="dialog"]')));
+  await wait(60);
+  assert.equal(acceptCalls.length, 1, "InviteFileModal must honor active VPN exemption");
+  assert.ok(!document.querySelector('[role="dialog"]'));
+
+  // denied_permanently inside InviteFileModal -> Open app settings + auto-retry on hc-resume
+  await mountFresh(signedInAndroid);
+  localNetPerm = "denied_permanently";
+  await act(async () => { openInviteFileDialog({ raw: LAN_INVITE, name: "lan.mailhub-invite" }); });
+  await wait(40);
+  const dlg2 = document.querySelector('[role="dialog"]');
+  await click(findButton("Join", dlg2));
+  await wait(60);
+  assert.equal(acceptCalls.length, 0);
+  assert.ok(dlg2.querySelector('[data-local-network="denied_permanently"]'), "InviteFileModal must show permanent-denial card");
+  await click(findButton("Open app settings", dlg2));
+  assert.deepEqual(openAppCalls, ["app_settings"]);
+  localNetPerm = "granted";
+  await act(async () => { window.dispatchEvent(new window.Event("hc-resume")); });
+  await wait(80);
+  assert.equal(acceptCalls.length, 1, "InviteFileModal must auto-join on resume after permission is granted");
+  assert.ok(!document.querySelector('[role="dialog"]'));
+});
+
+test("review should-fix 1: failed join keeps the invite on Add your hub and offers Try again next to the reason", async () => {
+  await mountFresh({}, { text: VALID_INVITE, error: null, name: "team.mailhub-invite" });
+  let failOnce = true;
+  acceptImpl = async () => {
+    if (failOnce) {
+      failOnce = false;
+      throw new Error(`Couldn't reach ${HUB_URL}: connection timed out`);
+    }
+    curState = { ...curState, hubs: [makeHub(HUB_URL, HUB_NAME)] };
+    return {
+      url: HUB_URL,
+      hub_name: HUB_NAME,
+      token_id: "tok_retry",
+      kind: "member",
+      label: "Test PC",
+      already_connected: false,
+      re_enabled: false,
+    };
+  };
+  await click(findButton("Continue"));
+  await setInput("#ob-name", "Alex Rivera");
+  await click(findButton("Continue"));
+  await wait(60);
+
+  assert.equal(acceptCalls.length, 1);
+  assert.match(pageText(), /Add your hub/, "title must stay Add your hub on failed join");
+  assert.match(pageText(), /connection timed out/i);
+  const errCard = document.querySelector(".probe-card.bad");
+  assert.ok(errCard, "must show failure card");
+  const retryBtn = findButton("Try again", errCard);
+  assert.ok(retryBtn, "must offer Try again next to the failure reason");
+
+  await click(retryBtn);
+  await wait(60);
+  assert.equal(acceptCalls.length, 2, "Try again must retry the kept invite file");
+  assert.match(pageText(), /You've joined Team Hub/, "successful retry must update title to You've joined <hub>");
+  assert.match(pageText(), /Add another hub if you use one, or continue to save your recovery words\./);
+  assert.equal(findButton("Continue")?.disabled, false, "Continue must become enabled after retry succeeds");
+  assertNoSecrets();
+});
+
+test("review should-fix 2: invite arriving while account creation is in flight (busy) is kept for later without replacing or corrupting the current flow", async () => {
+  // Case A: normal new-account flow while createIdentity is in flight
+  await mountFresh({ platform: "desktop", shell: "desktop" });
+  let releaseCreate;
+  createImpl = (id, name) => new Promise((resolve) => {
+    releaseCreate = () => {
+      const addr = `${id}.a1b2c3`;
+      curState = { ...curState, me: { id, address: addr, name, about: "" } };
+      resolve(addr);
+    };
+  });
+  await click(findButton("Create a new identity"));
+  await setInput("#ob-name", "Jordan");
+  await click(findButton("Continue")); // starts createIdentity (busy=true, me=null)
+  assert.equal(createCalls.length, 1);
+
+  // Invite arrives mid-flight while me is still null
+  await deliverPendingInvite({ text: VALID_INVITE, error: null, name: "team.mailhub-invite" });
+  assert.ok(!document.querySelector(".invite-preview"), "must not overwrite in-flight creation step");
+
+  // Finish account creation -> lands cleanly on "This is you" (never falsely says joining failed)
+  await act(async () => { releaseCreate(); });
+  await wait(60);
+  assert.match(pageText(), /This is you/, "normal flow must proceed to This is you without false join failure");
+  assert.doesNotMatch(pageText(), /couldn't join/i);
+
+  // Continue to Add your hub -> held invite opens cleanly in InviteFileModal
+  await click(findButton("Continue"));
+  await wait(60);
+  const dlgA = document.querySelector('[role="dialog"]');
+  assert.ok(dlgA, "invite that arrived during busy account creation must be offered on Add your hub");
+  assert.match(dlgA.textContent ?? "", /Team Hub/);
+
+  // Case B: invite flow for Hub A while createIdentity is in flight, Hub B arrives mid-flight
+  await mountFresh({ platform: "desktop", shell: "desktop" }, { text: VALID_INVITE, error: null, name: "a.mailhub-invite" });
+  createImpl = (id, name) => new Promise((resolve) => {
+    releaseCreate = () => {
+      const addr = `${id}.a1b2c3`;
+      curState = { ...curState, me: { id, address: addr, name, about: "" } };
+      resolve(addr);
+    };
+  });
+  await click(findButton("Continue"));
+  await setInput("#ob-name", "Morgan");
+  await click(findButton("Continue")); // starts createIdentity for Hub A invite flow
+  await deliverPendingInvite({ text: VALID_INVITE_B, error: null, name: "b.mailhub-invite" });
+
+  await act(async () => { releaseCreate(); });
+  await wait(80);
+  assert.equal(acceptCalls.length, 1, "must still join original Hub A");
+  assert.equal(JSON.parse(acceptCalls[0][0]).hub_name, HUB_NAME);
+  assert.match(pageText(), /You've joined Team Hub/);
+  const dlgB = document.querySelector('[role="dialog"]');
+  assert.ok(dlgB, "second invite arriving during account creation must be offered next on Add your hub");
+  assert.match(dlgB.textContent ?? "", /Second Hub/);
+  assertNoSecrets();
 });
