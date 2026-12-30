@@ -1,0 +1,1 @@
+Start with an invite file: the first screen can now join a mail hub from the file someone sent you. On Linux, invite cards also find an Orgtree you haven't opened yet.
