@@ -107,10 +107,26 @@ pub mod drawn {
             .collect()
     }
 
+    /// The PNG with nothing but its picture: WebKit on Linux adds its colour space and bit depth (`sRGB`, `sBIT`), and
+    /// the picture check takes no such chunks.
+    fn plain(png: &[u8]) -> Option<Vec<u8>> {
+        let (mut out, mut rest) = (png.get(..8)?.to_vec(), &png[8..]);
+        while !rest.is_empty() {
+            let len = u32::from_be_bytes(rest.get(..4)?.try_into().ok()?) as usize;
+            let chunk = rest.get(..len.checked_add(12)?)?;
+            if !matches!(&chunk[4..8], b"sRGB" | b"sBIT") {
+                out.extend_from_slice(chunk);
+            }
+            rest = &rest[chunk.len()..];
+        }
+        Some(out)
+    }
+
     /// Keep the drawing (a 128 px PNG as a data URL). `from`: what it was drawn from; empty for one to draw again.
     pub fn keep(data: &Path, me: &str, peer: &str, png_url: &str, from: &str) -> Option<()> {
         use base64::Engine as _;
         let bytes = base64::engine::general_purpose::STANDARD.decode(png_url.strip_prefix("data:image/png;base64,")?).ok()?;
+        let bytes = plain(&bytes)?;
         hubchat_core::pictures::from_png(hubchat_core::pictures::next_revision(None).ok()?, bytes.clone(), 128).ok()?;
         let at = file(data, me, peer);
         std::fs::create_dir_all(at.parent()?).ok()?;
@@ -194,6 +210,10 @@ mod tests {
         assert_eq!(drawn::keep(&dir, ME, "acme.111111", &url(&png), "a"), Some(()));
         assert_eq!(drawn::keep(&dir, ME, "acme.111111", &url(b"not a picture"), "b"), None);
         assert_eq!(drawn::kept(&dir, ME).into_iter().collect::<Vec<_>>(), [("acme.111111".to_owned(), "a".to_owned())]);
+        // WebKit on Linux says more about the colours than Chromium: the same drawing is kept
+        let chunk = |kind: &[u8], data: &[u8]| [&(data.len() as u32).to_be_bytes()[..], kind, data, &[0; 4]].concat();
+        let webkit = [&png[..33], &chunk(b"sRGB", &[0]), &chunk(b"sBIT", &[8; 4]), &png[33..]].concat();
+        assert_eq!(drawn::keep(&dir, ME, "acme.111111", &url(&webkit), "a"), Some(()));
         assert!(drawn::kept(&dir, "other.222222").is_empty());
         let kept = drawn::of(&dir, &notice(ME, "acme.111111", "org")).unwrap();
         assert_eq!(std::fs::read(&kept).unwrap(), png);

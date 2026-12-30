@@ -28,6 +28,8 @@ generic hubchat icon". Before that no platform put a picture into a notification
   and last the first 300 others in the directory; again only when a name, kind, picture or the theme changes. What each
   was drawn from is kept beside it, so a start draws only what is new. It begins 5 seconds after the start, one at a time
   while the window is idle, and takes at least 2 seconds for each stranger's picture, which may have to come from a hub.
+- **WebKit's drawings** (Linux) carry `sRGB` and `sBIT` chunks, which the picture check refuses. `drawn::plain` takes them
+  out. Without that no picture is kept on Linux, and nothing says so.
 - **A thread whose picture was removed** loses its drawing on Web; on Windows and Linux the store decides.
 - Signing out and starting over delete the kept drawings (`Core::wipe_local`, `forgetNoticeAvatars`), and on Android the
   chats' shortcuts, the system's own copies too (`LauncherShortcuts.publish`).
