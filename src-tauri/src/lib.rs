@@ -24,7 +24,7 @@ pub mod linux_gamescope;
 pub mod linux_gstreamer;
 #[cfg(any(target_os = "linux", test))]
 mod linux_scheme;
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(desktop)]
 mod local_orgtree;
 mod media;
 mod notice_avatar;

@@ -8,7 +8,7 @@
 
 ## Good to know
 
-- **Orgtree's invite files need Orgtree 4.20.0 or newer** on your computer. If it's missing or older, the card says so and links to the download. On a phone and in Hubchat Web, the card asks you to open the file on a computer. For mail hub invites, **Open in Orgtree** needs Orgtree 4.13.0 or newer.
+- **Orgtree's invite files need Orgtree 4.20.0 or newer** on your computer. If it's missing or older, the card says so and links to the download. On a Mac, Hubchat looks for Orgtree in the Applications folder. On a phone and in Hubchat Web, the card asks you to open the file on a computer. For mail hub invites, **Open in Orgtree** needs Orgtree 4.13.0 or newer.
 - **Hub names in mentions need Mail hub 2.14.0.** Until all your hubs have it, new mentions can still use the old form.
 - **Hubchat 1.13.0 and older show the new mentions as plain text,** not as links.
 - **A feed mention from someone else opens only if they're on that hub too.** Another hub could have the same name, so Hubchat checks this first and tells you if it can't open the mention.
