@@ -29,6 +29,43 @@ export function stripControls(raw: string, maxChars: number): string | null {
   return cleaned ? cleaned.slice(0, maxChars) : null;
 }
 
+/** Remove any raw invite codes (`mhi1_...`) or hub access tokens (`mht1_...`) before display. */
+export function scrubInviteSecrets(raw: string): string {
+  return raw.replace(/(?:mhi1|mht1)_[A-Za-z0-9._~+/=-]+/g, "[redacted]");
+}
+
+/** Safe, single-line error text for invite parsing, reading or joining (never leaks secrets or bidi tricks). */
+export function safeInviteError(raw: string, fallback = "Couldn't open invite file."): string {
+  return stripControls(scrubInviteSecrets(raw.replace(/^invalid input:\s*/i, "")), 500) ?? fallback;
+}
+
+/** True when Hubchat Web can reach `url` (`https://` or local loopback `http://`). */
+export function isWebReachableHubUrl(url: string): boolean {
+  const trimmed = url.trim();
+  return /^https:\/\//i.test(trimmed) || /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::|\/|$)/i.test(trimmed);
+}
+
+/** True when an HTML5 drag/drop event carries files (or has no type list, as in synthetic tests), false for plain text drags. */
+export function isFileDragEvent(dt: { types?: ArrayLike<string>; files?: ArrayLike<unknown> } | null | undefined): boolean {
+  if (!dt) return true;
+  if (dt.files && dt.files.length > 0) return true;
+  if (!dt.types || dt.types.length === 0) return true;
+  for (let i = 0; i < dt.types.length; i++) {
+    if (dt.types[i] === "Files") return true;
+  }
+  return false;
+}
+
+/** Read a dropped browser File as an invite file, enforcing the 16 KiB limit before reading text. */
+export async function readDroppedInviteFile(
+  file: { name: string; size: number; text(): Promise<string> },
+): Promise<{ raw: string; name: string }> {
+  if (file.size > MAX_INVITE_FILE_BYTES) {
+    throw new Error(`Invite file is too large (maximum ${MAX_INVITE_FILE_BYTES / 1024} KiB).`);
+  }
+  return { raw: await file.text(), name: file.name };
+}
+
 function validateHubUrl(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) throw new Error("Invite file contains an empty hub address.");
@@ -190,4 +227,34 @@ export function formatInviteExpiry(expiresAt: string | null): { text: string; ex
   } catch {
     return { text: expiresAt, expired };
   }
+}
+
+export type SetupInviteCheck =
+  | { ok: true; parsed: ParsedInviteFile; expiry: { text: string; expired: boolean } | null }
+  | { ok: false; error: string };
+
+/** Local-only validation of an invite file for first-time setup (no network calls). */
+export function validateInviteForSetup(raw: string, web: boolean): SetupInviteCheck {
+  let parsed: ParsedInviteFile;
+  try {
+    parsed = parseInviteFile(raw);
+  } catch (e) {
+    const msg = typeof e === "string" ? e : e instanceof Error ? e.message : String(e);
+    return { ok: false, error: safeInviteError(msg, "Not a valid .mailhub-invite file.") };
+  }
+  const expiry = formatInviteExpiry(parsed.expiresAt);
+  if (expiry?.expired) {
+    const when = expiry.text.replace(/^Expired \((.*)\)$/, "$1");
+    return {
+      ok: false,
+      error: `This invite file expired (${when}). Ask whoever runs the hub for a new one.`,
+    };
+  }
+  if (web && parsed.hubs.length > 0 && !parsed.hubs.some(isWebReachableHubUrl)) {
+    return {
+      ok: false,
+      error: "Hubchat Web can only reach a hub over HTTPS (https://…). Open this invite file in the Hubchat app, or ask the hub's owner for an HTTPS invite.",
+    };
+  }
+  return { ok: true, parsed, expiry };
 }

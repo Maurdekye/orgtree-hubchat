@@ -14,6 +14,7 @@ import { TitleBar } from "./components/TitleBar";
 import { isWeb } from "./api";
 import { onContextMenu } from "./lib/ctxmenu";
 import { Logo } from "./lib/icons";
+import { isFileDragEvent } from "./lib/inviteFile";
 import { syncSetupGate, useSetup } from "./lib/setup";
 import { isMismatchState } from "./lib/mismatchFlow";
 import { startStore, useSnap } from "./lib/store";
@@ -29,18 +30,32 @@ export default function App() {
   const [lostErr, setLostErr] = useState<string | null>(null);
   useEffect(() => { void startStore(); }, []);
   const mismatch = isMismatchState(snap.state);
+  const lostKey = Boolean(snap.state && !snap.state.me && snap.state.key_lost);
   const canOpenSetup = Boolean(snap.ready && snap.state?.me && !snap.onboarding && !mismatch);
-  const canOpenInvite = Boolean(snap.ready && snap.state?.me && !mismatch);
+  const canOpenHeldInvite = Boolean(snap.ready && snap.state?.me && !snap.onboarding && !mismatch);
   useEffect(() => {
     if (snap.ready) {
       syncSetupGate(mismatch, canOpenSetup);
-      syncInviteFileGate(mismatch, canOpenInvite);
+      syncInviteFileGate(mismatch, canOpenHeldInvite, Boolean(snap.state?.me), lostKey);
     }
-  }, [snap.ready, mismatch, canOpenSetup, canOpenInvite]);
+  }, [snap.ready, mismatch, lostKey, canOpenSetup, canOpenHeldInvite, snap.state?.me]);
   usePendingInviteFile((file) => requestPendingInviteFile(file));
   const platform = snap.state?.platform ?? "desktop";
   // Hubchat Web: the state says so; before there is one, the page's own mark does
   const web = snap.state ? snap.state.shell === "web" : isWeb;
+  // Hubchat Web: prevent unhandled file drops anywhere on the page from navigating away
+  useEffect(() => {
+    if (!web) return;
+    const preventFileNav = (e: DragEvent) => {
+      if (isFileDragEvent(e.dataTransfer)) e.preventDefault();
+    };
+    document.addEventListener("dragover", preventFileNav);
+    document.addEventListener("drop", preventFileNav);
+    return () => {
+      document.removeEventListener("dragover", preventFileNav);
+      document.removeEventListener("drop", preventFileNav);
+    };
+  }, [web]);
   // desktop: Hubchat's own right-click menus, never the WebView's (user
   // 2026-10-09 05:54Z); Android keeps its own long-press behaviour
   const desktop = snap.state?.platform === "desktop";

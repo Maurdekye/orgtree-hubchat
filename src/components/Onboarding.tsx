@@ -7,24 +7,28 @@
 // approve, a key QR, a key file, or the recovery words. A bundle that brings
 // hubs goes straight to the app; the words (or a bundle without hubs) go on
 // to the add-hubs step.
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type DragEvent, type ReactNode, type RefObject } from "react";
 import { copyWords, downloadWords } from "../lib/recovery";
 import { RECOVERY_FILE_ERROR, RECOVERY_FILE_LIMIT, recoveryFileWords } from "../lib/recoveryFile";
 import { api, type KeyLost, type LinkEvent, type LinkStart, type Probe } from "../api";
 import { Icon, Logo, type IconName } from "../lib/icons";
-import { baseName, errText, pickKeyFile, scanQr, serverName, suggestedHubs } from "../lib/native";
-import { getSnap, refreshAll, refreshState, setOnboarding, useSnap } from "../lib/store";
+import { useFileDrop } from "../lib/drop";
+import { isFileDragEvent, isWebReachableHubUrl, readDroppedInviteFile, safeInviteError, stripControls, validateInviteForSetup, type ParsedInviteFile } from "../lib/inviteFile";
+import { baseName, copyText, errText, pickInviteFile, pickKeyFile, scanQr, serverName, suggestedHubs } from "../lib/native";
+import { getSnap, refreshAll, refreshDirectory, refreshState, setOnboarding, useSnap } from "../lib/store";
 import { splitAddr } from "../lib/peers";
 import { classifyCredentialInput, parseHubInviteLink } from "../lib/secureHubs";
 import { toast } from "../lib/toast";
 import { allowLocalNetwork, isLocalNetworkBlockedState, isVpnActive, openLocalNetworkSettings, refreshLocalNetworkPermission, resolveLocalNetworkPermission, useOnResume, type LocalNetworkBlockedState } from "../lib/localNetwork";
 import { HubAdder, type Suggested } from "./HubAdder";
 import { HubReview, useHubReview } from "./HubReview";
+import { SHOW_HUB_VERIFICATION } from "./HubVerification";
+import { clearHeldInviteFile, holdInviteFileForLater, InvitePreviewCard, openInviteFileDialog, releaseHeldInviteFile, useOnboardingInvite, type OnboardingInviteReq } from "./InviteFileModal";
 import { LocalNetworkCard } from "./LocalNetworkCard";
 import { chatLinkTarget } from "../lib/chatlink";
 import { usePendingLink } from "../lib/visibility";
 import { isSetupLink, scanSetup, startSetup, useLinkInstead } from "../lib/setup";
-import { FINISH_IDENTITY_NOTICE, isMismatchRefusal } from "../lib/mismatchFlow";
+import { FINISH_IDENTITY_NOTICE, isMismatchRefusal, isMismatchState } from "../lib/mismatchFlow";
 import { unsent } from "../lib/voice";
 import { stoppedText, unreachedText } from "../lib/signOut";
 import { formatCode } from "./LinkDevice";
@@ -34,12 +38,13 @@ import footerCrop from "../assets/desktop-footer-qr.png";
 import footerQr from "../assets/desktop-footer-qr.json";
 
 // review: the hubs a linked identity brings (shown by LinkWait once it arrives)
-type Step = "welcome" | "id" | "addr" | "hub" | "key" | "method" | "restore" | "linkhub" | "linkcode" | "scan" | "keyfile"
+type Step = "welcome" | "inviteaddr" | "invite" | "id" | "addr" | "hub" | "key" | "method" | "restore" | "linkhub" | "linkcode" | "scan" | "keyfile"
   | "typecode" | "joinname" | "joinhub" | "join" | "needgive" | "review";
-// join: scan the other device's link QR; type: type its code (and the hub)
-type Flow = "new" | "words" | "link" | "qr" | "file" | "join" | "type";
+// join: scan the other device's link QR; type: type its code (and the hub); invite: join from a .mailhub-invite file
+type Flow = "new" | "invite" | "words" | "link" | "qr" | "file" | "join" | "type";
 const FLOW: Record<Flow, Step[]> = {
   new: ["welcome", "id", "addr", "hub", "key"],
+  invite: ["welcome", "invite", "id", "hub", "key"],
   words: ["welcome", "method", "restore", "hub"],
   link: ["welcome", "method", "linkhub", "linkcode", "review"],
   qr: ["welcome", "method", "scan", "hub"],
@@ -47,32 +52,58 @@ const FLOW: Record<Flow, Step[]> = {
   join: ["welcome", "method", "scan", "joinname", "join", "review"],
   type: ["welcome", "method", "typecode", "joinname", "join", "review"],
 };
-const VIA: Record<Flow, string> = { new: "", words: "Your words", link: "Linking", qr: "The QR code", file: "Your key file", join: "Linking", type: "Linking" };
+const VIA: Record<Flow, string> = { new: "", invite: "", words: "Your words", link: "Linking", qr: "The QR code", file: "Your key file", join: "Linking", type: "Linking" };
+
+/** Validated invite file held in-memory while progressing through first-run invite setup. */
+interface SetupInvite {
+  parsed: ParsedInviteFile;
+  expiry: { text: string; expired: boolean } | null;
+  name: string | null;
+  targetHub: string | null;
+}
+
+interface DropProps {
+  dropRef?: RefObject<HTMLDivElement | null>;
+  dropActive?: boolean;
+  onDragOver?: (e: DragEvent<HTMLDivElement>) => void;
+  onDragLeave?: (e: DragEvent<HTMLDivElement>) => void;
+  onDrop?: (e: DragEvent<HTMLDivElement>) => void;
+  notice?: { kind: "ok" | "bad"; text: string } | null;
+}
 
 /** The other device's code, and the hub to join it through (verified: this device reached it). */
 interface Join { code: string; hub: string | null; hubs?: string[]; hubName?: string | null; ok?: { url: string; name: string; token?: string | null; invite?: string | null }; needsToken?: { url: string; name: string } }
 
 interface Action { label: ReactNode; onClick: () => void; primary?: boolean; disabled?: boolean }
 
-function Frame({ step, flow, back, actions, wide, children }: { step: Step; flow: Flow; back?: () => void; actions: Action[]; wide?: boolean; children: ReactNode }) {
+function Frame({ step, flow, back, actions, wide, drop, children }: { step: Step; flow: Flow; back?: () => void; actions: Action[]; wide?: boolean; drop?: DropProps; children: ReactNode }) {
   const platform = usePlatform();
-  const cur = step === "joinhub" ? "joinname" : step === "needgive" ? "scan" : step;
+  const cur = step === "joinhub" ? "joinname" : step === "needgive" ? "scan" : step === "inviteaddr" ? "invite" : step;
   const dots = step === "welcome" ? null : <div className="dots">{FLOW[flow].map((s) => <i key={s} className={s === cur ? "on" : ""} />)}</div>;
   const btn = (a: Action, i: number, block: boolean) => (
     <button key={i} className={"btn" + (a.primary ? " primary" : " ghost") + (block ? " block" : "")} onClick={a.onClick} disabled={a.disabled}>{a.label}</button>
   );
+  const noticeBanner = drop?.notice ? (
+    <div className={"probe-card " + drop.notice.kind} role={drop.notice.kind === "bad" ? "alert" : "status"}>
+      <Icon name={drop.notice.kind === "bad" ? "error" : "check_circle"} />
+      <div><bdi>{drop.notice.text}</bdi></div>
+    </div>
+  ) : null;
   if (platform === "android") {
     return (
-      <div className="screen"><div className="ob">
-        {back ? <button className="icon-btn obback" onClick={back} aria-label="Back"><Icon name="back" /></button> : null}
-        <div className="ob-body" style={back ? { paddingTop: 4 } : undefined}>{children}</div>
-        {step !== "welcome" ? <div className="ob-foot">{dots}{actions.map((a, i) => btn(a, i, true))}</div> : null}
-      </div></div>
+      <div className="screen" ref={drop?.dropRef} onDragOver={drop?.onDragOver} onDragLeave={drop?.onDragLeave} onDrop={drop?.onDrop}>
+        <div className={"ob" + (drop?.dropActive ? " drop-on" : "")}>
+          {back ? <button className="icon-btn obback" onClick={back} aria-label="Back"><Icon name="back" /></button> : null}
+          <div className="ob-body" style={back ? { paddingTop: 4 } : undefined}>{noticeBanner}{children}</div>
+          {step !== "welcome" ? <div className="ob-foot">{dots}{actions.map((a, i) => btn(a, i, true))}</div> : null}
+        </div>
+      </div>
     );
   }
   return (
-    <div className="app"><div className="body"><div className="ob">
-      <div className={"ob-card" + (wide ? " wide" : "")}>
+    <div className="app"><div className="body"><div className="ob" ref={drop?.dropRef} onDragOver={drop?.onDragOver} onDragLeave={drop?.onDragLeave} onDrop={drop?.onDrop}>
+      <div className={"ob-card" + (wide ? " wide" : "") + (drop?.dropActive ? " drop-on" : "")}>
+        {noticeBanner}
         {children}
         {step !== "welcome" ? (
           <div className="ob-foot">
@@ -228,7 +259,7 @@ export function LostKey({ lost, err, onPick }: { lost: KeyLost; err?: string | n
   );
 }
 
-function Opt({ cls, ic, t, s, tag, onClick }: { cls: string; ic: IconName; t: string; s: string; tag?: ReactNode; onClick?: () => void }) {
+function Opt({ cls, ic, t, s, tag, onClick }: { cls: string; ic: IconName; t: string; s: ReactNode; tag?: ReactNode; onClick?: () => void }) {
   return (
     <button className={cls} onClick={onClick}>
       <span className="fi"><Icon name={ic} /></span>
@@ -453,6 +484,15 @@ export function Onboarding({ start, home, onMismatchRefused }: { start?: "method
   const [address, setAddress] = useState("");
   const [added, setAdded] = useState<{ url: string; name: string }[]>([]);
   const [more, setMore] = useState(false);
+  const [setupInvite, setSetupInvite] = useState<SetupInvite | null>(null);
+  const [inviteHubInput, setInviteHubInput] = useState("");
+  const [inviteOpenedMidStep, setInviteOpenedMidStep] = useState(false);
+  const [inviteJoinErr, setInviteJoinErr] = useState<{ hubName: string; reason: string } | null>(null);
+  const [welcomeErr, setWelcomeErr] = useState<string | null>(null);
+  const [idInviteNotice, setIdInviteNotice] = useState<{ kind: "ok" | "bad"; text: string } | null>(null);
+  const [stepInviteNotice, setStepInviteNotice] = useState<{ kind: "ok" | "bad"; text: string } | null>(null);
+  const [webOver, setWebOver] = useState(false);
+  const dropRef = useRef<HTMLDivElement>(null);
   /** The hubs suggested to someone who just made an identity (Hubchat Web, spec R6.2a): offered,
    *  never added unasked. Hubs the server lists show whatever their check finds; with none listed,
    *  only a hub that answers where the page is served from shows. */
@@ -462,7 +502,7 @@ export function Onboarding({ start, home, onMismatchRefused }: { start?: "method
     return p.result === "connected" ? { ...p, discovered: true } : p;
   };
   useEffect(() => {
-    if (step !== "hub" || flow !== "new") return;
+    if (step !== "hub" || (flow !== "new" && flow !== "invite")) return;
     let live = true;
     void (async () => {
       const { listed, addresses } = await suggestedHubs();
@@ -549,10 +589,181 @@ export function Onboarding({ start, home, onMismatchRefused }: { start?: "method
     if (step === "restore" && s !== "restore") {
       recoveryRead.current++; setRestore(""); setReadingWords(false);
     }
+    if (s === "welcome") {
+      clearHeldInviteFile();
+      setSetupInvite(null);
+      setInviteOpenedMidStep(false);
+      setInviteHubInput("");
+      setIdInviteNotice(null);
+      setStepInviteNotice(null);
+    }
+    if (s !== "id") setIdInviteNotice(null);
+    if (s === "welcome" || s === "invite" || s === "inviteaddr" || s === "hub" || s === "key") {
+      setStepInviteNotice(null);
+    }
     setErr(null); setBusy(false); setStep(s);
   };
-  const pick = (f: Flow, s: Step) => { setFlow(f); go(s); };
+  const pick = (f: Flow, s: Step) => { setWelcomeErr(null); setFlow(f); go(s); };
   const toWelcome = () => (home ? home() : go("welcome"));
+  /** Combined hubs added in this session or via InviteFileModal (fixes disabled Continue when joining on "This is you"). */
+  const stateHubs = snap.state?.hubs ?? [];
+  const hubItems = [...added];
+  for (const h of stateHubs) {
+    if (!hubItems.some((a) => a.url === h.url)) {
+      hubItems.push({ url: h.url, name: h.name || h.url });
+    }
+  }
+  const hasInnerHubAdder = (step === "hub" && (!hubItems.length || more))
+    || step === "linkhub"
+    || step === "joinhub"
+    || (step === "typecode" && !/^hubchat:\/\//i.test(code.trim()) && !linkHub);
+
+  // Release any invite file kept for "Add your hub" as soon as the user reaches that step with an identity.
+  useEffect(() => {
+    if (step === "hub" && snap.state?.me && !isMismatchState(snap.state)) {
+      releaseHeldInviteFile();
+    }
+  }, [step, snap.state?.me, snap.state?.key_lost]);
+
+  const receiveInviteFile = (req: OnboardingInviteReq) => {
+    const st = getSnap().state;
+    // Once an account already exists (e.g. "This is you", "Add your hub", "Save your recovery words"),
+    // open the normal InviteFileModal directly without losing setup state.
+    if (st?.me) {
+      openInviteFileDialog(req);
+      return;
+    }
+    const fail = (msg: string) => {
+      if (step === "welcome") {
+        setWelcomeErr(msg);
+      } else if (step === "invite" || step === "inviteaddr") {
+        setErr(msg);
+      } else if (step === "id") {
+        setIdInviteNotice({ kind: "bad", text: msg });
+      } else {
+        setStepInviteNotice({ kind: "bad", text: msg });
+      }
+    };
+    if (req.error) {
+      fail(safeInviteError(req.error));
+      return;
+    }
+    const checked = validateInviteForSetup(req.raw ?? "", web);
+    if (!checked.ok) {
+      fail(checked.error);
+      return;
+    }
+    const { parsed, expiry } = checked;
+    const fixedHub = req.fixedHub?.trim() || null;
+    const cleanName = req.name ? stripControls(req.name, 80) : null;
+    const hubLabel = parsed.hubName || fixedHub || parsed.hubs[0] || cleanName || "this invite";
+
+    // Never offer to make a new account while recovering a lost key or store mismatch.
+    if (st?.key_lost) {
+      holdInviteFileForLater({ raw: parsed.raw, name: cleanName, fixedHub });
+      setStepInviteNotice({ kind: "ok", text: `Invite file for ${hubLabel} saved — Hubchat will offer to join once your identity is ready.` });
+      return;
+    }
+
+    // First screen or already in the invite preview/address steps: enter/update the invite setup flow directly.
+    if (step === "welcome" || step === "inviteaddr" || step === "invite") {
+      clearHeldInviteFile();
+      setWelcomeErr(null);
+      setInviteJoinErr(null);
+      setInviteOpenedMidStep(false);
+      setSetupInvite({ parsed, expiry, name: cleanName, targetHub: fixedHub });
+      setInviteHubInput(fixedHub ?? "");
+      setFlow("invite");
+      go(parsed.hubs.length === 0 && !fixedHub ? "inviteaddr" : "invite");
+      return;
+    }
+
+    // User is already typing their name/id: preserve what they typed and either offer the invite right here
+    // or (for an address-less invite) hold it for "Add your hub" and say so.
+    if (step === "id") {
+      if (parsed.hubs.length > 0 || fixedHub) {
+        clearHeldInviteFile();
+        setInviteJoinErr(null);
+        setIdInviteNotice(null);
+        setSetupInvite({ parsed, expiry, name: cleanName, targetHub: fixedHub });
+        setInviteOpenedMidStep(true);
+        setFlow("invite");
+      } else {
+        holdInviteFileForLater({ raw: parsed.raw, name: cleanName, fixedHub: null });
+        setIdInviteNotice({
+          kind: "ok",
+          text: `Invite file${cleanName ? ` (${cleanName})` : ""} saved — you'll enter its hub address on Add your hub.`,
+        });
+      }
+      return;
+    }
+
+    // User is in another setup step (e.g. typing recovery words, passphrase or link code):
+    // never discard what they typed; hold the invite for "Add your hub" or once their identity is ready.
+    holdInviteFileForLater({ raw: parsed.raw, name: cleanName, fixedHub });
+    setStepInviteNotice({
+      kind: "ok",
+      text: `Invite file for ${hubLabel} saved — Hubchat will offer to join on Add your hub or once your identity is ready.`,
+    });
+  };
+
+  const importInviteFromPath = async (source: string) => {
+    try {
+      const raw = await api.readInviteFile(source);
+      receiveInviteFile({ raw, name: baseName(source) });
+    } catch (e) {
+      receiveInviteFile({ error: safeInviteError(errText(e)) });
+    }
+  };
+
+  const pickSetupInvite = async () => {
+    setWelcomeErr(null);
+    try {
+      const source = await pickInviteFile(platform);
+      if (!source) return;
+      await importInviteFromPath(source);
+    } catch (e) {
+      setWelcomeErr(safeInviteError(errText(e)));
+    }
+  };
+
+  useOnboardingInvite(!snap.state?.me && !snap.state?.key_lost, receiveInviteFile);
+
+  const nativeOver = useFileDrop(dropRef, !web && platform === "desktop" && !hasInnerHubAdder, (paths) => {
+    if (paths[0]) void importInviteFromPath(paths[0]);
+  });
+
+  const onWebDragOver = (e: DragEvent<HTMLDivElement>) => {
+    if (!web || !isFileDragEvent(e.dataTransfer)) return;
+    e.preventDefault();
+    setWebOver(true);
+  };
+  const onWebDragLeave = (e: DragEvent<HTMLDivElement>) => {
+    if (!web) return;
+    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setWebOver(false);
+  };
+  const onWebDrop = async (e: DragEvent<HTMLDivElement>) => {
+    if (!web || !isFileDragEvent(e.dataTransfer)) return;
+    e.preventDefault();
+    setWebOver(false);
+    const file = e.dataTransfer?.files?.[0];
+    if (!file) return;
+    try {
+      const { raw, name: fname } = await readDroppedInviteFile(file);
+      receiveInviteFile({ raw, name: fname });
+    } catch (err) {
+      receiveInviteFile({ error: safeInviteError(errText(err)) });
+    }
+  };
+
+  const dropProps: DropProps = {
+    dropRef,
+    dropActive: nativeOver || webOver,
+    onDragOver: onWebDragOver,
+    onDragLeave: onWebDragLeave,
+    onDrop: (e) => void onWebDrop(e),
+    notice: step !== "welcome" && step !== "id" ? stepInviteNotice : null,
+  };
   /** An identity arrived (link, QR, key file): into the app if it brought hubs, else add some. */
   const arrived = async (a: string) => {
     setAddress(a);
@@ -704,7 +915,7 @@ export function Onboarding({ start, home, onMismatchRefused }: { start?: "method
 
   if (step === "welcome") {
     return (
-      <Frame step={step} flow={flow} actions={[]}>
+      <Frame step={step} flow={flow} actions={[]} drop={dropProps}>
         <Logo size={64} />
         <h1>Hubchat</h1>
         {served ? <p className="lead web-served">{served}</p> : null}
@@ -717,25 +928,200 @@ export function Onboarding({ start, home, onMismatchRefused }: { start?: "method
         <div className="fork" style={pad(platform)}>
           {platform === "android" && !web ? <Opt cls="fork-opt primary" ic="qr" t="Scan setup code" s="From Orgtree on your other device" onClick={() => void scanSetup()} /> : null}
           <Opt cls={"fork-opt" + (platform === "android" && !web ? "" : " primary")} ic="add" t="Create a new identity" s="Choose an id. Hubchat makes your key and your address." onClick={() => pick("new", "id")} />
+          <Opt cls="fork-opt" ic="file" t="I have an invite file" s={<>Someone sent you a <span className="mono">.mailhub-invite</span> file. Hubchat joins their mail hub for you.</>} onClick={() => void pickSetupInvite()} />
           <Opt cls="fork-opt" ic="sync" t="I already use Hubchat" s={"Bring your identity from another device, a key file or your recovery words."} onClick={() => pick("words", "method")} />
         </div>
+        {welcomeErr ? (
+          <div className="probe-card bad ob-invite-err" role="alert">
+            <Icon name="error" />
+            <div><b>Couldn't open invite file</b><bdi>{welcomeErr}</bdi></div>
+          </div>
+        ) : null}
         {platform === "android" && !web ? <NoCode /> : null}
+      </Frame>
+    );
+  }
+
+  if (step === "inviteaddr" && setupInvite) {
+    const continueAddr = () => {
+      const trimmed = inviteHubInput.trim();
+      if (!trimmed) {
+        setErr("Enter the mail hub address first.");
+        return;
+      }
+      if (web && !isWebReachableHubUrl(trimmed)) {
+        setErr("Hubchat Web can only reach a hub over HTTPS (https://…).");
+        return;
+      }
+      setErr(null);
+      setSetupInvite((cur) => (cur ? { ...cur, targetHub: trimmed } : cur));
+      go("invite");
+    };
+    return (
+      <Frame step={step} flow={flow} back={toWelcome} drop={dropProps}
+        actions={[{ label: "Continue", primary: true, disabled: !inviteHubInput.trim(), onClick: continueAddr }]}>
+        <h2>Enter hub address</h2>
+        <p className="lead">
+          This invite file{setupInvite.name ? <> (<span className="mono">{setupInvite.name}</span>)</> : null} doesn't include a hub address.
+          Enter the hub address to connect to first.
+        </p>
+        {setupInvite.parsed.label ? <div className="help" style={{ marginBottom: 8, ...pad(platform) }}>Invite label: <b>{setupInvite.parsed.label}</b></div> : null}
+        {setupInvite.expiry ? (
+          <div className="help" style={{ marginBottom: 8, ...pad(platform) }}>
+            Expires: {setupInvite.expiry.text}
+          </div>
+        ) : null}
+        <div className="field">
+          <label htmlFor="ob-invite-hub">Hub address</label>
+          <label className={"input" + (err ? " bad" : "")}>
+            <Icon name="dns" />
+            <input
+              id="ob-invite-hub"
+              value={inviteHubInput}
+              autoFocus
+              placeholder={web ? "https://mailhub.example.com" : "hub.office.lan or https://mailhub.example.com"}
+              autoComplete="off"
+              spellCheck={false}
+              autoCapitalize="off"
+              inputMode="url"
+              onChange={(e) => { setInviteHubInput(e.target.value); setErr(null); }}
+              onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); continueAddr(); } }}
+            />
+          </label>
+          <div className="help">
+            {web
+              ? "Hubchat Web reaches a hub only over HTTPS."
+              : "You can try this invite against any hub; a wrong hub refuses it without spending it."}
+          </div>
+        </div>
+        {err ? <div className="probe-card bad" role="alert"><Icon name="error" /><div><bdi>{err}</bdi></div></div> : null}
+      </Frame>
+    );
+  }
+
+  if (step === "invite" && setupInvite) {
+    const displayHubs = setupInvite.targetHub ? [setupInvite.targetHub] : setupInvite.parsed.hubs;
+    const hubTitle = setupInvite.parsed.hubName || displayHubs[0] || "Mail hub";
+    const backFromPreview = () => {
+      if (setupInvite.parsed.hubs.length === 0) go("inviteaddr");
+      else toWelcome();
+    };
+    return (
+      <Frame step={step} flow={flow} back={backFromPreview} drop={dropProps}
+        actions={[{ label: "Continue", primary: true, onClick: () => go("id") }]}>
+        <h2>Join mail hub</h2>
+        <p className="lead">Review this invite before creating your identity. Nothing is redeemed until you finish choosing your name.</p>
+        <InvitePreviewCard
+          hubName={hubTitle}
+          hubs={displayHubs}
+          label={setupInvite.parsed.label}
+          expiry={setupInvite.expiry}
+        />
+        <NoteCard icon="privacy">
+          <b>The hub can read your messages.</b> The hub's operator can read messages that pass through it; everyone on a hub is listed in its directory. Only use hubs run by people you trust.{SHOW_HUB_VERIFICATION && " Participating operators may see which hubs accepted a message, including their UUIDs, public names and acceptance times. Your private labels and saved addresses stay on your device."}
+        </NoteCard>
+        {err ? <div className="probe-card bad" role="alert"><Icon name="error" /><div><bdi>{err}</bdi></div></div> : null}
       </Frame>
     );
   }
 
   if (step === "id") {
     const showErr = id && !idCheck.ok ? idCheck.error : null;
+    const inv = setupInvite;
+    const invHubs = inv ? (inv.targetHub ? [inv.targetHub] : inv.parsed.hubs) : [];
+    const invTitle = inv ? (inv.parsed.hubName || invHubs[0] || "this mail hub") : "";
+    const bringExistingInstead = () => {
+      if (!inv || busy) return;
+      holdInviteFileForLater({ raw: inv.parsed.raw, name: inv.name, fixedHub: inv.targetHub });
+      setSetupInvite(null);
+      setInviteOpenedMidStep(false);
+      setStepInviteNotice({
+        kind: "ok",
+        text: `Invite file for ${invTitle} saved — Hubchat will offer to join on Add your hub or once your identity is ready.`,
+      });
+      setFlow("words");
+      go("method");
+    };
+    const removeMidStepInvite = () => {
+      setSetupInvite(null);
+      setInviteOpenedMidStep(false);
+      setIdInviteNotice(null);
+      setFlow("new");
+    };
     const create = async () => {
       setBusy(true); setErr(null);
-      try { const a = await api.createIdentity(id, name.trim()); setAddress(a); await refreshState(); go("addr"); }
-      catch (e) { setErr(errText(e)); }
-      finally { setBusy(false); }
+      let a: string;
+      try {
+        a = await api.createIdentity(id, name.trim());
+        setAddress(a);
+        await refreshState();
+      } catch (e) {
+        setErr(errText(e));
+        setBusy(false);
+        return;
+      }
+      if (!inv) {
+        setBusy(false);
+        go("addr");
+        return;
+      }
+      try {
+        const res = await api.acceptHubInviteFile(inv.parsed.raw, inv.targetHub);
+        await refreshState();
+        await refreshDirectory().catch(() => {});
+        setAdded((l) => (l.some((x) => x.url === res.url) ? l : [...l, { url: res.url, name: res.hub_name }]));
+        setSetupInvite(null);
+        setInviteOpenedMidStep(false);
+        setInviteJoinErr(null);
+        setBusy(false);
+        go("hub");
+      } catch (e) {
+        await refreshState();
+        setSetupInvite(null);
+        setInviteOpenedMidStep(false);
+        setInviteJoinErr({ hubName: invTitle, reason: safeInviteError(errText(e), "Joining failed.") });
+        setBusy(false);
+        go("hub");
+      }
     };
+    const backFromId = inv
+      ? (inviteOpenedMidStep ? toWelcome : () => go("invite"))
+      : toWelcome;
     return (
-      <Frame step={step} flow={flow} back={toWelcome} actions={[{ label: busy ? "Creating…" : "Continue", primary: true, disabled: !idCheck.ok || busy, onClick: create }]}>
+      <Frame step={step} flow={flow} back={busy ? undefined : backFromId} drop={dropProps}
+        actions={[{ label: busy ? (inv ? "Creating & joining…" : "Creating…") : "Continue", primary: true, disabled: !idCheck.ok || busy, onClick: create }]}>
         <h2>Who are you?</h2>
-        <p className="lead">People and agents reach you by your address. Your id becomes part of it and can't change later; your display name can.</p>
+        <p className="lead">
+          {inv
+            ? <>This creates a new Hubchat identity on this {device}, then joins <b><bdi>{invTitle}</bdi></b>. People and agents reach you by your address. Your id becomes part of it and can't change later; your display name can.</>
+            : "People and agents reach you by your address. Your id becomes part of it and can't change later; your display name can."}
+        </p>
+        {inv ? (
+          <div className="ob-invite-mid">
+            <InvitePreviewCard
+              hubName={invTitle}
+              hubs={invHubs}
+              label={inv.parsed.label}
+              expiry={inv.expiry}
+            />
+            {inviteOpenedMidStep ? (
+              <>
+                <div className="ob-invite-mid-foot">
+                  <button type="button" className="link" disabled={busy} onClick={removeMidStepInvite}>Don't join this hub</button>
+                </div>
+                <NoteCard icon="privacy">
+                  <b>The hub can read your messages.</b> The hub's operator can read messages that pass through it; everyone on a hub is listed in its directory. Only use hubs run by people you trust.{SHOW_HUB_VERIFICATION && " Participating operators may see which hubs accepted a message, including their UUIDs, public names and acceptance times. Your private labels and saved addresses stay on your device."}
+                </NoteCard>
+              </>
+            ) : null}
+          </div>
+        ) : null}
+        {idInviteNotice ? (
+          <div className={"probe-card " + idInviteNotice.kind} role={idInviteNotice.kind === "bad" ? "alert" : "status"}>
+            <Icon name={idInviteNotice.kind === "bad" ? "error" : "check_circle"} />
+            <div><bdi>{idInviteNotice.text}</bdi></div>
+          </div>
+        ) : null}
         <div className="field">
           <label htmlFor="ob-name">Display name</label>
           <label className="input"><input id="ob-name" value={name} autoFocus placeholder="e.g. Alex Rivera" maxLength={48} autoComplete="off"
@@ -758,6 +1144,13 @@ export function Onboarding({ start, home, onMismatchRefused }: { start?: "method
           <span className="mono">@net:{idCheck.ok ? id : <span className="faint">your-id</span>}.<span className="tg pend">······</span></span>
         </div>
         <div className="help" style={{ marginTop: 8, ...pad(platform) }}>The 6-character tag comes from the key Hubchat makes next. It keeps your address unique: two people can both be “{idCheck.ok ? id : "alex"}”.</div>
+        {inv ? (
+          <p className="setup-instead">
+            <button type="button" className="link" disabled={busy} onClick={bringExistingInstead}>
+              Already use Hubchat on another device? Bring your existing identity instead.
+            </button>
+          </p>
+        ) : null}
         {err ? <div className="help bad" style={{ marginTop: 8, ...pad(platform) }}>{err}</div> : null}
       </Frame>
     );
@@ -766,7 +1159,7 @@ export function Onboarding({ start, home, onMismatchRefused }: { start?: "method
   if (step === "addr") {
     const [h, t] = splitAddr(address);
     return (
-      <Frame step={step} flow={flow} actions={[{ label: "Continue", primary: true, onClick: () => go("hub") }]}>
+      <Frame step={step} flow={flow} drop={dropProps} actions={[{ label: "Continue", primary: true, onClick: () => go("hub") }]}>
         <h2>This is you</h2>
         <p className="lead">Hubchat made your key on this {device}. Your address is your id plus a tag taken from the key.</p>
         <div className="addr-hero">
@@ -779,35 +1172,58 @@ export function Onboarding({ start, home, onMismatchRefused }: { start?: "method
   }
 
   if (step === "hub") {
-    const next = () => (flow === "new" ? go("key") : void finish());
-    const existing = snap.state?.hubs.map((h) => h.url) || [];
+    const isNewAccount = flow === "new" || flow === "invite";
+    const next = () => (isNewAccount ? go("key") : void finish());
+    const existing = stateHubs.map((h) => h.url);
+    const myAddr = address || snap.state?.me?.address || "";
     return (
-      <Frame step={step} flow={flow}
-        actions={[{ label: "Continue", primary: true, disabled: !added.length, onClick: next }, ...(added.length ? [] : [{ label: "Skip for now", onClick: next }])]}>
-        <h2>{flow !== "new" ? "Add your hubs" : "Add your hub"}</h2>
+      <Frame step={step} flow={flow} drop={dropProps}
+        actions={[{ label: "Continue", primary: true, disabled: !hubItems.length, onClick: next }, ...(hubItems.length ? [] : [{ label: "Skip for now", onClick: next }])]}>
+        <h2>{isNewAccount ? "Add your hub" : "Add your hubs"}</h2>
         <p className="lead">
           {flow === "words"
-            ? <>Your words brought back <ObAddr a={address || snap.state?.me?.address || ""} />. Hubs don't travel in the words: add the ones you use, and Hubchat signs in to each with your key.</>
+            ? <>Your words brought back <ObAddr a={myAddr} />. Hubs don't travel in the words: add the ones you use, and Hubchat signs in to each with your key.</>
             : flow === "link" || flow === "join" || flow === "type"
               // the review may have left every hub out
-              ? <>{VIA[flow]} brought back <ObAddr a={address || snap.state?.me?.address || ""} /> without a hub. Add the ones you use, and Hubchat signs in to each with your key.</>
-              : flow !== "new"
-                ? <>{VIA[flow]} brought back <ObAddr a={address || snap.state?.me?.address || ""} />, but no hubs came with it. Add the ones you use, and Hubchat signs in to each with your key.</>
-                : "Hubchat talks through an Orgtree mail hub on your network. Ask whoever runs it for the address."}
+              ? <>{VIA[flow]} brought back <ObAddr a={myAddr} /> without a hub. Add the ones you use, and Hubchat signs in to each with your key.</>
+              : flow === "invite"
+                ? (hubItems.length
+                  ? "Your new identity is ready and Hubchat has joined your mail hub. Add another hub if you use one, or continue to save your recovery words."
+                  : "Your new identity is ready, but Hubchat couldn't join the hub from your invite file. Try another invite file or hub address below, or skip for now.")
+                : flow !== "new"
+                  ? <>{VIA[flow]} brought back <ObAddr a={myAddr} />, but no hubs came with it. Add the ones you use, and Hubchat signs in to each with your key.</>
+                  : "Hubchat talks through an Orgtree mail hub on your network. Ask whoever runs it for the address."}
         </p>
-        {added.length ? (
+        {flow === "invite" && myAddr ? (
+          <div className="addrprev ob-myaddr">
+            <div className="ob-myaddr-text">
+              <span>Your address</span>
+              <ObAddr a={myAddr} />
+            </div>
+            <button type="button" className="btn sm" onClick={() => void copyText("@net:" + myAddr, "Address copied")}>
+              <Icon name="copy" />Copy address
+            </button>
+          </div>
+        ) : null}
+        {inviteJoinErr && !hubItems.length ? (
+          <div className="probe-card bad" role="alert">
+            <Icon name="error" />
+            <div><b>Couldn't join <bdi>{inviteJoinErr.hubName}</bdi></b><bdi>{inviteJoinErr.reason}</bdi></div>
+          </div>
+        ) : null}
+        {hubItems.length ? (
           <div className="hublist-ob">
-            {added.map((a) => {
-              const st = snap.state?.hubs.find((h) => h.url === a.url);
+            {hubItems.map((a) => {
+              const st = stateHubs.find((h) => h.url === a.url);
               return <div className="hl" key={a.url}><Icon name="check_circle" /><span><b>{st?.name || a.name}</b> <span className="mono">{a.url}</span></span>
                 <span className="dim" style={{ marginLeft: "auto", fontSize: 12 }}>{st?.state === "connected" ? "connected" : st?.state === "connecting" ? "connecting…" : "will keep trying"}</span></div>;
             })}
           </div>
         ) : null}
-        {!added.length || more
+        {!hubItems.length || more
           ? <HubAdder existing={existing} autoFocus found={nearby} onRecheck={recheck}
               // other suggested hubs stay in view after one is added
-              onAdded={(url, n) => { setAdded((l) => [...l, { url, name: n }]); setMore(nearby.some((x) => x.p?.result !== "invalid" && x.p?.url !== url && !existing.includes(x.p?.url ?? ""))); }} onCancel={added.length ? () => setMore(false) : undefined} />
+              onAdded={(url, n) => { setInviteJoinErr(null); setAdded((l) => (l.some((x) => x.url === url) ? l : [...l, { url, name: n }])); setMore(nearby.some((x) => x.p?.result !== "invalid" && x.p?.url !== url && !existing.includes(x.p?.url ?? ""))); }} onCancel={hubItems.length ? () => setMore(false) : undefined} />
           : <>
               <div style={{ margin: "-4px 0 14px", ...pad(platform) }}><button className="link" onClick={() => setMore(true)}>+ Add another hub</button></div>
               <NoteCard icon="privacy"><b>The hub can read your messages.</b> The hub's operator can read messages that pass through it; everyone on a hub is listed in its directory.</NoteCard>
@@ -819,7 +1235,7 @@ export function Onboarding({ start, home, onMismatchRefused }: { start?: "method
   if (step === "key") {
     const saved = async () => { try { await api.recoverySaved(); } catch (e) { setErr(errText(e)); return; } await finish(); };
     return (
-      <Frame step={step} flow={flow} wide actions={[{ label: "I've saved them", primary: true, disabled: !words.length, onClick: saved }, ...(web ? [] : [{ label: "Later", onClick: () => void finish() }])]}>
+      <Frame step={step} flow={flow} wide drop={dropProps} actions={[{ label: "I've saved them", primary: true, disabled: !words.length, onClick: saved }, ...(web ? [] : [{ label: "Later", onClick: () => void finish() }])]}>
         <h2>Save your recovery words</h2>
         <p className="lead">These 24 words hold your key and your id. If you lose every device, they bring back {address ? <ObAddr a={address} /> : "your address"} on a new one.</p>
         {words.length ? <ol className="words">{words.map((w, i) => <li key={i}>{w}</li>)}</ol> : <div className="probe-card busy"><span className="spin" /><div>Reading your words…</div></div>}
@@ -836,7 +1252,7 @@ export function Onboarding({ start, home, onMismatchRefused }: { start?: "method
   if (step === "method") {
     if (platform === "android") {
       return (
-        <Frame step={step} flow={flow} back={toWelcome} wide actions={[]}>
+        <Frame step={step} flow={flow} back={toWelcome} wide drop={dropProps} actions={[]}>
           <h2>Bring your identity to this {device}</h2>
           <p className="lead">Your identity is a key, and your address comes with it: there is no id to choose. The easiest way: your other device shows a QR code, this {device} scans it.</p>
           <div className="methods">
@@ -854,7 +1270,7 @@ export function Onboarding({ start, home, onMismatchRefused }: { start?: "method
       );
     }
     return (
-      <Frame step={step} flow={flow} back={toWelcome} wide actions={[]}>
+      <Frame step={step} flow={flow} back={toWelcome} wide drop={dropProps} actions={[]}>
         <h2>Bring your identity to this {device}</h2>
         <p className="lead">Your identity is a key, and your address comes with it: there is no id to choose. How should this {device} get it?</p>
         <div className="methods">
@@ -899,7 +1315,7 @@ export function Onboarding({ start, home, onMismatchRefused }: { start?: "method
       } catch (e) { setErr(errText(e)); setBusy(false); }
     };
     return (
-      <Frame step={step} flow={flow} back={() => go("method")} wide
+      <Frame step={step} flow={flow} back={() => go("method")} wide drop={dropProps}
         actions={[{ label: busy ? "Checking…" : "Continue", primary: true, disabled: !ready, onClick: () => void typed() }]}>
         <h2>Type the code from your other device</h2>
         <p className="lead">On {otherDev}: {platform === "android" ? "click the QR button at the bottom of Hubchat's chat list" : "Settings › Devices › Link a device › Show a QR code"}. Type the code it shows under the QR code, and the hub it names.</p>
@@ -1088,7 +1504,7 @@ export function Onboarding({ start, home, onMismatchRefused }: { start?: "method
     const startUnlock = () => { if (!keyFile || !pass || busy) return; confirmReplace(() => void unlock()); };
     return (
       <>
-      <Frame step={step} flow={flow} back={() => go("method")} wide actions={keyFile ? [{ label: busy ? "Unlocking…" : <><Icon name="lock" />Unlock</>, primary: true, disabled: !pass || busy, onClick: startUnlock }] : []}>
+      <Frame step={step} flow={flow} back={() => go("method")} wide drop={dropProps} actions={keyFile ? [{ label: busy ? "Unlocking…" : <><Icon name="lock" />Unlock</>, primary: true, disabled: !pass || busy, onClick: startUnlock }] : []}>
         <h2>Open your key file</h2>
         <p className="lead">A key file saved from Hubchat holds your key, your id, your profile and your hubs, locked with the passphrase you chose.</p>
         {!keyFile
@@ -1139,7 +1555,7 @@ export function Onboarding({ start, home, onMismatchRefused }: { start?: "method
   const startRestore = () => { if (!n || busy || readingWords) return; confirmReplace(() => void doRestore()); };
   return (
     <>
-    <Frame step={step} flow={flow} back={busy ? undefined : () => go("method")} wide actions={[{ label: busy ? "Checking…" : "Continue", primary: true, disabled: !n || busy || readingWords, onClick: startRestore }]}>
+    <Frame step={step} flow={flow} back={busy ? undefined : () => go("method")} wide drop={dropProps} actions={[{ label: busy ? "Checking…" : "Continue", primary: true, disabled: !n || busy || readingWords, onClick: startRestore }]}>
       <h2>Recovery words</h2>
       <p className="lead">Your words carry your key and your id, so your address comes back exactly as it was.</p>
       <div className="field">

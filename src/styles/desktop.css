@@ -349,13 +349,14 @@
 .toasts { left: 50%; bottom: 96px; transform: translateX(-50%); align-items: center; }
 
 /* ----------------------------------------------------------- onboarding */
-.ob { flex: 1; display: flex; align-items: center; justify-content: center; background: radial-gradient(1200px 600px at 50% -10%, rgba(217, 119, 87, .10), transparent 60%), var(--side); overflow-y: auto; padding: 30px; }
-.ob-card { width: 480px; background: var(--panel); border: 1px solid var(--line-soft); border-radius: 18px; box-shadow: var(--shadow-lg); padding: 34px 36px 26px; animation: pop .2s ease; }
+.ob { flex: 1; display: flex; flex-direction: column; align-items: center; background: radial-gradient(1200px 600px at 50% -10%, rgba(217, 119, 87, .10), transparent 60%), var(--side); overflow-y: auto; padding: 18px 30px; }
+.ob-card { width: 480px; margin: auto 0; background: var(--panel); border: 1px solid var(--line-soft); border-radius: 18px; box-shadow: var(--shadow-lg); padding: 24px 36px 22px; animation: pop .2s ease; }
+.ob-card.drop-on { outline: 2px dashed var(--accent); outline-offset: 4px; }
 .ob-card.wide { width: 620px; }
-.ob-card h1 { margin: 14px 0 6px; font: 600 26px/1.2 var(--font-display); color: var(--ink-strong); letter-spacing: -.01em; }
+.ob-card h1 { margin: 12px 0 6px; font: 600 26px/1.2 var(--font-display); color: var(--ink-strong); letter-spacing: -.01em; }
 .ob-card h2 { margin: 0 0 6px; font: 600 21px/1.25 var(--font-display); color: var(--ink-strong); }
-.ob-card .lead { margin: 0 0 22px; color: var(--dim); font-size: 14px; }
-.ob-feats { display: flex; flex-direction: column; gap: 14px; margin: 22px 0 26px; }
+.ob-card .lead { margin: 0 0 20px; color: var(--dim); font-size: 14px; }
+.ob-feats { display: flex; flex-direction: column; gap: 10px; margin: 14px 0 18px; }
 .ob-feat { display: flex; gap: 14px; align-items: flex-start; }
 .ob-feat .fi { width: 38px; height: 38px; border-radius: 10px; background: var(--accent-soft); color: var(--accent-text); display: flex; align-items: center; justify-content: center; flex: none; }
 .ob-feat b { display: block; color: var(--ink-strong); font-size: 14px; }
@@ -367,6 +368,13 @@
 .dots i.on { background: var(--accent); width: 20px; border-radius: 4px; }
 .addrprev { margin-top: 2px; padding: 10px 12px; border-radius: 10px; background: var(--bg); border: 1px solid var(--line-soft); font-size: 13px; color: var(--dim); display: flex; align-items: center; gap: 8px; }
 .addrprev .mono { color: var(--ink-strong); font-size: 13.5px; }
+.addrprev.ob-myaddr { margin: 0 0 14px; justify-content: space-between; gap: 10px; }
+.ob-myaddr-text { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.ob-myaddr-text .obaddr { white-space: normal; overflow-wrap: anywhere; font-size: 14px; }
+.ob-myaddr .btn { flex: none; }
+.ob-invite-err { margin-top: 12px; margin-bottom: 0; }
+.ob-invite-mid { margin-bottom: 14px; }
+.ob-invite-mid-foot { display: flex; justify-content: flex-end; margin: -6px 0 10px; }
 .suggest { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border-radius: 10px; border: 1px solid var(--line); margin-bottom: 14px; font-size: 13px; }
 .suggest .ic { width: 18px; height: 18px; color: var(--ok); }
 .suggest .btn { margin-left: auto; height: 28px; font-size: 12.5px; }
@@ -376,6 +384,8 @@
 .probe-card.ok { background: var(--ok-soft); } .probe-card.ok > .ic { color: var(--ok); }
 .probe-card.bad { background: var(--bad-soft); } .probe-card.bad > .ic { color: var(--bad); }
 .probe-card.busy { background: var(--panel-2); color: var(--dim); }
+.probe-card.invite-preview { background: var(--bg); border: 1px solid var(--line-soft); }
+.probe-card.invite-preview > .ic { color: var(--accent-text); }
 .probe-card .acts { display: flex; gap: 8px; margin-top: 10px; }
 .probe-card .acts .btn { height: 30px; font-size: 12.5px; }
 .spin { width: 20px; height: 20px; border-radius: 50%; border: 2.5px solid var(--line); border-top-color: var(--accent); animation: spin .8s linear infinite; flex: none; }
@@ -431,8 +441,9 @@
 
 /* onboarding: the fork, methods, address, words, key file, restore */
 .chip.acc { color: var(--accent-text); border-color: transparent; background: var(--accent-soft); }
-.fork { display: flex; flex-direction: column; gap: 10px; }
+.fork { display: flex; flex-direction: column; gap: 8px; }
 .fork-opt, .method { display: flex; align-items: center; gap: 14px; width: 100%; text-align: left; padding: 14px 14px 14px 16px; border-radius: 14px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); cursor: pointer; transition: border-color .12s, background .12s; }
+.fork-opt { padding: 11px 14px 11px 16px; }
 .fork-opt:hover, .method:hover { border-color: var(--accent); background: var(--panel-2); }
 .fork-opt.primary { background: var(--accent-soft); border-color: transparent; }
 .fork-opt.primary:hover { border-color: var(--accent); }

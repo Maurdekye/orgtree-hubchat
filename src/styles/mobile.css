@@ -188,6 +188,8 @@
 .probe-card.ok { background: var(--ok-soft); } .probe-card.ok > .ic { color: var(--ok); }
 .probe-card.bad { background: var(--bad-soft); } .probe-card.bad > .ic { color: var(--bad); }
 .probe-card.busy { background: var(--panel-2); color: var(--dim); align-items: center; }
+.probe-card.invite-preview { background: var(--panel); border: 1px solid var(--line-soft); }
+.probe-card.invite-preview > .ic { color: var(--accent-text); }
 .probe-card .acts { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
 .probe-card .acts .btn { height: 36px; font-size: 13.5px; padding: 0 14px; }
 .spin { width: 20px; height: 20px; border-radius: 50%; border: 2.5px solid var(--line); border-top-color: var(--accent); animation: spin .8s linear infinite; flex: none; }
@@ -287,8 +289,8 @@
 .ob h1 { margin: 18px 24px 8px; font: 600 30px/1.15 var(--font-display); color: var(--ink-strong); letter-spacing: -.01em; }
 .ob h2 { margin: 8px 24px 8px; font: 600 25px/1.2 var(--font-display); color: var(--ink-strong); }
 .ob .lead { margin: 0 24px 20px; color: var(--dim); font-size: 15px; }
-.ob .logo { margin: 30px 24px 0; }
-.ob-feats { display: flex; flex-direction: column; gap: 18px; margin: 26px 24px; }
+.ob .logo { margin: 14px 24px 0; }
+.ob-feats { display: flex; flex-direction: column; gap: 12px; margin: 16px 24px 18px; }
 .ob-feat { display: flex; gap: 16px; align-items: flex-start; }
 .ob-feat .fi { width: 42px; height: 42px; border-radius: 12px; background: var(--accent-soft); color: var(--accent-text); display: flex; align-items: center; justify-content: center; flex: none; }
 .ob-feat b { display: block; color: var(--ink-strong); font-size: 15.5px; }
@@ -302,6 +304,14 @@
 .help { font-size: 13px; }
 .addrprev { margin: 4px 20px 0; padding: 12px 14px; border-radius: 14px; background: var(--panel); font-size: 14px; color: var(--dim); }
 .addrprev .mono { display: block; color: var(--ink-strong); font-size: 15px; margin-top: 2px; }
+.addrprev.ob-myaddr { margin: 0 20px 14px; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.ob-myaddr-text { min-width: 0; flex: 1; }
+.ob-myaddr-text .obaddr { word-break: break-all; font-size: 14px; }
+.ob-myaddr .btn { flex: none; }
+.ob-invite-err { margin-top: 12px; }
+.ob-invite-mid { margin-bottom: 12px; }
+.ob-invite-mid-foot { display: flex; justify-content: flex-end; margin: -4px 20px 10px; }
+.ob.drop-on { outline: 2px dashed var(--accent); outline-offset: -4px; }
 .hublist-ob { display: flex; flex-direction: column; gap: 8px; margin: 0 20px 12px; }
 .hublist-ob .hl { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 14px; background: var(--ok-soft); font-size: 14px; }
 .hublist-ob .hl .ic { width: 20px; height: 20px; color: var(--ok); }
@@ -348,6 +358,7 @@
 .obback { width: 44px; height: 44px; margin: 4px 0 0 8px; flex: none; }
 .ob-foot.fork { gap: 10px; }
 .fork-opt, .method { display: flex; align-items: center; gap: 14px; width: 100%; text-align: left; padding: 14px 12px 14px 14px; border-radius: 18px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); }
+.fork-opt { padding: 11px 12px 11px 14px; }
 .fork-opt.primary { background: var(--accent-soft); border-color: transparent; }
 .fork-opt .fi, .method .fi { width: 42px; height: 42px; border-radius: 12px; flex: none; display: flex; align-items: center; justify-content: center; background: var(--panel-2); color: var(--accent-text); }
 .fork-opt.primary .fi { background: var(--accent); color: #fff; }

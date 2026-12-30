@@ -10,7 +10,7 @@ import { SHOW_HUB_VERIFICATION } from "./HubVerification";
 import { Icon } from "../lib/icons";
 import { bytes } from "../lib/format";
 import { useFileDrop } from "../lib/drop";
-import { MAX_INVITE_FILE_BYTES, parseInviteFile } from "../lib/inviteFile";
+import { isFileDragEvent, parseInviteFile, readDroppedInviteFile, safeInviteError } from "../lib/inviteFile";
 import { baseName, copyText, errText, pickInviteFile } from "../lib/native";
 import { hubVersion } from "../lib/peers";
 import { classifyCredentialInput, parseHubInviteLink, tokenRequiredStatusText } from "../lib/secureHubs";
@@ -68,7 +68,7 @@ export function HubAdder({ onAdded, onPick, existing, autoFocus, onCancel, initi
     try {
       parsed = parseInviteFile(raw);
     } catch (e) {
-      setPh({ k: "error", msg: errText(e) });
+      setPh({ k: "error", msg: safeInviteError(errText(e), "Not a valid .mailhub-invite file.") });
       return;
     }
     if (onPick) {
@@ -128,7 +128,7 @@ export function HubAdder({ onAdded, onPick, existing, autoFocus, onCancel, initi
       const raw = await api.readInviteFile(source);
       await handleInviteText(raw, baseName(source));
     } catch (e) {
-      setPh({ k: "error", msg: errText(e) });
+      setPh({ k: "error", msg: safeInviteError(errText(e)) });
     }
   };
 
@@ -138,7 +138,7 @@ export function HubAdder({ onAdded, onPick, existing, autoFocus, onCancel, initi
       if (!source) return;
       await importInviteFromPath(source);
     } catch (e) {
-      setPh({ k: "error", msg: errText(e) });
+      setPh({ k: "error", msg: safeInviteError(errText(e)) });
     }
   };
 
@@ -147,8 +147,9 @@ export function HubAdder({ onAdded, onPick, existing, autoFocus, onCancel, initi
   });
 
   const onWebDragOver = (e: DragEvent<HTMLDivElement>) => {
-    if (!web) return;
+    if (!web || !isFileDragEvent(e.dataTransfer)) return;
     e.preventDefault();
+    e.stopPropagation();
     setWebOver(true);
   };
   const onWebDragLeave = (e: DragEvent<HTMLDivElement>) => {
@@ -156,19 +157,17 @@ export function HubAdder({ onAdded, onPick, existing, autoFocus, onCancel, initi
     if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setWebOver(false);
   };
   const onWebDrop = async (e: DragEvent<HTMLDivElement>) => {
-    if (!web) return;
+    if (!web || !isFileDragEvent(e.dataTransfer)) return;
     e.preventDefault();
+    e.stopPropagation();
     setWebOver(false);
     const file = e.dataTransfer?.files?.[0];
     if (!file) return;
-    if (file.size > MAX_INVITE_FILE_BYTES) {
-      setPh({ k: "error", msg: `Invite file is too large (maximum ${MAX_INVITE_FILE_BYTES / 1024} KiB).` });
-      return;
-    }
     try {
-      await handleInviteText(await file.text(), file.name);
+      const { raw, name } = await readDroppedInviteFile(file);
+      await handleInviteText(raw, name);
     } catch (err) {
-      setPh({ k: "error", msg: errText(err) });
+      setPh({ k: "error", msg: safeInviteError(errText(err)) });
     }
   };
 

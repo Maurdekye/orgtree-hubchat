@@ -589,3 +589,55 @@ test("lost-key and store-mismatch states keep holding invite files without offer
   assert.equal(document.querySelector('[role="dialog"]'), null, "must not open dialog during mismatch");
   assertNoSecrets();
 });
+
+test("mid-step invite on 'Who are you?' can be dismissed with 'Don't join this hub' without losing typed name or id", async () => {
+  await mountFresh({ platform: "desktop", shell: "desktop" });
+  await click(findButton("Create a new identity"));
+  await setInput("#ob-name", "Taylor");
+  await setInput("#ob-id", "taylor-id");
+  await deliverPendingInvite({ text: VALID_INVITE, error: null, name: "team.mailhub-invite" });
+  assert.match(pageText(), /Team Hub/);
+
+  await click(findButton("Don't join this hub"));
+  assert.equal(document.querySelector("#ob-name")?.value, "Taylor");
+  assert.equal(document.querySelector("#ob-id")?.value, "taylor-id");
+  assert.doesNotMatch(document.querySelector(".ob-card")?.textContent ?? "", /Team Hub/);
+
+  // Continuing goes to normal "This is you" without redeeming any invite
+  await click(findButton("Continue"));
+  await wait(40);
+  assert.match(pageText(), /This is you/);
+  assert.equal(acceptCalls.length, 0);
+});
+
+test("choosing a new invite or returning to welcome clears any earlier held invite so no stale modal pops on Add your hub", async () => {
+  await mountFresh({ platform: "desktop", shell: "desktop" });
+  await click(findButton("Create a new identity"));
+  await setInput("#ob-name", "Riley");
+  // Hold an address-less invite first, then open a hub-bearing invite in place
+  await deliverPendingInvite({ text: ADDRESSLESS_INVITE, error: null, name: "legacy.mailhub-invite" });
+  await deliverPendingInvite({ text: VALID_INVITE, error: null, name: "team.mailhub-invite" });
+  await click(findButton("Continue"));
+  await wait(60);
+  assert.match(pageText(), /Add your hub/);
+  assert.match(pageText(), /Team Hub/);
+  assert.equal(document.querySelector('[role="dialog"]'), null, "earlier held address-less invite must not pop over Add your hub");
+});
+
+test("inviteFile pure helpers scrub secrets, check Web HTTPS, and distinguish file drags from text drags", async () => {
+  const inviteFile = src("lib/inviteFile.ts");
+  assert.equal(
+    inviteFile.safeInviteError(`invalid input: bad ${SECRET} and ${TOKEN_SECRET}\u202E`),
+    "bad [redacted] and [redacted]",
+  );
+  assert.equal(inviteFile.isWebReachableHubUrl("https://hub.example.com"), true);
+  assert.equal(inviteFile.isWebReachableHubUrl("http://127.0.0.1:7378"), true);
+  assert.equal(inviteFile.isWebReachableHubUrl("http://10.0.0.5:7378"), false);
+  assert.equal(inviteFile.isFileDragEvent({ types: ["Files"], files: [] }), true);
+  assert.equal(inviteFile.isFileDragEvent({ types: ["text/plain"], files: [] }), false);
+  assert.equal(inviteFile.isFileDragEvent(undefined), true);
+  await assert.rejects(
+    () => inviteFile.readDroppedInviteFile({ name: "big.mailhub-invite", size: 20 * 1024, text: async () => "" }),
+    /too large/i,
+  );
+});

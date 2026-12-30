@@ -7,10 +7,10 @@
 // - Files with `hubs` open directly on Step 2 (hub name & address, label, expiry, Join).
 // - If opened before an identity exists or during Linux store-mismatch, held in memory
 //   until the identity is ready.
-import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { api, type AcceptInviteFileResult, type PendingInviteFile } from "../api";
 import { Icon } from "../lib/icons";
-import { formatInviteExpiry, hubOfInvite, parseInviteFile, stripControls, type ParsedInviteFile } from "../lib/inviteFile";
+import { formatInviteExpiry, hubOfInvite, isWebReachableHubUrl, parseInviteFile, safeInviteError, type ParsedInviteFile } from "../lib/inviteFile";
 import { errText } from "../lib/native";
 import { FINISH_IDENTITY_NOTICE, isMismatchState } from "../lib/mismatchFlow";
 import { getSnap, refreshDirectory, refreshState, useSnap } from "../lib/store";
@@ -29,29 +29,93 @@ export interface InviteFileDialogReq {
   onTry?: (t: { busy: boolean; error: string | null; url?: string }) => void;
 }
 
+export type OnboardingInviteReq = Omit<InviteFileDialogReq, "n">;
+
 let activeReq: InviteFileDialogReq | null = null;
-let heldReq: Omit<InviteFileDialogReq, "n"> | null = null;
+let heldReq: OnboardingInviteReq | null = null;
+let pendingOnboardingReq: OnboardingInviteReq | null = null;
+let onboardingHandler: ((req: OnboardingInviteReq) => void) | null = null;
 let seq = 0;
 const subs = new Set<() => void>();
 const notify = () => subs.forEach((f) => f());
 
-export function openInviteFileDialog(req: Omit<InviteFileDialogReq, "n">): void {
+const LOST_KEY_INVITE_NOTICE = "Finish bringing your identity back to join this hub.";
+
+export function openInviteFileDialog(req: OnboardingInviteReq): void {
   const st = getSnap().state;
   if (isMismatchState(st)) {
     heldReq = req;
+    pendingOnboardingReq = null;
     toast(FINISH_IDENTITY_NOTICE);
     notify();
     return;
   }
-  if (!st?.me) {
+  if (st && !st.me && st.key_lost) {
     heldReq = req;
-    toast("Finish setting up your identity to join this hub.");
+    pendingOnboardingReq = null;
+    toast(LOST_KEY_INVITE_NOTICE);
+    notify();
+    return;
+  }
+  if (!st || !st.me) {
+    // Route directly into Onboarding's setup invite flow when no identity exists.
+    // If Onboarding isn't mounted yet (early boot), park it cleanly without a toast.
+    if (st && onboardingHandler) {
+      pendingOnboardingReq = null;
+      onboardingHandler(req);
+    } else {
+      pendingOnboardingReq = req;
+    }
     notify();
     return;
   }
   heldReq = null;
+  pendingOnboardingReq = null;
   activeReq = { ...req, n: ++seq };
   notify();
+}
+
+/** Hold an invite file until the user reaches "Add your hub" or finishes setup with an identity. */
+export function holdInviteFileForLater(req: OnboardingInviteReq): void {
+  heldReq = req;
+  pendingOnboardingReq = null;
+  notify();
+}
+
+/** Clear any invite file previously held for "Add your hub" (e.g. replaced by a newly chosen setup invite). */
+export function clearHeldInviteFile(): void {
+  if (!heldReq) return;
+  heldReq = null;
+  notify();
+}
+
+/** Open a held invite file immediately if an identity now exists and no mismatch/dialog is active. */
+export function releaseHeldInviteFile(): void {
+  const st = getSnap().state;
+  if (!st?.me || isMismatchState(st) || activeReq || !heldReq) return;
+  const next = heldReq;
+  heldReq = null;
+  activeReq = { ...next, n: ++seq };
+  notify();
+}
+
+/** Subscribe Onboarding to receive OS-opened invite files while no identity exists. */
+export function useOnboardingInvite(active: boolean, onInvite: (req: OnboardingInviteReq) => void): void {
+  const ref = useRef(onInvite);
+  ref.current = onInvite;
+  useEffect(() => {
+    if (!active) return;
+    const handler = (req: OnboardingInviteReq) => ref.current(req);
+    onboardingHandler = handler;
+    if (pendingOnboardingReq) {
+      const next = pendingOnboardingReq;
+      pendingOnboardingReq = null;
+      handler(next);
+    }
+    return () => {
+      if (onboardingHandler === handler) onboardingHandler = null;
+    };
+  }, [active]);
 }
 
 export function requestPendingInviteFile(file: PendingInviteFile): void {
@@ -64,10 +128,12 @@ export function requestPendingInviteFile(file: PendingInviteFile): void {
 
 export function closeInviteFileDialog(): void {
   activeReq = null;
+  heldReq = null;
+  pendingOnboardingReq = null;
   notify();
 }
 
-export function syncInviteFileGate(mismatch: boolean, canOpen: boolean): void {
+export function syncInviteFileGate(mismatch: boolean, canOpenHeld: boolean, hasMe = canOpenHeld, lostKey = false): void {
   if (mismatch) {
     if (activeReq) {
       heldReq = {
@@ -80,15 +146,69 @@ export function syncInviteFileGate(mismatch: boolean, canOpen: boolean): void {
       };
       activeReq = null;
       notify();
+    } else if (pendingOnboardingReq) {
+      heldReq = pendingOnboardingReq;
+      pendingOnboardingReq = null;
+      toast(FINISH_IDENTITY_NOTICE);
+      notify();
     }
     return;
   }
-  if (canOpen && !activeReq && heldReq) {
+  if (lostKey) {
+    if (pendingOnboardingReq) {
+      heldReq = pendingOnboardingReq;
+      pendingOnboardingReq = null;
+      toast(LOST_KEY_INVITE_NOTICE);
+      notify();
+    }
+    return;
+  }
+  if (hasMe && !activeReq && pendingOnboardingReq) {
+    const next = pendingOnboardingReq;
+    pendingOnboardingReq = null;
+    activeReq = { ...next, n: ++seq };
+    notify();
+    return;
+  }
+  if (canOpenHeld && !activeReq && heldReq) {
     const next = heldReq;
     heldReq = null;
     activeReq = { ...next, n: ++seq };
     notify();
   }
+}
+
+/** Shared hub details preview card used by both InviteFileModal and first-screen Onboarding. */
+export function InvitePreviewCard({
+  hubName,
+  hubs,
+  label,
+  expiry,
+  style,
+}: {
+  hubName: string;
+  hubs: readonly string[];
+  label?: string | null;
+  expiry?: { text: string; expired: boolean } | null;
+  style?: CSSProperties;
+}) {
+  return (
+    <div className="probe-card invite-preview" style={style}>
+      <Icon name="dns" />
+      <div style={{ minWidth: 0 }}>
+        <b><bdi>{hubName}</bdi></b>
+        {hubs.map((u) => (
+          <div key={u} className="mono" style={{ fontSize: 12.5, wordBreak: "break-all" }}>{u}</div>
+        ))}
+        {label ? <div className="help" style={{ marginTop: 4 }}>Label: <b className="inl">{label}</b></div> : null}
+        {expiry ? (
+          <div className={"help" + (expiry.expired ? " bad" : "")} style={{ marginTop: 2 }}>
+            Expires: {expiry.text}
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
 }
 
 export function useInviteFileReq(): InviteFileDialogReq | null {
@@ -116,12 +236,12 @@ function InviteFileModalInner({ req }: { req: InviteFileDialogReq }) {
   const hubs = snap.state?.hubs ?? [];
 
   let parsed: ParsedInviteFile | null = null;
-  let parseErr: string | null = req.error ?? null;
+  let parseErr: string | null = req.error ? safeInviteError(req.error) : null;
   if (!parseErr) {
     try {
       parsed = parseInviteFile(req.raw ?? "");
     } catch (e) {
-      parseErr = errText(e);
+      parseErr = safeInviteError(errText(e), "Not a valid .mailhub-invite file.");
     }
   }
 
@@ -178,7 +298,7 @@ function InviteFileModalInner({ req }: { req: InviteFileDialogReq }) {
       setErr("Enter the mail hub address first.");
       return;
     }
-    if (web && !/^https:\/\//i.test(trimmed) && !/^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::|\/|$)/i.test(trimmed)) {
+    if (web && !isWebReachableHubUrl(trimmed)) {
       setErr("Hubchat Web can only reach a hub over HTTPS (https://…).");
       return;
     }
@@ -205,8 +325,8 @@ function InviteFileModalInner({ req }: { req: InviteFileDialogReq }) {
       req.onJoined?.(res);
       closeInviteFileDialog();
     } catch (e) {
-      // it can quote the hub's own words; "invalid input: " is the core's own prefix
-      const why = stripControls(errText(e).replace(/^invalid input: /, ""), 500) ?? "Joining failed.";
+      // it can quote the hub's own words; scrub secrets and control/bidi characters
+      const why = safeInviteError(errText(e), "Joining failed.");
       setErr(why);
       req.onTry?.({ busy: false, error: why });
     } finally {
@@ -284,21 +404,13 @@ function InviteFileModalInner({ req }: { req: InviteFileDialogReq }) {
   const title = matchedExisting ? "Update hub access token" : "Join secure mail hub";
   const body = (
     <>
-      <div className="probe-card" style={{ marginTop: 0, marginBottom: 10 }}>
-        <Icon name="dns" />
-        <div style={{ minWidth: 0 }}>
-          <b><bdi>{matchedExisting?.name || parsed.hubName || displayHubs[0]}</bdi></b>
-          {displayHubs.map((u) => (
-            <div key={u} className="mono" style={{ fontSize: 12.5, wordBreak: "break-all" }}>{u}</div>
-          ))}
-          {parsed.label ? <div className="help" style={{ marginTop: 4 }}>Label: <b>{parsed.label}</b></div> : null}
-          {expiry ? (
-            <div className={"help" + (expiry.expired ? " bad" : "")} style={{ marginTop: 2 }}>
-              Expires: {expiry.text}
-            </div>
-          ) : null}
-        </div>
-      </div>
+      <InvitePreviewCard
+        hubName={matchedExisting?.name || parsed.hubName || displayHubs[0]}
+        hubs={displayHubs}
+        label={parsed.label}
+        expiry={expiry}
+        style={{ marginTop: 0, marginBottom: 10 }}
+      />
       <div className="help" style={{ marginBottom: 8 }}>
         {matchedExisting
           ? (matchedExisting.state === "disabled"
