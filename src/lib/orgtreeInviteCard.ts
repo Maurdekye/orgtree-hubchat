@@ -18,7 +18,8 @@ export const ELSEWHERE = "Open this on a computer with Orgtree";
 export function cannotOpen(opens: OrgtreeOpens | null, elsewhere: boolean): string | null {
   if (elsewhere) return ELSEWHERE;
   if (!opens || opens.orgtree) return null;
-  return opens.installed ? "Update Orgtree to open this invite. It needs 4.20.0 or later" : "Orgtree isn't installed on this computer";
+  if (opens.installed) return "Update Orgtree to open this invite. It needs 4.20.0 or later";
+  return opens.unseen ? "Couldn't find Orgtree. If you have it, open it once" : "Orgtree isn't installed on this computer";
 }
 
 export const getOrgtree = () => { recheckOrgtree(); return openLink("https://github.com/Maurdekye/orgtree/releases/latest"); };

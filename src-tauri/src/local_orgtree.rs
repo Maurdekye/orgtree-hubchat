@@ -13,7 +13,8 @@
 //! no shell; the program comes from the registry, never from the file.
 //!
 //! Linux (`linux` below): the install is the orgtree:// handler xdg-open
-//! would use, and the badge opens the org through an orgtree:// link.
+//! would use, and the badge opens the org through an orgtree:// link. For an
+//! invite file an Orgtree that was never opened counts too (`linux::apps`).
 #![cfg_attr(not(windows), allow(dead_code))]
 
 use std::path::{Path, PathBuf};
@@ -612,9 +613,29 @@ pub mod linux {
         handler.version.as_deref().is_none_or(super::takes_links)
     }
 
-    /// What may be started with an invite file, the one to prefer first.
+    /// The entry of an installed Orgtree in the applications menu: the one its package brings, one Orgtree wrote for its
+    /// AppImage, or the user's own. It is there before Orgtree was ever opened. The first whose program exists counts.
+    fn installed(dirs: &Dirs, exists: impl Fn(&Path) -> bool) -> Option<super::App> {
+        const ENTRY: &str = "[Desktop Entry]";
+        dirs.data.iter().find_map(|d| {
+            let entry = read_small(&d.join("applications").join("orgtree.desktop"))?;
+            let (env, program) = exec_command(value(&entry, ENTRY, "Exec")?)?;
+            if !program.is_absolute() || !exists(&program) {
+                return None;
+            }
+            let version = value(&entry, ENTRY, "X-Orgtree-Version").filter(|v| !v.is_empty()).map(str::to_string);
+            let types: Vec<String> = value(&entry, ENTRY, "MimeType").unwrap_or("").split(';').map(str::trim).filter(|t| !t.is_empty()).map(str::to_string).collect();
+            // the package's entry names no version but, from 4.13.0, the invites it opens; the user's own tells neither
+            let tells = types.iter().any(|t| t.starts_with("application/vnd.orgtree.")) || program.ends_with("Orgtree/orgtree");
+            Some(super::App { program, env, version, types: tells.then_some(types) })
+        })
+    }
+
+    /// What may be started with an invite file, the one to prefer first: what opens orgtree:// links, then what is
+    /// installed. Orgtree sets the first one up when it's opened, so until then it is missing, or old after an update.
     pub fn apps(dirs: &Dirs, exists: impl Fn(&Path) -> bool) -> Vec<super::App> {
-        handler(dirs, &exists).map(|h| super::App { program: h.program, env: h.env, version: h.version, types: None }).into_iter().collect()
+        let links = handler(dirs, &exists).map(|h| super::App { program: h.program, env: h.env, version: h.version, types: None });
+        links.into_iter().chain(installed(dirs, &exists)).collect()
     }
 
     #[cfg(target_os = "linux")]

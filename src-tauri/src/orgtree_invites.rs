@@ -15,6 +15,8 @@ use crate::local_orgtree::App;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct Opens {
     pub installed: bool,
+    /// None was found, but there may be one: on Linux an AppImage that was never opened leaves nothing to find.
+    pub unseen: bool,
     /// `.mailhub-invite`: Orgtree 4.13.0 or later
     pub hub: bool,
     /// `.org-invite` and `.orgtree-invite`: Orgtree 4.20.0 or later
@@ -23,14 +25,22 @@ pub struct Opens {
 
 /// Whether this Orgtree takes the file. One that doesn't tell its version (an entry the user wrote on Linux) is let try.
 fn takes(app: &App, kind: InviteKind) -> bool {
-    let first = if kind == InviteKind::Hub { (4, 13, 0) } else { (4, 20, 0) };
-    app.version.as_deref().is_none_or(|v| crate::local_orgtree::at_least(v, first))
+    let (first, mime) = match kind {
+        InviteKind::Hub => ((4, 13, 0), "application/vnd.orgtree.mailhub-invite+json"),
+        InviteKind::Org => ((4, 20, 0), "application/vnd.orgtree.org-invite+json"),
+        InviteKind::Full => ((4, 20, 0), "application/vnd.orgtree.orgtree-invite+json"),
+    };
+    match (&app.version, &app.types) {
+        (Some(v), _) => crate::local_orgtree::at_least(v, first),
+        (None, Some(types)) => types.iter().any(|t| t == mime),
+        (None, None) => true,
+    }
 }
 
 /// What the Orgtrees found here open together.
 pub fn opens(apps: &[App]) -> Opens {
     let any = |kind| apps.iter().any(|a| takes(a, kind));
-    Opens { installed: !apps.is_empty(), hub: any(InviteKind::Hub), orgtree: any(InviteKind::Org) }
+    Opens { installed: !apps.is_empty(), unseen: apps.is_empty() && cfg!(target_os = "linux"), hub: any(InviteKind::Hub), orgtree: any(InviteKind::Org) }
 }
 
 const DIR: &str = "orgtree-invites";
@@ -104,7 +114,8 @@ pub fn open(dir: &Path, name: &str, raw: &str) -> Result<(), String> {
     let kind = check(name, raw)?;
     let apps = crate::local_orgtree::apps();
     if apps.is_empty() {
-        return Err("Orgtree isn't installed on this computer".into());
+        let linux = cfg!(target_os = "linux");
+        return Err(if linux { "Couldn't find Orgtree. If you have it, open it once" } else { "Orgtree isn't installed on this computer" }.into());
     }
     let app = apps.iter().find(|a| takes(a, kind)).ok_or("Update Orgtree to open this invite")?;
     sweep(dir);
@@ -135,7 +146,7 @@ mod tests {
 
     #[test]
     fn what_orgtree_opens_goes_by_its_version() {
-        let o = |installed, hub, orgtree| Opens { installed, hub, orgtree };
+        let o = |installed: bool, hub, orgtree| Opens { installed, unseen: !installed && cfg!(target_os = "linux"), hub, orgtree };
         let opens = |version: Option<Option<&str>>| opens(&version.map(|v| App { version: v.map(str::to_string), ..App::default() }).into_iter().collect::<Vec<_>>());
         assert_eq!(opens(None), o(false, false, false));
         assert_eq!(opens(Some(Some("4.12.9"))), o(true, false, false));

@@ -1046,8 +1046,9 @@ export type SetupError = { kind: "not_setup" } | { kind: "needs_newer"; v: strin
 export interface ParsedSetup { link: SetupLink | null; error: SetupError | null }
 export interface SetupReach { reachable: boolean; name: string | null; error: string | null }
 /** An org the Orgtree install on this PC hosts (Windows/Linux; src-tauri/src/local_orgtree.rs). */
-/** What this computer's Orgtree opens: `hub` mail hub invites, `orgtree` its own (docs/orgtree-invites.md). */
-export interface OrgtreeOpens { installed: boolean; hub: boolean; orgtree: boolean }
+/** What this computer's Orgtree opens: `hub` mail hub invites, `orgtree` its own (docs/orgtree-invites.md). `unseen`: none was found,
+ *  but on Linux there may be one that was never opened. */
+export interface OrgtreeOpens { installed: boolean; unseen?: boolean; hub: boolean; orgtree: boolean }
 export interface LocalOrgtreeOrg { slug: string; name: string; address: string; remote_slug?: string }
 /** Where a setup with one org stands: outcome null while waiting for its answer. */
 export interface SetupState {
