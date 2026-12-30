@@ -28,6 +28,10 @@ generic hubchat icon". Before that no platform put a picture into a notification
   and last the first 300 others in the directory; again only when a name, kind, picture or the theme changes. What each
   was drawn from is kept beside it, so a start draws only what is new. It begins 5 seconds after the start, one at a time
   while the window is idle, and takes at least 2 seconds for each stranger's picture, which may have to come from a hub.
+- **Firefox and Safari show no picture for Hubchat Web.** The hub's push is a declarative one (`"web_push": 8030`): a
+  browser that knows them shows it itself, without the service worker, and so without the cache. Measured 2026-12-30 with
+  Firefox 162 and Mozilla's push service (Safari 18.4 and later work the same way, not measured); with `dom.push.declarative.enabled` off, the worker shows the picture. A hub
+  could send `"mutable": true`, which gives the worker the push first.
 - **WebKit's drawings** (Linux) carry `sRGB` and `sBIT` chunks, which the picture check refuses. `drawn::plain` takes them
   out. Without that no picture is kept on Linux, and nothing says so.
 - **A thread whose picture was removed** loses its drawing on Web; on Windows and Linux the store decides.

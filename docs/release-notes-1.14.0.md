@@ -1,6 +1,6 @@
 # Hubchat 1.14.0
 
-- **Notifications show the sender's picture** instead of the Hubchat icon: the picture you see in your chat list, or the initials if there is none. Threads with their own picture and feeds show theirs. This works on Android, Windows, Linux and in Hubchat Web. On Android 11 and newer, a small Hubchat icon stays in the corner of the picture.
+- **Notifications show the sender's picture** instead of the Hubchat icon: the picture you see in your chat list, or the initials if there is none. Threads with their own picture and feeds show theirs. This works on Android, Windows and Linux, and for Hubchat Web in Chrome and Edge. On Android 11 and newer, a small Hubchat icon stays in the corner of the picture.
 - **Feed mentions name the mail hub in words,** for example `@feed:star-hub/shop-app` instead of `@feed:c4d1e2f3/shop-app`. If two of your hubs have the same name, a few characters are added to tell them apart. Older mentions keep working.
 - **Orgtree invite files show as cards.** A file that gives access to someone's Orgtree (`.org-invite` or `.orgtree-invite`) shows whose Orgtree it is, what it gives you and until when it's valid. Full access is marked as a warning. Click the card to open the invite in Orgtree on your computer. Orgtree asks before it connects; Hubchat itself never uses the invite.
 - **Open in Orgtree** is in the right-click menu of these files, and of mail hub invites (`.mailhub-invite`) too. Clicking a mail hub invite still joins the hub in Hubchat.
@@ -22,4 +22,5 @@
 ## Known limits
 
 - On a Mac, notifications still show the Hubchat icon.
+- In Firefox and Safari, notifications from Hubchat Web come without the picture.
 - The known limits of 1.12.0 still apply.
