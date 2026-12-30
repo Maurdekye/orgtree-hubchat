@@ -32,6 +32,12 @@ const cache = new Map();
 function load(file) {
   const key = path.resolve(file);
   if (cache.has(key)) return cache.get(key).exports;
+  if (/\.json$/i.test(key)) {
+    const data = JSON.parse(readFileSync(key, "utf8"));
+    const mod = { exports: { __esModule: true, default: data, ...data } };
+    cache.set(key, mod);
+    return mod.exports;
+  }
   const mod = { exports: {} };
   cache.set(key, mod);
   const { outputText } = ts.transpileModule(readFileSync(key, "utf8"), { fileName: key, compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true } });
