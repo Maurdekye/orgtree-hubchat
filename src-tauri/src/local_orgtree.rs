@@ -1164,6 +1164,24 @@ Type=Application
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    /// The entry of an old AppImage among the user's own doesn't hide the newer package's.
+    #[test]
+    fn linux_an_old_entry_does_not_hide_a_newer_package() {
+        let old = "[Desktop Entry]
+Name=Orgtree
+Exec={program} %U
+Type=Application
+X-Orgtree-Version=4.19.0
+";
+        let (home, dirs, program) = linux_home("both", None, &[("orgtree.desktop", old)]);
+        let apps = dirs.data[1].join("applications");
+        std::fs::create_dir_all(&apps).unwrap();
+        std::fs::write(apps.join("orgtree.desktop"), packaged(ALL_TYPES).replace("{program}", &program)).unwrap();
+        let o = crate::orgtree_invites::opens(&linux::apps(&dirs, |p| p.exists()));
+        assert_eq!((o.installed, o.hub, o.orgtree), (true, true, true));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     /// The link handler comes first, and orgtree:// links still need it.
     #[test]
     fn linux_the_link_handler_stays_first_and_links_need_it() {
