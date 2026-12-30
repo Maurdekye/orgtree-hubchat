@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Hubchat",
-  "version": "1.13.0",
+  "version": "1.14.0",
   "identifier": "dev.orgtree.hubchat",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -40,7 +40,7 @@
     ],
     "createUpdaterArtifacts": true,
     "android": {
-      "versionCode": 1013000
+      "versionCode": 1014000
     },
     "linux": {
       "appimage": {

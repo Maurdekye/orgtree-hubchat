@@ -1,0 +1,1 @@
+Notifications show the sender's picture, feed mentions name the mail hub in words, and Orgtree invite files open from a chat.
