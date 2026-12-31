@@ -302,7 +302,7 @@ fn a_notification_names_a_voice_note() {
         ("v-2", "Listen", format!(r#", "attachments": [{note}]"#)),
         ("v-3", "", format!(r#", "attachments": [{}]"#, file("song.ogg"))),
         ("v-4", "", format!(r#", "attachments": [{note}, {}]"#, file("song.ogg"))),
-        ("v-5", "> hi", format!(r#", "reply_to": "v-0", "attachments": [{note}]"#)),
+        ("v-5", "> hi\n", format!(r#", "reply_to": "v-0", "attachments": [{note}]"#)),
     ] {
         let m = synced(id, &me, body, &now(), &extra);
         s.upsert_live_synced_at(A, &me, &m, 0).unwrap();
