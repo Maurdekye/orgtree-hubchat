@@ -26,6 +26,11 @@ pub fn is_voice_note(name: &str) -> bool {
     matches!(ext, "m4a" | "webm" | "ogg") && stem.strip_prefix("voice-note-").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
+/// What a message with no text says when its one file is a voice note (user 2026-12-31; src/lib/media.ts `VOICE_NOTE`).
+pub fn voice_note_alone<'a>(mut names: impl Iterator<Item = &'a str>) -> Option<&'static str> {
+    (names.next().is_some_and(is_voice_note) && names.next().is_none()).then_some("Voice note")
+}
+
 /// The type a playable attachment is served as, by its extension: the formats
 /// of Orgtree's media card. None: it keeps its file card.
 pub fn media_type(name: &str) -> Option<&'static str> {

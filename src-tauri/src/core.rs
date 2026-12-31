@@ -577,7 +577,9 @@ impl Host for ShellHost {
                             let preview = if !body.trim().is_empty() {
                                 hubchat_core::text::plain_preview(body, 140)
                             } else if let Some(first) = m.attachments.first() {
-                                if m.attachments.len() == 1 {
+                                if let Some(voice) = hubchat_core::media::voice_note_alone(m.attachments.iter().map(|a| a.name.as_str())) {
+                                    voice.to_string()
+                                } else if m.attachments.len() == 1 {
                                     format!("Sent a file: {}", first.name)
                                 } else {
                                     format!("Sent {} files", m.attachments.len())

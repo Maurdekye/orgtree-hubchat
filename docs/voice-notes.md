@@ -29,7 +29,7 @@ A voice note never uses keyboard dictation or sends text.
 - "Everyone on ... can open files you post here" shows from the start of a recording until it is sent or discarded; in a
   hold, from letting go. Shown earlier on Android, it moves under the finger, and the long press that selects it ends the hold.
   The row's own text can't be selected for the same reason (`.voice.active`): the button's left half is over the time.
-- The feed's row and a quote of a post that isn't loaded name a voice note without text by its file name, as a chat
+- The feed's row and a quote of a post that isn't loaded call a voice note without text "Voice note", as a chat
   does (`post_line` in store_feeds.rs). The notification says "New post". No microphone where the feed takes no posts.
 - Tests: tools/voice-feed.test.mjs.
 
@@ -44,6 +44,8 @@ A voice note never uses keyboard dictation or sends text.
   running one after 0.7 s (progress, Cancel).
 - The file card is back when it can't be played: an unknown format, an unreadable or too large file, or one that is no
   longer on the hub. Other sound files always have their card, and so has every voice note in Contact info's file list.
+- Where only a line fits, it is "Voice note", never its file name: quotes, the chat list, forwarding and notifications
+  (`VOICE_NOTE` in lib/media.ts, `voice_note_alone` in hubchat-core media.rs).
 - Hubchat Web has no hcmedia: a voice note up to 20 MB is read whole, as a picture is (`shown_max` in
   crates/hubchat-web/src/files.rs), and played from memory. Download there saves it in one step.
 - Tests: tools/voice-only.test.mjs, tools/voice-only-web.test.mjs.

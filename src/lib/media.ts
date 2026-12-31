@@ -13,6 +13,9 @@ const formats: Record<string, [kind: "video" | "audio", mime: string]> = {
   m4a: ["audio", "audio/mp4"], aac: ["audio", "audio/aac"], flac: ["audio", "audio/flac"],
 };
 export const isVoiceNote = (name: string) => /^voice-note-\d+\.(m4a|webm|ogg)$/i.test(name);
+/** What a voice note is called where only a line of text fits: a quote, the chat list, a notification (user 2026-12-31).
+ *  In step with hubchat-core media.rs `voice_note_alone`. */
+export const VOICE_NOTE = "Voice note";
 export function mediaFormat(name: string): [kind: "video" | "audio", mime: string] | undefined {
   if (isVoiceNote(name) && name.toLowerCase().endsWith(".webm")) return ["audio", "audio/webm"];
   return name.includes(".") ? formats[(name.split(".").pop() || "").toLowerCase()] : undefined;

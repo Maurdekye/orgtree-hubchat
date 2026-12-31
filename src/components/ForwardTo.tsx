@@ -12,6 +12,7 @@ import { bytes } from "../lib/format";
 import { Icon } from "../lib/icons";
 import { sendsOnEnter } from "../lib/enterKey";
 import { canMessage, lockBarText } from "../lib/lockdown";
+import { isVoiceNote, VOICE_NOTE } from "../lib/media";
 import { errText } from "../lib/native";
 import { displayName, limitFor, notOnYourHubs, preview } from "../lib/peers";
 import { refreshChats, useFeedTimeline, useSnap } from "../lib/store";
@@ -229,7 +230,7 @@ export function ForwardTo({ ids, from, onClose, onDone }: Props) {
     </>
   );
   const post = posts?.find((p) => from + "/" + p.id === ids[0]);
-  const said = post ? (post.outgoing ? "You" : nameOf(post.from)) + ": " + (post.body || post.files.map((f) => f.name).join(", ")).slice(0, 80)
+  const said = post ? (post.outgoing ? "You" : nameOf(post.from)) + ": " + (post.body || post.files.map((f) => (isVoiceNote(f.name) ? VOICE_NOTE : f.name)).join(", ")).slice(0, 80)
     : first ? (first.outgoing ? "You" : nameOf(first.peer)) + ": " + (preview(first, snap.feeds) || "…").slice(0, 80) : "";
   const n = plan ? plan.ids.length : ids.length;
   const what = (n === 1 ? "1 message" : n + " messages") + (said ? " · " + said : "");

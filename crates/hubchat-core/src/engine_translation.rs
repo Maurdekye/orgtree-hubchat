@@ -245,14 +245,17 @@ impl Engine {
             }
         }
         let (text, qa) = crate::questions::incoming(&m.env.body, m.env.kind.as_deref(), m.env.reply_to.as_deref(), m.env.meta.as_ref());
-        let preview = match &qa.forward {
+        let spoken = crate::media::voice_note_alone(m.env.attachments.iter().map(|a| a.name.as_str())).filter(|_| text.trim().is_empty());
+        let preview = match (&qa.forward, spoken) {
+            (Some(_), Some(voice)) => crate::forward::notice(voice),
+            (None, Some(voice)) => voice.into(),
             // a forward says so first, then its text without the plain first line
-            Some(f) => {
+            (Some(f), None) => {
                 let head = crate::forward::head_of(Some(f), &m.env.body).is_some();
                 let shown = m.translation.as_ref().and_then(|t| t.as_shown(None, false, head));
                 crate::forward::notice(&notice_text(&text, shown.as_ref()))
             }
-            None => notice_text(&m.env.body, m.translation.as_ref()),
+            (None, None) => notice_text(&m.env.body, m.translation.as_ref()),
         };
         // the chat it came into: a thread's notification names and opens the thread
         let peer = m.chat_key(&self.me.address());

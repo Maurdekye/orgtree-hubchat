@@ -5,6 +5,7 @@ import { lockedPresence } from "./lockdown";
 import type { Attachment, Contact, HubStatus, Message, MyStatus, Thread } from "../api";
 import { ago, bytes, ms } from "./format";
 import { isImage } from "./images";
+import { isVoiceNote, VOICE_NOTE } from "./media";
 import { plain } from "./md";
 import { feedsAsText } from "./feedRefs";
 import type { IconName } from "./icons";
@@ -152,8 +153,8 @@ export function preview(m: Message | undefined | null, feeds: Parameters<typeof 
   if (!m) return "";
   // the reader's own translation when there is one (design: reply quotes show it)
   const t = plainText(translatedText(m) ?? m.body, feeds);
-  // an image goes by "Photo" (design)
-  const names = m.attachments.map((a) => (isImage(a.name) ? "Photo" : a.name)).join(", ");
+  // an image goes by "Photo" (design), a voice note by "Voice note" (user 2026-12-31)
+  const names = m.attachments.map((a) => (isImage(a.name) ? "Photo" : isVoiceNote(a.name) ? VOICE_NOTE : a.name)).join(", ");
   // a forward says so first (docs/question-cards.md): the chat list, a reply's quote and the spoken line read the same
   return forwardPreview(m, !t ? names : names ? names + " · " + t : t);
 }

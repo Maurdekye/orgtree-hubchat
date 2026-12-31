@@ -269,8 +269,8 @@ fn preview(body: &str) -> String {
     one.chars().take(120).collect()
 }
 
-/// A post in one line, for the feed's row and for a quote of a post that isn't loaded: its text, or the file name of a
-/// voice note posted without any, as a chat's row and quotes have it (docs/voice-notes.md).
+/// A post in one line, for the feed's row and for a quote of a post that isn't loaded: its text, or "Voice note" for
+/// one posted without any, as a chat's row and quotes have it (docs/voice-notes.md).
 fn post_line(c: &Connection, hub_id: &str, slug: &str, id: &str, body: &str) -> rusqlite::Result<String> {
     let line = preview(body);
     if !line.is_empty() {
@@ -278,10 +278,7 @@ fn post_line(c: &Connection, hub_id: &str, slug: &str, id: &str, body: &str) -> 
     }
     let mut q = c.prepare("SELECT name FROM feed_files WHERE hub_id=? AND slug=? AND post_id=? ORDER BY position")?;
     let names = q.query_map([hub_id, slug, id], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?;
-    Ok(match &names[..] {
-        [name] if crate::media::is_voice_note(name) => name.clone(),
-        _ => line,
-    })
+    Ok(crate::media::voice_note_alone(names.iter().map(String::as_str)).map_or(line, Into::into))
 }
 
 /// Remove a saved URL's feeds (called with `remove_hub`): a feed reached
