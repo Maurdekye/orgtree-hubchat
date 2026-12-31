@@ -121,6 +121,14 @@ test("a finger: a hold leaves the sound where it is, a tap and a drag seek", asy
   await fire("pointerdown", 50); await fire("pointermove", 70); await slide("7");
   assert.equal(now, 7, "dragged"); await wait(500); await slide("8"); await fire("pointerup", 80);
   assert.equal(now, 8, "and on");
+  // a screen reader seeks without touching: what the last finger did no longer counts
+  for (const end of ["pointerup", "pointercancel"]) {
+    now = 8;
+    await fire("pointerdown", 50); await slide("5"); await wait(500); await fire(end, 50); await slide("5.1");
+    assert.equal(now, 8, end + " after a hold");
+    await wait(750); await slide("3");
+    assert.equal(now, 3, "a seek some time after " + end);
+  }
 });
 
 test("a failed transfer says so under the player, with Retry", async () => {
@@ -135,6 +143,13 @@ test("a failed transfer says so under the player, with Retry", async () => {
   await tap([...line().querySelectorAll("button")].find((b) => b.textContent === "Retry"));
   await tap([...line().querySelectorAll("button")].find((b) => b.textContent === "Remove file"));
   assert.deepEqual(calls.slice(1), [["retry", up.m.id], ["remove", up.id]]);
+});
+
+test("a download that finds the file gone from the hub says so", async () => {
+  await show({ download: { state: "expired", confirmed: 0, error: null, restarted: false } });
+  assert.ok(player() && !card());
+  assert.match(line().textContent, /No longer on the hub/);
+  assert.equal(line().querySelector("button"), null);
 });
 
 test("a transfer that takes a moment shows its progress and Cancel; a quick one shows nothing", async () => {
