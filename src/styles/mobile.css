@@ -101,6 +101,7 @@
    never a browser callout or text selection (including Message info previews outside .timeline) */
 .bubble a.md-a, .bubble a.oref, .bubble a.addr, .bubble .att-file, .bubble .att-img { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
 .att-media { width: 270px; }
+.att-media.voice-note { width: 250px; }
 .day span { font-size: 12.5px; }
 .composer { flex: none; padding: 6px 8px 28px; background: var(--bg); }
 .replybar, .attrow, .comp-err { display: flex; align-items: center; gap: 10px; margin: 0 4px 6px; }

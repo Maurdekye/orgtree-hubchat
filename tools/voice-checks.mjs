@@ -133,7 +133,7 @@ export async function verifyVoice({ rpc, evaluate, check, shot, save }) {
   await check("recording over limit is refused", '(async()=>String(await smallLimit()).includes("too large") && stopped() && staged.length===2)()');
   await evaluate("showFiles()");
   await wait('document.querySelectorAll(".att-media audio").length===2 && [...document.querySelectorAll(".att-media audio")].every(a=>a.readyState>=1)');
-  await check("both cards keep download, no autoplay", 'document.querySelectorAll(".att-media > button").length===2 && [...document.querySelectorAll("audio")].every(a=>a.paused)');
+  await check("both show only their player, no autoplay", 'document.querySelectorAll(".att-media > .voice-player").length===2 && !document.querySelector(".att-media > button") && [...document.querySelectorAll("audio")].every(a=>a.paused)');
   await evaluate('document.querySelectorAll(".voice-player button")[0].click()');
   await wait('!q("audio").paused');
   await evaluate('document.querySelectorAll(".voice-player button")[1].click()');

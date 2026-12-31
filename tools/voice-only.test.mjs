@@ -106,6 +106,23 @@ for (const [what, el] of [["waveform", wave], ["play button", play]]) test(`Andr
   assert.equal(played, 1, "a tap still plays");
 });
 
+test("a finger: a hold leaves the sound where it is, a tap and a drag seek", async () => {
+  await show({}, { platform: "android" });
+  const sound = document.querySelector("audio"); let now = 1;
+  Object.defineProperties(sound, { duration: { value: 10 }, currentTime: { get: () => now, set: (t) => { now = t; } }, seekable: { value: { length: 0 } } });
+  await act(async () => { sound.dispatchEvent(new window.Event("loadedmetadata")); });
+  const fire = (type, x) => act(async () => { wave().dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: 9 })); });
+  const slide = (v) => act(async () => { Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set.call(wave(), v); wave().dispatchEvent(new window.Event("input", { bubbles: true })); });
+  await fire("pointerdown", 50); await slide("5"); await wait(500); await fire("pointerup", 50); await slide("5.1");
+  assert.equal(now, 1, "held");
+  await act(async () => { closeMenu(); });
+  await fire("pointerdown", 50); await slide("5"); await fire("pointerup", 50);
+  assert.equal(now, 5, "tapped");
+  await fire("pointerdown", 50); await fire("pointermove", 70); await slide("7");
+  assert.equal(now, 7, "dragged"); await wait(500); await slide("8"); await fire("pointerup", 80);
+  assert.equal(now, 8, "and on");
+});
+
 test("a failed transfer says so under the player, with Retry", async () => {
   const { id } = await show({ state: "failed", error: "hub unreachable" });
   assert.ok(player());

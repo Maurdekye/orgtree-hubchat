@@ -31,8 +31,22 @@ A voice note never uses keyboard dictation or sends text.
   The row's own text can't be selected for the same reason (`.voice.active`): the button's left half is over the time.
 - The feed's row and a quote of a post that isn't loaded name a voice note without text by its file name, as a chat
   does (`post_line` in store_feeds.rs). The notification says "New post". No microphone where the feed takes no posts.
-- Hubchat Web records and sends, but shows voice notes as files there, as in chats.
 - Tests: tools/voice-feed.test.mjs.
+
+## In a message
+
+(user 2026-12-31 mb4a23d9c2440)
+
+- Only the play button, the waveform and the times: no file card. Download, Open and Show in folder are in the menu of
+  the whole player: right-click, or a long press on Android, where the sheet also has Reply, Forward and Select, as a
+  picture's. A finished download says "Voice note saved".
+- `VoiceState.tsx`: a line under the player for a transfer that failed or was stopped (Retry, Remove file), and for a
+  running one after 0.7 s (progress, Cancel).
+- The file card is back when it can't be played: an unknown format, an unreadable or too large file, or one that is no
+  longer on the hub. Other sound files always have their card, and so has every voice note in Contact info's file list.
+- Hubchat Web has no hcmedia: a voice note up to 20 MB is read whole, as a picture is (`shown_max` in
+  crates/hubchat-web/src/files.rs), and played from memory. Download there saves it in one step.
+- Tests: tools/voice-only.test.mjs, tools/voice-only-web.test.mjs.
 
 ## Lifetime and transport
 
@@ -73,7 +87,7 @@ A voice note never uses keyboard dictation or sends text.
   No transcription, extra upload or new wire fields.
 - Voice filenames select the compact player. Other WebM attachments
   remain video. Incoming files use the usual hcmedia range and size limits,
-  browser decoder, offscreen cleanup and Download row. Never autoplay.
+  browser decoder and offscreen cleanup. Never autoplay.
 
 ## Platform checks
 

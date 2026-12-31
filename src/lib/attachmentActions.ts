@@ -1,17 +1,24 @@
 // Shared by chat attachments and Contact info's file list.
 import { isWeb, type Attachment, type Message } from "../api";
-import { attCancel, attCanRemove, attDownload, attOpen, attRemove, attRetrySend } from "./attops";
+import { attCancel, attCanRemove, attDownload, attOpen, attPreview, attRemove, attRetrySend } from "./attops";
 import type { MenuEntry } from "./ctxmenu";
-import { closeImage, copyImage, openImage, previewable } from "./images";
+import { closeImage, copyImage, openImage, previewable, PREVIEW_MAX } from "./images";
 import { inviteAction, inviteCard, openInvite } from "./inviteCard";
 import { canOpenInOrgtree, isOrgtreeInvite, openInOrgtree, orgtreeInviteCard } from "./orgtreeInviteCard";
 import { openSketch, sketchAction } from "./sketchOpen";
-import { errText } from "./native";
+import { isVoiceNote } from "./media";
+import { errText, saveBytesOnWeb } from "./native";
 import { attView } from "./peers";
 import { toast } from "./toast";
 
 export const localAttachment = (m: Message, a: Attachment) =>
   !!(a.local_path && attView(a, m).open) || !!(m.outgoing && a.source && !a.download && attView(a, m).st === "local");
+
+/** Hubchat Web: a voice note saved in one step. An ordinary file is first kept in the browser, and its card then offers it;
+ *  a voice note has no card, but its bytes are here for the player. */
+async function saveVoiceNote(m: Message, a: Attachment): Promise<void> {
+  if (!(await saveBytesOnWeb(await attPreview(m, a), a.name))) throw "The browser didn't save it. Choose Download again.";
+}
 
 /** The same file operations the chat card/viewer offers, using native bound
  *  message/attachment IDs (also resolves Android retained content URIs). */
@@ -36,7 +43,8 @@ export function attachmentMenu(m: Message, a: Attachment, platform: "desktop" | 
   if (invite) out.push({ label: invite, icon: "dns", run: () => void openInvite(m, a) });
   if (canOpenInOrgtree(m, a, platform)) out.push({ label: "Open in Orgtree", icon: "open_in_new", run: () => void openInOrgtree(m, a) });
   const card = invite ? inviteCard : isOrgtreeInvite(a) ? orgtreeInviteCard : null;
-  const download = () => run(card && isWeb ? card.save(m, a) : attDownload(m, a));
+  const voice = isWeb && isVoiceNote(a.name) && a.bytes <= PREVIEW_MAX;
+  const download = () => run(card && isWeb ? card.save(m, a) : voice ? saveVoiceNote(m, a) : attDownload(m, a));
   if (v.download) out.push({ label: "Download", icon: "download", run: download });
   if (v.retry === "download") out.push({ label: "Retry download", icon: "refresh", run: download });
   if (v.retry === "send") out.push({ label: "Retry upload", icon: "refresh", run: () => run(attRetrySend(m)) });

@@ -33,10 +33,11 @@ pub fn is_image(name: &str) -> bool {
     name.rsplit_once('.').is_some_and(|(_, ext)| IMAGE_EXTS.contains(&ext.to_ascii_lowercase().as_str()))
 }
 
-/// The most bytes of a file with this name that the chat reads to show it: a picture, or an invite file (three kinds) for its card.
+/// The most bytes of a file with this name that the chat reads to show it: a picture, a voice note for its player (a page has no
+/// hcmedia to stream it from), or an invite file (three kinds) for its card.
 /// None: such a file shows nothing of its content.
 fn shown_max(name: &str) -> Option<u64> {
-    if is_image(name) {
+    if is_image(name) || hubchat_core::media::is_voice_note(name) {
         Some(MAX_PREVIEW_BYTES)
     } else if hubchat_core::invite_file::InviteKind::of(name).is_some() {
         Some(hubchat_core::invite_file::MAX_INVITE_FILE_BYTES as u64)
@@ -342,7 +343,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_invite_file_is_read_for_its_card_and_other_files_are_not() {
+    async fn invite_files_and_voice_notes_are_read_and_other_files_are_not() {
         let root = folder();
         let (sh, _) = fresh_in(root.clone());
         take(&sh, "hc_create_identity", json!({ "id": "maya", "name": "Maya" })).await;
@@ -361,6 +362,8 @@ mod tests {
         let invite = br#"{"format":"orgtree-mailhub-invite","version":1,"invite":"mhi1_scratch"}"#.to_vec();
         assert_eq!(send("i1", "Office.MailHub-Invite", invite.clone()).await.unwrap(), invite);
         assert_eq!(send("i2", "office.json", invite).await.unwrap_err(), "no preview for this file");
+        assert_eq!(send("v1", "voice-note-1766484000000.m4a", b"sound".to_vec()).await.unwrap(), b"sound");
+        assert_eq!(send("v2", "song.m4a", b"sound".to_vec()).await.unwrap_err(), "no preview for this file");
         assert_eq!(send("i3", "big.mailhub-invite", vec![b' '; 16 * 1024 + 1]).await.unwrap_err(), "no preview for this file");
         sh.shutdown();
         let _ = std::fs::remove_dir_all(root);

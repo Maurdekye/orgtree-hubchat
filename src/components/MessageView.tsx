@@ -34,6 +34,7 @@ import { AttImage } from "./AttImage";
 import { AttMedia } from "./AttMedia";
 import { InviteCard } from "./InviteCard";
 import { OrgtreeInviteCard } from "./OrgtreeInviteCard";
+import { VoiceState } from "./VoiceState";
 import { useMentionMarks, useThreadRefMarks } from "./MentionMark";
 import { feedChipMenu, openFeedChip, useFeedMentionMarks } from "./FeedMention";
 import { PeerAvatar, pressKeys, useIsWindowsDesktop, usePlatform } from "./ui";
@@ -49,14 +50,15 @@ function metaHTML(m: Message): string {
 }
 
 /** An attachment: an image shows as itself (falling back to its card), a
- *  video or audio file with its player above its card (lib/media.ts), a mail
+ *  video or audio file with its player above its card (lib/media.ts), a voice
+ *  note with its player alone, a mail
  *  hub invite as the hub's card, anything else as a file card. */
 export function AttCard({ a, m }: { a: Attachment; m: Message }) {
   const file = (note?: string) => <FileCard a={a} m={m} note={note} />;
   if (isInvite(a)) return <InviteCard a={a} m={m} fallback={file} />;
   if (isOrgtreeInvite(a)) return <OrgtreeInviteCard a={a} m={m} fallback={file} />;
   const card = <FileCard a={a} m={m} />;
-  return playable(a) ? <AttMedia a={a} m={m} fallback={card} /> : previewable(a) ? <AttImage a={a} m={m} fallback={card} /> : card;
+  return playable(a) ? <AttMedia a={a} m={m} fallback={card} state={<VoiceState a={a} m={m} />} /> : previewable(a) ? <AttImage a={a} m={m} fallback={card} /> : card;
 }
 
 function FileCard({ a, m, note }: { a: Attachment; m: Message; note?: string }) {
@@ -335,6 +337,10 @@ const targetElement = (target: EventTarget | null): Element | null => {
   return null;
 };
 
+/** The voice note whose player this is on: it has no card, so its menu opens on all of it but its line's buttons. */
+const voiceAt = (t: Element | null): HTMLElement | null =>
+  t?.closest(".voice-state button") ? null : t?.closest<HTMLElement>(".voice-note[data-att]") ?? null;
+
 /** A quote's line: the message as plain text, its feed mentions as names. Only a quote reads the store's feeds, so a
  *  bubble without one keeps no store subscription. */
 function QuoteText({ m }: { m: Message }) {
@@ -591,8 +597,10 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
     if (chip) return chipBlock(chip);
     const addr = t.closest("a.addr") as HTMLElement | null;
     if (addr) return addrBlock(addr);
-    if (t.closest("button")) return null;
-    const pic = t.closest(".att-img[data-att]") as HTMLElement | null;
+    const voice = voiceAt(t);
+    if (!voice && t.closest("button")) return null;
+    // a voice note fills its bubble as a picture does, so its sheet has the message's actions too
+    const pic = voice ?? t.closest(".att-img[data-att]") as HTMLElement | null;
     if (pic) {
       const a = m.attachments.find((x) => x.local_id === pic.dataset.att);
       if (!a) return null;
@@ -810,7 +818,7 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
     // Wide touch screens (iPad / touch desktop Web): long-press opens bubble menu with quick emoji strip.
     if (platform !== "desktop" || e.pointerType !== "touch") return;
     const t = targetElement(e.target);
-    if (!t || t.closest("button, a, video, audio") || (t.closest(".att-media") && !t.closest(".att-file"))) return;
+    if (!t || t.closest("button, a, video, audio") || (t.closest(".att-media") && !t.closest(".att-file") && !voiceAt(t))) return;
     clearTouchLp();
     const x = e.clientX, y = e.clientY, pointerId = e.pointerId;
     const target = e.currentTarget;
@@ -818,7 +826,8 @@ export const MessageView = memo(function MessageView({ m, first, peerName, peerK
       x, y, pointerId,
       t: setTimeout(() => {
         touchLp.current = null;
-        target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+        // (what the finger is on, for a file's or voice note's own entries, as a right-click there)
+        (t.isConnected ? t : target).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: x, clientY: y }));
       }, 450),
     };
   };
