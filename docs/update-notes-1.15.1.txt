@@ -1,0 +1,1 @@
+Voice notes show only the player now, without the file card. Download is in their menu, and Hubchat Web can play them.
