@@ -82,7 +82,7 @@ for (const platform of ["desktop", "android"]) {
     assert.equal(document.querySelector(".feed-files-note"), null);
     assert.equal(document.querySelectorAll(".timeline .voice-player").length, 1, "the compact player");
     const row = feedRowView((await api.feeds()).find((f) => f.key === SHOP), (a) => a);
-    assert.deepEqual([row.sender, row.text], ["You", NAME]);
+    assert.deepEqual([row.sender, row.text], ["You", "Voice note"]);
   });
 }
 

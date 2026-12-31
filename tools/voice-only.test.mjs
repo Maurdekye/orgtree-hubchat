@@ -173,6 +173,15 @@ test("a finished download is said once", async () => {
   assert.equal([...document.querySelectorAll(".toast, .snack")].filter((x) => x.textContent.includes("Voice note saved")).length, 1, "not for one saved earlier");
 });
 
+test("quotes, the chat list and forwarding call it Voice note, any other file by its name", () => {
+  const { preview } = src("lib/peers.ts");
+  const m = (names, more = {}) => ({ id: "p", peer: KIM, outgoing: false, body: "", attachments: names.map((name) => ({ name })), ...more });
+  assert.equal(preview(m([VOICE])), "Voice note");
+  assert.equal(preview(m([VOICE], { body: "Listen" })), "Voice note · Listen");
+  assert.equal(preview(m([VOICE, "plan.pdf"])), "Voice note, plan.pdf");
+  assert.equal(preview(m(["song.m4a"])), "song.m4a");
+});
+
 test("one that can't be played keeps its file card and says why", async () => {
   plays = false;
   await show();

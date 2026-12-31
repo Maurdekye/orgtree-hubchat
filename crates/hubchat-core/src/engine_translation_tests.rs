@@ -289,6 +289,29 @@ fn a_notification_waits_no_longer_than_four_seconds() {
     assert_eq!(notices(&ev).len(), 1);
 }
 
+/// A voice note without text is named in the notification (user 2026-12-31): its file name says nothing. Any other file
+/// alone leaves the sender's name to speak, as before.
+#[test]
+fn a_notification_names_a_voice_note() {
+    let (e, ev, s) = engine_with(&[A]);
+    let me = e.me().address();
+    let file = |name: &str| format!(r#"{{"id": "f-{name}", "name": "{name}", "bytes": 10}}"#);
+    let note = file("voice-note-1766484000000.webm");
+    for (id, body, extra) in [
+        ("v-1", "", format!(r#", "attachments": [{note}]"#)),
+        ("v-2", "Listen", format!(r#", "attachments": [{note}]"#)),
+        ("v-3", "", format!(r#", "attachments": [{}]"#, file("song.ogg"))),
+        ("v-4", "", format!(r#", "attachments": [{note}, {}]"#, file("song.ogg"))),
+        ("v-5", "> hi", format!(r#", "reply_to": "v-0", "attachments": [{note}]"#)),
+    ] {
+        let m = synced(id, &me, body, &now(), &extra);
+        s.upsert_live_synced_at(A, &me, &m, 0).unwrap();
+        e.notice_incoming(A, &m, false);
+    }
+    let said: Vec<String> = notices(&ev).into_iter().map(|(_, t)| t).collect();
+    assert_eq!(said, ["Voice note", "Listen", "", "", "Voice note"]);
+}
+
 /// A push wake comes after the hub waited for the translation already: no
 /// second wait here.
 #[test]

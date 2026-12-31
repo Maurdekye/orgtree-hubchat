@@ -2519,7 +2519,7 @@ mod tests {
     }
 
     #[test]
-    fn a_voice_note_without_text_goes_by_its_file_name_in_the_row_and_in_a_quote() {
+    fn a_voice_note_without_text_is_named_in_the_row_and_in_a_quote() {
         let s = store();
         s.hear_feed(HUB, ID, &feed("build", "subscribe", true)).unwrap();
         let with = |seq: u64, body: &str, names: &[&str], reply_to: Option<&str>| {
@@ -2535,13 +2535,13 @@ mod tests {
             (last.preview, last.files)
         };
         let note = "voice-note-1766484000000.webm";
-        assert_eq!(row(with(1, "", &[note], None)), (note.into(), 1));
+        assert_eq!(row(with(1, "", &[note], None)), ("Voice note".into(), 1));
         assert_eq!(row(with(2, "Listen", &[note], None)), ("Listen".into(), 1), "its text goes first");
         assert_eq!(row(with(3, "", &["report.pdf"], None)), (String::new(), 1), "any other file is counted by the row");
         assert_eq!(row(with(4, "", &[note, "report.pdf"], None)), (String::new(), 2));
         assert_eq!(row(with(5, "Thanks", &[], Some("p1"))), ("Thanks".into(), 0));
         let quote = s.feed_posts(ID, "build", ME).unwrap().pop().unwrap().quote.unwrap();
-        assert_eq!(quote.preview.as_deref(), Some(note));
+        assert_eq!(quote.preview.as_deref(), Some("Voice note"));
     }
 
     /// A delivery page is stored in one transaction with its cursor (A4:

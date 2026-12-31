@@ -280,6 +280,7 @@ function makeStubs() {
     NewChat: { FeedHitRow: () => null, openFeedHit: () => {} },
     threads: { heldHubs: () => ({ next: null, hubs: [] }) },
     images: { isImage: () => false },
+    media: { isVoiceNote: () => false, VOICE_NOTE: "Voice note" },
     md: { plain: (s) => s },
     feedRefs: { feedsAsText: (s) => s },
     translation: { translatedText: (s) => s },
