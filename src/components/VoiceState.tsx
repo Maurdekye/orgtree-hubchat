@@ -1,5 +1,5 @@
 // The line under a voice note's player (user 2026-12-31: no file card in a voice note): only while a transfer has
-// something to say. A failed or stopped one always; a running one once it takes a moment, so an ordinary voice note
+// something to say. A failed or stopped one always, and one whose file is gone from the hub; a running one once it takes a moment, so an ordinary voice note
 // doesn't jump as it is sent. The words are the file card's (lib/peers.ts attView). Everything else is in the menu.
 import { useEffect, useRef, useState } from "react";
 import { isWeb, type Attachment, type Message } from "../api";
@@ -28,7 +28,8 @@ export function VoiceState({ a, m }: { a: Attachment; m: Message }) {
     if (saved && !before.current && !isWeb) toast("Voice note saved");
     before.current = saved;
   }, [saved]);
-  if (v.st !== "bad" && !(busy && slow)) return null;
+  // (expired: a download that found the file gone; one known to be gone has its card, lib/media.ts playable)
+  if (v.st !== "bad" && v.st !== "expired" && !(busy && slow)) return null;
   const run = (p: Promise<void>) => void p.catch((e) => toast(errText(e)));
   const upload = m.outgoing && !a.download;
   return (

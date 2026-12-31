@@ -40,7 +40,7 @@ A voice note never uses keyboard dictation or sends text.
 - Only the play button, the waveform and the times: no file card. Download, Open and Show in folder are in the menu of
   the whole player: right-click, or a long press on Android, where the sheet also has Reply, Forward and Select, as a
   picture's. A finished download says "Voice note saved".
-- `VoiceState.tsx`: a line under the player for a transfer that failed or was stopped (Retry, Remove file), and for a
+- `VoiceState.tsx`: a line under the player for a transfer that failed or was stopped (Retry, Remove file) or found the file gone from the hub, and for a
   running one after 0.7 s (progress, Cancel).
 - The file card is back when it can't be played: an unknown format, an unreadable or too large file, or one that is no
   longer on the hub. Other sound files always have their card, and so has every voice note in Contact info's file list.
